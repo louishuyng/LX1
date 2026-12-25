@@ -1,0 +1,222 @@
+/// The sign-in and the answers against a server on this Mac that behaves badly on purpose.
+namespace muoi
+
+fn fake_read(fd: std.os.Fd) -> str needs { std.os.Libc, std.sys.Clock } {
+    let buffer = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 1_000_000_000
+    while std.sys.Clock.now() < until && buffer.len() < 8192 {
+        let n = buffer.read_from_fd_upto(fd, 8192-buffer.len()) catch {
+            std.os.Errno { code } => {
+                if code != 35 && code != 4 { return "" }
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+        }
+        if n == 0 { break }
+        let text = std.text.from_utf8_lossy(buffer.view_of())
+        let end = std.text.find(text, "\r\n\r\n") catch { std.NotFound => continue }
+        let headers = std.text.lower(text[0..end].clone())
+        let from = std.text.find(headers, "\r\ncontent-length: ") catch { std.NotFound => return text }
+        let at = from + 18
+        let to = std.text.find_byte_in(headers, at, headers.len(), 13)
+        let expected = std.num.parse_u64(headers[at..to].clone()) catch { std.Malformed => return "", std.Overflow => return "" }
+        if text.len() >= end + 4 + expected { return text }
+    }
+    ""
+}
+
+fn fake_reply(fd: std.os.Fd, code: u64, body: str) needs { std.os.Libc } {
+    let response = "HTTP/1.1 $code Test\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nX-Request-Id: req_local\r\n\r\n$body"
+    std.os.send_all(fd, std.bytes.of_str(response)) catch { std.os.Errno { .. } => {} }
+}
+
+fn fake_server(ready: std.sync.Channel<u16>, stop: std.sync.Atomic<bool>, seed: std.sync.Channel<str>, mode: u64) -> (u64, u64, bool)
+    needs { std.os.Libc, std.sys.Clock } {
+    let token = seed.recv() catch { std.sync.ChannelClosed => "" }
+    let listener = std.os.tcp_listen(0x7f000001, 0, 8) catch {
+        std.os.Errno { .. } => { let _ = ready.send(0u16); return (0u64, 0u64, false) }
+    }
+    defer std.os.close_quiet(move listener)
+    std.os.set_nonblocking(listener) catch { std.os.Errno { .. } => {} }
+    let number = std.os.port_of(listener) catch { std.os.Errno { .. } => 0u16 }
+    let _ = ready.send(number)
+    let responses = 0u64
+    let refreshes = 0u64
+    let verified = true
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while !stop.load(.Acquire) && std.sys.Clock.now() < until {
+        let fd = std.os.accept_nonblocking(listener) catch {
+            std.os.Errno { code } => {
+                if code != 35 && code != 4 { break }
+                std.sys.Clock.sleep(std.time.millis(2))
+                continue
+            }
+        }
+        std.os.set_nonblocking(fd) catch { std.os.Errno { .. } => {} }
+        std.os.set_option(fd, 0xffff, 0x1022, 1) catch { std.os.Errno { .. } => {} }
+        let request = fake_read(fd)
+        if request.starts_with("POST /v1/responses ") {
+            responses += 1
+            let header = if mode == 1 && responses > 1 { "Authorization: Bearer ${token}new\r\n" }
+                else { "Authorization: Bearer $token\r\n" }
+            verified = verified && (std.text.find(request, header) catch { std.NotFound => 0u64 }) > 0
+            if mode == 7 {
+                fake_reply(fd, 200, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\"}\n\n")
+            } else if mode == 3 { fake_reply(fd, 200, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n") }
+            else { fake_reply(fd, if mode == 1 { 401u64 } else { 503u64 }, "{\"detail\":\"test\"}") }
+        } else if request.starts_with("POST /api/accounts/oauth/token ") {
+            refreshes += 1
+            verified = verified && (std.text.find(request, "refresh_token=$token") catch { std.NotFound => 0u64 }) > 0
+            match mode {
+                1 => fake_reply(fd, 200, "{\"access_token\":\"${token}new\",\"refresh_token\":\"${token}next\",\"expires_in\":3600,\"token_type\":\"Bearer\",\"scope\":\"$DIRECT\"}")
+                4 => fake_reply(fd, 400, "{\"error\":\"refresh_token_reused\"}")
+                5 => fake_reply(fd, 400, "{\"error\":\"invalid_client\"}")
+                _ => fake_reply(fd, 503, "{\"error\":\"server_error\"}")
+            }
+        } else {
+            // Some apps ask every new server on a Mac what it is. Only a request with the token is ours.
+            if std.text.contains(request, token) { verified = false }
+            fake_reply(fd, 400, "")
+        }
+        std.os.close_quiet(move fd)
+    }
+    (responses, refreshes, verified)
+}
+
+fn probe_inference(port: u16, token: str, mode: u64) -> (Result<(), Trouble>, str)
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, Keychain } fails { std.sync.ChannelClosed } {
+    let (wire, launch) = ai_wire("")
+    let worker = launch.recv() catch { std.sync.ChannelClosed => {
+        close_ai_wire(move wire)
+        release_ai_worker(move launch)
+        fail std.sync.ChannelClosed {}
+    } }
+    let c = Credentials { access: token.clone(), refresh: token.clone(), id: "", scopes: DIRECT,
+        expires: if mode >= 4 && mode <= 6 { 0u64 } else { now_seconds() + 3600 }, earliest: 0 }
+    let store = Store { mock: true, saved: .Some(c.clone()) }
+    let loopback = "http://127.0.0.1:$port"
+    let ctl = Control { routes: Routes { api: "$loopback/v1", issuer: loopback.clone() } }
+    let profile = AiProfile { client_id: "oaiapp_local", sub: "local", email: "" }
+    let ask = Ask { rules: "", text: "sample" }
+    let work = Work { serial: 0, kind: .Ask(ask.clone()), profile: .Some(profile.clone()), host: "", model: "test", effort: "", need_models: false }
+    let result = infer(mut ctl, worker, mut store, profile, work, ask, c)
+    let access = if store.saved is .Some(saved) { saved.access.clone() } else { "" }
+    close_ai_wire(move wire)
+    close_worker(move worker)
+    release_ai_worker(move launch)
+    (result, access)
+}
+
+fn check_fake(mode: u64) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Random, Keychain } {
+    scope {
+        let ready = std.sync.Channel.new<u16>(1)
+        let seed = std.sync.Channel.new<str>(1)
+        let stop = std.sync.Atomic.new(false)
+        let marker = random_url_key() catch { std.os.Errno { .. } => "local-test-marker" }
+        let _ = seed.send(marker.clone())
+        let server = fork { fake_server(ready, stop, seed, mode) }
+        let port = ready.recv() catch { std.sync.ChannelClosed => 0u16 }
+        let (result, saved) = if port > 0 {
+            probe_inference(port, marker, mode) catch { std.sync.ChannelClosed => (Result.Err<(), Trouble>(Trouble.Offline), "") }
+        } else { (Result.Err<(), Trouble>(Trouble.Offline), "") }
+        stop.store(true, .Release)
+        let (responses, refreshes, verified) = server.join_ok()
+        ready.release()
+        seed.release()
+        assert port > 0
+        assert verified
+        match mode {
+            1 => {
+                assert responses == 2 && refreshes == 1
+                assert result is .Err(.Broken(_))
+                assert saved == "${marker}new"
+            }
+            2 => {
+                assert responses == 2 && refreshes == 0
+                assert result is .Err(.Busy)
+                assert saved == marker
+            }
+            3 => {
+                assert responses == 1 && refreshes == 0
+                assert result is .Err(.Broken(_))
+                assert saved == marker
+            }
+            4 => {
+                assert responses == 0 && refreshes == 1
+                assert result is .Err(.SignedOut)
+                assert saved == ""
+            }
+            5 => {
+                assert responses == 0 && refreshes == 1
+                assert result is .Err(.Broken(_))
+                assert saved == marker
+            }
+            7 => {
+                assert responses == 1 && refreshes == 0
+                assert result is .Ok(_)
+                assert saved == marker
+            }
+            _ => {
+                assert responses == 0 && refreshes == 1
+                assert result is .Err(.Busy)
+                assert saved == marker
+            }
+        }
+    }
+}
+
+test "loopback retries inference 401 once and only once" {
+    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } { check_fake(1) }
+}
+test "loopback 503 never deletes the credential" {
+    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } { check_fake(2) }
+}
+test "loopback EOF without completion fails the turn" {
+    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } {
+        check_fake(3)
+        check_fake(7)
+    }
+}
+test "loopback refresh clears only on permanent failure" {
+    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } {
+        check_fake(4)
+        check_fake(5)
+        check_fake(6)
+    }
+}
+test "curl command receives secrets only from stdin" {
+    let cmd = curl_command()
+    assert cmd.program == "/usr/bin/curl"
+    assert cmd.args == ["-q", "-sN", "-K", "-"]
+    assert cmd.env is .Some(vars) && vars.len() == 0
+}
+
+test "drawing tick drains bounded work without waiting" {
+    provide { std.sys.Host } {
+        let ai = Ai {}
+        let (wire, launch) = ai_wire("")
+        let port = launch.recv() catch { std.sync.ChannelClosed => {
+            close_ai_wire(move wire)
+            release_ai_worker(move launch)
+            fail std.sync.ChannelClosed {}
+        } }
+        let active: Option<Task> = .Some(move wire)
+        for i in 0..32 {
+            let _ = port.output.try_send(Signal { serial: 1, event: .Text("a delta") })
+        }
+        ask(mut ai, Ask { rules: "", text: "sample" })
+        let begin = std.sys.Clock.now()
+        let delay = run_ai(mut ai, mut active, begin / 1_000_000)
+        let elapsed = std.sys.Clock.now() - begin
+        let got = take(mut ai)
+        match move active {
+            .Some(task) => close_ai_wire(move task)
+            .None => {}
+        }
+        close_worker(move port)
+        release_ai_worker(move launch)
+        assert elapsed < 5_000_000
+        assert delay == 16
+        assert got.len() == 8
+    }
+}

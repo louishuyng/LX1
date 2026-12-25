@@ -1,0 +1,154 @@
+/// The text selected in the app behind the panel: reading it, and putting another in its place.
+namespace muoi
+
+/// Seconds that one question to an app that hangs may take.
+const AX_WAIT: f32 = 0.2
+const KEY_C: u16 = 8
+/// `kAXValueTypeCGRect`.
+const AX_RECT: u32 = 3
+const KEY_V: u16 = 9
+
+extern service Ax {
+    fn element(pid: i32) -> Obj = "AXUIElementCreateApplication"
+    fn patience(element: Obj, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    fn attribute(element: Obj, name: Obj, @ptr mut out: [u64]) -> i32 = "AXUIElementCopyAttributeValue"
+    fn kind(value: Obj) -> u64 = "CFGetTypeID"
+    fn string_kind() -> u64 = "CFStringGetTypeID"
+    fn attribute_of(element: Obj, name: Obj, about: Obj, @ptr mut out: [u64]) -> i32 = "AXUIElementCopyParameterizedAttributeValue"
+    fn shape_kind() -> u64 = "AXValueGetTypeID"
+    fn shape(value: Obj, kind: u32, @ptr mut out: [f64]) -> bool = "AXValueGetValue"
+    /// A password field has the keyboard.
+    fn secret_typing() -> bool = "IsSecureEventInputEnabled"
+    fn own_pid() -> i32 = "getpid"
+    @objc("processIdentifier") fn pid(app: Obj) -> i32
+}
+
+/// Where the text was selected; `at` is on the screen. `field` stays valid until `leave`.
+@derive(Copy)
+pub struct Spot { pid: i32 = 0, field: Option<Obj> = .None, at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+/// `Hidden`: the app does not say what is selected.
+enum Selected { Text(str), Hidden, Secret }
+
+fn front_pid() -> i32 needs { Board, Ax } {
+    if Board.frontmost(Board.workspace(Board.workspace_class())) is .Some(app) { Ax.pid(app) } else { 0 }
+}
+
+/// The value of an attribute; the caller releases it.
+fn ax_value(element: Obj, name: str) -> Option<Obj> needs { Board, Ax } {
+    let .Some(key) = board_string(name) else { return .None }
+    defer Board.cf_release(key)
+    let out: [u64; 1] = [0]
+    if Ax.attribute(element, key, mut out) != 0 || out[0] == 0 { return .None }
+    .Some(Obj { raw: out[0] })
+}
+
+fn ax_text(element: Obj, name: str) -> Option<str> needs { Board, Ax } {
+    let .Some(value) = ax_value(element, name) else { return .None }
+    defer Board.cf_release(value)
+    if Ax.kind(value) != Ax.string_kind() { return .None }
+    Board.utf8(value)
+}
+
+/// The rectangle that `bounds` gives for the selection in `range`, in points from the top left.
+fn bounds_of(field: Obj, range: str, bounds: str) -> Option<ui.Rect> needs { Board, Ax } {
+    let .Some(about) = ax_value(field, range) else { return .None }
+    defer Board.cf_release(about)
+    let .Some(key) = board_string(bounds) else { return .None }
+    defer Board.cf_release(key)
+    let out: [u64; 1] = [0]
+    if Ax.attribute_of(field, key, about, mut out) != 0 || out[0] == 0 { return .None }
+    let value = Obj { raw: out[0] }
+    defer Board.cf_release(value)
+    let r: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    if Ax.kind(value) != Ax.shape_kind() || !Ax.shape(value, AX_RECT, mut r) || r[3] < 1.0 { return .None }
+    .Some(ui.Rect { x: r[0].to_f32(), y: r[1].to_f32(), w: r[2].to_f32(), h: r[3].to_f32() })
+}
+
+/// Where the selection is on the screen, or the mouse when the app does not say.
+fn place_of_selection(field: Option<Obj>) -> ui.Rect needs { Board, Ax, Mac } {
+    let m = mouse()
+    let here = ui.Rect { x: m.x, y: m.y - 10.0, w: 1.0, h: 20.0 }
+    let .Some(element) = field else { return here }
+    let found = bounds_of(element, "AXSelectedTextRange", "AXBoundsForRange") ?? bounds_of(element, "AXSelectedTextMarkerRange", "AXBoundsForTextMarkerRange") ?? return here
+    let top = screen_top()
+    let r = ui.Rect { x: found.x, y: top - found.y - found.h, w: found.w, h: found.h }
+    let (full, _) = screen_at(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    if contains(full, r.x + r.w / 2.0, r.y + r.h / 2.0) { r } else { here }
+}
+
+fn find_spot() -> Spot needs { Board, Ax, Mac } {
+    let pid = front_pid()
+    if pid == 0 { return Spot { at: place_of_selection(.None) } }
+    let app = Ax.element(pid)
+    defer Board.cf_release(app)
+    let _ = Ax.patience(app, AX_WAIT)
+    let field = ax_value(app, "AXFocusedUIElement")
+    if field is .Some(element) { let _ = Ax.patience(element, AX_WAIT) }
+    Spot { pid, field, at: place_of_selection(field) }
+}
+
+fn leave(spot: Spot) needs { Board } { if spot.field is .Some(element) { Board.cf_release(element) } }
+
+fn selected_in(spot: Spot) -> Selected needs { Board, Ax } {
+    if Ax.secret_typing() { return .Secret }
+    let .Some(field) = spot.field else { return .Hidden }
+    if ax_text(field, "AXSubrole") is .Some(role) && role == "AXSecureTextField" { return .Secret }
+    if ax_text(field, "AXSelectedText") is .Some(text) && text.len() > 0 { .Text(text) } else { .Hidden }
+}
+
+/// Everything the field holds, to see whether a paste arrived.
+fn field_text(spot: Spot) -> Option<str> needs { Board, Ax } {
+    let .Some(field) = spot.field else { return .None }
+    ax_text(field, "AXValue")
+}
+
+/// Copies of all items on the clipboard, for `give_back`.
+fn borrow_board(board: Obj) -> Vec<Obj> needs { Board } {
+    let out: Vec<Obj> = []
+    let .Some(items) = Board.items(board) else { return out }
+    for i in 0..Board.count(items) {
+        let item = Board.item(items, i)
+        let .Some(types) = Board.types(item) else { continue }
+        let copy = Board.new_item(Board.item_class())
+        for j in 0..Board.count(types) {
+            let kind = Board.item(types, j)
+            if Board.data(item, kind) is .Some(data) { let _ = Board.set_data(copy, data, kind) }
+        }
+        out.push(copy)
+    }
+    out
+}
+
+/// Puts the items back and returns the change they made.
+fn give_back(board: Obj, items: Vec<Obj>) -> i64 needs { Board, Mac } {
+    let all = Mac.new_array(Mac.array_class())
+    for item in items { Mac.add_object(all, item) }
+    let change = Board.prepare(board, 0)
+    if items.len() > 0 { let _ = Board.write(board, all) }
+    for item in items { Board.release(item) }
+    std.num.max<i64>(change, Board.change(board))
+}
+
+fn board_words(board: Obj) -> str needs { Board } {
+    let .Some(items) = Board.items(board) else { return "" }
+    text_on_board(items) ?? ""
+}
+
+test "a clipboard that was borrowed comes back whole" {
+    provide { Board, Mac, std.Unsafe, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let board = Board.private_board(Board.class())
+        defer Board.release_board(board)
+        write_values(board, [(BOARD_TEXT, "một"), (BOARD_URL, "https://example.com")], .None)
+        let kept = borrow_board(board)
+        write_values(board, [(BOARD_TEXT, "hai")], .None)
+        assert board_words(board) == "hai"
+        let change = give_back(board, kept)
+        assert change == Board.change(board)
+        assert board_words(board) == "một"
+        let .Some(items) = Board.items(board) else { assert false; return }
+        assert value_on_board(items, BOARD_URL) is .Some(_)
+    }
+}

@@ -1,0 +1,7 @@
+// node mix.mjs <work>   Puts the voice over sound.wav, lets the sound step back under each line, and joins both to silent.mp4 as film.mp4.
+import { readFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'; import { fileURLToPath } from 'node:url';
+const work = process.argv[2], here = name => fileURLToPath(new URL(name, import.meta.url)); if (!work) { console.error('usage: node mix.mjs <work>'); process.exit(1); }
+const L = JSON.parse(readFileSync(here('lines.json'), 'utf8'));
+const each = L.map((l, i) => `[${i + 2}:a]aresample=48000,aformat=channel_layouts=mono,highpass=f=70,bass=g=3:f=160,acompressor=threshold=.08:ratio=4:attack=4:release=120:makeup=2.2,loudnorm=I=-15:TP=-2:LRA=5,aresample=48000,pan=stereo|c0=c0|c1=c0,adelay=${Math.round(l.at * 1000)}:all=1[v${i}]`).join(';');
+const f = `${each};${L.map((_, i) => `[v${i}]`).join('')}amix=inputs=${L.length}:normalize=0:duration=longest,apad[vo];[vo]asplit[va][vb];[1:a]volume=.80[bg];[bg][va]sidechaincompress=threshold=.02:ratio=7:attack=12:release=260[duck];[duck][vb]amix=inputs=2:normalize=0:duration=first,alimiter=limit=.80:level=0[a]`;
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', join(work, 'silent.mp4'), '-i', join(work, 'sound.wav'), ...L.flatMap((_, i) => ['-i', here(`voice/${i}.wav`)]), '-filter_complex', f, '-map', '0:v', '-map', '[a]', '-c:v', 'libx264', '-crf', '17', '-preset', 'slow', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', join(work, 'film.mp4')], { stdio: 'inherit' });

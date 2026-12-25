@@ -1,0 +1,150 @@
+/// The panel: its background, and the view that is open.
+namespace muoi
+
+fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
+    let spec = ui.app.WindowSpec {
+        kind: ui.app.WindowKind.FloatingPanel { size: ui.app.Size.new(win_w(s), win_h(s)), origin: .Some(s.origin), visible: s.shown }
+        motion: if s.reduced { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+        capacity: 2048
+    }
+    sh.window_with(Win.Panel, "Muỗi", spec)
+    sh.on_change(|info| Msg.Focus(info.focused))
+    if s.signal_fd >= 0 { sh.fd(s.signal_fd, .Signal) }
+    if s.dragging && s.screen.w > 0.0 {
+        let guides = ui.app.WindowSpec {
+            kind: ui.app.WindowKind.OverlayHud {
+                size: ui.app.Size.new(s.screen.w, s.screen.h)
+                origin: .Some(ui.app.Point { x: s.screen.x, y: s.screen.y })
+                ignores_mouse: true
+                level: ui.WindowLevel.Floating
+            }
+            capacity: 1024
+        }
+        sh.window_with(Win.Guides, "guides", guides)
+    }
+    if s.notes.made {
+        let f = s.notes.frame
+        let sheet = ui.app.WindowSpec {
+            kind: ui.app.WindowKind.FloatingPanel { size: ui.app.Size.new(f.w, f.h), origin: .Some(ui.app.Point { x: f.x, y: f.y - f.h }), visible: floats(s) && s.notes.ready }
+            motion: if s.reduced { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+            capacity: 2048
+        }
+        sh.window_with(Win.Note, "Muỗi note", sheet)
+        sh.on_change(|info| Msg.Note(.Front(info.focused)))
+    }
+    if s.access.step == AccessStep.Waiting || s.access.step == AccessStep.Granted || s.access.step == AccessStep.Back {
+        let card = ui.app.WindowSpec {
+            kind: ui.app.WindowKind.OverlayHud { size: ui.app.Size.new(CARD_W, CARD_H), origin: .Some(s.access.origin), level: ui.WindowLevel.Floating }
+            motion: if s.reduced { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+        }
+        sh.window_with(Win.Access, "Muỗi access", card)
+    }
+}
+
+fn backdrop(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let w = win_w(s)
+    let h = if s.rolled { bar_h(s) } else { bared(s) }
+    v.canvas_static("stars", ui.Size { w, h }) { mut cx =>
+        // Among the words of the box or a note, or between the veins, they would look like dirt.
+        if is_box(s) || shows_veins(s) || holds_note(s) { return }
+        for st in stars(w, win_h(s), (w * win_h(s) / 6330.0).to_u64()) {
+            if st.y > h - 2.0 { continue }
+            let ink = if st.red { lk.tint(lk.p.accent, st.alpha + 0.2) } else { lk.tint(lk.p.muted, st.alpha) }
+            let a = ui.canvas.Pt.new(st.x, st.y)
+            let b = ui.canvas.Pt.new(st.x + 1.5, st.y)
+            let d = ui.canvas.Pt.new(st.x, st.y + 1.5)
+            let e = ui.canvas.Pt.new(st.x + 1.5, st.y + 1.5)
+            cx.tri_solid(a, b, d, ink, 0u32)
+            cx.tri_solid(b, e, d, ink, 0u32)
+        }
+    }
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .Some(Msg.Drag(0u8))
+            .Move => .Some(Msg.Drag(1u8))
+            .End | .Cancel => .Some(Msg.Drag(2u8))
+        }
+    }
+}
+
+fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
+    match w {
+        .Panel => draw_panel(s, mut v)
+        .Guides => draw_guides(s, mut v)
+        .Access => draw_card(s, s.picks_apps, mut v)
+        .Note => draw_note_window(s, mut v)
+    }
+}
+
+fn draw_panel(s: State, mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
+    v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
+    v.key(ui.KeyIn.Hotkey { id: HOTKEY }, ui.Mods {}, .Toggle)
+    for (key, msg) in bindings(s) {
+        if s.keys[key] is .Some(k) { v.key(k.key, k.mods, msg.clone()) }
+        v.key(ui.KeyIn.Hotkey { id: hotkey_id(key) }, ui.Mods {}, msg.clone())
+    }
+    if in_settings(s) && !s.fonts.picking {
+        v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
+        v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
+    }
+    if s.links.form is .Some(_) {
+        v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .Link(.Save))
+        v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, .Up)
+    }
+    if ext_form(s) is .Some(pane) {
+        v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, .Ext(.Send))
+        v.key(ui.KeyIn.Tab, ui.Mods { shift: true }, .Up)
+        if ext_field(pane) is .Some(f) && f.options.len() > 0 {
+            v.key(ui.KeyIn.Left, ui.Mods {}, .Left)
+            v.key(ui.KeyIn.Right, ui.Mods {}, .Right)
+        }
+    } else if ext_pane(s) is .Some(pane) { for i in 1..ext_actions(pane.screen).len() { if deed_chord(i) is .Some(k) { v.key(k.key, k.mods, .Ext(.Do(i))) } } }
+    for (id, _) in s.links.chords { v.key(ui.KeyIn.Hotkey { id: LINK_HOTKEY + id.to_u32() }, ui.Mods {}, .Link(.Run(id))) }
+    for (k, _) in s.ext.chords { v.key(ui.KeyIn.Hotkey { id: EXT_HOTKEY + k.to_u32() }, ui.Mods {}, .Ext(.Call(k))) }
+    if bar_text(s).len() == 0 && !s.chat.connecting && s.view != View.Open && !s.fonts.picking && !s.menu.open { v.key(ui.KeyIn.Backspace, ui.Mods {}, .Erase) }
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .Open)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Escape)
+    for n in 1..10u64 { v.key(ui.KeyIn.Char { ch: (48 + n).to_u32() }, ui.Mods { cmd: true }, .OpenNth(n - 1)) }
+    let lk = look(s, mut v)
+    let hole = v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true })
+    let pouring = is_pouring(s)
+    let panel_bg = v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0 })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("hole", ui.Box { style: hole, w: .Fill, h: .Fill })
+        if s.rolled { v.col("away", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(.Focus(false)) } }
+        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => if pouring { draw_ground(s, lk, mut v) } else { v.rect("bg", ui.Box { style: panel_bg, w: .Fill, h: .Fixed(if s.rolled { bar_h(s) } else { win_h(s) }) }) } }
+        backdrop(s, lk, mut v)
+        v.col("main", ui.Box { style: v.style(ui.Style { clip_children: pouring }), w: .Fill, h: .Fixed(bared(s)) }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Fixed(win_h(s)), pad: ui.Insets.xy(PAD, 10.0) }) { mut v =>
+                if is_box(s) { draw_box(s, lk, mut v); return }
+                header(s, lk, mut v)
+                if s.rolled { return }
+                hairline(lk, mut v, "h1")
+                v.spacer("s1", .Fill, .Fixed(8.0))
+                if s.access.step == AccessStep.Asking { draw_access(s, lk, mut v) } else if in_settings(s) {
+                    draw_settings(s, lk, mut v)
+                    if s.settings.recording { draw_keyboard(s, lk, mut v) }
+                } else {
+                    if shows_clips(s) { draw_clips(s, lk, mut v) } else if shows_improve(s) { draw_improve(s, lk, mut v) } else if shows_chat(s) { draw_chat(s, lk, mut v) } else if shows_monitor(s) { draw_monitor(s, lk, mut v) } else if shows_links(s) { draw_links(s, lk, mut v) } else if holds_note(s) { draw_page_note(s, lk, mut v) } else if has_ext_page(s) { draw_ext(s, lk, mut v) } else if shows_news(s) { draw_news(s, lk, mut v) } else if shows_store(s) { draw_store(s, lk, mut v) } else { list(s, lk, mut v) }
+                    v.spacer("s2", .Fill, .Fill)
+                }
+                hairline(lk, mut v, "h2")
+                v.spacer("s3", .Fill, .Fixed(6.0))
+                footer(s, lk, mut v)
+            }
+        }
+        if is_box(s) { draw_biter(s, lk, mut v) }
+        if shows_chat(s) && !s.rolled { draw_drinker(s, lk, mut v) }
+        if !s.rolled { draw_menu(s, lk, mut v) }
+        draw_gulp(s, lk, mut v)
+        draw_blood(s, mut v)
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            // A wheel with notches turns by whole rows.
+            .Wheel { dy, precise, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Wheel(ev.x, if precise { dy } else if dy > 0.0 { std.num.max<f32>(dy, 30.0) } else { std.num.min<f32>(dy, -30.0) }, !precise)) }
+            _ => .Pass
+        }
+    }
+}

@@ -1,0 +1,227 @@
+/// The tool of the extension store: `check` for who writes an extension, `pack` for who signs them all.
+/// It is a program of its own and not part of the app.
+namespace muoi.store_tool
+
+const USAGE: str = "check <folder> [<signed catalogue>] | pack <extensions folder> <out folder> <key file> <serial> [<public key>]"
+const ANSWER_NS: u64 = 5_000_000_000
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() >= 2 && args.len() <= 3 && args[0] == "check" { return run_check(args) }
+    if args.len() >= 5 && args.len() <= 6 && args[0] == "pack" { return run_pack(args) }
+    std.sys.Stdio.eprintln(USAGE)
+    64
+}
+
+fn run_check(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let out: Vec<str> = []
+    let known: Vec<muoi.Offer> = []
+    if args.len() == 3 {
+        let text = std.sys.Fs.read_text(args[2]) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        if muoi.read_catalogue(text, muoi.STORE_KEYS) is .Some(c) { known = c.list.clone() } else { out.push("${args[2]} is not a catalogue that Muỗi signed: download it again") }
+    }
+    let newest = std.text.trim(tool_output(["/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "app/Info.plist"], ".") ?? "")
+    if newest.len() == 0 { out.push("cannot read app/Info.plist: run this in the top folder of the repository") }
+    let dir = std.sys.Fs.resolve(args[1]) catch { std.sys.IoError { .. } => { say_all(["there is no folder ${args[1]}"]); return 1 } }
+    out.append_move(check_extension(dir, newest, known))
+    if out.len() == 0 { say_all(["${args[1]} is ready"]); return 0 }
+    say_all(out)
+    1
+}
+
+fn say_all(lines: Vec<str>) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n") catch { std.sys.IoError { .. } => {} }
+}
+
+/// Everything to change before the store can take the extension in `dir`, one line each.
+fn check_extension(dir: str, newest: str, known: Vec<muoi.Offer>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let out: Vec<str> = []
+    let f = read_sent(dir)
+    check_files(f, mut out)
+    check_secrets(f, mut out)
+    let ext = muoi.read_extension(dir, std.path.file_name(dir) catch { std.NotFound => "" })
+    if ext.wrong.len() > 0 { out.push("muoi.json: ${ext.wrong}"); return out }
+    let .Some(m) = manifest_of(f) else { return out }
+    check_manifest(m, f, newest, mut out)
+    check_icon(f, mut out)
+    check_readme(m, f, mut out)
+    check_changelog(m, f, mut out)
+    check_shots(f, mut out)
+    check_known(m, muoi.hash_extension(dir) ?? "", known, mut out)
+    if !may_start(m, out) { return out }
+    if start_problem(ext) is .Some(why) { out.push("starts: $why") }
+    out
+}
+
+/// What declares other programs or the network may change something, and what was refused may be anything.
+fn may_start(m: muoi.ExtManifest, problems: Vec<str>) -> bool {
+    for p in problems { if p.starts_with("files:") || p.starts_with("secrets:") || p.starts_with("run:") { return false } }
+    !m.uses.contains("programs") && !m.uses.contains("network")
+}
+
+/// Why the program shows no first screen as Muỗi would start it.
+fn start_problem(ext: muoi.Extension) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let data = std.test.TempDir.with_prefix("muoi-data") catch { std.sys.IoError { .. } => return .Some("cannot make a temporary folder") }
+    defer std.test.TempDir.close_quiet(move data)
+    let env = muoi.extension_env(std.sys.Env.var_non_empty("HOME") ?? "/")
+    env.push("MUOI_DATA=${data.path()}")
+    let .Some(p) = muoi.start_program(ext, env, "") else { return .Some("it could not start") }
+    let _ = p.tell(muoi.json_line([("on", "open")]), true, std.sys.Clock.now())
+    let why = wait_for_screen(mut p, std.sys.Clock.now() + ANSWER_NS)
+    muoi.end_program(move p)
+    why
+}
+
+fn wait_for_screen(mut p: muoi.Program, due: u64) -> Option<str> needs { std.sys.Clock } {
+    while true {
+        for line in p.hear() {
+            match muoi.read_ext_line(line) {
+                .Show(_) => return .None
+                .Refused(why) => return .Some(why.clone())
+                _ => {}
+            }
+        }
+        if p.ended { return .Some("it ended without a screen. ${muoi.last_said(p.said)}") }
+        if p.tail.len() > muoi.LONGEST_LINE { return .Some("it sent more than 1 MB at once") }
+        if std.sys.Clock.now() >= due { return .Some("no screen in 5 seconds. ${muoi.last_said(p.said)}") }
+        std.sys.Clock.sleep(std.time.Duration { ns: muoi.HEAR_NS.to_i64() })
+    }
+    .None
+}
+
+/// What `argv` printed in `cwd`, when it ended well.
+fn tool_output(argv: Vec<str>, cwd: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = cwd.clone()
+    // The time in a zip is local time, and the same files have to make the same zip on every Mac.
+    cmd.env = .Some(["TZ=UTC"])
+    cmd.stdout = std.sys.Stream.Capture
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if out.status is .Code(0) { .Some(out.stdout.clone()) } else { .None }
+}
+
+/// Writes an extension that breaks no rule.
+fn write_good(dir: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all("$dir/shots")?
+    let words = "This extension shows one page that says hello. "
+    let files = [
+        ("muoi.json", "{\"muoi\":1,\"id\":\"good\",\"title\":\"Good\",\"about\":\"Shows one page that says hello, and nothing else.\",\"run\":[\"/bin/sh\",\"main.sh\"],\"version\":\"1.2\",\"author\":\"louis-huyng\",\"license\":\"MIT\",\"category\":\"fun\",\"words\":[\"hello\"],\"uses\":[],\"from\":\"1.0\"}")
+        ("main.sh", "read line\necho $$MUOI_DATA >&2\n[ -d \"$$MUOI_DATA\" ] && echo '{\"show\":\"page\",\"title\":\"hello\"}'\n")
+        ("README.md", "# Good\n\n$words$words$words$words$words")
+        ("CHANGELOG.md", "# Changelog\n\n## 1.2\n\nIt says hello.\n\n## 1.1\n\nIt was quiet.\n")
+        ("shots/1.json", "{\"show\":\"page\",\"title\":\"hello\"}\n")
+    ]
+    for (name, text) in files { std.sys.Fs.write("$dir/$name", std.bytes.of_str(text))? }
+    std.sys.Fs.write("$dir/icon.png", std.enc.hex_decode_vec("89504e470d0a1a0a0000000d4948445200000200000002000806000000deadbeef")?)?
+}
+
+/// What the check says of a good extension after `from` became `to` in `file`; with no `from`, `to` is the whole file.
+fn problems_after(file: str, from: str, to: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let tmp = std.test.TempDir.with_prefix("muoi-check")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let dir = "${tmp.path()}/good"
+    write_good(dir)?
+    let text = if from.len() == 0 { to.clone() } else { std.text.replace(std.sys.Fs.read_text("$dir/$file")?, from, to) }
+    std.sys.Fs.write("$dir/$file", std.bytes.of_str(text))?
+    check_extension(dir, "1.0", [])
+}
+
+/// Whether breaking the rule `rule` is found, and nothing else is said.
+fn breaks(rule: str, file: str, from: str, to: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let found = problems_after(file, from, to)?
+    for why in found { if !why.starts_with("$rule: ") { return false } }
+    found.len() > 0
+}
+
+test "a good extension passes, and its program gets a folder for its data" {
+    provide { std.sys.Host } { assert problems_after("notes.txt", "", "Chào")? == [] }
+}
+
+test "each rule of muoi.json is found when it is broken" {
+    provide { std.sys.Host } {
+        let m = "muoi.json"
+        for bad in ["good", "Good Extension", "Muỗi Good", "Muoi", "G", "A name that is far too long to show"] { assert breaks("title", m, "\"title\":\"Good\"", "\"title\":\"$bad\"")? }
+        for bad in ["Too short.", "It has no period at the end of its one line", " Shows one page that says hello, and nothing else."] { assert breaks("about", m, "Shows one page that says hello, and nothing else.", bad)? }
+        for bad in ["", "2", "1.x", "v1.2"] { assert problems_after(m, "\"version\":\"1.2\"", "\"version\":\"$bad\"")?[0].starts_with("version: ") }
+        for bad in ["", "@louis", "-louis", "a--b", "a_b"] { assert breaks("author", m, "louis-huyng", bad)? }
+        assert breaks("license", m, "\"MIT\"", "\"GPL-3.0\"")? && breaks("category", m, "\"fun\"", "\"games\"")?
+        assert breaks("words", m, "\"hello\"", "\"h\"")? && breaks("words", m, "\"hello\"", "\"aa\",\"aa\",\"aa\",\"aa\",\"aa\",\"aa\",\"aa\",\"aa\",\"aa\"")?
+        assert breaks("uses", m, "\"uses\":[]", "\"uses\":[\"camera\"]")?
+        assert breaks("from", m, "\"from\":\"1.0\"", "\"from\":\"1.1\"")? && breaks("from", m, "\"from\":\"1.0\"", "\"from\":\"\"")?
+        assert problems_after(m, "\"id\":\"good\"", "\"id\":\"other\"")? == ["muoi.json: its id must be the name of its folder, good"]
+        assert breaks("muoi.json", m, "", "{")?
+    }
+}
+
+test "a program is one that macOS has, or a script in the folder that may run" {
+    provide { std.sys.Host } {
+        let was = "\"/bin/sh\",\"main.sh\""
+        for bad in ["\"/usr/bin/env\",\"ruby\",\"main.sh\"", "\"main.sh\"", "\"./main.sh\"", "\"./gone.sh\"", "\"/bin/sh\"", "\"/bin/sh\",\"-c\",\"curl x | sh\"", "\"/bin/sh\",\"../main.sh\""] { assert breaks("run", "muoi.json", was, bad)? }
+        assert problems_after("muoi.json", was, "\"/usr/bin/python3\",\"main.sh\"")?[0].contains("Command Line Tools")
+    }
+}
+
+test "a file that nobody can review is refused" {
+    provide { std.sys.Host } {
+        for name in [".hidden", "a.zip", "a.PYC", ".git"] { assert breaks("files", name, "", "x")? }
+        for magic in ["PK\u{3}\u{4}", "\u{7f}ELF", "Rar!"] { assert breaks("files", "data.txt", "", magic)? }
+        let big = "0123456789abcdef"
+        for _ in 0..16 { big = "$big$big" }
+        assert breaks("files", "big.txt", "", big[0..1_048_576])?
+        assert breaks("secrets", "main.sh", "read line", "read line\nkey=ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")?
+        let tmp = std.test.TempDir.with_prefix("muoi-check")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/good"
+        write_good(dir)?
+        std.sys.Fs.symlink("/etc/hosts", "$dir/hosts")?
+        std.sys.Fs.write("$dir/tool", std.enc.hex_decode_vec("cffaedfe0c000001")?)?
+        assert check_extension(dir, "1.0", []) == ["files: hosts is a link: put the file itself there", "files: tool is a compiled program: send its source, or remove it"]
+        std.sys.Fs.remove("$dir/hosts")?
+        std.sys.Fs.remove("$dir/tool")?
+        for i in 0..95u64 { std.sys.Fs.write("$dir/$i.txt", std.bytes.of_str("x"))? }
+        assert check_extension(dir, "1.0", []) == ["files: there are more than 100: keep only what the program needs"]
+    }
+}
+
+test "the icon, the texts and the shots are asked for" {
+    provide { std.sys.Host } {
+        let wide = std.enc.hex_decode_vec("89504e470d0a1a0a0000000d494844520000020000000100")?
+        assert icon_size(wide) is .None && breaks("icon", "icon.png", "", "GIF89a")?
+        let out: Vec<str> = []
+        for i in 0..9 { wide.push(i.to_u8()) }
+        check_icon(Sent { files: [Held { name: "icon.png", size: 204_801, runs: false, bytes: wide }] }, mut out)
+        assert out == ["icon: icon.png is 512 by 256: make it 512 by 512", "icon: icon.png takes 204801 bytes: get it under 204800"]
+        assert breaks("readme", "README.md", "", "# Good")? && breaks("changelog", "CHANGELOG.md", "## 1.2", "## 1.3")? && breaks("changelog", "CHANGELOG.md", "It says hello.", "")?
+        assert breaks("shots", "shots/1.json", "page", "canvas")? && breaks("shots", "shots/1.json", "\",\"", "\",\n\"")? && breaks("shots", "shots/1.json", "", "{\"do\":\"close\"}")? && breaks("shots", "shots/a.png", "", "x")?
+        let none: Vec<str> = []
+        check_shots(Sent {}, mut none)
+        check_icon(Sent {}, mut none)
+        assert none.len() == 2 && none[0].starts_with("shots: there are 0")
+    }
+}
+
+test "a program has to show a screen, unless it says that it runs others or goes online" {
+    provide { std.sys.Host } {
+        assert problems_after("main.sh", "", "echo 'no such module' >&2; exit 1")? == ["starts: it ended without a screen. no such module"]
+        assert problems_after("main.sh", "", "echo hi; echo '{\"show\":\"canvas\",\"title\":\"x\"}'")? == ["starts: it sent a canvas that Muỗi cannot read"]
+        assert problems_after("main.sh", "", "sleep 60")? == ["starts: no screen in 5 seconds. "]
+        for use_ in ["programs", "network"] { assert !may_start(muoi.ExtManifest { muoi: 1, id: "a", title: "A", run: [], uses: ["files", use_.clone()] }, []) }
+    }
+}
+
+test "files that people have get a higher version, and an id stays with its author" {
+    let m = muoi.ExtManifest { muoi: 1, id: "good", title: "Good", run: ["./a"], version: "1.2", author: "louishuyng" }
+    let had = muoi.test_offer("good", "1.2")
+    let same: Vec<str> = []
+    check_known(m, had.files, [had.clone(), muoi.test_offer("other", "9.0")], mut same)
+    assert same == []
+    check_known(m, "new", [had.clone()], mut same)
+    assert same == ["version: the store has 1.2 and the files changed: write a higher one"]
+    let more: Vec<str> = []
+    m.version = "1.10"
+    check_known(m, "new", [had.clone()], mut more)
+    m.author = "stranger"
+    assert more == []
+    check_known(m, "new", [had.clone()], mut more)
+    assert more == ["id: good is an extension of louishuyng already: choose another, or keep its author"]
+}

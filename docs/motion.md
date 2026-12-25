@@ -1,0 +1,70 @@
+# Motion
+
+How Muỗi's blood moves, and the numbers and rules a change must keep. Lengths are points. The code has the full shapes: this page says what they are for.
+
+## Rules for every motion
+
+1. **The result comes first, the blood follows.** The chosen row is full in the first frame, and ↵ acts on it at once. No key waits for a motion.
+2. **A new key changes only the goal.** A spring keeps its place and its speed. It never restarts and never queues.
+3. **Reduce Motion ends every motion in one step.** `State.reduced` holds the macOS setting. Muỗi reads it each time the panel opens.
+4. **Rest costs nothing.** A motion that has settled asks for no more frames.
+5. **Blood has the theme's accent.** Never write a red into the drawing.
+6. **The same blood each time.** Runs, drops and threads come from fixed seeds, so that two frames can be compared.
+
+## The selected row
+
+[`flood.blood`](../src/look/flood.blood) and [`drop.blood`](../src/look/drop.blood). Every list calls `selection()`, so a new list moves like the others.
+
+One spring, `behind`, says how far the blood hangs back towards the row before. The peak, the bright edge, the drop and its thread all follow from it.
+
+| Number | Value | Why |
+|---|---|---|
+| `PULL` | 0.26 s, no bounce | A bounce would make the row look undecided |
+| `REACH` | 1.7 rows | With ↓ held, the blood stays short enough to read past |
+| Rest | below 0.3 | From here the row is one plain rounded rectangle |
+| Tint | 24% accent, 16% on a light theme | Muted words must stay readable on it |
+
+- `behind` is measured down the whole list, so scrolling alone pulls nothing.
+- When something else has the keyboard, such as the ⌘K menu, the row behind it has half the tint, no drop and no motion.
+- pkg/ui draws at most 256 strokes in one canvas. A test counts the columns, the edge and the drop for five widths.
+
+## The compact bar
+
+[`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). The list leaves the bar as one mouthful of blood, and the bar swallows it again.
+
+| Number | Value | Why |
+|---|---|---|
+| `fall.stiff` | 23 out, 19 back, damping 1 | It opens faster than it closes, and never swings past its goal |
+| `STEP_S` | 1/240 s | The springs behave the same at 60 and 120 Hz |
+| Longest turn | 0.05 s | After a pause the blood goes on. It does not jump |
+| `SWELL_WAIT_NS`, `SWELL_S` | 5.2 s, 3.2 s | At rest, the heavy drops swell now and then |
+
+- Words show only where the blood has passed (`bared`).
+- The blood never leaves the panel: near the lower edge it spreads (`within`).
+- A change of size puts everything where it belongs at once (`land`).
+
+## A new theme or window size
+
+[`pour.blood`](../src/panel/pour.blood). Blood falls over the panel, the look changes under it, and the blood runs off.
+
+| Part | Time |
+|---|---|
+| Falls | 400 ms |
+| Covers all | 60 ms |
+| Runs off | 520 ms |
+
+- `taste` is what the user chose and `worn` is what is on screen. `change_look` copies one to the other, and only while the panel is covered.
+- The main loop then sets the clock of the blood again, so slow work under it skips no frames of the way out.
+- Until the blood is gone, Muỗi loads only the first 12 app icons.
+- A new choice while the blood still falls joins the same bath. After that, it starts a new one.
+- A new view gets short drips instead: 460 ms out and back, and nothing waits for them.
+
+## After a change
+
+Run `make check`, then look at the real window:
+
+1. One ↓: exactly one row is tinted in the first new frame, and ↵ opens that row.
+2. ↓ held, then ↑: no jump in place or speed.
+3. The compact bar: type a letter, delete it halfway through, type again.
+4. A new theme: no frame shows half of each look.
+5. All of it again with Reduce Motion on. Close and open the panel after you change that setting.

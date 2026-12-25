@@ -1,0 +1,99 @@
+/// Taking quick links in from a file and writing them to one, in the format Raycast uses.
+namespace muoi
+
+/// A file as Raycast's Export Quicklinks writes it.
+@derive(std.Json)
+struct SharedLink { name: str, link: str, openWith: Option<str>, iconName: Option<str> }
+
+/// Adds the links of an exported file and returns how many came in, were known already, and could not
+/// be used. None when the file is not one.
+fn take_in(mut list: Vec<QuickLink>, json: str) -> Option<(u64, u64, u64)> {
+    let all = std.json.decode<Vec<SharedLink>>(json) catch { std.json.Bad { .. } => return .None }
+    let count = (0u64, 0u64, 0u64)
+    let next: u64 = 1
+    for l in list { next = std.num.max<u64>(next, l.id + 1) }
+    for l in all {
+        let name = std.text.trim(l.name).clone()
+        let link = std.text.trim(l.link).clone()
+        if name.len() == 0 || link_refusal(link) is .Some(_) || list.len() >= MOST_LINKS { count.2 += 1; continue }
+        if list.any(|k| k.name == name && k.link == link) { count.1 += 1; continue }
+        list.push(QuickLink { id: next, name, link, app: (l.openWith ?? "").clone(), icon: (l.iconName ?? "").clone(), trusted: false })
+        next += 1
+        count.0 += 1
+    }
+    .Some(count)
+}
+
+fn shared_json(list: Vec<QuickLink>) -> str {
+    let out: Vec<SharedLink> = []
+    for l in list { out.push(SharedLink { name: l.name.clone(), link: l.link.clone(), openWith: if l.app.len() > 0 { .Some(l.app.clone()) } else { .None }, iconName: if l.icon.len() > 0 { .Some(l.icon.clone()) } else { .None } }) }
+    std.json.encode(out)
+}
+
+/// "3 links added, 1 known, 2 not usable", without the parts that are zero.
+fn taken_text(count: (u64, u64, u64)) -> str {
+    let out = "${count.0} ${if count.0 == 1 { "link" } else { "links" }} added"
+    if count.1 > 0 { out = "$out, ${count.1} known" }
+    if count.2 > 0 { out = "$out, ${count.2} not usable" }
+    out
+}
+
+fn use_file(mut s: State, path: str, saves: bool) -> str needs { std.sys.Fs } {
+    if saves {
+        std.sys.Fs.write(path, std.bytes.of_str(shared_json(s.links.list))) catch { std.sys.IoError { .. } => return "could not write that file" }
+        return "exported ${s.links.list.len()} links"
+    }
+    let raw = std.sys.Fs.read_regular_bounded(path, LINKS_LIMIT) catch { std.sys.IoError { .. } => return "could not read that file" }
+    let json = std.bytes.to_str(raw.view_of()) catch { std.Malformed => return "that file holds no quick links" }
+    let .Some(count) = take_in(mut s.links.list, json) else { return "that file holds no quick links" }
+    if count.0 > 0 { s.links.changed = true }
+    taken_text(count)
+}
+
+/// Saves what changed, does what the view asked for, and sends a link on its way. Returns the
+/// milliseconds until it wants another turn.
+fn run_links(mut s: State, mut r: ui.app.Runner<Win, Msg>, dir: str, home: str) -> u64 needs { Board, Mac, Ax, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost } {
+    if s.links.ask is .Copy(id) && link_at(s, id) is .Some(l) {
+        s.links.ask = LinkAsk.None
+        let copied = write_board(Board.general(Board.class()), std.bytes.of_str(l.link), false) is .Some(_)
+        tell(mut s, copied, "link copied", "could not copy it", Cue.Done)
+        r.invalidate(Win.Panel)
+    }
+    if s.links.changed {
+        s.links.changed = false
+        if !save_links(dir, s.links.list) { refuse(mut s, "could not save your links") }
+    }
+    send_link(mut s, std.sys.Clock.now(), home)
+}
+
+/// Asks for the file that the view wants, once the panel is off the screen, which takes two turns.
+/// Returns the turns waited so far.
+fn run_file_box(mut s: State, turns: u64) -> u64 needs { Mac, std.sys.Fs } {
+    let saves = s.links.ask is .Export
+    if !saves && !(s.links.ask is .Import) { return 0 }
+    if s.shown { s.done = true; return 1 }
+    if turns < 3 { return turns + 1 }
+    s.links.ask = LinkAsk.None
+    let path = if saves { ask_file("Export your quick links", "quick-links.json", "json") } else { ask_file("Choose the file of quick links that Raycast or Muỗi exported", "", "json") }
+    s.links.say = if path is .Some(p) { use_file(mut s, p, saves) } else { "" }
+    s.next = View.Links
+    s.wanted = true
+    0
+}
+
+test "links come in from Raycast's file, except those only it can fill" {
+    let list: Vec<QuickLink> = []
+    let json = "[{\"link\":\"https://duckduckgo.com/?q={argument}\",\"name\":\"Search DuckDuckGo\"},{\"openWith\":\"Finder\",\"iconName\":\"folder-16\",\"link\":\"~/Downloads\",\"name\":\"Downloads\"},{\"link\":\"shortcuts://run-shortcut?Name={Test}\",\"name\":\"Run Apple Shortcut\"},{\"link\":\"https://a.vn/{clipboard}\",\"name\":\"Clip\"},{\"link\":\"https://a.vn/{argument name=\\\"a\\\"}/{argument name=\\\"b\\\"}\",\"name\":\"Two\"},{\"link\":\"https://a.vn/{snippet name=\\\"x\\\"}\",\"name\":\"Snippet\"},{\"link\":\"javascript:alert(1)\",\"name\":\"Bad\"}]"
+    assert take_in(mut list, json) == .Some((5, 0, 2))
+    assert list[0].link == "https://duckduckgo.com/?q={argument}" && list[1].app == "Finder" && list[1].icon == "folder-16" && !list[1].trusted
+    assert take_in(mut list, json) == .Some((0, 5, 2))
+    assert take_in(mut list, "{}") is .None
+    assert taken_text((5, 0, 2)) == "5 links added, 2 not usable"
+}
+
+test "an exported file comes back the same" {
+    let list: Vec<QuickLink> = [QuickLink { id: 4, name: "Muỗi \"docs\"", link: "https://a.vn/{argument name=\"page\"}", app: "Safari" }, QuickLink { id: 9, name: "b", link: "/Applications" }]
+    let back: Vec<QuickLink> = []
+    assert take_in(mut back, shared_json(list)) == .Some((2, 0, 0))
+    assert back[0].name == list[0].name && back[0].link == list[0].link && back[0].app == "Safari" && back[1].app == ""
+}

@@ -1,0 +1,286 @@
+/// The AI accounts and one question at a time, as the app sees them. It holds no token.
+namespace muoi
+
+/// `before`: what was said until now, the oldest first.
+pub struct Ask { rules: str, text: str, before: Vec<Said> = [] }
+pub struct Said { mine: bool, text: str }
+pub enum Reply { Text(str), Done, Failed(Trouble) }
+pub enum Trouble { SignedOut, NoConsent, NotEligible, LimitReached, Busy, Offline, BadKey, Broken(str) }
+pub enum Account { Unread, Out, SigningIn, In(str), SigningOut }
+/// `effort`: how long it may think before it writes, or "" to leave that to the server.
+pub struct AiModel { slug: str, effort: str = "" }
+
+@derive(std.Json)
+pub struct AiProfile { client_id: str, sub: str, email: str }
+
+@derive(std.Json)
+pub struct AiDefaults { host: str = "", profiles: Vec<AiProfile> = [], active: str = "" }
+
+pub struct Ai {
+    defaults: AiDefaults = AiDefaults {}
+    account: Account = .Unread
+    model: str = ""
+    models: Vec<AiModel> = []
+    problem: Option<Trouble> = .None
+    replies: Vec<Reply> = []
+    priv pending: Option<Work> = .None
+    priv serial: u64 = 0
+    priv running: bool = false
+    priv asking: bool = false
+    /// The work under way is for Claude, whose trouble says nothing about the ChatGPT account.
+    priv for_claude: bool = false
+    /// The work under way was nobody's wish, so its trouble is not shown.
+    priv quiet: bool = false
+    priv authorize: str = ""
+    priv before_login: Account = .Unread
+    priv paused_account: str = ""
+}
+
+enum WorkKind { Catalog, Ask(Ask), Login(bool, bool), Logout, Cancel, AskClaude(Ask), SaveKey(str), DropKey }
+struct Work {
+    serial: u64
+    kind: WorkKind
+    profile: Option<AiProfile>
+    host: str
+    model: str
+    effort: str
+    need_models: bool
+}
+
+enum Notice { Ready(bool), Registered(AiProfile), Authorize(str), Models(Vec<AiModel>), Text(str), Done, Error(Trouble), SignedOut(bool) }
+struct Signal { serial: u64, event: Notice }
+
+pub fn read_ai_defaults(raw: str) -> AiDefaults {
+    let data = std.json.decode<AiDefaults>(raw) catch { std.json.Bad { .. } => return AiDefaults {} }
+    data
+}
+
+pub fn write_ai_defaults(ai: Ai) -> str { std.json.encode(ai.defaults) }
+
+fn ai_profile(ai: Ai, client: str) -> Option<AiProfile> {
+    for p in ai.defaults.profiles {
+        if p.client_id == client { return .Some(p.clone()) }
+    }
+    .None
+}
+
+fn effort_of(models: Vec<AiModel>, slug: str) -> str {
+    for m in models { if m.slug == slug { return m.effort.clone() } }
+    ""
+}
+
+fn enqueue(mut ai: Ai, kind: WorkKind, profile: Option<AiProfile>) {
+    ai.serial += 1
+    ai.authorize = ""
+    ai.replies.clear()
+    ai.problem = .None
+    ai.running = true
+    ai.for_claude = kind is .AskClaude(_) || kind is .SaveKey(_) || kind is .DropKey
+    ai.asking = kind is .Ask(_) || ai.for_claude
+    ai.quiet = false
+    ai.pending = .Some(Work { serial: ai.serial, kind: kind.clone(), profile: profile.clone(), host: ai.defaults.host.clone(),
+        model: ai.model.clone(), effort: effort_of(ai.models, ai.model), need_models: ai.models.len() == 0 })
+}
+
+/// Ahead of the first question, which would have to wait for the list otherwise.
+pub fn load_ai_models(mut ai: Ai) {
+    if ai.running || ai.defaults.active.len() == 0 { return }
+    let profile = ai_profile(ai, ai.defaults.active)
+    enqueue(mut ai, .Catalog, profile)
+    ai.quiet = true
+}
+
+pub fn ask(mut ai: Ai, a: Ask) {
+    if ai.account is .SigningOut || ai.account is .SigningIn {
+        ai.replies = [Reply.Failed(.Busy)]
+        return
+    }
+    if a.rules.len() > 20000 || a.text.len() > 80000 {
+        cancel(mut ai)
+        ai.replies = [Reply.Failed(Trouble.Broken("Input is too long"))]
+        return
+    }
+    let profile = ai_profile(ai, ai.defaults.active)
+    if ai.paused_account.len() > 0 && ai.paused_account == ai.defaults.active {
+        ai.replies = [Reply.Failed(.LimitReached)]
+        return
+    }
+    if ai.model.len() == 0 && ai.models.len() > 0 { ai.model = ai.models[0].slug.clone() }
+    enqueue(mut ai, .Ask(a.clone()), profile)
+}
+
+pub fn ask_claude(mut ai: Ai, a: Ask) { claude_work(mut ai, .AskClaude(a.clone())) }
+
+/// Keeps `key` once Anthropic accepts it: the reply is `Done` or `Failed`.
+pub fn save_claude_key(mut ai: Ai, key: str) { claude_work(mut ai, .SaveKey(key.clone())) }
+
+pub fn drop_claude_key(mut ai: Ai) { claude_work(mut ai, .DropKey) }
+
+/// A sign-in or sign-out at ChatGPT goes first.
+fn claude_work(mut ai: Ai, kind: WorkKind) {
+    if ai.account is .SigningOut || ai.account is .SigningIn { ai.replies = [Reply.Failed(.Busy)]; return }
+    enqueue(mut ai, kind, .None)
+}
+
+pub fn take(mut ai: Ai) -> Vec<Reply> {
+    let out = ai.replies.clone()
+    ai.replies.clear()
+    out
+}
+
+pub fn cancel(mut ai: Ai) {
+    if ai.account is .SigningOut { return }
+    if ai.account is .SigningIn { ai.account = ai.before_login.clone() }
+    enqueue(mut ai, .Cancel, .None)
+}
+
+fn begin_sign_in(mut ai: Ai, profile: Option<AiProfile>, consent: bool, hint: bool) needs { std.sys.Random } {
+    if ai.account is .SigningOut { return }
+    if ai.defaults.host.len() == 0 {
+        let id = std.Uuid.v4() catch { std.os.Errno { .. } => {
+            ai.problem = .Some(Trouble.Broken("Could not generate a host ID"))
+            return
+        } }
+        ai.defaults.host = "urn:uuid:$id"
+    }
+    if !(ai.account is .SigningIn) { ai.before_login = ai.account.clone() }
+    ai.account = .SigningIn
+    enqueue(mut ai, .Login(consent, hint), profile.clone())
+}
+
+pub fn sign_in(mut ai: Ai) needs { std.sys.Random } { begin_sign_in(mut ai, .None, false, false) }
+
+pub fn reauthorize(mut ai: Ai, i: u64, consent: bool) needs { std.sys.Random } {
+    if i < ai.defaults.profiles.len() {
+        let profile = ai.defaults.profiles[i].clone()
+        begin_sign_in(mut ai, .Some(profile), consent, true)
+    }
+}
+
+pub fn take_authorize_url(mut ai: Ai) -> str {
+    let url = ai.authorize.clone()
+    ai.authorize = ""
+    url
+}
+
+pub fn sign_out(mut ai: Ai) {
+    if ai.account is .SigningOut { return }
+    ai.account = .SigningOut
+    let profile = ai_profile(ai, ai.defaults.active)
+    enqueue(mut ai, .Logout, profile)
+}
+
+pub fn ai_running(ai: Ai) -> bool { ai.running }
+
+pub fn resume_ai(mut ai: Ai) {
+    if ai.paused_account == ai.defaults.active { ai.paused_account = "" }
+    if ai.problem is .Some(.LimitReached) { ai.problem = .None }
+}
+
+fn receive_ai(mut ai: Ai, s: Signal) {
+    if s.event is .Registered(p) && ai_profile(ai, p.client_id).is_none() { ai.defaults.profiles.push(p.clone()) }
+    if s.serial != ai.serial { return }
+    match s.event {
+        .Ready(granted) => {
+            let .Some(p) = ai_profile(ai, ai.defaults.active) else { ai.account = .Out; return }
+            ai.account = .In(p.email)
+            if !granted { ai.problem = .Some(Trouble.NoConsent) }
+        }
+        .Registered(p) => {
+            if ai.defaults.active != p.client_id {
+                ai.models.clear()
+                ai.model = ""
+            }
+            ai.defaults.active = p.client_id.clone()
+            ai.account = .In(p.email.clone())
+        }
+        .Authorize(url) => ai.authorize = url.clone()
+        .Models(list) => ai.models = list.clone()
+        .Text(text) => if ai.asking { ai.replies.push(Reply.Text(text.clone())) }
+        .Done => {
+            if ai.asking { ai.replies.push(.Done) }
+            ai.running = false
+        }
+        .Error(e) => {
+            if ai.for_claude { ai.replies.push(Reply.Failed(e.clone())); ai.running = false; return }
+            if ai.account is .SigningIn { ai.account = ai.before_login.clone() }
+            else if e is .SignedOut { ai.account = .Out }
+            if ai.account is .SigningOut { ai.account = .Unread }
+            if ai.asking { ai.replies.push(Reply.Failed(e.clone())) }
+            if e is .LimitReached { ai.paused_account = ai.defaults.active.clone() }
+            if !ai.quiet || e is .SignedOut { ai.problem = .Some(e.clone()) }
+            ai.running = false
+        }
+        .SignedOut(confirmed) => {
+            if ai.paused_account == ai.defaults.active { ai.paused_account = "" }
+            ai.defaults.active = ""
+            ai.account = .Out
+            ai.models.clear()
+            ai.model = ""
+            if !confirmed {
+                ai.problem = .Some(Trouble.Broken("Signed out on this Mac. ChatGPT did not confirm revocation."))
+            }
+            ai.running = false
+        }
+    }
+}
+
+pub const AI_IDLE: u64 = 0xffff_ffff_ffff_ffffu64
+
+pub fn run_ai(mut ai: Ai, mut wire: Option<Task>, now: u64) -> u64 {
+    let .Some(w) = wire else { return AI_IDLE }
+    if ai.pending is .Some(work) {
+        if w.input.try_send(work.clone()) is .Ok(_) { ai.pending = .None }
+    }
+    for _ in 0..8 {
+        let .Ok(signal) = w.output.try_recv() else { break }
+        receive_ai(mut ai, signal)
+    }
+    if ai.running { if ai.account is .SigningIn { 100u64 } else { 16u64 } } else { AI_IDLE }
+}
+
+fn http_trouble(h: Http) -> Trouble {
+    let code = if h.error_code.len() > 0 { h.error_code.clone() } else { oauth_error(h) }
+    if code == "subscription_sharing_user_not_eligible" { return .NotEligible }
+    if code == "subscription_sharing_usage_limit_exceeded" { return .LimitReached }
+    if code == "subscription_sharing_usage_unavailable" || code == "subscription_sharing_user_unavailable" { return .Busy }
+    if h.code >= 500 { return .Busy }
+    if h.code == 0 || !h.exit_ok { return .Offline }
+    let request = if h.request_id.len() > 0 { " · request ${h.request_id}" } else { "" }
+    if h.code == 200 && !h.failed { return .Broken("Stream ended without response.completed$request") }
+    let e = if code.starts_with("subscription_sharing_") || code.starts_with("chatpass_v2_") || code == "invalid_client" {
+        safe_tag(code)
+    } else { "" }
+    let note = if e.len() > 0 { " · $e" } else { "" }
+    .Broken("HTTP ${h.code}$note$request")
+}
+
+test "a model list that does not load shows no trouble, and a question that fails does" {
+    let ai = Ai { defaults: AiDefaults { profiles: [AiProfile { client_id: "a", sub: "1", email: "a@example.com" }], active: "a" } }
+    load_ai_models(mut ai)
+    receive_ai(mut ai, Signal { serial: ai.serial, event: .Error(.Offline) })
+    assert ai.problem is .None && !ai.running
+    ask(mut ai, Ask { rules: "", text: "x" })
+    receive_ai(mut ai, Signal { serial: ai.serial, event: .Error(.Offline) })
+    assert ai.problem is .Some(.Offline)
+}
+
+test "trouble with Claude leaves the ChatGPT account as it is" {
+    let ai = Ai { account: Account.In("a@example.com") }
+    ask_claude(mut ai, Ask { rules: "", text: "x" })
+    receive_ai(mut ai, Signal { serial: ai.serial, event: .Error(.LimitReached) })
+    assert ai.account is .In(_) && ai.problem is .None && ai.paused_account == "" && !ai.running
+    assert take(mut ai).len() == 1
+}
+
+test "SSE without response.completed is not success" {
+    let h = Http { streaming: true }
+    let _ = http_line(mut h, "HTTP/2 200")
+    let _ = http_line(mut h, "")
+    let _ = http_line(mut h, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}")
+    let text = http_line(mut h, "")
+    assert text == "hello"
+    assert !h.complete
+    h.exit_ok = true
+    assert http_trouble(h) is .Broken(msg) && msg == "Stream ended without response.completed"
+}

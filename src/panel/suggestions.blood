@@ -1,0 +1,385 @@
+/// What the user opens from the panel: how often, how lately, and the letters typed for it. The first
+/// screen suggests from it and a search ranks with it.
+namespace muoi
+
+/// A use counts half after a week, so weekdays and weekends weigh the same.
+const HALF_LIFE: f64 = 604800.0
+/// The weight a single use falls to after 23 days. Under it, nothing is suggested.
+const FAINT: f64 = 0.1
+const SUGGESTED: u64 = 5
+/// Seconds an app that macOS saw open is worth suggesting, and between two looks at that.
+const RECENT: i64 = 2592000
+const LOOK_AGAIN: i64 = 3600
+/// Apps asked about in a turn, about 6 ms.
+const ASKED: u64 = 10
+/// Seconds from 1970 to 2001, where macOS counts from.
+const MAC_EPOCH: i64 = 978307200
+const MOST_USES: u64 = 200
+const MOST_TYPED: u64 = 8
+/// Longer searches are not kept: they can be a sentence or a pasted secret.
+const LONGEST_TYPED: u64 = 12
+const USES_LIMIT: u64 = 1024 * 1024
+/// Habit, running and pinned together stay under what one more letter in a run gives a name, 50. The
+/// length of the names still counts, so a habit can win a close match and never a clear one.
+const MOST_EXTRA: i64 = 49
+
+/// `weight` halves every `HALF_LIFE` seconds and grows by one with each use.
+@derive(Copy, std.Json)
+pub struct Habit { weight: f64, at: i64 }
+
+@derive(std.Json)
+pub struct Typed { keys: str, habit: Habit }
+
+/// `id` is a bundle path, the word of a view after `view:`, or the id of a link after `link:`.
+@derive(std.Json)
+pub struct Use { id: str, habit: Habit, typed: Vec<Typed> }
+
+@derive(std.Json)
+struct UseFile { version: u64, list: Vec<Use> }
+
+pub struct Uses {
+    list: Vec<Use> = []
+    /// Seconds since 1970 when the panel last appeared. It stands still while the panel shows, and so
+    /// does the order.
+    now: i64 = 0
+    /// The bundle the panel appeared over: suggesting it would lead nowhere.
+    front: str = ""
+    /// When the apps were last asked for their `used`.
+    looked: i64 = 0
+    /// The app to ask next.
+    asking: u64 = 0
+    /// Set to save `list`.
+    changed: bool = false
+}
+
+extern service Files {
+    fn file(allocator: Option<Obj>, path: Obj) -> Option<Obj> = "MDItemCreate"
+    fn fact(file: Obj, name: Obj) -> Option<Obj> = "MDItemCopyAttribute"
+    fn seconds(date: Obj) -> f64 = "CFDateGetAbsoluteTime"
+    fn date_kind() -> u64 = "CFDateGetTypeID"
+}
+
+/// When macOS last saw the bundle at `path` open, or 0 when it does not say.
+fn last_used(path: str) -> i64 needs { Board, Ax, Files } {
+    let .Some(place) = board_string(path) else { return 0 }
+    defer Board.cf_release(place)
+    let .Some(file) = Files.file(.None, place) else { return 0 }
+    defer Board.cf_release(file)
+    let .Some(name) = board_string("kMDItemLastUsedDate") else { return 0 }
+    defer Board.cf_release(name)
+    let .Some(date) = Files.fact(file, name) else { return 0 }
+    defer Board.cf_release(date)
+    if Ax.kind(date) == Files.date_kind() { Files.seconds(date).to_i64() + MAC_EPOCH } else { 0 }
+}
+
+/// Asks macOS once an hour, a few apps at a time while the panel is away. True while there are more.
+fn look_at_used(mut s: State, now: i64) -> bool needs { Board, Ax, Files } {
+    if s.shown || !s.features.contains(Feature.Suggestions) || now < s.uses.looked + LOOK_AGAIN { return false }
+    let end = std.num.min<u64>(s.apps.len(), s.uses.asking + ASKED)
+    for i in s.uses.asking..end { if !s.apps[i].gone { s.apps[i].used = last_used(s.apps[i].path) } }
+    s.uses.asking = end
+    if end < s.apps.len() { return true }
+    s.uses.asking = 0
+    s.uses.looked = now
+    s.rows = list_rows(s)
+    false
+}
+
+fn suggestions_dir() -> str needs { std.sys.Env } { own_dir("suggestions") }
+
+fn weight_at(h: Habit, now: i64) -> f64 {
+    let age = std.num.max<i64>(now - h.at, 0)
+    h.weight * std.f64.exp2(0.0 - age.to_f64() / HALF_LIFE)
+}
+
+fn once_more(h: Habit, now: i64) -> Habit { Habit { weight: weight_at(h, now) + 1.0, at: now } }
+
+fn target_id(s: State, target: Target) -> Option<str> {
+    match target {
+        .App(a) => .Some(s.apps[a].path.clone())
+        .Place(p) => if p.view == View.News { .None } else { .Some("view:${view_word(p.view)}") }
+        .Link(id) => if id != GOOGLE_ID && id < READY_ID { .Some("link:$id") } else { .None }
+        .File(i) => if i < s.files.list.len() { .Some(s.files.list[i].path.clone()) } else { .None }
+        .Extension(i) => if i < s.ext.list.len() { .Some("ext:${s.ext.list[i].id}") } else { .None }
+        .Note(id) => if s.notes.shelf.at(id) is .Some(i) { .Some("note:${s.notes.shelf.list[i].file}") } else { .None }
+        .Knob(i) => .Some("setting:${knobs()[i].id}")
+        .Deed(i) => .Some("action:${deeds()[i].id}")
+        .Clip(_) | .Item(_) | .Offer(_) | .New(_) | .Ask => .None
+    }
+}
+
+/// An app that moved to another folder keeps its habit, as it keeps its pin.
+fn use_of(list: Vec<Use>, id: str) -> Option<u64> {
+    for i in 0..list.len() { if list[i].id == id { return .Some(i) } }
+    if !is_app(id) { return .None }
+    for i in 0..list.len() { if is_app(list[i].id) && same_app(list[i].id, id) { return .Some(i) } }
+    .None
+}
+
+/// Takes in that `id` was opened after typing `keys`.
+fn note_use(mut list: Vec<Use>, id: str, keys: str, now: i64) {
+    let fresh = Habit { weight: 0.0, at: now }
+    let i = list.len()
+    if use_of(list, id) is .Some(k) { i = k } else { list.push(Use { id: id.clone(), habit: fresh, typed: [] }) }
+    list[i].id = id.clone()
+    list[i].habit = once_more(list[i].habit, now)
+    if keys.len() > 0 && keys.len() <= LONGEST_TYPED {
+        let at = list[i].typed.len()
+        for k in 0..list[i].typed.len() { if list[i].typed[k].keys == keys { at = k } }
+        if at == list[i].typed.len() { list[i].typed.push(Typed { keys: keys.clone(), habit: fresh }) }
+        list[i].typed[at].habit = once_more(list[i].typed[at].habit, now)
+        list[i].typed.sort_by { a, b => heavier(a.habit, b.habit, now) }
+        list[i].typed.truncate(MOST_TYPED)
+    }
+    if list.len() <= MOST_USES { return }
+    list.sort_by { a, b => heavier(a.habit, b.habit, now) }
+    list.truncate(MOST_USES)
+}
+
+fn heavier(a: Habit, b: Habit, now: i64) -> std.Ordering {
+    let x = weight_at(a, now)
+    let y = weight_at(b, now)
+    if x > y { .Less } else if x < y { .Greater } else { .Equal }
+}
+
+fn learn(mut s: State, target: Target) {
+    if !s.features.contains(Feature.Suggestions) { return }
+    let .Some(id) = target_id(s, target) else { return }
+    let keys = if is_slash(s.query) { "" } else { std.text.from_utf8_lossy(query_key(s.query)) }
+    note_use(mut s.uses.list, id, keys, s.uses.now)
+    s.uses.changed = true
+}
+
+/// Up to 9 points for being opened a lot, and up to 40 for being opened with these letters: the first
+/// time already gives 26. Letters teach the shorter searches they start with, never longer ones.
+fn habit_points(s: State, id: str, key: [u8]) -> i64 {
+    if !s.features.contains(Feature.Suggestions) { return 0 }
+    let .Some(i) = use_of(s.uses.list, id) else { return 0 }
+    let often = weight_at(s.uses.list[i].habit, s.uses.now)
+    let here: f64 = 0.0
+    for t in s.uses.list[i].typed {
+        if std.bytes.starts_with(std.bytes.of_str(t.keys), key) { here += weight_at(t.habit, s.uses.now) }
+    }
+    (9.0 * often / (often + 3.0) + 40.0 * here / (here + 0.5)).to_i64()
+}
+
+/// What to suggest, best first: not the pinned apps, which have their own section, nor the app behind
+/// the panel. Until enough is learned, the apps that macOS saw open last fill the rest.
+fn suggested(s: State) -> Vec<Target> {
+    let out: Vec<Target> = []
+    if !s.features.contains(Feature.Suggestions) { return out }
+    let ranked: Vec<(f64, str, Target)> = []
+    for i in 0..s.apps.len() {
+        let app = s.apps[i]
+        if app.gone || app.pinned || app.path == s.uses.front { continue }
+        if use_of(s.uses.list, app.path) is .Some(k) { ranked.push((weight_at(s.uses.list[k].habit, s.uses.now), app.path.clone(), Target.App(i))) }
+    }
+    for p in places(s.features, "/") {
+        let id = "view:${view_word(p.view)}"
+        if use_of(s.uses.list, id) is .Some(k) { ranked.push((weight_at(s.uses.list[k].habit, s.uses.now), id, Target.Place(p))) }
+    }
+    if s.query.len() == 0 {
+        for i in 0..s.files.list.len() { if use_of(s.uses.list, s.files.list[i].path) is .Some(k) { ranked.push((weight_at(s.uses.list[k].habit, s.uses.now), s.files.list[i].path.clone(), Target.File(i))) } }
+    }
+    if s.features.contains(Feature.Links) {
+        for l in s.links.list {
+            let id = "link:${l.id}"
+            if !l.pinned && !l.hidden && use_of(s.uses.list, id) is .Some(k) { ranked.push((weight_at(s.uses.list[k].habit, s.uses.now), id, Target.Link(l.id))) }
+        }
+    }
+    ranked.retain(|r| r.0 >= FAINT)
+    ranked.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { std.text.cmp(a.1, b.1) } }
+    for i in 0..std.num.min<u64>(ranked.len(), SUGGESTED) { out.push(ranked[i].2) }
+    if out.len() == SUGGESTED { return out }
+    let lately: Vec<(i64, str, u64)> = []
+    for i in 0..s.apps.len() {
+        let app = s.apps[i]
+        if app.gone || app.pinned || app.path == s.uses.front || app.path.ends_with("/Muoi.app") || app.used + RECENT < s.uses.now || out.contains(Target.App(i)) { continue }
+        lately.push((0 - app.used, app.path.clone(), i))
+    }
+    lately.sort()
+    for i in 0..std.num.min<u64>(lately.len(), SUGGESTED - out.len()) { out.push(Target.App(lately[i].2)) }
+    out
+}
+
+fn is_learned(s: State, target: Target) -> bool {
+    if s.view != View.Open || !s.features.contains(Feature.Suggestions) { return false }
+    if target_id(s, target) is .Some(id) { use_of(s.uses.list, id) is .Some(_) } else { false }
+}
+
+/// Takes back what was learned about the selected row, or about everything.
+fn unlearn(mut s: State, all: bool) {
+    if s.sel >= s.rows.len() { return }
+    if all { s.uses.list = [] } else if target_id(s, s.rows[s.sel].target) is .Some(id) { s.uses.list.retain(|u| u.id != id && !(is_app(id) && same_app(u.id, id))) }
+    s.uses.changed = true
+    s.rows = list_rows(s)
+    select(mut s, s.sel)
+    s.note = if all { "all rankings reset" } else { "ranking reset" }
+}
+
+/// A file that is missing, broken or from another version gives an empty list: only habits are lost,
+/// and the next save replaces it.
+fn load_uses(dir: str, now: i64) -> Vec<Use> needs { std.sys.Fs } {
+    if !private_dir(dir) { return [] }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("$dir/index.json", USES_LIMIT) catch { std.sys.IoError { .. } => return [] }
+    let file = std.json.decode_bytes<UseFile>(raw.view_of()) catch { std.json.Bad { .. } => return [] }
+    if file.version != 1 { return [] }
+    let list: Vec<Use> = []
+    for u in file.list {
+        if list.len() == MOST_USES || !is_sane(u.habit, now) || u.typed.len() > MOST_TYPED { continue }
+        let ok = true
+        for t in u.typed { if !is_sane(t.habit, now) || t.keys.len() > LONGEST_TYPED { ok = false } }
+        if ok { list.push(u.clone()) }
+    }
+    list
+}
+
+/// One use a second for ever stays under 10^6. A date to come would never fade.
+fn is_sane(h: Habit, now: i64) -> bool { h.weight >= 0.0 && h.weight < 1000000.0 && h.at <= now }
+
+fn save_uses(dir: str, list: Vec<Use>) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if !make_private_dir(dir) { return false }
+    let json = std.json.encode(UseFile { version: 1, list: list.clone() })
+    // Not flushed to the disk, which takes 7 ms and up to 34: a power cut may cost some habits.
+    std.os.replace_file("$dir/index.json", std.bytes.of_str(json), std.os.Durability.RenameOnly) catch { std.os.Errno { .. } => return false }
+    true
+}
+
+fn test_state(names: Vec<str>) -> State {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    for n in names { s.apps.push(App { name: n.clone(), path: "/Applications/$n.app", folder: "/Applications" }) }
+    s.uses.now = 100 * DAY
+    s
+}
+
+fn names_of(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in s.rows { if app_of(r) is .Some(a) { out.push(s.apps[a].name.clone()) } else if r.target is .Place(p) { out.push("/${view_word(p.view)}") } }
+    out
+}
+
+test "with nothing used there is nothing to suggest, and the pinned apps keep their title" {
+    let s = test_state(["Zed", "Arc", "Notes"])
+    s.apps[0].pinned = true
+    s.rows = list_rows(s)
+    assert names_of(s) == ["Zed", "Arc", "Notes"]
+    assert s.rows[0].head == "favorites" && s.rows[1].head == "apps" && s.rows[2].head == ""
+    s.apps[0].pinned = false
+    for r in list_rows(s) { assert r.head == "" }
+}
+
+test "the apps used last on this Mac fill what is not learned yet" {
+    let s = test_state(["Arc", "Notes", "Slack", "Zed", "Mail", "Old", "Muoi"])
+    s.apps[3].pinned = true
+    for i in 0..5u64 { s.apps[i].used = s.uses.now - i.to_i64() * DAY }
+    s.apps[5].used = s.uses.now - 31 * DAY
+    s.apps[6].used = s.uses.now
+    s.uses.front = "/Applications/Arc.app"
+    note_use(mut s.uses.list, "/Applications/Mail.app", "", s.uses.now)
+    s.rows = list_rows(s)
+    assert names_of(s) == ["Zed", "Mail", "Notes", "Slack", "Arc", "Muoi", "Old"]
+    assert s.rows[1].head == "suggestions" && s.rows[4].head == "apps"
+    s.features = [Feature.Monitor]
+    s.rows = list_rows(s)
+    assert s.rows[1].head == "apps"
+}
+
+test "suggestions follow the pinned apps, without the app behind the panel" {
+    let s = test_state(["Arc", "Notes", "Slack", "Zed", "Mail"])
+    s.apps[3].pinned = true
+    for name in ["Slack", "Slack", "Notes", "Zed", "Mail"] { note_use(mut s.uses.list, "/Applications/$name.app", "", s.uses.now) }
+    note_use(mut s.uses.list, "view:monitor", "", s.uses.now)
+    s.uses.front = "/Applications/Mail.app"
+    s.rows = list_rows(s)
+    assert names_of(s) == ["Zed", "Slack", "Notes", "/monitor", "Arc", "Mail"]
+    assert counted(s) == 5
+    assert s.rows[0].head == "favorites" && s.rows[1].head == "suggestions" && s.rows[4].head == "apps"
+    s.features = [Feature.Monitor]
+    s.rows = list_rows(s)
+    assert names_of(s) == ["Zed", "Arc", "Mail", "Notes", "Slack"]
+}
+
+test "every row can be reached and shown under the section titles" {
+    let names: Vec<str> = []
+    for i in 0..40u64 { names.push("App $i") }
+    let s = test_state(names)
+    s.apps[0].pinned = true
+    for i in 1..7u64 { note_use(mut s.uses.list, s.apps[i].path, "", s.uses.now) }
+    s.rows = list_rows(s)
+    for step in 0..80u64 {
+        select(mut s, if step < 40 { step } else { 79 - step })
+        let seen = false
+        for seat in window_at(list_lay(s), s.slide.at, 0.0).seats { if seat.i == s.sel { seen = seat.y + row_h(s) <= room(s) + 0.5 } }
+        assert seen
+    }
+    assert s.slide.at == 0.0
+}
+
+test "a use counts half after a week and is gone after a month" {
+    let h = once_more(Habit { weight: 0.0, at: 0 }, 0)
+    assert weight_at(h, 7 * DAY) == 0.5
+    assert weight_at(h, 23 * DAY) > FAINT && weight_at(h, 24 * DAY) < FAINT
+    // A clock that went back does not make a habit grow.
+    assert weight_at(h, 0 - DAY) == 1.0
+}
+
+test "letters are learned for a search and the shorter ones, not for longer ones" {
+    let s = test_state(["Safari", "Slack", "Obs Studio", "Obsidian"])
+    s.query = "s"
+    note_use(mut s.uses.list, "/Applications/Safari.app", "sa", s.uses.now)
+    s.rows = list_rows(s)
+    assert names_of(s)[0] == "Safari"
+    for _ in 0..9u64 { note_use(mut s.uses.list, "/Applications/Obs Studio.app", "obs", s.uses.now) }
+    s.query = "obs"
+    s.rows = list_rows(s)
+    assert names_of(s)[0] == "Obs Studio"
+    s.query = "obsi"
+    s.rows = list_rows(s)
+    assert names_of(s)[0] == "Obsidian"
+}
+
+test "being opened often never beats a clearly better match, but one choice with these letters does" {
+    let s = test_state(["Preview", "Paper Reel"])
+    for _ in 0..500u64 { note_use(mut s.uses.list, "/Applications/Paper Reel.app", "reel", s.uses.now) }
+    s.apps[1].running = true
+    s.apps[1].pinned = true
+    for q in ["pr", "pre"] {
+        s.query = q.clone()
+        s.rows = list_rows(s)
+        assert names_of(s)[0] == "Preview" && names_of(s)[1] == "Paper Reel"
+    }
+    note_use(mut s.uses.list, "/Applications/Paper Reel.app", "pre", s.uses.now)
+    s.rows = list_rows(s)
+    assert names_of(s)[0] == "Paper Reel" && names_of(s)[1] == "Preview"
+}
+
+test "the lists stay within their limits and keep the strongest" {
+    let list: Vec<Use> = []
+    note_use(mut list, "/a/Often.app", "", 0)
+    note_use(mut list, "/a/Often.app", "", 0)
+    for i in 0..300u64 { note_use(mut list, "/a/App$i.app", "k$i", 0) }
+    assert list.len() == MOST_USES && list[0].id == "/a/Often.app"
+    for i in 0..20u64 { note_use(mut list, "/a/Often.app", "q$i", 0) }
+    assert list[0].typed.len() == MOST_TYPED
+    note_use(mut list, "/b/Often.app", "a long search nobody should keep", 0)
+    assert list[0].id == "/b/Often.app" && list[0].typed.len() == MOST_TYPED
+}
+
+test "habits come back from disk, and a broken file starts again" {
+    provide { std.sys.Host, std.os.Libc } {
+        let home = std.sys.Env.var("TMPDIR") ?? "/tmp/"
+        let dir = "${home}muoi-uses-${std.sys.Clock.now()}/suggestions"
+        let list: Vec<Use> = []
+        note_use(mut list, "/a/Zed.app", "z", 50)
+        assert save_uses(dir, list)
+        let back = load_uses(dir, 60)
+        assert back.len() == 1 && back[0].typed[0].keys == "z" && back[0].habit.weight == 1.0
+        let info = std.sys.Fs.lstat("$dir/index.json") catch { std.sys.IoError { .. } => { assert false; return } }
+        assert info.mode & 0o777 == 0o600
+        assert load_uses(dir, 40).len() == 0
+        std.sys.Fs.write("$dir/index.json", query_key("{\"version\":1,\"list\":[{")) catch { std.sys.IoError { .. } => {} }
+        assert load_uses(dir, 60).len() == 0
+        assert save_uses(dir, list) && load_uses(dir, 60).len() == 1
+        std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} }
+    }
+}

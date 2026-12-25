@@ -1,0 +1,942 @@
+/// The editing core of a note in Markdown: text, caret, selection, composition and undo.
+/// Nothing here draws or calls macOS.
+namespace muoi
+
+const MOST_STEPS: u64 = 400
+
+@derive(Copy, Eq)
+pub enum Unit { Char, Word, Line, All }
+
+/// What the hands are at: the same thing again goes into the same undo step.
+@derive(Copy, Eq)
+enum Hand { None, Types, Erases, Cuts }
+
+struct PadEdit { at: u64, removed: str, inserted: str }
+
+/// `before` and `after`: caret and anchor. `reworks`: it erases right behind what the step before typed.
+struct PadStep { edits: Vec<PadEdit> = [], before: (u64, u64), after: (u64, u64), reworks: bool = false }
+
+/// `mark`: the bytes of `text` an input method is still composing. `edits` grows with every change of the text.
+/// `broke`: something else than the input method ended the composition.
+pub struct Pad { text: str = "", caret: u64 = 0, anchor: u64 = 0, mark: Option<(u64, u64)> = .None, edits: u64 = 0, past: Vec<PadStep> = [], future: Vec<PadStep> = [], hand: Hand = Hand.None, broke: bool = false }
+
+/// What a line starts with: blanks up to `sign`, the sign up to `box`, a task box up to `body`.
+@derive(Copy, Eq)
+struct LineHead { sign: u64, box: u64, body: u64, number: Option<u64> = .None }
+
+/// A numbered list while its lines go by. `ours`: the edit touched it.
+@derive(Copy)
+struct ListRun { indent: u64, last: u64, dot: u8, ours: bool }
+
+fn new_pad(text: str, caret: u64) -> Pad {
+    let p = Pad { text: unix_text(text) }
+    p.go(caret, false)
+    p
+}
+
+fn unix_text(text: str) -> str { std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n") }
+
+fn char_before(text: str, at: u64) -> u64 { if at == 0 { 0 } else { ui.doc.boundary(text, at - 1, ui.doc.Edge.Before) } }
+
+fn char_after(text: str, at: u64) -> u64 { ui.doc.boundary(text, at + 1, ui.doc.Edge.After) }
+
+fn line_from(text: str, at: u64) -> u64 {
+    let from = at
+    while from > 0 && std.text.byte(text, from - 1) != 10u8 { from -= 1 }
+    from
+}
+
+fn line_to(text: str, at: u64) -> u64 { std.text.find_byte_in(text, at, text.len(), 10) }
+
+fn has_words(text: str, from: u64, to: u64) -> bool {
+    for i in from..to { if !is_blank(std.text.byte(text, i)) { return true } }
+    false
+}
+
+fn is_letter(text: str, at: u64) -> bool {
+    let b = std.text.byte(text, at)
+    if b < 128u8 { return b >= 48u8 && b <= 57u8 || lower(b) >= 97u8 && lower(b) <= 122u8 }
+    let ch = std.text.decode_char(text, at).c
+    is_accent(ch) || std.text.is_alphabetic(ch)
+}
+
+/// The word that touches `at`; empty when none does.
+fn word_around(text: str, at: u64) -> (u64, u64) {
+    let from = at
+    let to = at
+    while from > 0 && is_letter(text, char_before(text, from)) { from = char_before(text, from) }
+    while to < text.len() && is_letter(text, to) { to = char_after(text, to) }
+    (from, to)
+}
+
+/// Where a step of one `unit` from `at` ends.
+fn reach(text: str, at: u64, unit: Unit, right: bool) -> u64 {
+    let to = at
+    match unit {
+        .Char => if right { char_after(text, at) } else { char_before(text, at) }
+        .Line => if right { line_to(text, at) } else { line_from(text, at) }
+        .All => if right { text.len() } else { 0 }
+        .Word => {
+            if right {
+                while to < text.len() && !is_letter(text, to) { to = char_after(text, to) }
+                word_around(text, to).1
+            } else {
+                while to > 0 && !is_letter(text, char_before(text, to)) { to = char_before(text, to) }
+                word_around(text, to).0
+            }
+        }
+    }
+}
+
+fn is_fence(text: str, from: u64, to: u64) -> bool {
+    let at = from
+    while at < to && is_blank(std.text.byte(text, at)) { at += 1 }
+    text[at..to].starts_with("```")
+}
+
+/// Whether the line that starts at `line` is inside a block of code.
+fn in_fence(text: str, line: u64) -> bool {
+    let coded = false
+    let at: u64 = 0
+    while at < line {
+        let end = line_to(text, at)
+        if is_fence(text, at, end) { coded = !coded }
+        at = end + 1
+    }
+    coded
+}
+
+/// `text[at..to]` starts with the task box `[ ]` or `[x]`.
+fn is_task(text: str, at: u64, to: u64) -> bool {
+    if at + 3 > to || std.text.byte(text, at) != 91u8 || std.text.byte(text, at + 2) != 93u8 { return false }
+    let tick = lower(std.text.byte(text, at + 1))
+    (tick == 32u8 || tick == 120u8) && (at + 3 == to || std.text.byte(text, at + 3) == 32u8)
+}
+
+fn line_head(text: str, from: u64, to: u64) -> LineHead {
+    let sign = from
+    while sign < to && is_blank(std.text.byte(text, sign)) { sign += 1 }
+    let none = LineHead { sign, box: sign, body: sign }
+    if sign == to { return none }
+    let first = std.text.byte(text, sign)
+    let at = sign
+    let number: Option<u64> = .None
+    if first == 35u8 {
+        while at < to && std.text.byte(text, at) == 35u8 { at += 1 }
+        if at - sign > 6 { return none }
+    } else if first >= 48u8 && first <= 57u8 {
+        let n: u64 = 0
+        while at < to && at - sign < 9 && std.text.byte(text, at) >= 48u8 && std.text.byte(text, at) <= 57u8 { n = n * 10 + (std.text.byte(text, at) - 48u8).to_u64(); at += 1 }
+        if at == to || std.text.byte(text, at) != 46u8 && std.text.byte(text, at) != 41u8 { return none }
+        number = .Some(n)
+        at += 1
+    } else if first == 45u8 || first == 42u8 || first == 43u8 || first == 62u8 { at += 1 } else { return none }
+    if at == to || std.text.byte(text, at) != 32u8 { return none }
+    let box = at + 1
+    let tasks = first != 35u8 && first != 62u8 && is_task(text, box, to)
+    LineHead { sign, box, body: if tasks { std.num.min<u64>(box + 4, to) } else { box }, number }
+}
+
+/// Whether `head` is what `Pad.lead` writes for `sign`; a ticked box counts as an open one.
+fn leads_with(text: str, head: LineHead, sign: str) -> bool {
+    if sign == "- [ ] " { return head.box < head.body && std.text.byte(text, head.sign) == 45u8 }
+    if sign == "1. " { return head.number.is_some() && head.box == head.body && std.text.byte(text, head.box - 2) == 46u8 }
+    text[head.sign..head.body] == sign
+}
+
+/// Where `at` goes when `text[from..to]` becomes `len` bytes.
+fn carried(at: u64, from: u64, to: u64, len: u64) -> u64 {
+    if at >= to { return at - (to - from) + len }
+    if at <= from { at } else { from + std.num.min<u64>(at - from, len) }
+}
+
+/// Where `at` of `old` is in `new`, going by the start and the end both share.
+fn place_after_reload(old: str, new: str, at: u64) -> u64 {
+    let most = std.num.min<u64>(old.len(), new.len())
+    let head: u64 = 0
+    while head < most && std.text.byte(old, head) == std.text.byte(new, head) { head += 1 }
+    let tail: u64 = 0
+    while head + tail < most && std.text.byte(old, old.len() - 1 - tail) == std.text.byte(new, new.len() - 1 - tail) { tail += 1 }
+    if at >= old.len() - tail && at > head { return at + new.len() - old.len() }
+    std.num.min<u64>(at, new.len() - tail)
+}
+
+fn is_ink_mark(b: u8) -> bool { b == 42u8 || b == 126u8 || b == 96u8 }
+
+/// `text[from..to]` without the marks that both of its ends carry.
+fn unmarked(text: str, from: u64, to: u64) -> (u64, u64) {
+    let a = from
+    let z = to
+    while a + 1 < z && std.text.byte(text, a) == std.text.byte(text, z - 1) && is_ink_mark(std.text.byte(text, a)) { a += 1; z -= 1 }
+    (a, z)
+}
+
+/// What the marks `sign` around `text[from..to]` hold, looking past marks of another kind.
+fn marked(text: str, from: u64, to: u64, sign: str) -> Option<(u64, u64)> {
+    let a = from
+    let z = to
+    while a > 0 && z < text.len() {
+        let b = std.text.byte(text, a - 1)
+        if !is_ink_mark(b) { return .None }
+        let n: u64 = 0
+        while n < a && z + n < text.len() && std.text.byte(text, a - 1 - n) == b && std.text.byte(text, z + n) == b { n += 1 }
+        if n == 0 { return .None }
+        if b == std.text.byte(sign, 0) {
+            // Two stars are bold alone, one or three have the slant.
+            let worn = if sign == "*" { n % 2 == 1 } else { n >= sign.len() }
+            return if worn { .Some((a, z)) } else { .None }
+        }
+        a -= n
+        z += n
+    }
+    .None
+}
+
+fn Pad.range(p: Pad) -> (u64, u64) { (std.num.min<u64>(p.caret, p.anchor), std.num.max<u64>(p.caret, p.anchor)) }
+
+fn Pad.selected(p: Pad) -> str {
+    let (from, to) = p.range()
+    p.text[from..to].clone()
+}
+
+/// Changes the text and nothing else.
+fn Pad.splice(mut p: Pad, from: u64, to: u64, with: str) {
+    if p.text[from..to] == with { return }
+    p.text = "${p.text[0..from]}$with${p.text[to..p.text.len()]}"
+    p.edits += 1
+}
+
+/// Starts an undo step, or goes on with the last one when `hand` does the same thing again.
+fn Pad.open(mut p: Pad, hand: Hand) {
+    let still = p.caret == p.anchor
+    let joins = hand != Hand.None && p.hand == hand && still && p.past.len() > 0
+    if !joins { p.past.push(PadStep { before: (p.caret, p.anchor), after: (p.caret, p.anchor), reworks: still && p.hand == Hand.Types && hand == Hand.Erases }) }
+    p.hand = hand
+}
+
+fn Pad.close(mut p: Pad) {
+    p.caret = ui.doc.boundary(p.text, p.caret, ui.doc.Edge.After)
+    p.anchor = ui.doc.boundary(p.text, p.anchor, ui.doc.Edge.After)
+    let last = p.past.len() - 1
+    if p.past[last].edits.len() == 0 { p.past.truncate(last); p.hand = Hand.None; return }
+    p.past[last].after = (p.caret, p.anchor)
+    if p.past.len() > MOST_STEPS { let _ = p.past.remove(0) catch { std.NotFound { .. } => return } }
+}
+
+/// Changes the text within the open step; caret and anchor stay with the text around them.
+fn Pad.change(mut p: Pad, from: u64, to: u64, with: str) {
+    let old = p.text[from..to].clone()
+    if old == with { return }
+    p.splice(from, to, with)
+    p.caret = carried(p.caret, from, to, with.len())
+    p.anchor = carried(p.anchor, from, to, with.len())
+    p.future = []
+    let s = p.past.len() - 1
+    if p.past[s].edits.len() > 0 {
+        let e = p.past[s].edits.len() - 1
+        let at = p.past[s].edits[e].at
+        let size = p.past[s].edits[e].inserted.len()
+        if old.len() == 0 && size > 0 && from == at + size { p.past[s].edits[e].inserted.push(with); return }
+        if with.len() == 0 && size == 0 && to == at {
+            p.past[s].edits[e] = PadEdit { at: from, removed: "$old${p.past[s].edits[e].removed}", inserted: "" }
+            return
+        }
+        if with.len() == 0 && size == 0 && from == at { p.past[s].edits[e].removed.push(old); return }
+    }
+    p.past[s].edits.push(PadEdit { at: from, removed: old, inserted: with.clone() })
+}
+
+/// Puts `with` in place of `text[from..to]` and the caret behind it.
+fn Pad.put(mut p: Pad, from: u64, to: u64, with: str) {
+    let lines = std.text.contains(p.text[from..to], "\n") || std.text.contains(with, "\n")
+    p.change(from, to, with)
+    p.caret = from + with.len()
+    p.anchor = p.caret
+    if lines { p.renumber(from, from + with.len()) }
+}
+
+/// Numbers the items after `from` on from the ones before them. Lists that start behind `to` stay as they are.
+fn Pad.renumber(mut p: Pad, from: u64, to: u64) {
+    let at = line_from(p.text, from)
+    if in_fence(p.text, at) { return }
+    while at > 0 && has_words(p.text, line_from(p.text, at - 1), at) { at = line_from(p.text, at - 1) }
+    let coded = in_fence(p.text, at)
+    let runs: Vec<ListRun> = []
+    while at < p.text.len() {
+        let end = line_to(p.text, at)
+        let inside = coded
+        if is_fence(p.text, at, end) { coded = !coded }
+        if inside { at = end + 1; continue }
+        if !has_words(p.text, at, end) { return }
+        let head = line_head(p.text, at, end)
+        let indent = head.sign - at
+        while runs.len() > 0 && runs[runs.len() - 1].indent > indent { runs.truncate(runs.len() - 1) }
+        let run = ListRun { indent, last: head.number ?? 0, dot: 0u8, ours: at <= from || at < to }
+        if head.number.is_some() { run.dot = std.text.byte(p.text, head.box - 2) }
+        if runs.len() > 0 && runs[runs.len() - 1].indent == indent {
+            let before = runs[runs.len() - 1]
+            runs.truncate(runs.len() - 1)
+            if before.dot == run.dot {
+                run.ours = before.ours
+                if run.ours && at >= from { run.last = before.last + 1 }
+            }
+        }
+        if head.number is .Some(n) {
+            if n != run.last { p.change(head.sign, head.box - 2, "${run.last}") }
+            runs.push(run)
+        }
+        at = line_to(p.text, at) + 1
+    }
+}
+
+/// Takes the composition out of the text; it never was in the undo steps.
+fn Pad.drop_mark(mut p: Pad) {
+    let .Some(m) = p.mark else { return }
+    p.splice(m.0, m.1, "")
+    p.mark = .None
+    p.caret = m.0
+    p.anchor = m.0
+}
+
+/// Commits the composition as it stands.
+fn Pad.settle(mut p: Pad) {
+    let .Some(m) = p.mark else { return }
+    p.broke = true
+    let caret = p.caret
+    let words = p.text[m.0..m.1].clone()
+    p.write(words)
+    if words.len() == 0 { return }
+    p.caret = caret
+    p.anchor = caret
+    p.close()
+}
+
+/// Whether `text` gives back, with other accents, what was just erased: a Telex app at work.
+fn Pad.retypes(p: Pad, text: str) -> bool {
+    if p.hand != Hand.Erases || p.caret != p.anchor || p.past.len() == 0 || text.len() == 0 { return false }
+    let edits = p.past[p.past.len() - 1].edits.view_of()
+    let e = edits[edits.len() - 1]
+    e.inserted.len() == 0 && is_letter(text, 0) && plain(e.removed[0..char_after(e.removed, 0)]) == plain(text[0..char_after(text, 0)])
+}
+
+/// Makes the erasing part of the typing around it.
+fn Pad.take_as_typing(mut p: Pad) {
+    p.hand = Hand.Types
+    let last = p.past.len() - 1
+    if last == 0 || !p.past[last].reworks { return }
+    let edits = p.past[last].edits.clone()
+    p.past.truncate(last)
+    for e in edits { p.past[last - 1].edits.push(e.clone()) }
+}
+
+fn Pad.ends_word(p: Pad) -> bool {
+    if p.past.len() == 0 { return false }
+    let edits = p.past[p.past.len() - 1].edits.view_of()
+    let words = edits[edits.len() - 1].inserted.clone()
+    words.len() > 0 && is_blank(std.text.byte(words, words.len() - 1))
+}
+
+fn Pad.write(mut p: Pad, text: str) {
+    let new = unix_text(text)
+    let composed = p.mark.is_some()
+    p.drop_mark()
+    let retyped = p.retypes(new)
+    if retyped { p.take_as_typing() }
+    // More than one character at once is a paste.
+    let typed = new.len() > 0 && !std.text.contains(new, "\n") && (composed || retyped || char_after(new, 0) == new.len())
+    if typed && !is_blank(std.text.byte(new, 0)) && p.ends_word() { p.hand = Hand.None }
+    p.open(if typed { Hand.Types } else { Hand.None })
+    let (from, to) = p.range()
+    p.put(from, to, new)
+    p.close()
+}
+
+fn Pad.compose(mut p: Pad, text: str, caret: u64) {
+    if p.mark.is_none() && text.len() == 0 { return }
+    p.drop_mark()
+    let (from, to) = p.range()
+    if to > from {
+        p.open(Hand.Types)
+        p.put(from, to, "")
+        p.close()
+    }
+    if text.len() == 0 { return }
+    let new = unix_text(text)
+    let at = p.caret
+    p.splice(at, at, new)
+    p.mark = .Some((at, at + new.len()))
+    p.caret = ui.doc.boundary(p.text, at + ui.doc.boundary(new, caret, ui.doc.Edge.Before), ui.doc.Edge.After)
+    p.anchor = p.caret
+}
+
+fn Pad.new_line(mut p: Pad) {
+    p.settle()
+    p.open(Hand.None)
+    let (start, stop) = p.range()
+    p.put(start, stop, "")
+    let from = line_from(p.text, p.caret)
+    let to = line_to(p.text, p.caret)
+    let head = line_head(p.text, from, to)
+    let blanks = p.text[from..std.num.min<u64>(head.sign, p.caret)].clone()
+    let is_item = head.body > head.sign && std.text.byte(p.text, head.sign) != 35u8 && p.caret >= head.body
+    if is_fence(p.text, from, to) || in_fence(p.text, from) { p.put(p.caret, p.caret, "\n$blanks") }
+    else if !is_item { p.put(p.caret, p.caret, "\n") }
+    else if !has_words(p.text, head.body, to) { p.put(from, to, "") }
+    else {
+        let sign = if head.number is .Some(n) { "${n + 1}${p.text[head.box - 2..head.box]}" } else { p.text[head.sign..head.box].clone() }
+        p.put(p.caret, p.caret, "\n$blanks$sign${if head.body > head.box { "[ ] " } else { "" }}")
+    }
+    p.close()
+}
+
+fn Pad.delete(mut p: Pad, unit: Unit, forward: bool) {
+    p.settle()
+    let (from, to) = p.range()
+    let chosen = to > from
+    p.open(if chosen || unit != Unit.Char { Hand.None } else if forward { Hand.Cuts } else { Hand.Erases })
+    if !chosen {
+        let end = reach(p.text, from, unit, forward)
+        if forward { to = end } else { from = end }
+    }
+    p.put(from, to, "")
+    p.close()
+}
+
+fn Pad.step(mut p: Pad, unit: Unit, right: bool, extend: bool) {
+    p.settle()
+    let (from, to) = p.range()
+    let at = if extend { p.caret } else if right { to } else { from }
+    let collapses = !extend && to > from && unit == Unit.Char
+    p.go(if collapses { at } else { reach(p.text, at, unit, right) }, extend)
+}
+
+fn Pad.go(mut p: Pad, at: u64, extend: bool) {
+    p.settle()
+    p.hand = Hand.None
+    p.caret = ui.doc.boundary(p.text, at, ui.doc.Edge.Before)
+    if !extend { p.anchor = p.caret }
+}
+
+fn Pad.pick(mut p: Pad, from: u64, to: u64) {
+    p.go(from, false)
+    p.go(to, true)
+}
+
+fn Pad.pick_word(mut p: Pad, at: u64) {
+    p.go(at, false)
+    let (from, to) = word_around(p.text, p.caret)
+    let end = line_to(p.text, p.caret)
+    if from == to && to < end {
+        while from > 0 && is_gap(p.text, from - 1) { from -= 1 }
+        while to < end && is_gap(p.text, to) { to += 1 }
+        if to == p.caret { from = to; to = char_after(p.text, to) }
+    }
+    p.pick(from, to)
+}
+
+fn is_gap(text: str, at: u64) -> bool { std.text.byte(text, at) == 32u8 || std.text.byte(text, at) == 9u8 }
+
+fn Pad.pick_line(mut p: Pad, at: u64) {
+    p.go(at, false)
+    p.pick(line_from(p.text, p.caret), line_to(p.text, p.caret))
+}
+
+fn Pad.select_all(mut p: Pad) {
+    p.settle()
+    p.pick(0, p.text.len())
+}
+
+fn Pad.undo(mut p: Pad) {
+    p.settle()
+    p.hand = Hand.None
+    let step = p.past.pop() catch { std.NotFound { .. } => return }
+    for i in 0..step.edits.len() {
+        let e = step.edits[step.edits.len() - 1 - i]
+        p.splice(e.at, e.at + e.inserted.len(), e.removed)
+    }
+    p.caret = step.before.0
+    p.anchor = step.before.1
+    p.future.push(step)
+}
+
+fn Pad.redo(mut p: Pad) {
+    p.settle()
+    p.hand = Hand.None
+    let step = p.future.pop() catch { std.NotFound { .. } => return }
+    for e in step.edits { p.splice(e.at, e.at + e.removed.len(), e.inserted) }
+    p.caret = step.after.0
+    p.anchor = step.after.1
+    p.past.push(step)
+}
+
+fn Pad.wrap(mut p: Pad, sign: str) {
+    p.settle()
+    let (from, to) = if p.caret == p.anchor { word_around(p.text, p.caret) } else { p.range() }
+    if has_words(p.text, from, to) {
+        // Markdown does not take marks with a blank inside them.
+        while is_blank(std.text.byte(p.text, from)) { from += 1 }
+        while is_blank(std.text.byte(p.text, to - 1)) { to -= 1 }
+    }
+    let (a, z) = unmarked(p.text, from, to)
+    let whole = a == from || !std.text.contains(p.text[a..z], sign[0..1])
+    let found: Option<(u64, u64)> = if whole { marked(p.text, a, z, sign) } else { .None }
+    let n = sign.len()
+    let (caret, anchor) = (p.caret, p.anchor)
+    p.open(Hand.None)
+    if found is .Some(held) {
+        p.change(held.1, held.1 + n, "")
+        p.change(held.0 - n, held.0, "")
+        p.caret = std.num.clamp<u64>(caret, held.0, held.1) - n
+        p.anchor = std.num.clamp<u64>(anchor, held.0, held.1) - n
+    } else {
+        p.change(to, to, sign)
+        p.change(from, from, sign)
+        p.caret = std.num.clamp<u64>(caret, from, to) + n
+        p.anchor = std.num.clamp<u64>(anchor, from, to) + n
+    }
+    p.close()
+}
+
+fn Pad.link(mut p: Pad) {
+    p.settle()
+    let (from, to) = p.range()
+    p.open(Hand.None)
+    p.change(to, to, "]()")
+    p.change(from, from, "[")
+    p.caret = if to > from { to + 3 } else { from + 1 }
+    p.anchor = p.caret
+    p.close()
+}
+
+/// Where the selected lines start. Empty ones count only when there is no other line.
+fn Pad.chosen_lines(p: Pad) -> Vec<u64> {
+    let (from, to) = p.range()
+    // A selection that ends at the start of a line does not hold that line.
+    let last = if to > from && line_from(p.text, to) == to { to - 1 } else { to }
+    let first = line_from(p.text, from)
+    let out: Vec<u64> = []
+    let at = first
+    while at <= last {
+        let end = line_to(p.text, at)
+        if has_words(p.text, at, end) || at == first && end >= last { out.push(at) }
+        at = end + 1
+    }
+    out
+}
+
+fn Pad.lead(mut p: Pad, sign: str) {
+    p.settle()
+    let lines = p.chosen_lines()
+    if lines.len() == 0 { return }
+    let heads = lines.map(|at| line_head(p.text, at, line_to(p.text, at)))
+    let off = heads.all(|h| leads_with(p.text, h, sign))
+    let signs: Vec<str> = []
+    let n: u64 = 0
+    for i in 0..lines.len() {
+        n = if i > 0 && heads[i].sign - lines[i] == heads[i - 1].sign - lines[i - 1] { n + 1 } else { 1 }
+        signs.push(if off { "" } else if sign == "1. " { "$n. " } else { sign.clone() })
+    }
+    p.open(Hand.None)
+    for back in 0..lines.len() {
+        let i = lines.len() - 1 - back
+        p.change(heads[i].sign, heads[i].body, signs[i])
+    }
+    if sign == "1. " { p.renumber(lines[0], p.range().1) }
+    p.close()
+}
+
+fn Pad.shift(mut p: Pad, deeper: bool) {
+    p.settle()
+    let lines = p.chosen_lines()
+    if lines.len() == 0 { return }
+    p.open(Hand.None)
+    for back in 0..lines.len() {
+        let at = lines[lines.len() - 1 - back]
+        if deeper { p.change(at, at, "  "); continue }
+        let to = at
+        while to < p.text.len() && to < at + 2 && std.text.byte(p.text, to) == 32u8 { to += 1 }
+        if to == at && to < p.text.len() && std.text.byte(p.text, to) == 9u8 { to += 1 }
+        p.change(at, to, "")
+    }
+    p.renumber(lines[0], p.range().1)
+    p.close()
+}
+
+fn Pad.check(mut p: Pad, at: u64) {
+    p.settle()
+    let from = line_from(p.text, ui.doc.boundary(p.text, at, ui.doc.Edge.Before))
+    let head = line_head(p.text, from, line_to(p.text, from))
+    if head.box == head.body { return }
+    let tick = head.box + 1
+    p.open(Hand.None)
+    p.change(tick, tick + 1, if std.text.byte(p.text, tick) == 32u8 { "x" } else { " " })
+    p.close()
+}
+
+fn Pad.reload(mut p: Pad, text: str) {
+    if p.mark.is_some() { p.broke = true }
+    p.drop_mark()
+    let new = unix_text(text)
+    let caret = place_after_reload(p.text, new, p.caret)
+    let anchor = place_after_reload(p.text, new, p.anchor)
+    p.splice(0, p.text.len(), new)
+    p.past = []
+    p.future = []
+    p.pick(anchor, caret)
+}
+
+/// A pad from `text` with `|` at the caret and, for a selection, `^` at the anchor.
+fn pad_from(text: str) -> Pad {
+    let caret = std.text.find(std.text.replace(text, "^", ""), "|") catch { std.NotFound { .. } => 0 }
+    let anchor = std.text.find(std.text.replace(text, "|", ""), "^") catch { std.NotFound { .. } => caret }
+    let p = new_pad(std.text.replace(std.text.replace(text, "|", ""), "^", ""), 0)
+    p.pick(anchor, caret)
+    p
+}
+
+/// The pad as `pad_from` reads it.
+fn pad_text(p: Pad) -> str {
+    let (from, to) = p.range()
+    if from == to { return "${p.text[0..from]}|${p.text[from..p.text.len()]}" }
+    let first = if p.caret == from { "|" } else { "^" }
+    "${p.text[0..from]}$first${p.text[from..to]}${if p.caret == from { "^" } else { "|" }}${p.text[to..p.text.len()]}"
+}
+
+fn type_in(mut p: Pad, text: str) {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = char_after(text, at)
+        p.write(text[at..end].clone())
+        at = end
+    }
+}
+
+test "characters move and go whole: accents, joined emoji and flags" {
+    for one in ["ế", "e\u{302}\u{301}", "👨‍👩‍👧", "🇻🇳", "a"] {
+        let p = new_pad("x${one}y", 1)
+        p.step(Unit.Char, true, false)
+        assert p.caret == 1 + one.len()
+        p.step(Unit.Char, false, false)
+        assert p.caret == 1
+        p.delete(Unit.Char, true)
+        assert pad_text(p) == "x|y"
+        p.undo()
+        p.go(1 + one.len(), false)
+        p.delete(Unit.Char, false)
+        assert pad_text(p) == "x|y"
+    }
+}
+
+test "words, lines and the whole note as steps" {
+    let p = pad_from("một tie\u{302}\u{301}ng, đẹp|\nhai")
+    p.step(Unit.Word, false, false)
+    assert pad_text(p) == "một tie\u{302}\u{301}ng, |đẹp\nhai"
+    p.step(Unit.Word, false, true)
+    assert p.selected() == "tie\u{302}\u{301}ng, "
+    p.step(Unit.Char, true, false)
+    assert pad_text(p) == "một tie\u{302}\u{301}ng, |đẹp\nhai"
+    p.delete(Unit.Word, false)
+    assert pad_text(p) == "một |đẹp\nhai"
+    p.step(Unit.Word, true, false)
+    assert pad_text(p) == "một đẹp|\nhai"
+    p.delete(Unit.Line, false)
+    assert pad_text(p) == "|\nhai"
+    p.step(Unit.All, true, false)
+    assert pad_text(p) == "\nhai|"
+    p.step(Unit.Line, false, true)
+    assert p.selected() == "hai" && p.range() == (1, 4)
+}
+
+test "clicks pick a word, a gap, a sign or a line" {
+    let p = new_pad("một  tiếng!\nhai", 0)
+    p.pick_word(8)
+    assert p.selected() == "tiếng"
+    p.pick_word(6)
+    assert p.selected() == "  "
+    p.pick_line(8)
+    assert p.selected() == "một  tiếng!"
+    p.pick_word(14)
+    assert p.selected() == "tiếng"
+    let q = new_pad("a ?! b", 0)
+    q.pick_word(3)
+    assert q.selected() == "!"
+}
+
+test "a place inside a character goes back to its start, and CRLF becomes LF" {
+    let p = new_pad("ế\r\nb\rc", 2)
+    assert p.text == "ế\nb\nc" && p.caret == 0
+    p.go(99, false)
+    assert p.caret == p.text.len()
+    p.compose("ế", 1)
+    assert p.caret == p.text.len() - 3
+}
+
+test "a composition shows in the text, and only its commit can be undone" {
+    let p = pad_from("một |!")
+    p.compose("tie", 3)
+    p.compose("tiê", 4)
+    p.compose("tiế", 5)
+    assert pad_text(p) == "một tiế|!" && p.mark == .Some((6, 11)) && p.past.len() == 0
+    p.write("tiế")
+    type_in(mut p, "ng")
+    assert pad_text(p) == "một tiếng|!" && p.mark.is_none() && p.past.len() == 1
+    p.undo()
+    assert pad_text(p) == "một |!"
+    p.redo()
+    assert pad_text(p) == "một tiếng|!"
+}
+
+test "a composition takes the place of the selection, and an empty one goes without a trace" {
+    let p = pad_from("một ^hai| ba")
+    p.compose("b", 1)
+    p.compose("", 0)
+    assert pad_text(p) == "một | ba" && p.mark.is_none()
+    p.compose("bô", 3)
+    p.write("bốn")
+    assert pad_text(p) == "một bốn| ba"
+    p.undo()
+    assert pad_text(p) == "một ^hai| ba"
+    p.compose("", 0)
+    assert p.selected() == "hai"
+}
+
+test "a move commits the composition as it stands" {
+    let p = pad_from("|")
+    p.compose("tiê", 4)
+    p.step(Unit.Char, false, false)
+    assert pad_text(p) == "ti|ê" && p.mark.is_none()
+    p.undo()
+    assert pad_text(p) == "|"
+}
+
+test "undo takes back a word at a time, and a run of backspaces at once" {
+    let p = pad_from("|")
+    type_in(mut p, "một hai")
+    p.undo()
+    assert pad_text(p) == "một |"
+    p.redo()
+    p.delete(Unit.Char, false)
+    p.delete(Unit.Char, false)
+    assert pad_text(p) == "một h|"
+    p.undo()
+    assert pad_text(p) == "một hai|"
+    p.write(" dán vào")
+    type_in(mut p, "x")
+    p.undo()
+    assert pad_text(p) == "một hai dán vào|"
+    p.undo()
+    assert pad_text(p) == "một hai|"
+    p.new_line()
+    type_in(mut p, "a")
+    p.go(0, false)
+    type_in(mut p, "b")
+    for want in ["|một hai\na", "một hai\n|", "một hai|", "một |", "|", "|"] { p.undo(); assert pad_text(p) == want }
+}
+
+test "typing after a deletion is a new step" {
+    let p = pad_from("|")
+    type_in(mut p, "abc")
+    p.delete(Unit.Char, false)
+    type_in(mut p, "x")
+    for want in ["ab|", "abc|", "|"] { p.undo(); assert pad_text(p) == want }
+}
+
+test "a Telex app that erases and sends again is ordinary typing" {
+    let p = pad_from("|")
+    type_in(mut p, "xin tie")
+    p.delete(Unit.Char, false)
+    p.write("ê")
+    type_in(mut p, "ng")
+    for _ in 0..3 { p.delete(Unit.Char, false) }
+    p.write("ếng")
+    type_in(mut p, " d")
+    p.delete(Unit.Char, false)
+    p.write("đ")
+    assert pad_text(p) == "xin tiếng đ|"
+    for want in ["xin tiếng |", "xin |", "|"] { p.undo(); assert pad_text(p) == want }
+    for _ in 0..3 { p.redo() }
+    assert pad_text(p) == "xin tiếng đ|"
+    let q = pad_from("tie|")
+    q.delete(Unit.Char, false)
+    q.write("ê")
+    q.undo()
+    assert pad_text(q) == "tie|"
+}
+
+test "undo keeps the last 400 steps" {
+    let p = pad_from("|")
+    for _ in 0..450 { p.write("ab") }
+    for _ in 0..450 { p.undo() }
+    assert p.text.len() == 100
+}
+
+test "a new line goes on with the list, and an item without text ends it" {
+    for (before, after) in [
+        ("- a|", "- a\n- |"), ("  * a|b", "  * a\n  * |b"), ("+ a|", "+ a\n+ |"), ("- [x] a|", "- [x] a\n- [ ] |"), ("- [ ] a|", "- [ ] a\n- [ ] |"),
+        ("9. a|", "9. a\n10. |"), ("\t1) a|", "\t1) a\n\t2) |"), ("> a|", "> a\n> |"), ("a\n  - |", "a\n|"), ("- [ ] |\nb", "|\nb"), ("|- a", "\n|- a"),
+        ("# a|", "# a\n|"), ("-a|", "-a\n|"), ("- ^a|b", "- \n- |b"), ("```\n  - a|\n```", "```\n  - a\n  |\n```"), ("```\n```\n- a|", "```\n```\n- a\n- |"),
+    ] {
+        let p = pad_from(before)
+        p.new_line()
+        assert pad_text(p) == after
+        p.undo()
+        assert pad_text(p) == before
+    }
+}
+
+test "the items after a new or a deleted one get their numbers again" {
+    let p = pad_from("1. a|\n   - x\n   1. y\n2. b\n3. c\n\n3. d")
+    p.new_line()
+    assert pad_text(p) == "1. a\n2. |\n   - x\n   1. y\n3. b\n4. c\n\n3. d"
+    p.undo()
+    assert pad_text(p) == "1. a|\n   - x\n   1. y\n2. b\n3. c\n\n3. d"
+    let q = pad_from("1. a\n^2. b\n|3. c\n4. d")
+    q.delete(Unit.Char, false)
+    assert pad_text(q) == "1. a\n|2. c\n3. d"
+    q.write("7. x\n")
+    assert pad_text(q) == "1. a\n2. x\n|3. c\n4. d"
+    let r = pad_from("```\n1. a|\n2. b\n```\n1. a\n5. b")
+    r.new_line()
+    assert r.text == "```\n1. a\n\n2. b\n```\n1. a\n5. b"
+    let t = pad_from("1. a|\n2. b\n   1. x\n   5. y\ntext\n1. a\n5. b")
+    t.new_line()
+    assert t.text == "1. a\n2. \n3. b\n   1. x\n   5. y\ntext\n1. a\n5. b"
+}
+
+test "marks go around a selection or a word, and off again" {
+    for (before, sign, after) in [
+        ("một ^hai| ba", "**", "một **^hai|** ba"), ("tiế|ng", "*", "*tiế|ng*"), ("**hai|**", "*", "***hai|***"), ("a | b", "`", "a `|` b"),
+        ("|một hai^", "~~", "~~|một hai^~~"),
+    ] {
+        let p = pad_from(before)
+        p.wrap(sign)
+        assert pad_text(p) == after
+        p.wrap(sign)
+        assert pad_text(p) == before
+        p.undo()
+        p.undo()
+        assert pad_text(p) == before
+    }
+    let p = pad_from("^**hai** |ba")
+    p.wrap("**")
+    assert pad_text(p) == "^hai| ba"
+    let r = pad_from("~~**ha|i**~~")
+    r.wrap("~~")
+    assert pad_text(r) == "**ha|i**"
+    let q = pad_from("^*a* b *c*|")
+    q.wrap("*")
+    assert q.text == "**a* b *c**"
+}
+
+test "a link takes the selection as its text" {
+    let p = pad_from("xem ^tài liệu| nhé")
+    p.link()
+    assert pad_text(p) == "xem [tài liệu](|) nhé"
+    let q = pad_from("|")
+    q.link()
+    assert pad_text(q) == "[|]()"
+}
+
+test "a line start goes on, over another one and off" {
+    let p = pad_from("một|")
+    for (sign, after) in [("# ", "# một|"), ("## ", "## một|"), ("- ", "- một|"), ("- [ ] ", "- [ ] một|"), ("1. ", "1. một|"), ("> ", "> một|"), ("> ", "một|")] {
+        p.lead(sign)
+        assert pad_text(p) == after
+    }
+    let q = pad_from("0. z\n^a\n  - b\n\nc\n|d")
+    q.lead("1. ")
+    assert q.text == "0. z\n1. a\n  1. b\n\n1. c\nd"
+    q.lead("1. ")
+    assert q.text == "0. z\na\n  b\n\nc\nd"
+    let r = pad_from("- [x] a|")
+    r.lead("- [ ] ")
+    assert pad_text(r) == "a|"
+}
+
+test "lines shift by two spaces" {
+    let p = pad_from("1. a\n^2. b\n3. |c\n4. d")
+    p.shift(true)
+    assert p.text == "1. a\n  2. b\n  3. c\n2. d"
+    p.shift(false)
+    p.shift(false)
+    assert p.text == "1. a\n2. b\n3. c\n4. d"
+    p.undo()
+    assert p.text == "1. a\n  2. b\n  3. c\n2. d"
+    let q = pad_from("1. a\n^2. b\n|3. c")
+    q.shift(true)
+    assert pad_text(q) == "1. a\n  ^2. b\n|2. c"
+}
+
+test "a click on a task box ticks it and leaves the caret" {
+    let p = pad_from("- [ ] mộ|t\n- b")
+    p.check(7)
+    assert pad_text(p) == "- [x] mộ|t\n- b"
+    p.check(0)
+    assert pad_text(p) == "- [ ] mộ|t\n- b"
+    let edits = p.edits
+    p.check(p.text.len())
+    assert p.edits == edits
+}
+
+test "a reload keeps the caret by its text and forgets the steps" {
+    let p = pad_from("một\nhai| ba")
+    type_in(mut p, "x")
+    p.compose("ê", 2)
+    p.reload("không\r\nmột\r\nhaix ba")
+    assert pad_text(p) == "không\nmột\nhaix| ba" && p.mark.is_none()
+    p.undo()
+    assert pad_text(p) == "không\nmột\nhaix| ba"
+    p.reload("ế")
+    assert p.caret <= p.text.len() && !splits_char(p.text, p.caret)
+}
+
+fn is_sound(p: Pad) -> bool {
+    let ends = p.mark ?? (0, 0)
+    let whole = [p.caret, p.anchor].all(|at| at <= p.text.len() && ui.doc.boundary(p.text, at, ui.doc.Edge.Before) == at)
+    whole && ends.0 <= ends.1 && ends.1 <= p.text.len() && !splits_char(p.text, ends.0) && !splits_char(p.text, ends.1) && p.past.len() <= MOST_STEPS
+}
+
+test "any mix of operations stays sound, and undoing it all brings the first text back" {
+    let r = Lcg { state: 11 }
+    let units = [Unit.Char, Unit.Char, Unit.Word, Unit.Line, Unit.All]
+    let bits = ["a", "b", " ", "ế", "e", "\u{301}", "🇻", "🇳", "👩", "\u{200d}", "đ", "1. ", "- [ ] x", "\n", "x\r\n2. y\n", "*", "```\n", "  "]
+    let signs = ["**", "*", "~~", "`"]
+    let starts = ["# ", "## ", "- ", "- [ ] ", "1. ", "> "]
+    for _ in 0..40 {
+        let first = "# Tiếng Việt\n1. một\n2. hai\n   - [ ] tie\u{302}\u{301}ng 👨‍👩‍👧\n3. ba 🇻🇳🇻🇳\n\n```\n  code\n```\n> hết"
+        let p = new_pad(first, (r.next() * 90.0).to_u64())
+        for _ in 0..150 {
+            let n = (r.next() * 24.0).to_u64()
+            let flag = r.next() < 0.5
+            let more = r.next() < 0.4
+            let at = (r.next() * (p.text.len() + 4).to_f32()).to_u64()
+            let unit = units[(r.next() * 5.0).to_u64()]
+            let bit = bits[(r.next() * 18.0).to_u64()].clone()
+            match n {
+                0 | 1 | 2 | 3 | 4 | 5 => p.write(bit)
+                6 | 7 => p.compose(bit, at % 5)
+                8 => p.compose("", 0)
+                9 | 10 => p.new_line()
+                11 | 12 => p.delete(if unit == Unit.All { Unit.Char } else { unit }, flag)
+                13 | 14 => p.step(unit, flag, more)
+                15 => p.go(at, more)
+                16 => if flag { p.pick_word(at) } else { p.pick_line(at) }
+                17 => p.wrap(signs[at % 4])
+                18 => p.link()
+                19 => p.lead(starts[at % 6])
+                20 => p.shift(flag)
+                21 => p.check(at)
+                22 => p.undo()
+                _ => if flag { p.redo() } else if more { p.select_all() }
+            }
+            assert is_sound(p)
+        }
+        p.settle()
+        let last = p.text.clone()
+        let steps = p.past.len()
+        while p.past.len() > 0 { p.undo(); assert is_sound(p) }
+        assert p.text == first
+        for _ in 0..steps { p.redo(); assert is_sound(p) }
+        assert p.text == last
+    }
+}

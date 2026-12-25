@@ -1,0 +1,141 @@
+/// The selection every list shares: the chosen row is full of blood at once, and the blood that still
+/// hangs on the row before is pulled after it.
+namespace muoi
+
+const PULL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.26, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
+const ROW_CORNER: f32 = 6.0
+/// Rows the pulled blood reaches at most, however fast the selection runs.
+const REACH: f32 = 1.7
+/// The bright line along the pulled edge: how far it goes, and in how many pieces.
+const EDGE_W: f32 = 145.0
+const PIECES: u64 = 48
+
+/// The selected row `at` among those of `shown`, in a list of `size`. `quiet`: something else has the
+/// keyboard.
+fn selection(key: str, shown: Window, at: u64, size: ui.Size, quiet: bool, lk: Look, mut v: ui.View<Msg>) {
+    let ink = blood_ink(lk.p, quiet)
+    for seat in shown.seats {
+        if seat.i != at { continue }
+        let top = seat.y
+        let y = top + 0.5 * lk.row
+        // Measured down the whole list, so that scrolling alone does not pull.
+        let behind = v.spring("${key}_pull", shown.base + y, PULL) - shown.base - y
+        let still = quiet || behind.abs() < 0.3
+        if still {
+            v.col("${key}_row", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top } }) { mut v =>
+                v.decorative()
+                v.rect("full", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radius: ROW_CORNER }), w: .Fixed(size.w), h: .Fixed(lk.row) })
+            }
+        }
+        if quiet { return }
+        v.canvas_static("${key}_blood", ui.Size { w: size.w, h: size.h }) { mut cx =>
+            if !still { draw_pulled(mut cx, top, behind, ui.Size { w: size.w, h: lk.row }, ink, lk) }
+            draw_drop(mut cx, y, if still { 0.0 } else { behind }, lk.row, c(lk.p.accent))
+        }
+        return
+    }
+}
+
+/// How much of the accent is in a selected row. Muted words must stay readable on it.
+fn blood_deep(p: Paint) -> f32 { if is_light(p) { 0.16 } else { 0.24 } }
+
+fn blood_ink(p: Paint, quiet: bool) -> ui.Color { c(mixed(p, p.accent, if quiet { blood_deep(p) / 2.0 } else { blood_deep(p) })) }
+
+/// What the round corner takes off a column at `x`.
+fn corner(x: f32, w: f32) -> f32 {
+    let into = ROW_CORNER - std.num.min<f32>(x, w - x)
+    if into <= 0.0 { 0.0 } else { ROW_CORNER - (ROW_CORNER * ROW_CORNER - into * into).sqrt() }
+}
+
+/// How long the blood that is `behind` points away hangs, in a row `h` high.
+fn pulled_len(behind: f32, h: f32) -> f32 { REACH * h * std.f32.tanh(behind.abs() / (REACH * h)) }
+
+/// The last part of the way in: 0, up to 1, and 0 again at rest.
+fn landing(behind: f32, h: f32) -> f32 {
+    let (wave, _) = std.f32.sin_cos(std.f32.PI * ui.clamp01(behind.abs() / h / 0.4))
+    wave
+}
+
+/// The columns a row `w` wide is drawn in, each as its left edge and width: narrow where the edge is
+/// steep, wide where it is flat, and few enough for one canvas.
+fn row_columns(w: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let x: f32 = 0.0
+    for (to, step) in [(ROW_CORNER, 0.5f32), (72.0f32, 1.0), (std.num.min<f32>(210.0, w - ROW_CORNER), 3.0), (w - ROW_CORNER, std.num.max<f32>(3.0, (w - 210.0 - ROW_CORNER) / 12.0)), (w, 0.5)] {
+        if to - x < 0.1 { continue }
+        let n = std.num.max<f32>(1.0, std.f32.round((to - x) / step)).to_u64()
+        let wide = (to - x) / n.to_f32()
+        for _ in 0..n {
+            out.push((x, wide))
+            x += wide
+        }
+    }
+    out
+}
+
+/// How far an edge moves out at `x`, `far` at its peak over the drop and half of that `wide` away.
+fn bulge(x: f32, far: f32, wide: f32) -> f32 {
+    let t = (x - DROP_X) / wide
+    far / (1.0 + t * t)
+}
+
+/// The row at `top`. The edge that faces the row before is drawn out to a peak, the other one swells
+/// as the blood lands.
+fn draw_pulled(mut cx: ui.canvas.Ctx, top: f32, behind: f32, size: ui.Size, ink: ui.Color, lk: Look) {
+    let len = pulled_len(behind, size.h)
+    let wide = 9.0 + 24.0 * (1.0 - len / (REACH * size.h))
+    let short = 3.0 + 0.08 * wide
+    let swell = 2.6 * landing(behind, size.h)
+    let up = behind < 0.0
+    for (left, step) in row_columns(size.w) {
+        let x = left + 0.5 * step
+        let peak = bulge(x, 0.86 * len, if x < DROP_X { short } else { wide })
+        let back = bulge(x, swell, 46.0)
+        let above = if up { peak } else { back }
+        let below = if up { back } else { peak }
+        let cut = corner(x, size.w)
+        let from = top + cut * ui.clamp01(1.0 - above / ROW_CORNER) - above
+        let to = top + size.h - cut * ui.clamp01(1.0 - below / ROW_CORNER) + below
+        // Each column laps over the next, or the seams show.
+        cx.line(ui.canvas.Pt.new(x, from), ui.canvas.Pt.new(x, to), ui.canvas.StrokeStyle { width: step + 0.4, ink })
+    }
+    let strength = ui.clamp01(len / 14.0)
+    let deep = blood_deep(lk.p)
+    let side: f32 = if up { -1.0 } else { 1.0 }
+    let edge = if up { top } else { top + size.h }
+    let last = ui.canvas.Pt.new(0.0, 0.0)
+    for i in 0..PIECES + 1 {
+        let x = 1.0 + (EDGE_W - 1.0) * std.f32.pow(i.to_f32() / PIECES.to_f32(), 1.6)
+        // Just inside the row, so that the end of the line does not show.
+        let next = ui.canvas.Pt.new(x, edge + side * (bulge(x, 0.86 * len, if x < DROP_X { short } else { wide }) - 0.65))
+        let glow = strength * std.f32.pow(ui.clamp01(1.0 - x / EDGE_W), 1.5)
+        // Solid colours: the round ends overlap, and would show as beads.
+        if i > 0 && glow > 0.03 && x < size.w - ROW_CORNER { cx.line(last, next, ui.canvas.StrokeStyle { width: 1.3, ink: c(mixed(lk.p, lk.p.accent, deep + glow * (1.0 - deep))), caps: ui.CAP_ROUND }) }
+        last = next
+    }
+}
+
+test "pulled blood never reaches further than its limit, and is flat at rest" {
+    assert pulled_len(0.0, 30.0) == 0.0 && landing(0.0, 30.0) == 0.0
+    assert pulled_len(-30.0, 30.0) > 25.0 && pulled_len(-30.0, 30.0) < 30.0
+    assert pulled_len(4000.0, 30.0) <= REACH * 30.0
+    assert landing(-6.0, 30.0) > 0.99 && landing(-30.0, 30.0).abs() < 0.001
+}
+
+test "the columns fill the row and leave strokes for the edge and the drop" {
+    for w in [160.0f32, 214.0, 240.0, 528.0, 768.0] {
+        let columns = row_columns(w)
+        let end: f32 = 0.0
+        for (x, wide) in columns {
+            assert (x - end).abs() < 0.01 && wide > 0.0
+            end = x + wide
+        }
+        assert (end - w).abs() < 0.05
+        assert columns.len() + PIECES + MOST_DROP_STROKES <= 256
+    }
+}
+
+test "only the ends of a row are rounded" {
+    assert corner(0.0, 100.0) == ROW_CORNER && corner(ROW_CORNER, 100.0) == 0.0 && corner(50.0, 100.0) == 0.0
+    assert corner(1.0, 100.0) == corner(99.0, 100.0)
+}

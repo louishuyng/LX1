@@ -1,0 +1,205 @@
+/// HTTPS through the curl of macOS. Secrets reach it on stdin, never as an argument.
+namespace muoi
+
+linear struct CurlTask { child: std.sys.IoChild, tail: Vec<u8> = [] }
+enum Heard { Nothing, Lines(Vec<str>), Ended, Oversize }
+
+fn curl_command() -> std.sys.Command {
+    let cmd = std.sys.argv_command(["/usr/bin/curl", "-q", "-sN", "-K", "-"])
+    cmd.env = .Some([])
+    cmd
+}
+
+fn config_escape(s: str) -> str {
+    let escaped: Vec<u8> = []
+    for b in std.bytes.of_str(s) {
+        if b == 34u8 || b == 92u8 { escaped.push(92u8) }
+        if b == 10u8 || b == 13u8 {
+            escaped.push(92u8)
+            escaped.push(if b == 10u8 { 110u8 } else { 114u8 })
+        } else { escaped.push(b) }
+    }
+    std.text.from_utf8_lossy(escaped)
+}
+
+const SILENCE_S: u64 = 25
+
+fn curl_config(url: str, bearer: str, content_type: str, body: str, seconds: u64) -> str {
+    let s = "url = \"${config_escape(url)}\"\nproto = \"=https,http\"\ninclude\nno-buffer\nconnect-timeout = 4\nmax-time = $seconds\nwrite-out = \"%{stderr}%{exitcode}\\n%header{x-request-id}\\n\"\n"
+    // An answer that has gone silent for this long is lost.
+    if seconds > SILENCE_S { s.push("speed-limit = 1\nspeed-time = $SILENCE_S\n") }
+    if bearer.len() > 0 { s.push("header = \"Authorization: Bearer ${config_escape(bearer)}\"\n") }
+    if content_type.len() > 0 {
+        s.push("header = \"Content-Type: $content_type\"\nheader = \"Expect:\"\ndata-raw = \"${config_escape(body)}\"\n")
+    }
+    s
+}
+
+fn start_curl(input: str) -> Option<CurlTask> needs { std.sys.Process } {
+    let child = std.sys.spawn_io(curl_command(), std.sys.SpawnOptions.piped()) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    child.write_all(std.bytes.of_str(input)) catch {
+        std.sys.IoError { .. } => { child.abort(); return .None }
+    }
+    child.close_stdin()
+    .Some(CurlTask { child: move child })
+}
+
+fn end_curl(move t: CurlTask) needs { std.sys.Process } {
+    let CurlTask { child, .. } = move t
+    child.abort()
+}
+
+fn hear_curl(mut t: CurlTask) -> Heard {
+    let chunk = std.bytes.Bytes.new()
+    let n = t.child.read_stdout_within(mut chunk, 0) catch {
+        std.sys.IoError { kind, .. } => return if kind is .TimedOut { Heard.Nothing } else { Heard.Ended }
+    }
+    let lines: Vec<str> = []
+    for b in chunk.view_of() {
+        if b == 10u8 {
+            lines.push(std.text.from_utf8_lossy(t.tail))
+            t.tail.clear()
+        } else if t.tail.len() < 1_048_576 { t.tail.push(b) }
+        else { return .Oversize }
+    }
+    if n == 0 {
+        if t.tail.len() == 0 { return .Ended }
+        lines.push(std.text.from_utf8_lossy(t.tail))
+        t.tail.clear()
+    }
+    if lines.len() == 0 { .Nothing } else { .Lines(move lines) }
+}
+
+struct Http {
+    code: u64 = 0
+    header: bool = true
+    body: str = ""
+    event: str = ""
+    streaming: bool = false
+    complete: bool = false
+    wrote: bool = false
+    failed: bool = false
+    error_code: str = ""
+    error_param: str = ""
+    exit_ok: bool = false
+    request_id: str = ""
+    /// Milliseconds until the first words came.
+    first_ms: u64 = 0
+}
+
+fn json_value(s: str) -> std.json.Value {
+    std.json.Value.parse(s) catch { std.json.Bad { .. } => .Null }
+}
+
+fn json_get(v: std.json.Value, key: str) -> std.json.Value {
+    v.get(key) catch { std.NotFound => .Null }
+}
+
+fn json_text(v: std.json.Value, key: str) -> str {
+    if json_get(v, key).as_str() is .Some(s) { s } else { "" }
+}
+
+fn http_line(mut h: Http, line: str) -> str {
+    let s = if line.ends_with("\r") { line[0..line.len()-1].clone() } else { line.clone() }
+    if h.header {
+        if h.code == 0 {
+            let at = std.text.find_byte_in(s, 0, s.len(), 32)
+            if s.starts_with("HTTP/") && s.len() >= at + 4 {
+                h.code = std.num.parse_u64(s[at+1..at+4].clone()) catch { std.Malformed => 0u64, std.Overflow => 0u64 }
+            }
+        } else if s.len() == 0 {
+            if h.code < 200 { h.code = 0 } else { h.header = false }
+        }
+        return ""
+    }
+    if h.complete || h.failed { return "" }
+    if !h.streaming || h.code != 200 {
+        if h.body.len() + s.len() > 1_048_576 { h.failed = true; return "" }
+        h.body.push("$s\n")
+        return ""
+    }
+    if s.starts_with("data:") {
+        if h.event.len() + s.len() > 1_048_576 { h.failed = true; return "" }
+        let start = if s.starts_with("data: ") { 6u64 } else { 5u64 }
+        let part = s[start..s.len()].clone()
+        h.event.push("$part\n")
+        return ""
+    }
+    if s.len() != 0 || h.event.len() == 0 { return "" }
+    let event = json_value(h.event)
+    h.event = ""
+    match json_text(event, "type") {
+        "response.output_text.delta" => {
+            let delta = json_text(event, "delta")
+            if delta.len() > 0 { h.wrote = true }
+            delta
+        }
+        "response.completed" | "message_stop" => { h.complete = true; "" }
+        "content_block_delta" => {
+            // Thinking comes as a delta too, without a text.
+            let part = json_text(json_get(event, "delta"), "text")
+            if part.len() > 0 { h.wrote = true }
+            part
+        }
+        "response.failed" => {
+            let err = json_get(json_get(event, "response"), "error")
+            h.error_code = json_text(err, "code")
+            h.error_param = json_text(err, "param")
+            h.failed = true
+            ""
+        }
+        "response.incomplete" => { h.failed = true; "" }
+        "error" => {
+            h.error_code = json_text(json_get(event, "error"), "type")
+            h.failed = true
+            ""
+        }
+        _ => ""
+    }
+}
+
+fn safe_tag(s: str) -> str {
+    if s.len() > 128 { return "" }
+    for b in std.bytes.of_str(s) {
+        if !(b >= 48u8 && b <= 57u8 || b >= 65u8 && b <= 90u8 || b >= 97u8 && b <= 122u8) &&
+            b != 45u8 && b != 95u8 && b != 46u8 { return "" }
+    }
+    s.clone()
+}
+
+fn curl_report(mut t: CurlTask, mut h: Http) {
+    let out = std.bytes.Bytes.new()
+    while true {
+        let n = t.child.read_stderr_within(mut out, 0) catch { std.sys.IoError { .. } => break }
+        if n == 0 || out.len() > 1024 { break }
+    }
+    let status = std.text.from_utf8_lossy(out.view_of())
+    let i = std.text.find_byte_in(status, 0, status.len(), 10)
+    if i == 1 && status.starts_with("0") { h.exit_ok = true }
+    if i < status.len() {
+        let end = std.text.find_byte_in(status, i+1, status.len(), 10)
+        let id = safe_tag(status[i+1..end].clone())
+        if id.starts_with("req_") { h.request_id = id }
+    }
+}
+
+fn http_ok(h: Http) -> bool { h.exit_ok && h.code == 200 && !h.failed }
+
+fn oauth_error(h: Http) -> str {
+    let v = json_value(h.body)
+    let flat = json_text(v, "error")
+    if flat.len() > 0 { flat } else { json_text(json_get(v, "error"), "code") }
+}
+
+fn dead_refresh(code: str) -> bool {
+    code == "invalid_grant" || code == "invalid_refresh_token" || code == "token_expired" ||
+    code == "refresh_token_expired" || code == "refresh_token_invalidated" || code == "refresh_token_reused"
+}
+
+test "only the documented permanent refresh errors sign out" {
+    for code in ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
+        "refresh_token_invalidated", "refresh_token_reused"] { assert dead_refresh(code) }
+    for code in ["", "invalid_client", "refresh_token_unknown", "server_error"] { assert !dead_refresh(code) }
+}

@@ -1,0 +1,311 @@
+/// Asks for Accessibility when something needs it, stays beside System Settings until macOS says
+/// yes, then goes back to what needed it.
+namespace muoi
+
+/// `Leaving`: the panel is on its way out. `Back`: waits for the app that was in front.
+@derive(Copy, Eq)
+pub enum AccessStep { Idle, Asking, Leaving, Waiting, Granted, Back }
+
+@derive(Copy, Eq)
+pub enum AccessMsg { Pull, Stop }
+
+/// `view` and `clip`: what to go back to, in the app at `app`. `later`: the user said not now, so ↵
+/// on a clip copies without asking again; `later_changed` asks to save it.
+pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, began: u64 = 0, due: u64 = 0, at: f32 = 0.0 }
+
+const CARD_W: f32 = 520.0
+const CARD_H: f32 = 92.0
+const CARD_ICON: u64 = 96
+const ASK_NS: u64 = 1_000_000_000
+const GIVE_UP_NS: u64 = 600_000_000_000
+const POUR_MS: f32 = 420.0
+const SHOW_MS: f32 = 1100.0
+const BACK_NS: u64 = 2_000_000_000
+const LEFT_DOWN: u64 = 1
+const LEFT_DRAGGED: u64 = 6
+const PANE: str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+
+extern service Drag {
+    @objc_class("NSBundle") fn bundle_class() -> Obj
+    @objc("mainBundle") fn main_bundle(class: Obj) -> Obj
+    @objc("bundlePath") fn bundle_path(bundle: Obj) -> Obj
+    @objc_class("NSURL") fn url_class() -> Obj
+    @objc("fileURLWithPath:") fn file_url(class: Obj, path: Obj) -> Obj
+    @objc_class("NSObject") fn object_class() -> Obj
+    @objc_class("NSDraggingItem") fn item_class() -> Obj
+    @objc("alloc") fn alloc(class: Obj) -> Obj
+    @objc("new") fn new_object(class: Obj) -> Obj
+    @objc("release") fn release(object: Obj)
+    @objc("initWithPasteboardWriter:") fn init_item(allocated: Obj, writer: Obj) -> Obj
+    @objc("setDraggingFrame:contents:") fn set_frame(item: Obj, move frame: NsRect, contents: Obj)
+    @objc("currentEvent") fn event(app: Obj) -> Option<Obj>
+    @objc("type") fn event_kind(event: Obj) -> u64
+    @objc("window") fn event_window(event: Obj) -> Option<Obj>
+    @objc("locationInWindow") fn event_place(event: Obj) -> NsPoint
+    @objc("beginDraggingSessionWithItems:event:source:") fn begin(view: Obj, items: Obj, event: Obj, source: Obj) -> Option<Obj>
+    fn find_class(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass"
+    fn add_mask(class: Obj, name: Obj, code: std.ffi.CFn<fn(Obj, Obj, Obj, i64) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("muoi_drag_mask") fn mask_fn() -> std.ffi.CFn<fn(Obj, Obj, Obj, i64) -> u64>
+}
+
+/// A drop may copy, link or do what the other app likes.
+@c_fn("muoi_drag_mask")
+pub fn drag_mask(_source: Obj, _name: Obj, _session: Obj, _context: i64) -> u64 { 7 }
+
+fn drag_source() -> Option<Obj> needs { Mac, Drag } {
+    if Drag.find_class(c"MuoiDragSource") is .Some(class) { return .Some(Drag.new_object(class)) }
+    let .Some(class) = Mac.new_class(Drag.object_class(), c"MuoiDragSource", 0) else { return .None }
+    let _ = Drag.add_mask(class, Mac.selector(c"draggingSession:sourceOperationMaskForDraggingContext:"), Drag.mask_fn(), c"Q@:@q")
+    Mac.register(class)
+    .Some(Drag.new_object(class))
+}
+
+/// Hands the file at `path` to macOS as a drag that starts under the mouse. pkg/ui has no such call.
+/// AppKit holds the main loop until the drop, and pkg/ui then reports the end of the press as another
+/// start, so only a mouse button that is down counts.
+fn drag_out(path: str, event: Obj) -> bool needs { Mac, Drag } {
+    if Drag.event_kind(event) != LEFT_DOWN && Drag.event_kind(event) != LEFT_DRAGGED { return false }
+    let .Some(name) = ns(path) else { return false }
+    let .Some(window) = Drag.event_window(event) else { return false }
+    let .Some(view) = Mac.content_view(window) else { return false }
+    let .Some(icon) = Mac.icon(Mac.workspace(Mac.workspace_class()), name) else { return false }
+    // AppKit keeps the source for as long as the drag lasts, and there is only ever one.
+    let .Some(source) = drag_source() else { return false }
+    let item = Drag.init_item(Drag.alloc(Drag.item_class()), Drag.file_url(Drag.url_class(), name))
+    defer Drag.release(item)
+    let at = Drag.event_place(event)
+    Drag.set_frame(item, NsRect { x: at.x - 24.0, y: at.y - 24.0, w: 48.0, h: 48.0 }, icon)
+    let items = Mac.new_array(Mac.array_class())
+    Mac.add_object(items, item)
+    Drag.begin(view, items, event, source) is .Some(_)
+}
+
+/// Since macOS 27.3 the list takes no drop: the app is picked from the window behind its + button.
+fn picks_apps() -> bool needs { Board } { framework_text(c"kAXTrustedCheckTargetAllApplications") is .Some(_) }
+
+fn need_access(mut s: State, view: View, clip: Option<u64>) {
+    s.menu = Menu {}
+    s.note = ""
+    s.cue = .Some(Cue.No)
+    s.access.step = AccessStep.Asking
+    s.access.view = view
+    s.access.clip = clip
+}
+
+/// ↵ on a clip: pastes, or asks once for the permission to, or copies.
+fn use_clip(mut s: State, clip: u64) {
+    if !s.clip.trusted && !s.access.later { need_access(mut s, View.Clipboard, .Some(clip)); return }
+    s.clip.ask = ClipAsk.Run { clip, action: if s.clip.trusted { Action.Paste } else { Action.Copy } }
+}
+
+fn not_now(mut s: State) {
+    s.access.step = AccessStep.Idle
+    // Without the permission there is no text to show, so the panel leaves.
+    if s.access.view == View.Improve { s.done = true }
+    if s.access.view != View.Clipboard { return }
+    s.access.later = true
+    s.access.later_changed = true
+    if s.access.clip is .Some(clip) { s.clip.ask = ClipAsk.Run { clip, action: Action.Copy } }
+    s.access.clip = .None
+}
+
+/// The panel went away without an answer, so the next ↵ on a clip may ask again.
+fn leave_access(mut s: State) { if s.access.step == AccessStep.Asking { s.access.step = AccessStep.Idle } }
+
+/// Takes the keys of the page that asks. True when `msg` was for it.
+fn on_access(mut s: State, msg: Msg) -> bool {
+    match msg {
+        .Access(.Pull) => { s.access.pull = true; true }
+        .Access(.Stop) => { s.access.step = AccessStep.Idle; true }
+        .Open => {
+            if s.access.step != AccessStep.Asking { return false }
+            s.access.app = s.uses.front.clone()
+            s.access.step = AccessStep.Leaving
+            true
+        }
+        .Escape => if s.access.step == AccessStep.Asking { not_now(mut s); true } else { false }
+        .Query(_) | .Go(_) | .Summon(_) => {
+            if s.access.step == AccessStep.Asking { s.access.step = AccessStep.Idle }
+            false
+        }
+        .Up | .Down | .Erase | .OpenNth(_) | .Menu | .Force | .Google | .Clip(_) | .Improve(_) | .Link(_) => s.access.step == AccessStep.Asking
+        _ => false
+    }
+}
+
+/// Clears Muỗi's own entry when it gives nothing: it is missing, off, or left by a build with another
+/// signature, which shows as on and never works.
+fn clear_entry() needs { Board, std.sys.Process } {
+    if Board.ax_trusted() { return }
+    let cmd = std.sys.command("/usr/bin/tccutil")
+    cmd.args = ["reset", "Accessibility", DOMAIN]
+    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
+}
+
+fn open_pane() needs { Mac, Drag } {
+    let .Some(text) = ns(PANE) else { return }
+    let .Some(url) = Mac.make_url(Drag.url_class(), text) else { return }
+    let _ = Mac.open_url(Mac.workspace(Mac.workspace_class()), url)
+}
+
+/// The bottom centre of the screen under the mouse, below where System Settings opens.
+fn card_origin() -> ui.app.Point needs { Mac } {
+    let m = mouse()
+    let (_, vis) = screen_at(m.x, m.y)
+    ui.app.Point { x: vis.x + (vis.w - CARD_W) / 2.0, y: vis.y + 24.0 }
+}
+
+/// Follows the guide. Returns the milliseconds until it wants another turn.
+fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, Board, Drag, std.Unsafe, std.sys.Clock, std.sys.Process, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    if s.access.later_changed {
+        s.access.later_changed = false
+        write_list("access", if s.access.later { ["later=on"] } else { [] })
+    }
+    match s.access.step {
+        .Idle | .Asking => return ui.app.DEFAULT_IDLE_WAIT_MS
+        .Leaving => {
+            if s.shown { s.done = true; return 4 }
+            clear_entry()
+            ask_to_paste()
+            open_pane()
+            if Mac.utf8(Drag.bundle_path(Drag.main_bundle(Drag.bundle_class()))) is .Some(path) { s.access.bundle = path }
+            s.access.origin = card_origin()
+            s.access.icon = ui.ImageId.none()
+            s.access.pull = false
+            s.access.at = 0.0
+            s.access.began = now
+            s.access.due = now + ASK_NS
+            s.access.step = AccessStep.Waiting
+            4
+        }
+        .Waiting => {
+            // Muỗi was called again: the page offers the same step once more.
+            if s.shown { s.access.step = AccessStep.Asking; r.invalidate(Win.Panel); return 4 }
+            if s.access.icon.is_none() && r.is_open(Win.Access) {
+                s.access.icon = upload_to(mut r, Win.Access, icon_rgba(s.access.bundle, CARD_ICON), CARD_ICON, CARD_ICON)
+                r.invalidate(Win.Access)
+            }
+            if s.access.pull {
+                s.access.pull = false
+                if Drag.event(Mac.shared_app(Mac.app_class())) is .Some(event) { let _ = drag_out(s.access.bundle, event) }
+            }
+            if now < s.access.due { return until(s.access.due) }
+            s.access.due = now + ASK_NS
+            if can_paste() {
+                s.access.step = AccessStep.Granted
+                s.access.began = now
+                return 4
+            }
+            if now > s.access.began + GIVE_UP_NS { s.access.step = AccessStep.Idle }
+            ASK_NS / 1_000_000
+        }
+        .Granted => {
+            s.access.at = (now - s.access.began).to_f32() / 1_000_000.0
+            r.invalidate(Win.Access)
+            if s.access.at < SHOW_MS { return 4 }
+            if s.access.app.len() > 0 { open_app(s.access.app, "", "") }
+            s.access.began = now
+            s.access.step = AccessStep.Back
+            4
+        }
+        .Back => {
+            if s.access.app.len() > 0 && front_path() != s.access.app && now < s.access.began + BACK_NS { return 30 }
+            s.access.step = AccessStep.Idle
+            s.next = s.access.view
+            s.wanted = true
+            1
+        }
+    }
+}
+
+fn draw_access(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let lines: Vec<str> = match s.access.view {
+        .Clipboard => ["↵ can paste into the app you came from.", "macOS wants your yes for that, once."]
+        .Improve => ["Muỗi can read the text you selected.", "macOS wants your yes for that, once."]
+        _ => ["Muỗi can paste for you and read what you selected.", "macOS wants your yes for that, once."]
+    }
+    lines.push("")
+    lines.push("It presses ⌘C and ⌘V only when you ask, and reads")
+    lines.push("only the field you are in. The rest works without it.")
+    invite(s, lines, "↵ open System Settings", lk, mut v)
+}
+
+/// The card beside System Settings: Muỗi's icon to drag, and what to do with it.
+fn draw_card(s: State, picks: bool, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    let card = v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0, clip_children: true })
+    let tile = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.06)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: 12.0 })
+    v.stack("card", ui.Box { style: card, w: .Fill, h: .Fill }) { mut v =>
+        v.row("body", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+            v.row("tile", ui.Box { style: tile, w: .Fixed(64.0), h: .Fixed(64.0), align: .Center, justify: .Center }) { mut v =>
+                if !s.access.icon.is_none() { v.image_styled("i", ui.Size { w: 48.0, h: 48.0 }, s.access.icon, ui.StyleId.none()) }
+                v.on_drag { ev => if ev.kind is .Start { .Some(Msg.Access(AccessMsg.Pull)) } else { .None } }
+            }
+            v.col("say", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("a", if picks { "press +, pick Muỗi, then Add" } else { "turn on Muỗi in the list above" }, lk.text)
+                v.text("b", if picks { "then Override System Protections" } else { "not there? drag this icon into the list" }, lk.muted)
+            }
+            v.row("stop", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.on_click(.Access(AccessMsg.Stop))
+                v.text("t", "stop", lk.muted)
+            }
+        }
+        if s.access.step == AccessStep.Granted || s.access.step == AccessStep.Back { draw_yes(s, lk, mut v) }
+    }
+}
+
+/// Blood runs down the card, and the word is left in it.
+fn draw_yes(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let p = if s.reduced { 1.0 } else { std.num.min<f32>(1.0, s.access.at / POUR_MS) }
+    let y = (CARD_H + 30.0) * std.f32.pow(p, 1.8)
+    v.rect("blood", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }), w: .Fill, h: .Fixed(std.num.min<f32>(y, CARD_H)) })
+    if y < CARD_H {
+        v.canvas_static("runs", ui.Size { w: CARD_W, h: CARD_H }) { mut cx =>
+            for run in runs() { if run.x < CARD_W - run.r { hang(mut cx, run.x, y - 0.5, run.r * 0.6, std.num.min<f32>(run.len * p, CARD_H - y), c(lk.p.accent)) } }
+        }
+    } else {
+        v.row("yes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "allowed, going back", lk.stamp_text) }
+    }
+}
+
+test "not now copies the clip and does not ask again" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    use_clip(mut s, 7)
+    assert s.access.step == AccessStep.Asking && s.clip.ask is .None
+    assert on_access(mut s, .Escape)
+    assert s.access.step == AccessStep.Idle && s.clip.ask == ClipAsk.Run { clip: 7, action: Action.Copy }
+    s.clip.ask = ClipAsk.None
+    use_clip(mut s, 8)
+    assert s.access.step == AccessStep.Idle && s.clip.ask == ClipAsk.Run { clip: 8, action: Action.Copy }
+}
+
+test "a page left by a click elsewhere does not come back" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    need_access(mut s, View.Clipboard, .Some(7))
+    leave_access(mut s)
+    assert s.access.step == AccessStep.Idle && !s.access.later
+    s.access.step = AccessStep.Leaving
+    leave_access(mut s)
+    assert s.access.step == AccessStep.Leaving
+}
+
+test "typing leaves the page, and ↵ is its own only while it asks" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    assert !on_access(mut s, .Open)
+    need_access(mut s, View.Improve, .None)
+    assert !on_access(mut s, .Query("a")) && s.access.step == AccessStep.Idle
+    need_access(mut s, View.Improve, .None)
+    s.uses.front = "/Applications/Safari.app"
+    assert on_access(mut s, .Open) && s.access.step == AccessStep.Leaving
+    assert s.access.app == "/Applications/Safari.app"
+    need_access(mut s, View.Improve, .None)
+    assert on_access(mut s, .Escape) && s.done && !s.access.later
+}
+
+test "with the permission on, a clip pastes without a question" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    s.clip.trusted = true
+    use_clip(mut s, 7)
+    assert s.access.step == AccessStep.Idle && s.clip.ask == ClipAsk.Run { clip: 7, action: Action.Paste }
+}

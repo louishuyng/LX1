@@ -1,0 +1,57 @@
+/// The tools of macOS that Muỗi runs, and what it gets from the web with one of them.
+namespace muoi
+
+const WEB_ONLY: str = "=https"
+
+/// A file on its way to `path`.
+linear struct Download { child: std.sys.IoChild, path: str, size: u64 }
+
+enum Loading { Part(f32), Done, Broken }
+
+/// What `argv` printed, when it ended well.
+fn run_tool(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    cmd.env = .Some([])
+    cmd.stdout = std.sys.Stream.Capture
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if out.status is .Code(0) { .Some(out.stdout.clone()) } else { .None }
+}
+
+/// The text at `link`, when it has at most `most` bytes.
+fn fetch_text(link: str, most: u64) -> Option<str> needs { std.sys.Process } {
+    run_tool(["/usr/bin/curl", "-q", "-sfL", "--proto", WEB_ONLY, "--proto-redir", WEB_ONLY, "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "$most", link.clone()])
+}
+
+fn start_download(link: str, path: str, size: u64) -> Option<Download> needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(["/usr/bin/curl", "-q", "-sfL", "--proto", WEB_ONLY, "--proto-redir", WEB_ONLY, "--connect-timeout", "10", "--max-time", "1800", "--speed-limit", "500", "--speed-time", "30", "--max-filesize", "$size", "-o", path.clone(), link.clone()])
+    cmd.env = .Some([])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return .None }
+    child.close_stdin()
+    .Some(Download { child: move child, path: path.clone(), size })
+}
+
+/// Waits a moment for more of the file.
+fn Download.step(mut d: Download) -> Loading needs { std.sys.Process, std.sys.Fs } {
+    let exit = d.child.wait_within(50_000_000) catch { std.sys.IoError { .. } => return .Broken }
+    if exit is .Some(how) { return if how is .Code(0) { .Done } else { .Broken } }
+    let info = std.sys.Fs.stat(d.path) catch { std.sys.IoError { .. } => return .Part(0.0) }
+    .Part(std.num.min<f32>(1.0, info.len.to_f32() / d.size.to_f32()))
+}
+
+fn end_download(move d: Download) needs { std.sys.Process } {
+    let Download { child, .. } = move d
+    child.abort()
+}
+
+/// Moves `path` to the Trash with macOS's own tool.
+fn move_to_trash(path: str) -> bool needs { std.sys.Process } { run_tool(["/usr/bin/trash", path.clone()]) is .Some(_) }
+
+test "a tool gives back what it printed, or nothing when it failed" {
+    provide { std.sys.Host } {
+        assert run_tool(["/bin/echo", "1.1"]) == .Some("1.1\n") && run_tool(["/usr/bin/false"]) is .None && run_tool(["/none"]) is .None
+    }
+}
+
+test "nothing but https is asked for" {
+    provide { std.sys.Host } { assert fetch_text("file:///etc/hosts", 65_536) is .None && fetch_text("http://127.0.0.1:9/", 10) is .None }
+}

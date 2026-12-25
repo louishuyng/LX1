@@ -1,0 +1,103 @@
+/// What the user chose for an extension, and which version the store brought.
+namespace muoi
+
+/// `version`: what the store brought; "" for a folder of the user's own. `files`: its hash then.
+/// `auto`: a new version comes on its own.
+@derive(std.Json, Eq)
+pub struct Owned { id: str, version: str = "", files: str = "", on: bool = true, auto: bool = true, chord: str = "" }
+
+/// Every extension's shortcut has a number from here on, below those of the links.
+const EXT_HOTKEY: u32 = 800u32
+const MOST_OWNED: u64 = 100
+
+fn owned_from(saved: Vec<str>) -> Vec<Owned> {
+    let out: Vec<Owned> = []
+    for line in saved {
+        let o = std.json.decode<Owned>(line) catch { std.json.Bad { .. } => continue }
+        if o.id.len() > 0 && out.len() < MOST_OWNED { out.push(move o) }
+    }
+    out
+}
+
+fn owned_lines(list: Vec<Owned>) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in list { if o != (Owned { id: o.id.clone() }) { out.push(std.json.encode(o)) } }
+    out
+}
+
+fn owned_at(s: State, id: str) -> Option<u64> {
+    for i in 0..s.ext.owned.len() { if s.ext.owned[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn owned(s: State, id: str) -> Owned { if owned_at(s, id) is .Some(i) { s.ext.owned[i].clone() } else { Owned { id: id.clone() } } }
+
+/// Keeps `next` as what is known of its extension, and saves it.
+fn own(mut s: State, move next: Owned) {
+    if owned_at(s, next.id) is .Some(i) { s.ext.owned[i] = move next } else if s.ext.owned.len() < MOST_OWNED { s.ext.owned.push(move next) }
+    s.ext.owned_changed = true
+    rechord_exts(mut s)
+}
+
+fn disown(mut s: State, id: str) {
+    s.ext.owned.retain(|o| o.id != id)
+    s.ext.allowed.retain(|a| !a.starts_with("$id="))
+    s.ext.allowed_changed = true
+    s.ext.owned_changed = true
+    rechord_exts(mut s)
+}
+
+fn is_ext_on(s: State, id: str) -> bool { owned(s, id).on }
+
+fn ext_named(s: State, id: str) -> Option<u64> {
+    for i in 0..s.ext.list.len() { if s.ext.list[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Reads the shortcuts again after a change. One of an extension that is off or gone is free.
+fn rechord_exts(mut s: State) {
+    let chords: Vec<(u64, Chord)> = []
+    for i in 0..s.ext.owned.len() {
+        let o = s.ext.owned[i].clone()
+        if o.on && o.chord.len() > 0 && ext_named(s, o.id) is .Some(_) && read_chord(o.chord) is .Some(chord) { chords.push((i, chord)) }
+    }
+    s.ext.chords = chords
+}
+
+/// The title of the extension that has `chord`, apart from `id`.
+fn ext_with(s: State, chord: Chord, id: str) -> Option<str> {
+    for (i, taken) in s.ext.chords { if taken == chord && s.ext.owned[i].id != id && ext_named(s, s.ext.owned[i].id) is .Some(k) { return .Some(s.ext.list[k].title.clone()) } }
+    .None
+}
+
+/// Takes `chord` as the shortcut of the extension; "" for none.
+fn chord_ext(mut s: State, id: str, chord: str) {
+    let o = owned(s, id)
+    o.chord = chord.clone()
+    own(mut s, move o)
+}
+
+fn flip_ext(mut s: State, id: str) {
+    let o = owned(s, id)
+    o.on = !o.on
+    s.note = "${if ext_named(s, id) is .Some(k) { s.ext.list[k].title.clone() } else { id.clone() }} is ${if o.on { "on" } else { "off" }}"
+    own(mut s, move o)
+}
+
+test "what was chosen for an extension comes back, and one left alone is not saved" {
+    let all: Vec<Owned> = [Owned { id: "a" }, Owned { id: "b", version: "1.2", files: "ab", auto: false, chord: "opt+cmd+B" }]
+    let back = owned_from(owned_lines(all))
+    assert back == [all[1].clone()] && owned_from(["{", "{}", "{\"id\":\"c\"}"]) == [Owned { id: "c" }]
+}
+
+test "a shortcut belongs to one extension that is on" {
+    let s = ext_state()
+    chord_ext(mut s, "pulls", "opt+cmd+p")
+    let .Some(chord) = read_chord("opt+cmd+p") else { assert false; return }
+    assert ext_with(s, chord, "") == .Some("Pull requests") && ext_with(s, chord, "pulls") is .None
+    flip_ext(mut s, "pulls")
+    assert !is_ext_on(s, "pulls") && s.ext.chords.len() == 0 && s.note == "Pull requests is off"
+    flip_ext(mut s, "pulls")
+    disown(mut s, "pulls")
+    assert ext_with(s, chord, "") is .None && is_ext_on(s, "pulls")
+}

@@ -1,0 +1,458 @@
+/// The names of the files and folders on this Mac, packed in memory, and the search through them.
+namespace muoi
+
+/// One file or folder. Its folder always comes before it, so one pass from the start can hand
+/// something down the whole tree.
+pub struct Index {
+    /// Every name as the disk has it. When its plain form differs, that form follows it.
+    text: std.bytes.Bytes
+    /// Where item `i` starts in `text`; one more than there are items.
+    at: Vec<u32>
+    /// Bytes of the name as the disk has it.
+    own: Vec<u16>
+    parent: Vec<u32>
+    /// Which letters and digits the name has, and which letters start a word in it.
+    mask: Vec<u64>
+    /// Which two letters stand side by side in the name, 64 bits shared by all pairs.
+    pairs: Vec<u64>
+    /// `FOLDER`, `GONE`, and from `DEPTH` up how many folders it is below the root.
+    kind: Vec<u8>
+    folders: Vec<Folder>
+    /// Folders before this one were read since the start.
+    read: u64 = 0
+    gone: u64 = 0
+}
+
+@derive(Copy)
+struct Folder { hash: u64, item: u32, time: i64 = 0 }
+
+const FOLDER: u8 = 1u8
+const GONE: u8 = 2u8
+const DEPTH: u8 = 2u8
+const MAX_DEPTH: u64 = 63
+
+/// Bits of a mask: 26 letters, 10 digits, 26 letters that start a word, and `ALIVE`.
+const DIGIT_BIT: u64 = 26
+const START_BIT: u64 = 36
+const ALIVE: u64 = 1 << 63
+
+/// At most this many points go to when and where a file is; together with `LONG_NAME` they stay
+/// below the ten points times eight that a word start is worth.
+const FILE_EXTRA: i64 = 49
+const LONG_NAME: i64 = 30
+
+/// Folders that a tool fills and nobody reads. `BUILT` counts only beside a file that names a project.
+const FILLED: Vec<str> = ["node_modules", "DerivedData", "Pods", "__pycache__", "Caches", "site-packages"]
+const BUILT: Vec<str> = ["build", "dist", "target", "out", "vendor"]
+const PROJECT: Vec<str> = ["package.json", "Cargo.toml", "Makefile", "CMakeLists.txt", "package.blood", "build.gradle", "Package.swift", "pubspec.yaml", "go.mod", "composer.json"]
+/// A folder that Finder shows as one file.
+const BUNDLES: Vec<str> = [".app", ".photoslibrary", ".framework", ".bundle", ".xcodeproj", ".xcworkspace", ".pkg", ".rtfd", ".pages", ".numbers", ".key", ".logicx", ".band", ".imovielibrary", ".fcpbundle", ".musiclibrary", ".tvlibrary", ".aplibrary"]
+/// Folders right below home that stay out: `Library`, and those macOS asks about, until the user adds them.
+const GUARDED: Vec<str> = ["Desktop", "Documents", "Downloads"]
+
+/// The libraries of Apple's Music and TV apps: a look inside may make macOS ask for the media library.
+const MUSIC: Vec<str> = ["Music", "iTunes"]
+const FILMS: Vec<str> = ["TV"]
+
+fn is_library(folder: [u8], name: [u8]) -> bool { ends_in(folder, ["/Music"]) && is_one_of(name, MUSIC) || ends_in(folder, ["/Movies"]) && is_one_of(name, FILMS) }
+
+fn new_index() -> Index {
+    Index { text: std.bytes.Bytes.new(), at: [0u32], own: [], parent: [], mask: [], pairs: [], kind: [], folders: [] }
+}
+
+fn size(ix: Index) -> u64 { ix.kind.len() }
+
+@overflow(wrap)
+fn hash_more(hash: u64, bytes: [u8]) -> u64 {
+    let h = hash
+    for b in bytes { h = (h ^ b.to_u64()) * 0x100_0000_01b3 }
+    h
+}
+
+fn path_hash(path: [u8]) -> u64 { hash_more(0xcbf2_9ce4_8422_2325, path) }
+
+/// A word starts after anything that is not a letter or a digit.
+fn starts_word(name: [u8], i: u64) -> bool {
+    if i == 0 { return true }
+    let b = name[i - 1]
+    !(b >= 97u8 && b <= 122u8 || b >= 48u8 && b <= 57u8 || b >= 128u8)
+}
+
+fn mask_of(name: [u8]) -> u64 {
+    let m = ALIVE
+    for i in 0..name.len {
+        let b = name[i]
+        if b >= 97u8 && b <= 122u8 {
+            let k = (b - 97u8).to_u64()
+            m |= 1 << k
+            if starts_word(name, i) { m |= 1 << (START_BIT + k) }
+        } else if b >= 48u8 && b <= 57u8 {
+            m |= 1 << (DIGIT_BIT + (b - 48u8).to_u64())
+        }
+    }
+    m
+}
+
+fn pair_bit(a: u8, b: u8) -> u64 { 1 << ((a.to_u64() * 37 + b.to_u64()) & 63) }
+
+fn pairs_of(name: [u8]) -> u64 {
+    let m: u64 = 0
+    for i in 1..name.len { m |= pair_bit(name[i - 1], name[i]) }
+    m
+}
+
+fn is_plain(name: [u8]) -> bool {
+    for b in name { if b >= 128u8 || b >= 65u8 && b <= 90u8 { return false } }
+    true
+}
+
+/// The plain name of item `i`.
+fn plain_name(ix: Index, i: u64) -> [u8] from { ix } {
+    let start = ix.at[i].to_u64()
+    let end = ix.at[i + 1].to_u64()
+    let own = ix.own[i].to_u64()
+    ix.text.view_range(if end - start > own { start + own } else { start }, end)
+}
+
+fn disk_name(ix: Index, i: u64) -> [u8] from { ix } {
+    let start = ix.at[i].to_u64()
+    ix.text.view_range(start, start + ix.own[i].to_u64())
+}
+
+fn is_folder(ix: Index, i: u64) -> bool { ix.kind[i] & FOLDER != 0u8 }
+fn is_gone(ix: Index, i: u64) -> bool { ix.kind[i] & GONE != 0u8 }
+fn depth_of(ix: Index, i: u64) -> u64 { (ix.kind[i] >> DEPTH).to_u64() }
+
+/// The root holds its whole path as its name, and no search finds it.
+fn add_root(mut ix: Index, path: str) {
+    let bytes: [u8] = std.bytes.of_str(path)
+    ix.folders.push(Folder { hash: path_hash(bytes), item: size(ix).to_u32() })
+    let me = size(ix).to_u32()
+    ix.text.push_bytes(bytes)
+    ix.at.push(ix.text.len().to_u32())
+    ix.own.push(bytes.len.to_u16())
+    ix.parent.push(me)
+    ix.mask.push(0)
+    ix.pairs.push(0)
+    ix.kind.push(FOLDER)
+}
+
+fn add_item(mut ix: Index, folder: Folder, name: [u8], is_dir: bool) {
+    let up = folder.item.to_u64()
+    ix.text.push_bytes(name)
+    let mask: u64 = 0
+    let pairs: u64 = 0
+    if is_plain(name) { mask = mask_of(name); pairs = pairs_of(name) } else {
+        let (other, _) = plain_bytes(std.text.from_utf8_lossy(name))
+        mask = mask_of(other)
+        pairs = pairs_of(other)
+        ix.text.push_bytes(other)
+    }
+    if is_dir { ix.folders.push(Folder { hash: hash_more(hash_more(folder.hash, [47u8]), name), item: size(ix).to_u32() }) }
+    let depth = std.num.min<u64>(depth_of(ix, up) + 1, MAX_DEPTH)
+    ix.at.push(ix.text.len().to_u32())
+    ix.own.push(name.len.to_u16())
+    ix.parent.push(folder.item)
+    ix.mask.push(mask)
+    ix.pairs.push(pairs)
+    ix.kind.push((if is_dir { FOLDER } else { 0u8 }) | (depth.to_u8() << DEPTH))
+}
+
+fn put_path(ix: Index, i: u64, mut out: std.bytes.Bytes) {
+    let chain: Vec<u64> = [i]
+    while ix.parent[chain[chain.len() - 1]].to_u64() != chain[chain.len() - 1] { chain.push(ix.parent[chain[chain.len() - 1]].to_u64()) }
+    out.clear()
+    for k in 0..chain.len() {
+        if k > 0 { out.push_byte(47u8) }
+        out.push_bytes(disk_name(ix, chain[chain.len() - 1 - k]))
+    }
+}
+
+fn path_of(ix: Index, i: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    put_path(ix, i, mut out)
+    out.into_str_lossy()
+}
+
+/// The folder at `path`, as its place in `folders`.
+fn folder_at(ix: Index, path: [u8]) -> Option<u64> {
+    let hash = path_hash(path)
+    let full = std.bytes.Bytes.new()
+    for k in 0..ix.folders.len() {
+        if ix.folders[k].hash != hash || is_gone(ix, ix.folders[k].item.to_u64()) { continue }
+        put_path(ix, ix.folders[k].item.to_u64(), mut full)
+        if std.bytes.eq(full.view_of(), path) { return .Some(k) }
+    }
+    .None
+}
+
+/// The item at `path`.
+fn item_at(ix: Index, path: [u8]) -> Option<u32> {
+    let slash: u64 = 0
+    for i in 0..path.len { if path[i] == 47u8 { slash = i } }
+    let .Some(k) = folder_at(ix, path[0..slash]) else { return .None }
+    let up = ix.folders[k].item
+    let parents = ix.parent.view_of()
+    let name = path[slash + 1..path.len]
+    for i in up.to_u64() + 1..parents.len { if parents[i] == up && !is_gone(ix, i) && std.bytes.eq(disk_name(ix, i), name) { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// Whether a name came or went in folder `k` since it was read.
+fn is_stale(ix: Index, k: u64) -> bool needs { std.os.Libc } {
+    if is_gone(ix, ix.folders[k].item.to_u64()) { return false }
+    let path = std.bytes.Bytes.new()
+    put_path(ix, ix.folders[k].item.to_u64(), mut path)
+    changed_at(path.view_of()) != ix.folders[k].time
+}
+
+fn ends_in(name: [u8], endings: Vec<str>) -> bool {
+    for e in endings {
+        let tail: [u8] = std.bytes.of_str(e)
+        if name.len > tail.len && std.bytes.eq(name[name.len - tail.len..name.len], tail) { return true }
+    }
+    false
+}
+
+fn is_one_of(name: [u8], names: Vec<str>) -> bool {
+    for n in names { if std.bytes.eq(name, std.bytes.of_str(n)) { return true } }
+    false
+}
+
+@derive(Copy)
+struct Seen { from: u64, len: u64, folder: bool }
+
+/// What one folder holds, without what stays out. `time` is when the folder itself last changed.
+struct Listing { names: std.bytes.Bytes, list: Vec<Seen>, time: i64 = 0}
+
+fn new_listing() -> Listing { Listing { names: std.bytes.Bytes.new(), list: [] } }
+
+const CHUNK: u64 = 32_768
+/// `DT_REG` and `DT_DIR` of `dirent.h`.
+const PLAIN_FILE: u8 = 8u8
+const DIRECTORY: u8 = 4u8
+
+/// Names and kinds only, which the disk keeps in the folder itself. Asking for dates as well makes it
+/// fetch every file, and that took four times as long.
+fn read_folder(mut l: Listing, mut chunk: std.bytes.Bytes, path: [u8], top: bool, skip: Vec<str>) -> bool needs { std.os.Libc } {
+    l.names.clear()
+    l.list.clear()
+    // Read before the names: a change in between makes the folder look old, and it is read again.
+    l.time = changed_at(path)
+    let dir = std.os.DirFd.open_dir_nofollow_bytes(path) catch { std.os.Errno { .. } => return false }
+    let whole = true
+    let cursor = std.os.DirCursor.new()
+    while true {
+        let entry = cursor.next(dir, mut chunk, CHUNK) catch { std.os.Errno { .. } => { whole = false; break } }
+        let .Some(e) = entry else { break }
+        let name = chunk.view_range(e.name_off, e.name_off + e.name_len)
+        if name.len == 0 || name[0] == 46u8 || e.dtype != PLAIN_FILE && e.dtype != DIRECTORY { continue }
+        let folder = e.dtype == DIRECTORY
+        if folder && (is_one_of(name, FILLED) || is_library(path, name)) || top && is_one_of(name, skip) { continue }
+        l.list.push(Seen { from: l.names.len(), len: name.len, folder })
+        l.names.push_bytes(name)
+    }
+    dir.close_quiet()
+    let project = false
+    for s in l.list { if !s.folder && is_one_of(l.names.view_range(s.from, s.from + s.len), PROJECT) { project = true; break } }
+    if project {
+        let names = l.names.view_of()
+        l.list.retain(|s| !(s.folder && is_one_of(names[s.from..s.from + s.len], BUILT)))
+    }
+    whole
+}
+
+/// Nanoseconds since 1970 of the last change to the folder at `path`, or 0.
+fn changed_at(path: [u8]) -> i64 needs { std.os.Libc } {
+    let st = std.os.lstat_bytes(path) catch { std.os.Errno { .. } => return 0 }
+    let t = std.sys.stat_mtime(st)
+    t.sec * 1_000_000_000 + t.nsec
+}
+
+/// Folders read at the same time. Most of a read is waiting for the disk.
+const READERS: u64 = 8
+
+/// Reads up to `count` folders that were never read. True while more wait.
+fn read_more(mut ix: Index, skip: Vec<str>, count: u64) -> bool needs { std.os.Libc, Threads, std.tasks.Tasks } {
+    let next: Vec<u64> = []
+    while next.len() < count && ix.read < ix.folders.len() {
+        if !is_gone(ix, ix.folders[ix.read].item.to_u64()) { next.push(ix.read) }
+        ix.read += 1
+    }
+    let (a, b, c, d, e, f, g, h) = all {
+        read_part(ix, next, 0, skip), read_part(ix, next, 1, skip), read_part(ix, next, 2, skip), read_part(ix, next, 3, skip),
+        read_part(ix, next, 4, skip), read_part(ix, next, 5, skip), read_part(ix, next, 6, skip), read_part(ix, next, 7, skip),
+    }
+    let parts = [a, b, c, d, e, f, g, h]
+    for i in 0..next.len() {
+        let l = parts[i % READERS][i / READERS]
+        ix.folders[next[i]].time = l.time
+        let folder = ix.folders[next[i]]
+        for s in l.list { add_seen(mut ix, folder, l, s) }
+    }
+    ix.read < ix.folders.len()
+}
+
+/// One reader's share of the folders.
+fn read_part(ix: Index, next: Vec<u64>, reader: u64, skip: Vec<str>) -> Vec<Listing> needs { std.os.Libc, Threads } {
+    let _ = Threads.quality(UTILITY, 0i32)
+    defer { let _ = Threads.quality(USUAL, 0i32) }
+    let out: Vec<Listing> = []
+    let chunk = std.bytes.Bytes.zeroed(CHUNK)
+    let path = std.bytes.Bytes.new()
+    let i = reader
+    while i < next.len() {
+        let item = ix.folders[next[i]].item.to_u64()
+        put_path(ix, item, mut path)
+        let l = new_listing()
+        let _ = read_folder(mut l, mut chunk, path.view_of(), depth_of(ix, item) == 0, skip)
+        out.push(move l)
+        i += READERS
+    }
+    out
+}
+
+fn add_seen(mut ix: Index, folder: Folder, l: Listing, s: Seen) {
+    let name = l.names.view_range(s.from, s.from + s.len)
+    // An app has its own row already.
+    if ends_in(name, [".app"]) { return }
+    add_item(mut ix, folder, name, s.folder && !ends_in(name, BUNDLES))
+}
+
+/// Reads folder `k` again and takes over what changed. New folders wait for `read_more`. True when
+/// something came or went.
+fn refresh_folder(mut ix: Index, k: u64, mut l: Listing, mut chunk: std.bytes.Bytes, skip: Vec<str>) -> bool needs { std.os.Libc } {
+    let folder = ix.folders[k]
+    let up = folder.item.to_u64()
+    if is_gone(ix, up) || k >= ix.read { return false }
+    let path = std.bytes.Bytes.new()
+    put_path(ix, up, mut path)
+    let whole = read_folder(mut l, mut chunk, path.view_of(), depth_of(ix, up) == 0, skip)
+    if !whole {
+        if l.time != 0 || up == 0 { return false }
+        bury(mut ix, up)
+        sweep(mut ix, up)
+        return true
+    }
+    ix.folders[k].time = l.time
+    let had = std.Map.new<u64, u32>()
+    let parent = ix.parent.view_of()
+    for i in up + 1..parent.len { if parent[i] == folder.item && !is_gone(ix, i) { had.insert(path_hash(disk_name(ix, i)), i.to_u32()) } }
+    let changed = false
+    for s in l.list {
+        let hash = path_hash(l.names.view_range(s.from, s.from + s.len))
+        if had.remove(hash) is .None {
+            let before = size(ix)
+            add_seen(mut ix, folder, l, s)
+            if size(ix) > before { changed = true }
+        }
+    }
+    let lost = had.values()
+    for i in lost { bury(mut ix, i.to_u64()) }
+    if lost.len() > 0 { sweep(mut ix, up) }
+    changed || lost.len() > 0
+}
+
+fn bury(mut ix: Index, i: u64) {
+    ix.kind[i] = ix.kind[i] | GONE
+    ix.mask[i] = 0
+    ix.gone += 1
+}
+
+/// Takes out everything in the folders that are gone, from item `from` on.
+fn sweep(mut ix: Index, from: u64) {
+    for i in from + 1..size(ix) { if !is_gone(ix, i) && is_gone(ix, ix.parent[i].to_u64()) { bury(mut ix, i) } }
+}
+
+/// The same index without what is gone, and without spare room.
+fn packed(ix: Index) -> Index {
+    let n = size(ix) - ix.gone
+    let out = Index { text: std.bytes.Bytes.with_capacity(ix.text.len()), at: Vec.with_capacity<u32>(n + 1), own: Vec.with_capacity<u16>(n), parent: Vec.with_capacity<u32>(n), mask: Vec.with_capacity<u64>(n), pairs: Vec.with_capacity<u64>(n), kind: Vec.with_capacity<u8>(n), folders: Vec.with_capacity<Folder>(ix.folders.len()) }
+    out.at.push(0u32)
+    let place: Vec<u32> = Vec.with_capacity<u32>(size(ix))
+    for i in 0..size(ix) {
+        place.push(size(out).to_u32())
+        if is_gone(ix, i) { continue }
+        out.text.push_bytes(ix.text.view_range(ix.at[i].to_u64(), ix.at[i + 1].to_u64()))
+        out.at.push(out.text.len().to_u32())
+        out.own.push(ix.own[i])
+        out.parent.push(place[ix.parent[i].to_u64()])
+        out.mask.push(ix.mask[i])
+        out.pairs.push(ix.pairs[i])
+        out.kind.push(ix.kind[i])
+    }
+    for k in 0..ix.folders.len() {
+        let f = ix.folders[k]
+        if is_gone(ix, f.item.to_u64()) { continue }
+        if k < ix.read { out.read += 1 }
+        out.folders.push(Folder { hash: f.hash, item: place[f.item.to_u64()], time: f.time })
+    }
+    out
+}
+
+fn test_index(paths: Vec<str>) -> Index {
+    let ix = new_index()
+    add_root(mut ix, "/home")
+    for p in paths {
+        let dir = p.ends_with("/")
+        let bytes: [u8] = std.bytes.of_str(if dir { p[0..p.len() - 1] } else { p })
+        let slash: u64 = 0
+        for i in 0..bytes.len { if bytes[i] == 47u8 { slash = i } }
+        let .Some(k) = folder_at(ix, bytes[0..slash]) else { continue }
+        let folder = ix.folders[k]
+        add_item(mut ix, folder, bytes[slash + 1..bytes.len], dir)
+    }
+    ix.read = ix.folders.len()
+    ix
+}
+
+test "the index gives back every path, with and without the gone ones" {
+    let ix = test_index(["/home/Ảnh/", "/home/Ảnh/Đà Lạt.jpg", "/home/work/", "/home/work/a/", "/home/work/a/b.txt", "/home/c.txt"])
+    assert path_of(ix, 2) == "/home/Ảnh/Đà Lạt.jpg" && std.text.from_utf8_lossy(plain_name(ix, 2)) == "da lat.jpg"
+    assert item_at(ix, std.bytes.of_str("/home/work/a/b.txt")) == .Some(5u32) && item_at(ix, std.bytes.of_str("/home/work/no")) is .None
+    bury(mut ix, 3)
+    sweep(mut ix, 0)
+    assert ix.gone == 3 && folder_at(ix, std.bytes.of_str("/home/work/a")) is .None
+    let small = packed(ix)
+    assert size(small) == 4 && small.gone == 0 && small.folders.len() == 2 && path_of(small, 3) == "/home/c.txt" && path_of(small, 2) == "/home/Ảnh/Đà Lạt.jpg"
+}
+
+fn put_empty(root: str, path: str) needs { std.sys.Fs } {
+    let empty: Vec<u8> = []
+    std.sys.Fs.write("$root/$path", empty) catch { std.sys.IoError { .. } => {} }
+}
+
+test "a scan leaves out what nobody looks for, and takes over changes" {
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-files-${std.sys.Clock.now()}"
+        for d in ["", "/notes", "/Documents", "/.ssh", "/app", "/app/node_modules", "/app/build", "/build", "/Fish.app", "/Set.photoslibrary"] { std.sys.Fs.create_dir("$root$d") catch { std.sys.IoError { .. } => {} } }
+        for f in ["notes/plan.txt", "Documents/tax.pdf", ".ssh/key", "app/package.json", "app/node_modules/x.js", "app/build/out.js", "build/house.txt", "Fish.app/in", "Set.photoslibrary/in.jpg"] { put_empty(root, f) }
+        let ix = new_index()
+        add_root(mut ix, root)
+        while read_more(mut ix, ["Library", "Documents"], 4) {}
+        let names: Vec<str> = []
+        for i in 1..size(ix) { names.push(std.text.from_utf8_lossy(disk_name(ix, i))) }
+        names.sort()
+        assert names == ["Set.photoslibrary", "app", "build", "house.txt", "notes", "package.json", "plan.txt"]
+        let l = new_listing()
+        let chunk = std.bytes.Bytes.zeroed(CHUNK)
+        let .Some(k) = folder_at(ix, std.bytes.of_str("$root/notes")) else { assert false; return }
+        assert !refresh_folder(mut ix, k, mut l, mut chunk, [])
+        put_empty(root, "notes/new.txt")
+        assert is_stale(ix, k)
+        std.sys.Fs.remove("$root/notes/plan.txt") catch { std.sys.IoError { .. } => {} }
+        assert refresh_folder(mut ix, k, mut l, mut chunk, [])
+        assert item_at(ix, std.bytes.of_str("$root/notes/new.txt")).is_some() && item_at(ix, std.bytes.of_str("$root/notes/plan.txt")).is_none()
+        std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+test "the libraries of Music and TV stay closed" {
+    library_is("/Users/a/Music", "Music", true)
+    library_is("/Users/a/Music", "iTunes", true)
+    library_is("/Users/a/Movies", "TV", true)
+    library_is("/Users/a/Music", "Demos", false)
+    library_is("/Users/a/Projects", "Music", false)
+}
+
+fn library_is(folder: str, name: str, closed: bool) { assert is_library(std.bytes.of_str(folder), std.bytes.of_str(name)) == closed }

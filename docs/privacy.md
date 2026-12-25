@@ -1,0 +1,76 @@
+# Privacy
+
+Muỗi has no server and collects nothing. Two features send what you select or type, *improve* and *ask*, and only after you connect an AI account: your ChatGPT account, or Claude with an API key of your own.
+
+Muỗi also asks GitHub once a day whether there is a newer version, and downloads it. After a failure it asks again in an hour, and it asks when you press *check*. GitHub sees your IP address, as it does for any download. It never asks before you have read the line that says so, and *update on its own* in settings, under *general*, turns it off.
+
+The extension store is one file on GitHub. Muỗi asks for it when you open the store, and once a day while an extension from the store is on this Mac, again in an hour after a failure, and when you press *check*. An install or an update downloads one zip from GitHub. GitHub sees your IP address, not what you type in the store. An extension you installed is updated on its own until you turn that off on its page in settings. It never is when the new version starts another program or says that it uses more: then Muỗi waits for you.
+
+| It sends | To | When |
+|---|---|---|
+| The text you selected, and how you want it changed | OpenAI, under your own ChatGPT plan | When you press <kbd>⌥I</kbd> while connected, or ask for another version |
+| The question you typed, and up to 40,000 bytes of the questions and answers before it | The one you picked: OpenAI, under your own ChatGPT plan, or Anthropic, billed to your own API key | When you press <kbd>↵</kbd> in *ask*, or <kbd>⌘J</kbd> on what you typed |
+| Your Claude API key, and the question which models it can use | Anthropic | The key goes along with each question to Claude. The question about models goes when you connect the key, and when the model Muỗi asks for is gone |
+| What signing in to ChatGPT needs | OpenAI | When you connect, stay connected or sign out |
+| The question which models your plan offers | OpenAI | Once each time Muỗi starts, while *improve* or *ask* is on and ChatGPT is connected |
+
+Muỗi asks OpenAI not to store the request. What OpenAI does with it follows your ChatGPT settings, and what Anthropic does with it follows the terms of your API account. The AI sees only what the table says: no files, no screen, no other app. A Google search opens in your browser, which sends your words to Google. A quick link opens in the app you chose for it and hands over what you filled in. Muỗi itself never loads a link, so it has no website icons.
+
+| It reads | Why |
+|---|---|
+| The apps in your Applications folders, and which ones run | To list, open and quit them |
+| The names of the fonts on your Mac | To list them on the appearance page |
+| The names of files and folders in your home folder, and when the ones it shows were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library`, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
+| CPU, memory and disk use of running processes | For the monitor while it is open, and twice for the veins each time the app list appears. Never saved |
+| The text you selected, and the field it is in | For *improve*, only when you press its key. Password fields are refused |
+| What you open from the panel, and what you typed for it, when that is 12 letters or fewer | For *suggestions*. Shortcuts, the Dock and Google searches are not counted |
+| When macOS last saw each app open | To have *suggestions* before it has learned any. Read once an hour and never saved |
+| The Markdown files in your notes folder, `~/Notes` until you choose another one | For *notes*: when Muỗi starts, each time the panel closes, and while a note or the list of notes is on screen. The text stays in memory for the search. The main list finds a note by its title only |
+| The files in `~/.config/muoi/extensions` | For *extensions*: the name of each one when the panel opens, and all its files right before it runs, to see whether they changed |
+| The clipboard, or the text you selected | For a quick link that asks for `{clipboard}` or `{selection}`, and for one that you run by its own shortcut. Only at that moment |
+| What you copy, and the app you copied it from. For an image file, the image and its name | For the clipboard history, only after you choose *start saving* |
+
+| It stores | Where |
+|---|---|
+| Favorites, shortcuts, options, the look you chose and the window position | macOS defaults, `dev.louishuyng.muoi` |
+| The clipboard history: the last 300 items, or the number you chose, and your favorites | `~/Library/Application Support/dev.louishuyng.muoi/clipboard`, readable by your account only |
+| Your notes, as Markdown files | `~/Notes`, or the folder you chose. Muỗi makes it when you write the first note |
+| Where the floating note stood, its size, and the name of its file | macOS defaults, `dev.louishuyng.muoi` |
+| Which extensions you allowed to run, with a fingerprint of their files, and for each one its version, its shortcut and whether it is on | macOS defaults, `dev.louishuyng.muoi` |
+| The last list of the extension store, with its icons | `store` in the same folder as the clipboard history |
+| The extensions, and what each one saves for itself | `~/.config/muoi/extensions` and `~/.config/muoi/extension-data` |
+| Your quick links, how often and when each was opened | `links/index.json` in the same folder. Not what you filled in |
+| What it learned for suggestions: at most 200 apps, features, settings, actions, extensions, quick links, notes and files you opened from the panel. A note goes by the name of its file. A single use fades within a month | `suggestions` in the same folder |
+| The last text you replaced, before and after, and the app it was in, until Muỗi sees that the new one arrived | `improve/last.json` in the same folder |
+| Your ChatGPT sign-in | macOS Keychain, `dev.louishuyng.muoi.chatgpt` |
+| Your Claude API key | macOS Keychain, `dev.louishuyng.muoi.claude` |
+| Which AI *ask* uses, and whether a Claude key is saved | macOS defaults, `dev.louishuyng.muoi` |
+| The email and ID of the ChatGPT accounts you connected, also after you disconnect, and a random ID for this Mac, which OpenAI gets when you sign in | macOS defaults, `dev.louishuyng.muoi` |
+
+A note is saved 0.7 s after the last key. If another app changed the file in the meantime, your text goes to a file of its own beside it, and both stay. A note you delete goes to the Trash.
+
+An extension is a program of its own. It can read your files and go online, and this page does not cover what it does. A person reads each one before it is in the store. What it says it uses is its maker's word, which Muỗi shows and cannot enforce. Muỗi gives it none of its own permissions, and never your clipboard, the text you selected or a token.
+
+What you ask and what the AI answers are never saved. Closing the panel forgets them.
+
+The clipboard history is not encrypted. Muỗi skips what an app marks as secret or temporary, as password managers do. It cannot recognise a password that you copied from anywhere else. To delete one item, press <kbd>⌘⌫</kbd>. To delete all of them, press <kbd>⌘K</kbd> and choose *delete everything*.
+
+Muỗi needs the Accessibility permission to read the text you selected and to press <kbd>⌘V</kbd> for you. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip or improve a text. *Not now* is remembered for clips, and *improve* asks again. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work.
+
+*Files* leaves out Desktop, Documents and Downloads until you turn them on in settings. Then macOS asks once for each. Muỗi never needs Full Disk Access. Turning *files* off drops every name from memory.
+
+Turning *use Caps Lock as ⌥* on in settings changes one key for the whole Mac until Muỗi quits. If another app already changes keys, Muỗi leaves them alone.
+
+To make Muỗi forget what it learned, press <kbd>⌘K</kbd> and choose *reset all rankings*. Turning *suggestions* off stops the learning and keeps the file.
+
+To disconnect an AI, press <kbd>⌘,</kbd> and open *AI account*. Press <kbd>↵</kbd> on *account* for ChatGPT, or on *API key* for Claude. This deletes the sign-in or the key from the Keychain. Do this before you delete Muỗi, because the commands below do not touch the Keychain.
+
+To delete everything else it stored except your notes, quit Muỗi and run:
+
+```sh
+defaults delete dev.louishuyng.muoi
+rm -r ~/Library/Application\ Support/dev.louishuyng.muoi
+rm -f ~/Library/Application\ Support/dev.louishuyng.muoi-chatgpt.lock
+```
+
+Your extensions, and any you wrote yourself, are in `~/.config/muoi`. Delete that folder too when you need none of them.

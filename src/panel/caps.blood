@@ -1,0 +1,96 @@
+/// Makes Caps Lock a second ⌥ while Muỗi runs, for people whom no other app gives a Hyper key.
+/// macOS keeps the change until it restarts, so after a crash Caps Lock is still ⌥ and not dead.
+namespace muoi
+
+@derive(Copy, Eq)
+pub enum CapsAsk { None, On, Off, Check }
+
+/// `on` is what the user chose.
+pub struct Caps { on: bool = false, ask: CapsAsk = CapsAsk.None }
+
+/// Who changed keys on this Mac: nobody, Muỗi, or somebody else, whose change stays.
+@derive(Copy, Eq)
+enum KeyMap { Free, Ours, Other }
+
+const CAPS_LOCK: str = "30064771129"
+const RIGHT_OPT: str = "30064771302"
+const CAPS_DOWN: u64 = 65536
+
+extern service Flags {
+    @objc_class("NSEvent") fn event_class() -> Obj
+    @objc("modifierFlags") fn now(class: Obj) -> u64
+}
+
+/// Reads what `hidutil` prints. It has one list for the whole Mac, and setting it drops the old one.
+fn key_map(printed: str) -> KeyMap {
+    let text = std.text.trim(printed)
+    let sources = std.text.split(text, "MappingSrc").len() - 1
+    if sources == 0 { return if text == "(null)" || std.text.replace(std.text.replace(text, "\n", ""), " ", "") == "()" { .Free } else { .Other } }
+    if sources == 1 && std.text.contains(text, "Src = $CAPS_LOCK") && std.text.contains(text, "Dst = $RIGHT_OPT") { .Ours } else { .Other }
+}
+
+fn hidutil(args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/hidutil")
+    cmd.args = args.clone()
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return "" }
+    if out.status is .Code(0) { out.stdout.clone() } else { "" }
+}
+
+fn read_key_map() -> KeyMap needs { std.sys.Process } { key_map(hidutil(["property", "--get", "UserKeyMapping"])) }
+
+/// Why Caps Lock could not become ⌥; none when it is.
+fn take_caps() -> Option<str> needs { Flags, std.sys.Process } {
+    match read_key_map() {
+        .Ours => return .None
+        .Other => return .Some("another app already changes keys on this Mac")
+        .Free => {}
+    }
+    // Nothing could turn it off again.
+    if Flags.now(Flags.event_class()) & CAPS_DOWN != 0 { return .Some("Caps Lock is on, turn it off first") }
+    let _ = hidutil(["property", "--set", "{\"UserKeyMapping\":[{\"HIDKeyboardModifierMappingSrc\":$CAPS_LOCK,\"HIDKeyboardModifierMappingDst\":$RIGHT_OPT}]}"])
+    if read_key_map() == KeyMap.Ours { .None } else { .Some("macOS did not let Muỗi change Caps Lock") }
+}
+
+fn give_caps_back() needs { std.sys.Process } {
+    if read_key_map() == KeyMap.Ours { let _ = hidutil(["property", "--set", "{\"UserKeyMapping\":[]}"]) }
+}
+
+/// ↵ on the row. Caps Lock can only be ⌥, so ⌥ leads while it is on.
+fn toggle_caps(mut s: State) {
+    if s.caps.on { s.caps.ask = CapsAsk.Off; return }
+    if s.leader != LEADER { set_leader(mut s, LEADER) }
+    if s.leader == LEADER { s.caps.ask = CapsAsk.On }
+}
+
+/// Does what was asked. Starting `hidutil` takes 10 ms, so `Check` waits until the panel is hidden.
+fn run_caps(mut s: State) needs { Mac, Flags, std.sys.Process } {
+    let ask = s.caps.ask
+    if ask == CapsAsk.None || ask == CapsAsk.Check && s.shown { return }
+    s.caps.ask = CapsAsk.None
+    if ask == CapsAsk.Check {
+        // A keyboard plugged in later, or a restart, starts without the change.
+        if s.caps.on { let _ = take_caps() }
+        return
+    }
+    if ask == CapsAsk.Off { give_caps_back() } else if take_caps() is .Some(why) { refuse(mut s, why); return }
+    s.caps.on = ask == CapsAsk.On
+    write_list("caps", if s.caps.on { ["lead=on"] } else { [] })
+    s.note = if s.caps.on { "Caps Lock is now ⌥" } else { "Caps Lock is itself again" }
+}
+
+test "only Muỗi's own change counts as its own" {
+    let ours = "(\n        {\n        HIDKeyboardModifierMappingDst = 30064771302;\n        HIDKeyboardModifierMappingSrc = 30064771129;\n    }\n)\n"
+    let escape = "(\n        {\n        HIDKeyboardModifierMappingDst = 30064771113;\n        HIDKeyboardModifierMappingSrc = 30064771129;\n    }\n)\n"
+    assert key_map("(null)\n") == KeyMap.Free && key_map("(\n)\n") == KeyMap.Free
+    assert key_map(ours) == KeyMap.Ours
+    assert key_map(escape) == KeyMap.Other && key_map("$ours$escape") == KeyMap.Other && key_map("") == KeyMap.Other
+}
+
+test "Caps Lock leads with ⌥, and another leader lets it go" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords(HYPER), leader: HYPER }
+    toggle_caps(mut s)
+    assert s.leader == LEADER && s.caps.ask == CapsAsk.On
+    s.caps = Caps { on: true }
+    set_leader(mut s, HYPER)
+    assert s.leader == HYPER && s.caps.ask == CapsAsk.Off
+}

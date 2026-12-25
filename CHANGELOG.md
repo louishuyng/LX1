@@ -1,0 +1,23 @@
+# Changelog
+
+What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
+
+## 1.0.0
+
+The first release. Muỗi is Vietnamese for mosquito: it opens your apps, and kills the one eating your CPU.
+
+- **Search** apps, settings, actions, quick links, extensions, note names and files in one list. Pick something once, and the same letters bring it to the top. It forgives a wrong letter, and finds Vietnamese with or without accents.
+- **Monitor** what eats your CPU, memory and disk, and force quit it.
+- **Clipboard** history for text, links, colours and images. Off until you say yes.
+- **Improve** the text you selected in any app, with your own ChatGPT plan.
+- **Ask** a question in the panel, with your ChatGPT plan or a Claude API key.
+- **Notes** in Markdown, on a page or floating over other apps, saved as files in a folder you own.
+- **Extensions**: lists, pages and forms from a small program in any language, each with a shortcut and a page in settings.
+- **Extension store**: extensions that a person has read, installed with one key and updated on their own.
+- **Sound**: short sounds as you move, open, save and delete. Choose *no sound* in settings to turn them off.
+- **Updates**: a new version installs itself while nobody uses Muỗi, and shows what it brought the next time you open it.
+- **Look**: five themes, two layouts, and any font on your Mac.
+
+Open the `.dmg` and drag Muỗi to Applications, or run `brew install --cask louishuyng/muoi/muoi`. You need Apple silicon and macOS 15 or later.
+
+Not in it: snippets, a calculator, window management, sync, and search inside files.

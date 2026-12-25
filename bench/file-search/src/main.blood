@@ -1,0 +1,195 @@
+/// The benchmark of the file search. See README.md.
+namespace muoi
+
+fn lower(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+fn splits_char(text: str, at: u64) -> bool { at < text.len() && std.text.byte(text, at) >= 128u8 && std.text.byte(text, at) < 192u8 }
+
+const SEED: u64 = 20251225
+const DAY: i64 = 86_400
+
+extern service Me {
+    fn usage(pid: i32, flavor: i32, @ptr mut out: [u64]) -> i32 = "proc_pid_rusage"
+    fn me() -> i32 = "getpid"
+}
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => {} } }
+
+fn number(text: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) { if b >= 48u8 && b <= 57u8 { n = n * 10 + (b - 48u8).to_u64() } }
+    n
+}
+
+fn ms(ns: u64) -> str { std.text.fmt_f64_fixed(ns.to_f64() / 1_000_000.0, 3) }
+
+fn build(root: str, skip: Vec<str>) -> Index needs { std.os.Libc, Threads, std.tasks.Tasks } {
+    let ix = new_index()
+    add_root(mut ix, root)
+    while read_more(mut ix, skip, 1024) {}
+    ix
+}
+
+fn bytes_in(ix: Index) -> u64 { ix.text.len() + size(ix) * (4 + 2 + 4 + 8 + 8 + 1) + ix.folders.len() * 24 }
+
+/// Every single time behind the table, as CSV.
+fn run_keys(root: str, rounds: u64) needs { std.sys.Stdio, std.os.Libc, Threads, std.tasks.Tasks } {
+    let ix = build(root, [])
+    say("round,typed,ms")
+    for r in 0..rounds {
+        for q in asks() {
+            for t in typed(q.text) {
+                let b = std.perf.now_ns()
+                dated(ix, find(ix, t, [], LOOKED).0, MADE_DAY, FILE_ROWS).len().black_box()
+                say("$r,$t,${ms(std.perf.now_ns() - b)}")
+            }
+        }
+    }
+}
+
+/// Middle, 95th, 99th and highest of some times.
+fn spread(mut times: Vec<u64>) -> str {
+    times.sort()
+    let n = times.len()
+    if n == 0 { return "-,-,-,-" }
+    "${ms(times[n / 2])},${ms(times[n * 95 / 100])},${ms(times[n * 99 / 100])},${ms(times[n - 1])}"
+}
+
+/// Every text on the way to a whole query, letter by letter, from two letters on.
+fn typed(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 2..=text.len() { if i == text.len() || !splits_char(text, i) { if !(i == 2 && splits_char(text, 1)) { out.push(text[0..i].clone()) } } }
+    out
+}
+
+fn run_ours(root: str, count: u64, rounds: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Threads, Me, std.tasks.Tasks } {
+    let start = std.perf.now_ns()
+    let ix = build(root, [])
+    let scan = std.perf.now_ns() - start
+    say("scan_ms,${ms(scan)}")
+    let a = std.perf.now_ns()
+    ix = packed(ix)
+    say("pack_ms,${ms(std.perf.now_ns() - a)}")
+    say("items,${size(ix)}")
+    say("folders,${ix.folders.len()}")
+    say("index_bytes,${bytes_in(ix)}")
+    let now = MADE_DAY
+    let (_, wanted) = made_paths(count, SEED)
+    let list = asks()
+    let keys: Vec<u64> = []
+    let whole: Vec<u64> = []
+    let slow: Vec<(u64, str)> = []
+    for r in 0..rounds {
+        for q in list {
+            for t in typed(q.text) {
+                let b = std.perf.now_ns()
+                let f = dated(ix, find(ix, t, [], 40).0, now, 20)
+                let took = std.perf.now_ns() - b
+                f.len().black_box()
+                keys.push(took)
+                if r == 1 { slow.push((took, t.clone())) }
+                if t == q.text { whole.push(took) }
+            }
+        }
+    }
+    say("key_ms p50/p95/p99/max,${spread(mut keys)},n=${keys.len()}")
+    say("full_query_ms p50/p95/p99/max,${spread(mut whole)},n=${whole.len()}")
+    slow.sort()
+    for i in 0..8 { let s = slow[slow.len() - 1 - i]; say("slow,${ms(s.0)},${s.1}") }
+    let first: u64 = 0
+    let five: u64 = 0
+    for q in list {
+        let f = dated(ix, find(ix, q.text, [], 40).0, now, 20)
+        let want = "$root/${wanted[q.goal]}"
+        let place: u64 = 0
+        for i in 0..f.len() { if path_of(ix, f[i].item.to_u64()) == want { place = i + 1 } }
+        if place == 1 { first += 1 }
+        if place >= 1 && place <= 5 { five += 1 }
+        if place != 1 { say("miss,${q.kind},${q.text},place=$place,got=${if f.len() > 0 { path_of(ix, f[0].item.to_u64()) } else { "-" }}") }
+    }
+    say("quality,first=$first,top5=$five,of=${list.len()}")
+}
+
+fn same(a: Vec<Found>, b: Vec<Found>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].points != b[i].points { return false } }
+    true
+}
+
+/// Times each way to search on the first word of every query, letter by letter.
+fn run_variants(root: str, count: u64, rounds: u64) needs { std.sys.Stdio, std.os.Libc, Threads, std.tasks.Tasks } {
+    let ix = packed(build(root, []))
+    let blob = blob_of(ix)
+    let a = std.perf.now_ns()
+    let grams = trigrams_of(ix)
+    say("trigram_build_ms,${ms(std.perf.now_ns() - a)}")
+    say("extra_bytes,masks=${size(ix) * 8},blob=${blob.text.len() + blob.at.len() * 4},trigrams=${(grams.from.len() + grams.items.len()) * 4}")
+    let names: Vec<str> = ["every name", "letter masks", "masks + narrowing", "vector text scan", "trigram lists", "masks + word starts first (chosen)"]
+    let times: Vec<Vec<u64>> = []
+    let differ: Vec<u64> = []
+    for _ in names { times.push([]); differ.push(0) }
+    for _ in 0..rounds {
+        for q in asks() {
+            let left: Vec<u32> = []
+            let fresh = true
+            for text in typed(terms_text(q.text)) {
+                let terms = terms_of(text)
+                if terms.len() != 1 || terms[0].bytes.len() < 2 { continue }
+                let truth: Vec<Found> = []
+                for v in 0..names.len() {
+                    let best = Best { list: [], limit: 20 }
+                    let b = std.perf.now_ns()
+                    match v {
+                        0 => find_plain(ix, terms[0], mut best)
+                        1 => find_masked(ix, terms[0], mut best)
+                        2 => { find_narrowed(ix, terms[0], mut left, fresh, mut best); fresh = false }
+                        3 => find_blob(ix, blob, terms[0], mut best)
+                        4 => find_trigrams(ix, grams, terms[0], mut best)
+                        _ => { best.list = find(ix, text, [], 20).0 }
+                    }
+                    times[v].push(std.perf.now_ns() - b)
+                    if v == 0 { truth = best.list.clone() } else if truth.len() > 0 && !same(truth, best.list) { differ[v] = differ[v] + 1 }
+                }
+            }
+        }
+    }
+    say("way,p50_ms,p95_ms,p99_ms,max_ms,lists that differ from every name")
+    for v in 0..names.len() { say("${names[v]},${spread(mut times[v])},${differ[v]} of ${times[v].len()}") }
+    let (_, wanted) = made_paths(count, SEED)
+    let first: u64 = 0
+    let five: u64 = 0
+    let slow: Vec<u64> = []
+    for q in asks() {
+        let best = Best { list: [], limit: 20 }
+        let b = std.perf.now_ns()
+        find_scattered(ix, q.text, mut best)
+        slow.push(std.perf.now_ns() - b)
+        for i in 0..best.list.len() { if i < 5 && path_of(ix, best.list[i].item.to_u64()) == "$root/${wanted[q.goal]}" { if i == 0 { first += 1 }; five += 1 } }
+    }
+    say("app list scorer on files,${spread(mut slow)},first=$first,top5=$five")
+}
+
+/// The first word of a query.
+fn terms_text(text: str) -> str {
+    for i in 0..text.len() { if std.text.byte(text, i) == 32u8 { return text[0..i].clone() } }
+    text.clone()
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() < 1 { say("make ROOT COUNT | ours ROOT COUNT ROUNDS"); return 2 }
+    provide { std.os.Libc, Threads, Me, std.tasks.PoolTasks } {
+        match args[0] {
+            "make" => { if !write_disk(args[1], number(args[2]), SEED) { say("failed"); return 1 } }
+            "tools" => run_tools(args[1], number(args[2]), number(args[3]), number(args[4]), args[5])
+            "live" => run_live(args[1], [], number(args[2]), number(args[3]))
+            // Leaves out all that macOS guards with a question.
+            "home" => run_counts(args[1], ["Library", "Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies"], number(args[2]))
+            "keys" => run_keys(args[1], number(args[2]))
+            "ways" => run_variants(args[1], number(args[2]), number(args[3]))
+            "loop" => { let ix = packed(build(args[1], [])); for i in 3..args.len() { let b = std.perf.now_ns(); for _ in 0..number(args[2]) { let _ = find(ix, args[i], [], 40).0.len().black_box() }; say("${args[i]},${ms((std.perf.now_ns() - b) / number(args[2]))}") } }
+            "ours" => run_ours(args[1], number(args[2]), number(args[3]))
+            _ => { return 2 }
+        }
+    }
+    0
+}

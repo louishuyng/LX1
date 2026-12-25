@@ -1,0 +1,527 @@
+/// What the settings hold and what the keys do in them: Muỗi's own pages, then one for each feature.
+/// `settings_page.blood` draws them.
+namespace muoi
+
+const PAGE_W: f32 = 184.0
+
+/// A window too narrow for both sides shows one of them at a time.
+fn is_narrow(s: State) -> bool { win_w(s) < 281.0 + 19.0 * text_pt(s) }
+
+fn page_w(s: State) -> f32 { win_w(s) - 2.0 * PAD - (if is_narrow(s) { 0.0 } else { PAGE_W * zoom(s) + 37.0 }) }
+
+/// `pane`: the right side has the selection. `armed`: ⌫ was pressed once on a changed shortcut and
+/// needs a second press. `held`: the modifier keys whose shortcuts the keyboard shows. `pressed`:
+/// the ones pressed so far for a new leader.
+pub struct Settings { page: u64 = 1, pane: bool = false, sel: u64 = 0, recording: bool = false, armed: bool = false, held: ui.Mods = ui.Mods { opt: true }, pressed: ui.Mods = ui.Mods {}, pages: Slide = Slide {}, items: Slide = Slide {} }
+
+@derive(Copy, Eq)
+pub enum Page { General, Look, Keys, Account, Of(Feature), Store, Ext(u64) }
+
+/// Rows that belong together, under a title.
+pub struct Group { name: str, items: Vec<Item> }
+
+@derive(Copy, Eq)
+pub enum Item { Leader, Caps, Key(u64), Choice(u64), Taste(u64), Account, Usage, ApiKey, Access, Folder, Programs, Version, News, StoreOpen, StoreLook, ExtKey, ExtVersion, ExtAuto, ExtFolder, ExtRemove }
+
+fn settings_id() -> ui.Id { ui.key("root").child("main").child("in").child("set") }
+
+fn page_name(s: State, page: Page) -> str {
+    match page {
+        .General => "general"
+        .Look => "look"
+        .Keys => "shortcuts"
+        .Account => "AI account"
+        .Of(f) => feature_name(f)
+        .Store => "store"
+        .Ext(k) => s.ext.list[k].title.clone()
+    }
+}
+
+fn page_about(s: State, page: Page) -> str {
+    match page {
+        .General => "calling Muỗi, its sound and version"
+        .Look => "theme, font and size"
+        .Keys => "every shortcut in one place"
+        .Account => "answers for improve text and ask"
+        .Of(f) => feature_about(f)
+        .Store => "extensions to install, and new versions"
+        .Ext(k) => ext_about(s.ext.list[k])
+    }
+}
+
+fn key_items(keys: Vec<u64>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in keys { out.push(Item.Key(i)) }
+    out
+}
+
+fn page_groups(s: State, page: Page) -> Vec<Group> {
+    let on = s.features
+    match page {
+        .General => [Group { name: "call", items: [Item.Key(OPEN), Item.Leader, Item.Caps] }, Group { name: "sound", items: [Item.Choice(SOUND)] }, Group { name: "macOS", items: [Item.Access] }, Group { name: "version", items: [Item.Version, Item.Choice(UPDATES), Item.News] }]
+        .Look => [Group { name: "colour", items: [Item.Taste(THEME)] }, Group { name: "text", items: [Item.Taste(TYPEFACE), Item.Taste(TEXT)] }, Group { name: "window", items: [Item.Taste(STYLE), Item.Taste(WINDOW)] }]
+        .Keys => {
+            let far: Vec<u64> = []
+            let near: Vec<u64> = [DOWN, UP, COMPLETE, ACTIONS, SETTINGS]
+            for f in all_features() {
+                let keys = feature_keys(f)
+                if !on.contains(f) || keys.len() == 0 { continue }
+                if feature_view(f) is .Some(_) { far.push(keys[0]) } else { near.push(keys[0]) }
+            }
+            let out: Vec<Group> = []
+            if far.len() > 0 { out.push(Group { name: "from any app", items: key_items(far) }) }
+            out.push(Group { name: "inside Muỗi", items: key_items(near) })
+            out.push(Group { name: "on the selected row", items: key_items(ROW_KEYS.to_vec()) })
+            out
+        }
+        .Store => store_groups()
+        .Ext(k) => ext_groups(s, k)
+        .Account => [Group { name: "ChatGPT", items: [Item.Account, Item.Usage] }, Group { name: "Claude", items: [Item.ApiKey] }]
+        .Of(f) => {
+            let out: Vec<Group> = []
+            let keys = feature_keys(f)
+            if !on.contains(f) { return out }
+            if keys.len() > 0 { out.push(Group { name: "open", items: key_items([keys[0]]) }) }
+            let choices: Vec<Item> = []
+            for i in feature_choices(f) { choices.push(Item.Choice(i)) }
+            if f == Feature.Notes { choices.push(Item.Folder) }
+            if f == Feature.Extensions { choices.push(Item.Programs) }
+            if choices.len() > 0 { out.push(Group { name: if f == Feature.Monitor { "limits" } else if f == Feature.Links { "a link's own shortcut" } else if f == Feature.Files { "also look in" } else if f == Feature.Notes { "a note" } else if f == Feature.Extensions { "where they are" } else { "history" }, items: choices }) }
+            if keys.len() > 1 { out.push(Group { name: if f == Feature.Improve { "in the box" } else if f == Feature.Ask { "inside Muỗi" } else if f == Feature.Notes { "in notes" } else { "in the list" }, items: key_items(keys[1..keys.len()].to_vec()) }) }
+            out
+        }
+    }
+}
+
+fn page_items(s: State, page: Page) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for g in page_groups(s, page) { for item in g.items { out.push(item) } }
+    out
+}
+
+/// Every shortcut goes by the name of what it opens on the page that lists them all.
+fn item_label(page: Page, item: Item) -> str {
+    match item {
+        .Leader => "leader key"
+        .Caps => "use Caps Lock as ⌥"
+        .Key(i) => if key_feature(i) is .Some(f) && feature_keys(f)[0] == i { if page == Page.Keys { feature_name(f) } else { "shortcut" } } else { action_label(i) }
+        .Choice(i) => choice_label(i)
+        .Taste(i) => taste_label(i)
+        .Account => "account"
+        .Usage => "usage"
+        .ApiKey => "API key"
+        .Access => "Accessibility"
+        .Folder | .Programs => "folder"
+        .Version => "this version"
+        .News => "what's new"
+        .StoreOpen => "get more"
+        .StoreLook => "new versions"
+        .ExtKey => "shortcut"
+        .ExtVersion => "version"
+        .ExtAuto => "update on its own"
+        .ExtFolder => "files"
+        .ExtRemove => "move to Trash…"
+    }
+}
+
+/// The small line under a row's name; none when the name says enough.
+fn item_about(s: State, page: Page, item: Item) -> str {
+    match item {
+        .Leader => "${mods_text(s.leader)}, held with a letter"
+        .Caps => "easier to reach, until Muỗi quits"
+        .Key(i) => {
+            if i == OPEN { return "from any app" }
+            let .Some(f) = key_feature(i) else { return "" }
+            if page == Page.Keys || feature_keys(f)[0] != i { return "" }
+            if f == Feature.Improve { return "with text selected in any app" }
+            if feature_view(f) is .Some(view) { return "any app, or type /${view_word(view)}" }
+            if f == Feature.Google { "with words typed" } else { "on an open app, asks twice" }
+        }
+        .Choice(i) => if i == KEEP { "the oldest go first" } else if i == PASS { "as the text a link asks for" } else if i == FOLDERS { "macOS asks you once for each" } else if i == NOTES_AS { "↵ uses this, ⌘↵ the one beside it" } else if i == NOTE_FITS { "until you resize it" } else if i == UPDATES { "while nobody uses Muỗi" } else if i == SOUND { "moving, opening, saving, deleting" } else { "" }
+        .Taste(i) => if i == TYPEFACE { "" } else { taste_text(s.taste, i) }
+        .Account => if is_connected(s) { account_text(s) } else { "uses your own plan" }
+        .Usage => "opens in your browser"
+        .ApiKey => "for ask, billed by use"
+        .Access => "to paste and read text"
+        .Folder => "Markdown files, yours to keep"
+        .Programs => "asks you before one runs, and when it changes"
+        .Version => update_about(s)
+        .News => "in this version"
+        .StoreOpen | .StoreLook | .ExtKey | .ExtVersion | .ExtAuto | .ExtFolder | .ExtRemove => ext_item_about(s, item)
+    }
+}
+
+/// The pages whose name, or a row of theirs, holds `query`.
+fn pages(s: State, query: str) -> Vec<Page> {
+    let all: Vec<Page> = [Page.General, Page.Look, Page.Keys, Page.Account]
+    for f in all_features() { all.push(Page.Of(f)) }
+    if s.features.contains(Feature.Extensions) {
+        all.push(Page.Store)
+        for k in 0..s.ext.list.len() { all.push(Page.Ext(k)) }
+    }
+    let typed = plain(query)
+    all.retain(|p| {
+        if std.text.contains(plain(page_name(s, p)), typed) { return true }
+        for item in page_items(s, p) { if std.text.contains(plain(item_label(p, item)), typed) { return true } }
+        false
+    })
+    all
+}
+
+/// While the font list is open, the search bar looks through fonts.
+fn page_query(s: State) -> str { if s.fonts.picking { "" } else { s.query.clone() } }
+
+fn open_page(s: State) -> Option<Page> {
+    let all = pages(s, page_query(s))
+    if s.settings.page < all.len() { .Some(all[s.settings.page]) } else { .None }
+}
+
+fn open_items(s: State) -> Vec<Item> { if open_page(s) is .Some(page) { page_items(s, page) } else { [] } }
+
+fn open_item(s: State) -> Option<Item> {
+    let items = open_items(s)
+    if s.settings.pane && s.settings.sel < items.len() { .Some(items[s.settings.sel]) } else { .None }
+}
+
+fn clear_note(mut s: State) {
+    s.note = ""
+    s.settings.armed = false
+}
+
+fn step(at: u64, down: bool, n: u64) -> u64 {
+    if down { std.num.min<u64>(at + 1, std.num.max<u64>(n, 1) - 1) } else if at > 0 { at - 1 } else { 0 }
+}
+
+fn move_setting(mut s: State, down: bool) {
+    clear_note(mut s)
+    if s.settings.pane {
+        s.settings.sel = step(s.settings.sel, down, open_items(s).len())
+    } else {
+        s.settings.page = step(s.settings.page, down, pages(s, page_query(s)).len())
+        s.store.sure = ""
+    }
+}
+
+fn enter_page(mut s: State, inside: bool) {
+    clear_note(mut s)
+    s.settings.pane = inside && open_items(s).len() > 0
+    s.settings.sel = 0
+}
+
+/// ↵: changes the selected row, or on the left turns the feature on or off.
+fn change_setting(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    clear_note(mut s)
+    if open_item(s) is .Some(item) { change_item(mut s, item, mut cmds); return }
+    match open_page(s) {
+        .Some(.Of(f)) => toggle_feature(mut s, f)
+        .Some(.Ext(k)) => flip_ext(mut s, s.ext.list[k].id)
+        .Some(_) => enter_page(mut s, true)
+        .None => {}
+    }
+}
+
+fn change_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
+    match item {
+        .Leader => {
+            s.settings.recording = true
+            s.settings.pressed = ui.Mods {}
+            focus_view(s, mut cmds)
+        }
+        .Caps => toggle_caps(mut s)
+        .Key(i) => {
+            s.settings.recording = true
+            if s.keys[i] is .Some(chord) && (chord.mods.ctrl || chord.mods.opt || chord.mods.cmd) { s.settings.held = chord.mods }
+            focus_view(s, mut cmds)
+        }
+        .Choice(i) => {
+            s.choices[i] = next_choice(i, s.choices[i])
+            s.prefs_changed = true
+        }
+        .Taste(i) => if i == TYPEFACE { pick_font(mut s) } else { step_taste(mut s, i, true, true) }
+        .Account => change_account(mut s)
+        .Usage => s.improve.account = AccountAsk.Usage
+        .ApiKey => if s.chat.work != ChatWork.None { () } else if s.chat.keyed {
+            drop_claude_key(mut s.improve.ai)
+            s.chat.work = ChatWork.DropKey
+        } else {
+            go(mut s, View.Ask, mut cmds)
+            open_key_page(mut s)
+            focus_view(s, mut cmds)
+        }
+        .Folder => s.notes.pick_folder = true
+        .Programs => s.ext.shows_folder = true
+        .Version => press_update(mut s)
+        .News => go(mut s, View.News, mut cmds)
+        .StoreOpen | .StoreLook | .ExtKey | .ExtVersion | .ExtAuto | .ExtFolder | .ExtRemove => change_ext_item(mut s, item, mut cmds)
+        .Access => if !s.clip.trusted { need_access(mut s, View.Settings, .None) } else { s.note = "on. To turn it off, use Accessibility in System Settings" }
+    }
+}
+
+/// The row of choice `i` on the look page.
+fn taste_row(s: State, i: u64) -> u64 {
+    let items = page_items(s, Page.Look)
+    for at in 0..items.len() { if items[at] == Item.Taste(i) { return at } }
+    0
+}
+
+fn wear(mut s: State, i: u64, at: u64) {
+    set_taste(mut s.taste, i, at)
+    s.taste_changed = true
+}
+
+/// Moves choice `i` to the next or previous one; past the end it starts again when `around`.
+fn step_taste(mut s: State, i: u64, next: bool, around: bool) {
+    if i == TYPEFACE {
+        find_font(mut s)
+        if s.fonts.fixed.len() > 0 { select_font(mut s, step(s.fonts.sel, next, fonts_found(s).len())) }
+        s.taste_changed = true
+        return
+    }
+    let n = match i { 0 => THEMES.len(), 1 => STYLES.len(), 3 => SIZES.len(), _ => WINDOWS.len() }
+    let at = taste_at(s.taste, i)
+    wear(mut s, i, if around && next && at + 1 == n { 0 } else { step(at, next, n) })
+}
+
+/// ← and → change a choice, and move between the sides elsewhere.
+fn sideways(mut s: State, right: bool) {
+    if open_item(s) is .Some(.Choice(i)) {
+        clear_note(mut s)
+        let all = choice_values(i)
+        for at in 0..all.len() {
+            if all[at] != s.choices[i] { continue }
+            s.choices[i] = all[step(at, right, all.len())]
+            s.prefs_changed = true
+            break
+        }
+        return
+    }
+    if open_item(s) is .Some(.Taste(i)) {
+        clear_note(mut s)
+        step_taste(mut s, i, right, false)
+    } else {
+        enter_page(mut s, right)
+    }
+}
+
+fn toggle_feature(mut s: State, f: Feature) {
+    let on = s.features.contains(f)
+    if on { s.features.retain(|x| x != f) } else { s.features.push(f) }
+    s.settings.sel = 0
+    s.settings.pane = false
+    s.prefs_changed = true
+    s.note = "${feature_name(f)} is ${if on { "off" } else { "on" }}"
+}
+
+fn record(mut s: State, chord: Chord, mut cmds: ui.Cmds<Msg>) {
+    if !s.settings.recording { return }
+    if s.links.form is .Some(_) {
+        record_link(mut s, chord)
+        focus_view(s, mut cmds)
+        return
+    }
+    if open_item(s) is .Some(.ExtKey) {
+        record_ext(mut s, chord)
+        focus_view(s, mut cmds)
+        return
+    }
+    if open_item(s) is .Some(.Leader) {
+        // ⌥M says as much as ⌥. A remapped Caps Lock may send esc after a tap, which ends this too.
+        if chord.mods != (ui.Mods {}) { set_leader(mut s, chord.mods) }
+        s.settings.recording = false
+        focus_view(s, mut cmds)
+        return
+    }
+    s.note = ""
+    let .Some(.Key(i)) = open_item(s) else { return }
+    if chord != (Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }) {
+        if refusal(live_keys(s.keys, s.features), i, chord) is .Some(why) {
+            refuse(mut s, why)
+            focus_view(s, mut cmds)
+            return
+        }
+        if link_with(s, chord, 0) is .Some(name) {
+            refuse(mut s, "used by ${cut(name, 24)}")
+            focus_view(s, mut cmds)
+            return
+        }
+        // A feature that is off gives its shortcut up for good.
+        for k in 0..ACTION_COUNT { if k != i && !may_share(i, k) && s.keys[k] == .Some(chord) { s.keys[k] = .None } }
+        s.keys[i] = .Some(chord)
+        s.keys_changed = true
+    }
+    s.settings.recording = false
+    focus_view(s, mut cmds)
+}
+
+/// Shows the shortcuts of the modifier keys being held; letting go keeps the last ones.
+fn hold(mut s: State, mods: ui.Mods) {
+    if s.menu.open { s.menu.held = mods; return }
+    if s.settings.recording && open_item(s) is .Some(.Leader) { press_leader(mut s, mods); return }
+    if mods.ctrl || mods.opt || mods.cmd { s.settings.held = mods }
+}
+
+/// A remapped Caps Lock presses its keys one by one, so the leader is all of them once they are let go.
+fn press_leader(mut s: State, mods: ui.Mods) {
+    let p = s.settings.pressed
+    if mods != (ui.Mods {}) {
+        s.settings.pressed = ui.Mods { ctrl: p.ctrl || mods.ctrl, opt: p.opt || mods.opt, shift: p.shift || mods.shift, cmd: p.cmd || mods.cmd }
+        return
+    }
+    if p == (ui.Mods {}) { return }
+    s.settings.pressed = ui.Mods {}
+    set_leader(mut s, p)
+}
+
+fn set_leader(mut s: State, mods: ui.Mods) {
+    if mods == s.leader { s.note = "leader key is ${leader_text(mods)}"; return }
+    let keys = s.keys.clone()
+    if lead(mut keys, s.leader, mods) is .Some(why) { refuse(mut s, why); return }
+    for i in 0..ACTION_COUNT {
+        if keys[i] != s.keys[i] && keys[i] is .Some(chord) && link_with(s, chord, 0) is .Some(name) { refuse(mut s, "${chord_text(chord, mods)} is used by ${cut(name, 24)}"); return }
+    }
+    s.keys = keys
+    s.leader = mods
+    if s.caps.on && mods != LEADER { s.caps.ask = CapsAsk.Off }
+    s.keys_changed = true
+    s.note = "leader key is ${leader_text(mods)}"
+}
+
+/// Puts back the default of the selected shortcut, unless another action uses it now. A shortcut
+/// that is not needed goes away when it is the default already.
+fn reset_key(mut s: State) {
+    if open_item(s) is .Some(.Taste(i)) {
+        if i == TYPEFACE { s.taste.font = s.usual_font.clone() } else { set_taste(mut s.taste, i, taste_at(Taste {}, i)) }
+        s.taste_changed = true
+        return
+    }
+    if open_item(s) is .Some(.Leader) { set_leader(mut s, LEADER); return }
+    if open_item(s) is .Some(.ExtKey) && open_page(s) is .Some(page) && page_ext(s, page) is .Some(ext) { chord_ext(mut s, ext.id, ""); return }
+    let .Some(.Key(i)) = open_item(s) else { return }
+    s.note = ""
+    let usual = default_chord(i, s.leader)
+    let to = if s.keys[i] == usual && is_optional(i) { Option<Chord>.None } else { usual }
+    if s.keys[i] == to { return }
+    if !s.settings.armed {
+        s.settings.armed = true
+        s.note = "⌫ again to remove ${shown_chord(s.keys, i, s.leader)}"
+        return
+    }
+    s.settings.armed = false
+    if to is .Some(chord) {
+        if refusal(live_keys(s.keys, s.features), i, chord) is .Some(why) {
+            refuse(mut s, "${chord_text(chord, s.leader)} is $why")
+            return
+        }
+    }
+    s.keys[i] = to
+    s.keys_changed = true
+}
+
+/// Escape: stops recording, then leaves the page, then the search, then the view.
+fn leave_settings(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.settings.pane { enter_page(mut s, false) } else if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else { go(mut s, View.Open, mut cmds) }
+}
+
+fn settings_hint(s: State) -> str {
+    if s.settings.recording { return if open_item(s) is .Some(.Leader) { "esc done" } else { "esc cancel" } }
+    if s.fonts.picking { return "${hint(s, COMPLETE, if s.fonts.every { "fixed-width" } else { "all fonts" })}↵ keep · esc undo" }
+    if open_item(s) is .Some(.Taste(i)) { return if i == TYPEFACE { "←→ change · ↵ all fonts · esc back" } else { "←→ change · ⌫ default · esc back" } }
+    if !s.settings.pane {
+        if open_page(s) is .Some(.Ext(_)) { return "↵ on/off · → options · esc back" }
+        if !(open_page(s) is .Some(.Of(_))) { return "↵ options · esc back" }
+        return if open_items(s).len() > 0 { "↵ on/off · → options · esc back" } else { "↵ on/off · esc back" }
+    }
+    if open_item(s) is .Some(item) && ext_item_hint(s, item) is .Some(words) { return words }
+    if open_item(s) is .Some(.Choice(_)) { return "←→ change · esc back" }
+    if open_item(s) is .Some(.Account) { return if is_connected(s) { "↵ sign out · ← back" } else { "↵ Continue with ChatGPT · ← back" } }
+    if open_item(s) is .Some(.Usage) || open_item(s) is .Some(.News) { return "↵ open · ← back" }
+    if open_item(s) is .Some(.Version) { return if !s.update.own || is_working(s.update.stage) { "← back" } else if s.update.stage is .Ready(_) { "↵ update now · ← back" } else { "↵ check now · ← back" } }
+    if open_item(s) is .Some(.ApiKey) { return if s.chat.keyed { "↵ delete the key · ← back" } else { "↵ connect Claude · ← back" } }
+    if open_item(s) is .Some(.Key(_)) || open_item(s) is .Some(.Leader) { "↵ change · ⌫ default · ← back" } else { "↵ change · ← back" }
+}
+
+/// Goes back to the row the folder was picked from.
+fn show_folder(mut s: State) {
+    let all = pages(s, "")
+    for i in 0..all.len() { if all[i] == Page.Of(Feature.Notes) { s.settings.page = i } }
+    let items = open_items(s)
+    for i in 0..items.len() { if items[i] == Item.Folder { s.settings.pane = true; s.settings.sel = i } }
+    reveal_row(mut s.settings.pages, page_lay(s), s.settings.page)
+    reveal_row(mut s.settings.items, item_lay(s), s.settings.sel)
+}
+
+/// The id of the extension whose page is open, or "." for the store's; "" elsewhere.
+fn open_ext(s: State) -> str {
+    if !in_settings(s) { return "" }
+    match open_page(s) { .Some(.Store) => ".", .Some(.Ext(k)) => s.ext.list[k].id.clone(), _ => "" }
+}
+
+/// Opens the page of an extension; the store's when it is not there.
+fn show_ext_page(mut s: State, id: str) {
+    let all = pages(s, page_query(s))
+    let at: Option<u64> = .None
+    for i in 0..all.len() {
+        if all[i] == Page.Store && at is .None { at = .Some(i) }
+        if all[i] is .Ext(k) && s.ext.list[k].id == id { at = .Some(i) }
+    }
+    if at is .None { s.settings.page = 0 }
+    if at is .Some(i) {
+        s.settings.page = i
+        if all[i] == Page.Store && id != "." { s.settings.pane = false; s.settings.recording = false }
+    }
+    reveal_row(mut s.settings.pages, page_lay(s), s.settings.page)
+}
+
+fn set_up_ext(mut s: State, k: u64, mut cmds: ui.Cmds<Msg>) {
+    if k >= s.ext.list.len() { return }
+    let id = s.ext.list[k].id.clone()
+    go(mut s, View.Settings, mut cmds)
+    show_ext_page(mut s, id)
+    s.settings.pane = true
+    s.settings.sel = 0
+}
+
+test "a held Caps Lock becomes the leader once all its keys are let go" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    s.view = View.Settings
+    s.settings = Settings { page: 0, pane: true, sel: 1, recording: true }
+    for mods in [ui.Mods { cmd: true }, ui.Mods { cmd: true, ctrl: true }, HYPER, ui.Mods { opt: true, shift: true }] { hold(mut s, mods) }
+    assert s.leader == LEADER && !s.keys_changed
+    hold(mut s, ui.Mods {})
+    assert s.leader == HYPER && s.keys_changed && s.settings.recording
+    assert s.keys[CLIPS] == .Some(Chord { key: char_key(118u32), mods: HYPER })
+    for mods in [ui.Mods { cmd: true }, ui.Mods {}] { hold(mut s, mods) }
+    assert s.leader == HYPER
+}
+
+test "the arrows stop at the last choice and ↵ goes round" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    s.taste.theme = 4
+    step_taste(mut s, THEME, true, false)
+    assert s.taste.theme == 4
+    step_taste(mut s, THEME, true, true)
+    assert s.taste.theme == 0
+}
+
+fn with_features(on: Vec<Feature>) -> State {
+    let s = chat_state()
+    s.features = on.clone()
+    s
+}
+
+test "a feature's page has no rows while it is off" {
+    assert page_items(with_features([]), Page.Of(Feature.Monitor)).len() == 0
+    assert page_items(with_features([Feature.Monitor]), Page.Of(Feature.Monitor)).len() == 6
+}
+
+test "the shortcuts page lists only features that are on" {
+    assert page_groups(with_features([]), Page.Keys).len() == 2
+    let all = page_items(with_features(all_features()), Page.Keys)
+    assert all.contains(Item.Key(CLIPS)) && all.contains(Item.Key(GOOGLE)) && !all.contains(Item.Key(CLIP_PIN))
+}
+
+test "settings find a page by its name or by a row on it" {
+    assert pages(with_features(all_features()), "force") == [Page.Keys, Page.Of(Feature.ForceQuit)]
+    assert pages(with_features(all_features()), "move") == [Page.Keys, Page.Of(Feature.Notes)]
+    assert pages(with_features([]), "heavy").len() == 0
+}

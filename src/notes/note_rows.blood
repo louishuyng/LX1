@@ -1,0 +1,498 @@
+/// A note in Markdown as rows on screen. Every byte of the text has its place, so that the caret can
+/// stand in what is already drawn.
+namespace muoi
+
+const STRONG: u8 = 1u8
+const SLANTED: u8 = 2u8
+const CODED: u8 = 4u8
+const LINKED: u8 = 8u8
+const STRUCK: u8 = 16u8
+/// A mark of Markdown: it shows only in the line that has the caret.
+const SIGN: u8 = 32u8
+const CHART_PAD: f32 = 14.0
+
+@derive(Copy, Eq)
+pub enum Shape { Text, Title(u64), Item, Task(bool), Quote, Code, Fence(bool), Rule, Chart(u64) }
+
+/// Bytes `from` to `to` in one tone, `wide` columns from column `col` on.
+@derive(Copy, Eq)
+pub struct Stretch { from: u64, to: u64, col: u64, wide: u64, tone: u8 }
+
+/// Bytes `from` to `to` of the line that starts at `line`. `indent`: columns before them. `k`: the size
+/// of the text over the usual one. `first`: of its line. `live`: it shows its marks.
+pub struct NoteRow { shape: Shape, line: u64, from: u64, to: u64, parts: Vec<Stretch> = [], indent: u64 = 0, y: f32 = 0.0, h: f32 = 0.0, k: f32 = 1.0, first: bool = true, live: bool = false }
+
+pub struct Spread { rows: Vec<NoteRow> = [], charts: Vec<Chart> = [], h: f32 = 0.0 }
+
+/// One character, or several that show as one.
+@derive(Copy)
+struct Cell { from: u64, to: u64, wide: u64, tone: u8, blank: bool }
+
+fn note_line_h(pt: f32) -> f32 { std.f32.round(pt * 1.62) }
+
+fn title_k(level: u64) -> f32 { if level == 1 { 1.5 } else if level == 2 { 1.25 } else { 1.1 } }
+
+fn add_tone(mut out: Vec<u8>, line: u64, from: u64, to: u64, tone: u8) { for i in from..to { out[i - line] = out[i - line] | tone } }
+
+/// The tone of each byte of `text[from..to]`, a line.
+fn tones_of(text: str, from: u64, to: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(to - from, 0u8)
+    tone_span(text, from, from, to, mut out)
+    out
+}
+
+fn run_of(text: str, at: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    while at + n < to && std.text.byte(text, at + n) == std.text.byte(text, at) { n += 1 }
+    n
+}
+
+/// Where the run of `n` marks that ends what starts at `from` begins, else `to`.
+fn closing(text: str, mark: u8, n: u64, from: u64, to: u64) -> u64 {
+    let at = from
+    // Marks of the same kind that opened inside.
+    let inner: u64 = 0
+    while at < to {
+        let b = std.text.byte(text, at)
+        if b == 92u8 { at += 2; continue }
+        if b == mark {
+            let run = run_of(text, at, to)
+            let ends = at > from && !is_blank(std.text.byte(text, at - 1)) && (mark != 95u8 || at + run == to || !is_letter(text, at + run))
+            if ends && inner > 0 && run == inner { inner = 0 } else if ends && run == n + inner { return at + inner } else if !ends && run < 3 { inner = run }
+            at += run
+            continue
+        }
+        at = char_end(text, at)
+    }
+    to
+}
+
+fn starts_address(text: str, at: u64, to: u64) -> bool { at + 8 < to && std.text.byte(text, at) == 104u8 && (std.text.find_sub_in(text, at, at + 7, "http://").is_some() || std.text.find_sub_in(text, at, at + 8, "https://").is_some()) }
+
+fn tone_span(text: str, line: u64, from: u64, to: u64, mut out: Vec<u8>) {
+    let at = from
+    while at < to {
+        let b = std.text.byte(text, at)
+        if b == 92u8 && at + 1 < to && std.text.byte(text, at + 1) > 32u8 && std.text.byte(text, at + 1) < 128u8 && !is_letter(text, at + 1) {
+            add_tone(mut out, line, at, at + 1, SIGN)
+            at += 2
+            continue
+        }
+        if b == 96u8 {
+            let n = run_of(text, at, to)
+            let end = next_mark(text, text[at..at + n], at + n, to)
+            if end < to && end > at + n {
+                add_tone(mut out, line, at, at + n, SIGN)
+                add_tone(mut out, line, end, end + n, SIGN)
+                add_tone(mut out, line, at + n, end, CODED)
+                n = end + n - at
+            }
+            at += n
+            continue
+        }
+        if b == 42u8 || b == 95u8 || b == 126u8 {
+            let n = run_of(text, at, to)
+            let inside = at + n
+            let opens = inside < to && !is_blank(std.text.byte(text, inside)) && (b != 95u8 || at == line || !is_letter(text, char_before(text, at)))
+            if opens && n <= 3 && (b != 126u8 || n == 2) {
+                let end = closing(text, b, n, inside, to)
+                if end < to {
+                    add_tone(mut out, line, at, inside, SIGN)
+                    add_tone(mut out, line, end, end + n, SIGN)
+                    tone_span(text, line, inside, end, mut out)
+                    add_tone(mut out, line, inside, end, if b == 126u8 { STRUCK } else if n == 1 { SLANTED } else if n == 2 { STRONG } else { STRONG | SLANTED })
+                    at = end + n
+                    continue
+                }
+            }
+            at = inside
+            continue
+        }
+        if b == 91u8 {
+            let shut = next_mark(text, "](", at, to)
+            let end = next_mark(text, ")", shut, to)
+            if shut < to && end < to && shut > at + 1 {
+                add_tone(mut out, line, at, at + 1, SIGN)
+                add_tone(mut out, line, shut, end + 1, SIGN)
+                tone_span(text, line, at + 1, shut, mut out)
+                add_tone(mut out, line, at + 1, shut, LINKED)
+                at = end + 1
+                continue
+            }
+        }
+        if starts_address(text, at, to) {
+            let end = at
+            while end < to && !is_blank(std.text.byte(text, end)) && std.text.byte(text, end) != 41u8 { end = char_end(text, end) }
+            add_tone(mut out, line, at, end, LINKED)
+            at = end
+            continue
+        }
+        at = char_end(text, at)
+    }
+}
+
+/// The address that byte `at` of a line leads to.
+fn address_at(text: str, at: u64) -> Option<str> {
+    let from = line_from(text, at)
+    let to = line_to(text, at)
+    let tones = tones_of(text, from, to)
+    if at >= to || tones[at - from] & LINKED == 0u8 { return .None }
+    let end = at
+    while end < to && tones[end - from] & LINKED != 0u8 { end += 1 }
+    if end + 2 < to && std.text.byte(text, end) == 93u8 && std.text.byte(text, end + 1) == 40u8 { return .Some(text[end + 2..next_mark(text, ")", end, to)].clone()) }
+    let start = at
+    while start > from && tones[start - 1 - from] & LINKED != 0u8 { start -= 1 }
+    .Some(text[start..end].clone())
+}
+
+/// `text[from..to]`, a line, as it reads without its marks.
+fn read_line(text: str, from: u64, to: u64) -> str {
+    let body = line_head(text, from, to).body
+    let tones = tones_of(text, from, to)
+    let out = ""
+    let at = body
+    while at < to {
+        let end = at
+        while end < to && tones[end - from] & SIGN == 0u8 { end += 1 }
+        if end > at { out = "$out${text[at..end]}" }
+        at = end
+        while at < to && tones[at - from] & SIGN != 0u8 { at += 1 }
+    }
+    std.text.trim(out).clone()
+}
+
+/// Shows as a part of the character before it.
+fn joins_last(ch: u32) -> bool { is_accent(ch) || ch == 0x200du32 || ch == 0xfe0fu32 || ch >= 0x1f3fbu32 && ch <= 0x1f3ffu32 }
+
+fn cells_of(text: str, from: u64, to: u64, tones: Vec<u8>, line: u64, live: bool) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    let at = from
+    let joined = false
+    while at < to {
+        let (ch, end) = char_at(text, at)
+        let tone = tones[at - line]
+        let hidden = tone & SIGN != 0u8 && !live
+        if (joined || joins_last(ch)) && out.len() > 0 && out[out.len() - 1].to == at && out[out.len() - 1].wide > 0 { out[out.len() - 1].to = end } else {
+            out.push(Cell { from: at, to: end, wide: if hidden { 0 } else if ch == 9u32 { 2 } else { char_cols(text, at) }, tone, blank: ch == 32u32 || ch == 9u32 })
+        }
+        joined = ch == 0x200du32
+        at = end
+    }
+    out
+}
+
+/// Cells in rows of at most `cols` columns, broken after a space where there is one.
+fn cell_rows(cells: Vec<Cell>, cols: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let col: u64 = 0
+    let rest: u64 = 0
+    let i: u64 = 0
+    while i < cells.len() {
+        if col + cells[i].wide > cols && !cells[i].blank && i > from {
+            let end = if rest > from { rest } else { i }
+            out.push((from, end))
+            from = end
+            i = end
+            col = 0
+            continue
+        }
+        col += cells[i].wide
+        i += 1
+        if cells[i - 1].blank { rest = i }
+    }
+    out.push((from, cells.len()))
+    out
+}
+
+fn stretches(cells: Vec<Cell>, from: u64, to: u64, indent: u64) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let col = indent
+    for i in from..to {
+        let cell = cells[i]
+        if cell.wide == 0 { continue }
+        let n = out.len()
+        // A font's wide characters are not exactly two columns, so each one gets its own place.
+        let runs_on = n > 0 && cell.wide == 1 && out[n - 1].tone == cell.tone && out[n - 1].to == cell.from && out[n - 1].wide > 0 && (i == from || cells[i - 1].wide == 1)
+        if runs_on { out[n - 1].to = cell.to; out[n - 1].wide += 1 } else { out.push(Stretch { from: cell.from, to: cell.to, col, wide: cell.wide, tone: cell.tone }) }
+        col += cell.wide
+    }
+    out
+}
+
+/// What of a note is laid out: the `cols` columns it has, and the caret if it is being written.
+struct Setting { cols: u64, pt: f32, w: f32, caret: Option<u64> }
+
+fn Spread.add(mut sp: Spread, move row: NoteRow) {
+    row.y = sp.h
+    sp.h += row.h
+    sp.rows.push(row)
+}
+
+/// The rows of one line. `hang`: columns before the rows after the first.
+fn Spread.add_line(mut sp: Spread, text: str, like: NoteRow, to: u64, tones: Vec<u8>, hang: u64, cols: u64) {
+    let cells = cells_of(text, like.from, to, tones, like.line, like.live)
+    let room = std.num.max<u64>((cols.to_f32() / like.k).to_u64(), hang + 6)
+    let parts = cell_rows(cells, room - hang)
+    for i in 0..parts.len() {
+        let (a, z) = parts[i]
+        let from = if a < cells.len() { cells[a].from } else { like.from }
+        let end = if i + 1 == parts.len() { to } else { cells[z].from }
+        // The first row holds the marks before its words too.
+        let start = if i == 0 { like.line } else { from }
+        let indent = if i == 0 { like.indent } else { hang }
+        sp.add(NoteRow { shape: like.shape, line: like.line, from: start, to: end, parts: stretches(cells, a, z, indent), indent, h: like.h, k: like.k, first: i == 0, live: like.live })
+    }
+}
+
+fn spread_note(text: str, set: Setting) -> Spread {
+    let sp = Spread {}
+    let line_h = note_line_h(set.pt)
+    let at: u64 = 0
+    while at <= text.len() {
+        let end = line_to(text, at)
+        if is_fence(text, at, end) { at = sp.add_code(text, at, set) + 1; continue }
+        let live = if set.caret is .Some(caret) { caret >= at && caret <= end } else { false }
+        let tones = tones_of(text, at, end)
+        let head = line_head(text, at, end)
+        let row = NoteRow { shape: Shape.Text, line: at, from: at, to: end, h: line_h, live }
+        let hang: u64 = 0
+        if head.body > head.sign {
+            let first = std.text.byte(text, head.sign)
+            let lead = columns(text[at..head.sign])
+            add_tone(mut tones, at, at, head.body, SIGN)
+            // The caret is in the mark itself.
+            let raw = live && (set.caret ?? 0) < head.body
+            if first == 35u8 {
+                let level = head.box - 1 - head.sign
+                row.shape = Shape.Title(level)
+                row.k = title_k(level)
+                row.h = std.f32.round(line_h * (if level == 1 { 1.55 } else if level == 2 { 1.35 } else { 1.15 }))
+                add_tone(mut tones, at, head.body, end, STRONG)
+            } else if first == 62u8 {
+                row.shape = Shape.Quote
+                hang = 2
+                if !live { row.from = head.body; row.indent = 2 }
+            } else if head.number is .Some(_) {
+                hang = lead + (head.box - head.sign)
+                row.live = live
+                for i in at..head.box { tones[i - at] = 0u8 }
+                row.shape = Shape.Item
+            } else {
+                row.shape = Shape.Item
+                if head.body > head.box {
+                    let done = std.text.byte(text, head.box + 1) != 32u8
+                    row.shape = Shape.Task(done)
+                    if done { add_tone(mut tones, at, head.body, end, STRUCK) }
+                }
+                hang = lead + (if head.body > head.box { 3 } else { 2 })
+                if !raw { row.from = head.body; row.indent = hang }
+            }
+        } else if is_rule(text[at..end]) && !live { row.shape = Shape.Rule }
+        sp.add_line(text, row, end, tones, hang, set.cols)
+        at = end + 1
+    }
+    sp
+}
+
+/// The block of code from the fence at `from` on. Returns where it ends.
+fn Spread.add_code(mut sp: Spread, text: str, from: u64, set: Setting) -> u64 {
+    let line_h = note_line_h(set.pt)
+    let open_to = line_to(text, from)
+    let at = open_to + 1
+    let shut: Option<u64> = .None
+    while at <= text.len() && shut is .None {
+        if at < text.len() && is_fence(text, at, line_to(text, at)) { shut = .Some(at) } else { at = line_to(text, at) + 1 }
+    }
+    let end = if shut is .Some(line) { line_to(text, line) } else { text.len() }
+    let inner_to = if shut is .Some(line) { line } else { text.len() }
+    let live = if set.caret is .Some(caret) { caret >= from && caret <= end } else { false }
+    let lang = std.text.trim(std.text.replace(text[from..open_to].clone(), "`", "")).clone()
+    let chart: Option<Chart> = if plain(lang) == "mermaid" && open_to < inner_to { chart_of(text[open_to + 1..inner_to], set.w - 2.0 * CHART_PAD, set.pt - 1.0) } else { .None }
+    if chart is .Some(drawn) && !live {
+        sp.charts.push(drawn.clone())
+        sp.add(NoteRow { shape: Shape.Chart(sp.charts.len() - 1), line: from, from, to: end, h: drawn.h + 2.0 * CHART_PAD + 8.0 })
+        return end
+    }
+    sp.add(NoteRow { shape: Shape.Fence(true), line: from, from, to: open_to, parts: fence_parts(text, from, open_to, live), h: line_h, k: 0.85, live })
+    let row_at = open_to + 1
+    while row_at < inner_to || row_at == inner_to && shut is .None && open_to < text.len() {
+        let to = line_to(text, row_at)
+        let tones = Vec.filled<u8>(to - row_at, 0u8)
+        sp.add_line(text, NoteRow { shape: Shape.Code, line: row_at, from: row_at, to, h: std.f32.round(line_h * 0.92), k: 0.92, indent: 0 }, to, tones, 0, set.cols - 3)
+        row_at = to + 1
+    }
+    if shut is .Some(line) { sp.add(NoteRow { shape: Shape.Fence(false), line, from: line, to: end, parts: if live { fence_parts(text, line, end, true) } else { [] }, h: std.f32.round(line_h * 0.7), k: 0.85, live }) }
+    if chart is .Some(drawn) {
+        sp.charts.push(drawn.clone())
+        // The drawing under its own source takes no part of the text.
+        sp.add(NoteRow { shape: Shape.Chart(sp.charts.len() - 1), line: end, from: end, to: end, h: drawn.h + 2.0 * CHART_PAD + 8.0, first: false })
+    }
+    end
+}
+
+/// A fence reads as the name of its language, and in full while the caret is in the block.
+fn fence_parts(text: str, from: u64, to: u64, live: bool) -> Vec<Stretch> {
+    let at = from
+    if !live { while at < to && (std.text.byte(text, at) == 96u8 || is_blank(std.text.byte(text, at))) { at += 1 } }
+    if at == to { [] } else { [Stretch { from: at, to, col: 0, wide: columns(text[at..to]), tone: SIGN }] }
+}
+
+/// Columns of `text[from..to]`, which has no hidden marks in it.
+fn shown_cols(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for cell in cells_of(text, from, to, Vec.filled<u8>(to - from, 0u8), from, true) { n += cell.wide }
+    n
+}
+
+/// The column of byte `at`.
+fn NoteRow.col_of(r: NoteRow, text: str, at: u64) -> u64 {
+    let col = r.indent
+    for b in r.parts {
+        if at <= b.from { return b.col }
+        if at < b.to { return b.col + shown_cols(text, b.from, at) }
+        col = b.col + b.wide
+    }
+    col
+}
+
+/// The byte nearest to `col` columns, counted in this row's own size.
+fn NoteRow.byte_at(r: NoteRow, text: str, col: f32) -> u64 {
+    for b in r.parts {
+        if col >= (b.col + b.wide).to_f32() { continue }
+        if col <= b.col.to_f32() { return b.from }
+        let at = b.from
+        let left = b.col.to_f32()
+        while at < b.to {
+            let end = char_after(text, at)
+            let wide = shown_cols(text, at, end).to_f32()
+            if col < left + wide / 2.0 { return at }
+            left += wide
+            at = end
+        }
+        return b.to
+    }
+    if r.parts.len() == 0 { return if r.indent > 0 { r.to } else { r.from } }
+    r.to
+}
+
+/// The row that shows the caret when it stands at byte `at`.
+fn Spread.row_of(sp: Spread, at: u64) -> u64 {
+    let best: u64 = 0
+    for i in 0..sp.rows.len() {
+        if sp.rows[i].from > at { break }
+        if !(sp.rows[i].shape is .Chart(_)) || sp.rows[i].first { best = i }
+    }
+    best
+}
+
+fn Spread.row_under(sp: Spread, y: f32) -> u64 {
+    for i in 0..sp.rows.len() { if y < sp.rows[i].y + sp.rows[i].h { return i } }
+    std.num.max<u64>(sp.rows.len(), 1) - 1
+}
+
+/// The byte in row `i` at `col` columns of the usual size.
+fn Spread.byte_in(sp: Spread, text: str, i: u64, col: f32) -> u64 {
+    let r = sp.rows[i]
+    if r.shape is .Chart(_) { return if r.first { std.num.min<u64>(line_to(text, r.from) + 1, r.to) } else { r.to } }
+    let at = r.byte_at(text, col / r.k)
+    // The end of a row that goes on is where the next one starts.
+    if at == r.to && i + 1 < sp.rows.len() && !sp.rows[i + 1].first && sp.rows[i + 1].from == r.to && r.to > r.from { char_before(text, at) } else { at }
+}
+
+/// Where the caret goes one row up or down, keeping to column `goal`.
+fn Spread.beside(sp: Spread, text: str, at: u64, goal: f32, down: bool) -> u64 {
+    let i = sp.row_of(at)
+    if down {
+        let next = i + 1
+        while next < sp.rows.len() && sp.rows[next].shape is .Chart(_) && !sp.rows[next].first { next += 1 }
+        return if next >= sp.rows.len() { text.len() } else { sp.byte_in(text, next, goal) }
+    }
+    if i == 0 { return 0 }
+    let next = i - 1
+    while next > 0 && sp.rows[next].shape is .Chart(_) && !sp.rows[next].first { next -= 1 }
+    sp.byte_in(text, next, goal)
+}
+
+/// Where Home goes: before the words, and from there before the marks.
+fn Spread.home(sp: Spread, text: str, at: u64) -> u64 {
+    let r = sp.rows[sp.row_of(at)]
+    if !r.first || r.shape is .Code || r.shape is .Fence(_) { return r.from }
+    let body = line_head(text, r.line, line_to(text, r.line)).body
+    if at > body { body } else { r.line }
+}
+
+fn Spread.end(sp: Spread, text: str, at: u64) -> u64 { sp.byte_in(text, sp.row_of(at), 100000.0) }
+
+fn set_for(cols: u64, caret: Option<u64>) -> Setting { Setting { cols, pt: 13.0, w: cols.to_f32() * 7.8, caret } }
+
+fn shown_row(text: str, r: NoteRow) -> str {
+    let out = ""
+    for b in r.parts { out = "$out${text[b.from..b.to]}" }
+    out
+}
+
+fn place_of_words(text: str, words: str) -> u64 { std.text.find(text, words) catch { _ => 0 } }
+
+test "marks hide until the caret is in their line" {
+    let text = "# Chợ **cuối** tuần\nmua `cà phê`"
+    let still = spread_note(text, set_for(60, .None))
+    assert still.rows.len() == 2 && still.rows[0].shape == Shape.Title(1)
+    assert shown_row(text, still.rows[0]) == "Chợ cuối tuần" && shown_row(text, still.rows[1]) == "mua cà phê"
+    let live = spread_note(text, set_for(60, .Some(3)))
+    assert shown_row(text, live.rows[0]) == "# Chợ **cuối** tuần" && shown_row(text, live.rows[1]) == "mua cà phê"
+}
+
+test "tones follow the marks" {
+    let text = "a **b *c*** ~~d~~ snake_case_x _e_ 2 * 3 [f](https://g.vn) https://h.vn \\*"
+    let tones = tones_of(text, 0, text.len())
+    assert tones[place_of_words(text, "b ")] == STRONG && tones[place_of_words(text, "d~")] == STRUCK && tones[place_of_words(text, "e_ 2")] == SLANTED
+    assert tones[place_of_words(text, "case")] == 0u8 && tones[place_of_words(text, "3")] == 0u8 && tones[place_of_words(text, "f]")] == LINKED && tones[place_of_words(text, "https://g")] == SIGN && tones[place_of_words(text, "https://h")] == LINKED
+    assert address_at(text, place_of_words(text, "f]")) == .Some("https://g.vn")
+    assert address_at(text, (place_of_words(text, "https://h")) + 9) == .Some("https://h.vn")
+    assert read_line("- [x] **mua** sữa", 0, 19) == "mua sữa"
+}
+
+test "every row is a part of the text and the rows cover it" {
+    let text = "# Tiêu đề rất dài để xuống hàng\n\n- [ ] mua cà phê sữa đá ở quán\n- [x] xong 日本語日本語日本語\n12. mười hai\n> trích *dẫn* hơi dài một chút\n---\n```js\nlet a = 1\n\n```\n**đậm** 👨‍👩‍👧 👍🏽 cuối\n"
+    for caret in 0..text.len() + 1 {
+        if splits_char(text, caret) { continue }
+        for cols in [8u64, 21, 80] {
+            let sp = spread_note(text, set_for(cols, .Some(caret)))
+            let next: u64 = 0
+            for r in sp.rows {
+                assert r.from <= next && r.to >= r.from
+                assert !splits_char(text, r.from) && !splits_char(text, r.to)
+                for b in r.parts { assert !splits_char(text, b.from) && !splits_char(text, b.to) }
+                next = r.to + 1
+            }
+            assert next == text.len() + 1
+            let i = sp.row_of(caret)
+            assert sp.rows[i].from <= caret && caret <= sp.rows[i].to
+            // The caret comes back from where it is drawn.
+            let col = sp.rows[i].col_of(text, caret).to_f32() * sp.rows[i].k
+            let back = sp.byte_in(text, i, col)
+            assert sp.rows[i].col_of(text, back) == sp.rows[i].col_of(text, caret) || back == char_before(text, caret)
+        }
+    }
+}
+
+test "the caret walks up and down through a drawing" {
+    let text = "one\n```mermaid\nflowchart TD\nA --> B\n```\ntwo"
+    let still = spread_note(text, set_for(60, .Some(0)))
+    assert still.rows.len() == 3 && still.charts.len() == 1 && still.rows[1].shape == Shape.Chart(0)
+    let into = still.beside(text, 0, 2.0, true)
+    assert into > 3 && into < text.len() - 4
+    let live = spread_note(text, set_for(60, .Some(into)))
+    assert live.rows.len() == 7 && live.charts.len() == 1
+    let last = std.text.find(text, "```\ntwo") catch { _ => 0 }
+    assert live.beside(text, last, 0.0, true) == text.len() - 3
+    assert live.beside(text, text.len() - 3, 0.0, false) >= last
+}
+
+test "home stops before the words first" {
+    let text = "- [ ] milk"
+    let sp = spread_note(text, set_for(60, .Some(8)))
+    assert sp.home(text, 8) == 6 && sp.home(text, 6) == 0 && sp.end(text, 6) == text.len()
+    assert shown_row(text, sp.rows[0]) == "milk" && sp.rows[0].indent == 3
+}

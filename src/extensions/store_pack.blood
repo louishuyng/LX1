@@ -1,0 +1,243 @@
+/// Packs every extension into a zip and signs the list of them. It never starts one.
+namespace muoi.store_tool
+
+const ICON_IN_LIST: u64 = 72
+
+/// `root` holds the extensions, `out` gets the zips and store.txt, `work` is thrown away after.
+struct Packing { root: str, out: str, work: str, stopped: Vec<(str, str)> = [], problems: Vec<str> = [] }
+
+fn run_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some(seed) = seed_in(args[3]) else { say_all(["cannot read the key in ${args[3]}"]); return 1 }
+    let serial = std.num.parse_u64(args[4]) catch { _ => 0 }
+    if serial == 0 { say_all(["the serial has to be a number above 0"]); return 1 }
+    let keys: Vec<str> = if args.len() == 6 { [args[5].clone()] } else { muoi.STORE_KEYS.clone() }
+    let problems = pack_store(args[1], args[2], seed, serial, keys)
+    if problems.len() == 0 { say_all(["${args[2]}/store.txt is signed, serial $serial"]); return 0 }
+    say_all(problems)
+    1
+}
+
+fn seed_in(path: str) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+    let seed: [u8; 32] = [0u8; 32]
+    let n = std.enc.hex_decode(std.text.trim(text), mut seed) catch { std.Malformed { .. } => return .None }
+    if n == 32 { .Some(seed) } else { .None }
+}
+
+/// Leaves a store.txt in `out` only when nothing is wrong.
+fn pack_store(root: str, out: str, seed: [u8; 32], serial: u64, keys: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    std.sys.Fs.make_dir_all(out) catch { std.sys.IoError { .. } => return ["cannot make the folder $out"] }
+    std.sys.Fs.remove("$out/store.txt") catch { std.sys.IoError { .. } => {} }
+    let work = std.test.TempDir.with_prefix("muoi-store") catch { std.sys.IoError { .. } => return ["cannot make a temporary folder"] }
+    defer std.test.TempDir.close_quiet(move work)
+    let full = std.sys.Fs.resolve(out) catch { std.sys.IoError { .. } => return ["cannot read the folder $out"] }
+    let p = Packing { root: root.clone(), out: full, work: work.path() }
+    read_stopped(mut p)
+    let c = muoi.Catalogue { muoi: 1, serial, list: [] }
+    for id in folders_in(mut p) { if pack_one(mut p, id) is .Some(offer) { c.list.push(offer) } }
+    if p.problems.len() > 0 { return p.problems.clone() }
+    let text = muoi.sign_catalogue(c, seed)
+    if refusal_of(text, c, keys) is .Some(why) { return [why] }
+    std.sys.Fs.write("$out/store.txt", std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return ["cannot write $out/store.txt"] }
+    []
+}
+
+/// Why Muỗi would not take the whole of `text`.
+fn refusal_of(text: str, c: muoi.Catalogue, keys: Vec<str>) -> Option<str> {
+    if c.list.len() == 0 { return .Some("there is no extension to pack") }
+    if text.len() > muoi.MOST_STORE_BYTES { return .Some("the list takes ${text.len()} bytes, ${muoi.MOST_STORE_BYTES} is the most: shorten a README or a shot") }
+    let .Some(back) = muoi.read_catalogue(text, keys) else { return .Some("Muỗi does not know this key: look at STORE_KEYS in src/extensions/catalogue.blood") }
+    if back.list.len() == c.list.len() { return .None }
+    let left: Vec<str> = []
+    for offer in back.list { left.push(offer.id.clone()) }
+    for offer in c.list { if !left.contains(offer.id) { return .Some("${offer.id}: Muỗi would refuse it: look at its id, version, from, run and uses") } }
+    .Some("Muỗi would leave out an extension")
+}
+
+fn folders_in(mut p: Packing) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let entries = std.sys.Fs.list(p.root) catch { std.sys.IoError { .. } => { p.problems.push("cannot read the folder ${p.root}"); return out } }
+    for e in entries {
+        if e.name.starts_with(".") || e.name.starts_with("_") { continue }
+        if e.kind is .Dir { out.push(e.name.clone()) }
+        if e.kind is .Symlink { p.problems.push("${e.name} is a link: put the folder itself there") }
+    }
+    out.sort_by { a, b => std.text.cmp(a, b) }
+    for (id, _) in p.stopped { if !out.contains(id) { p.problems.push("stopped.json names $id, which has no folder: keep the folder, so that Muỗi can say why it stopped") } }
+    out
+}
+
+/// A file that cannot be read has to stop the release, or a bad extension would run on.
+fn read_stopped(mut p: Packing) needs { std.sys.Fs } {
+    let path = "${p.root}/stopped.json"
+    if !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true }) { return }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    let why = "stopped.json has to be like {\"id\":\"reason\"}"
+    match muoi.json_value(text) {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let reason = values[i].as_str() ?? ""
+                if std.text.trim(reason).len() == 0 { p.problems.push(why.clone()) }
+                p.stopped.push((keys[i].clone(), reason))
+            }
+        }
+        _ => p.problems.push(why.clone())
+    }
+}
+
+fn stopped_reason(p: Packing, id: str) -> str {
+    for (stopped, why) in p.stopped { if stopped == id { return why.clone() } }
+    ""
+}
+
+/// The rules about length and wording are not asked again: they may have changed since it was accepted.
+fn pack_one(mut p: Packing, id: str) -> Option<muoi.Offer> needs { std.sys.Fs, std.sys.Process } {
+    let dir = "${p.root}/$id"
+    let ext = muoi.read_extension(dir, id)
+    let f = read_sent(dir)
+    let found: Vec<str> = []
+    if ext.wrong.len() > 0 { found.push("muoi.json: ${ext.wrong}") }
+    check_files(f, mut found)
+    check_secrets(f, mut found)
+    check_icon(f, mut found)
+    check_shots(f, mut found)
+    if manifest_of(f) is .Some(m) { check_changelog(m, f, mut found) }
+    for why in found { p.problems.push("$id: $why") }
+    if found.len() > 0 { return .None }
+    let .Some(m) = manifest_of(f) else { return .None }
+    let made = make_offer(p, m, f)
+    if made is .None { p.problems.push("$id: its zip does not unpack to the same files, or its icon cannot be made smaller") }
+    made
+}
+
+fn make_offer(p: Packing, m: muoi.ExtManifest, f: Sent) -> Option<muoi.Offer> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(files) = muoi.hash_extension("${p.root}/${m.id}") else { return .None }
+    let zip = "${p.out}/${muoi.pack_name(m.id, m.version)}"
+    if !make_zip("${p.work}/${m.id}", f, zip) || unpacked_hash(zip, "${p.work}/${m.id}.back") != .Some(files.clone()) { return .None }
+    let .Some(icon) = small_icon("${p.root}/${m.id}/icon.png", "${p.work}/${m.id}.png") else { return .None }
+    let bytes = std.sys.Fs.read(zip) catch { std.sys.IoError { .. } => return .None }
+    let shots: Vec<str> = []
+    for shot in shots_of(f) { shots.push(shot_line(shot)) }
+    .Some(muoi.Offer {
+        id: m.id.clone(), version: m.version.clone(), title: m.title.clone(), about: m.about.clone(), author: m.author.clone()
+        category: m.category.clone(), words: m.words.clone(), uses: m.uses.clone(), from: m.from.clone(), run: m.run.clone()
+        icon, news: news_of(text_in(f, "CHANGELOG.md") ?? "", m.version), readme: text_in(f, "README.md") ?? "", shots
+        size: bytes.len(), sha256: std.enc.hex_str(std.crypto.sha256(bytes)), files, stopped: stopped_reason(p, m.id)
+    })
+}
+
+/// The same files make the same zip, byte for byte: a list that somebody read yesterday names its SHA-256.
+fn make_zip(stage: str, f: Sent, zip: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let all: Vec<str> = []
+    let plain: Vec<str> = []
+    let programs: Vec<str> = []
+    for file in f.files {
+        let to = "$stage/${file.name}"
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? stage) catch { std.sys.IoError { .. } => return false }
+        std.sys.Fs.write(to, file.bytes.clone()) catch { std.sys.IoError { .. } => return false }
+        all.push("./${file.name}")
+        if file.runs { programs.push("./${file.name}") } else { plain.push("./${file.name}") }
+    }
+    std.sys.Fs.remove(zip) catch { std.sys.IoError { .. } => {} }
+    on_files(["/bin/chmod", "644"], plain, stage) && on_files(["/bin/chmod", "755"], programs, stage) && on_files(["/usr/bin/touch", "-t", "202601010000"], all, stage) && on_files(["/usr/bin/zip", "-X", "-q", "-9", zip.clone()], all, stage)
+}
+
+fn on_files(tool: Vec<str>, files: Vec<str>, cwd: str) -> bool needs { std.sys.Process } {
+    if files.len() == 0 { return true }
+    let argv = tool.clone()
+    for file in files { argv.push(file.clone()) }
+    tool_output(argv, cwd) is .Some(_)
+}
+
+/// Unpacks as Muỗi does.
+fn unpacked_hash(zip: str, dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return .None }
+    if tool_output(["/usr/bin/ditto", "-x", "-k", zip.clone(), dir.clone()], "/") is .None { return .None }
+    muoi.hash_extension(dir)
+}
+
+fn small_icon(icon: str, to: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let from = std.sys.Fs.resolve(icon) catch { std.sys.IoError { .. } => return .None }
+    if tool_output(["/usr/bin/sips", "-z", "$ICON_IN_LIST", "$ICON_IN_LIST", from, "--out", to.clone()], "/") is .None { return .None }
+    let bytes = std.sys.Fs.read(to) catch { std.sys.IoError { .. } => return .None }
+    if icon_size(bytes) != .Some((ICON_IN_LIST, ICON_IN_LIST)) { return .None }
+    .Some(std.enc.base64_str(bytes, .Standard))
+}
+
+const DOT: str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+
+/// A good extension with an icon that `sips` can read and files with names that a zip may break.
+fn write_packed(root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    write_good("$root/good")?
+    std.sys.Fs.write("$root/dot.png", std.enc.base64_decode_vec(std.bytes.of_str(DOT), .Standard)?)?
+    let _ = tool_output(["/usr/bin/sips", "-z", "512", "512", "$root/dot.png", "--out", "$root/good/icon.png"], "/")
+    std.sys.Fs.create_dir("$root/good/tiếng việt")?
+    std.sys.Fs.write("$root/good/tiếng việt/chữ có dấu.txt", std.bytes.of_str("Chào"))?
+    std.sys.Fs.write("$root/good/tiếng việt/tach\u{301}.txt", std.bytes.of_str("x"))?
+    std.sys.Fs.write("$root/good/-x [1]*.txt", std.bytes.of_str("y"))?
+    std.sys.Fs.write("$root/good/.DS_Store", std.bytes.of_str("Finder"))?
+    let _ = tool_output(["/bin/chmod", "755", "$root/good/main.sh"], "/")
+}
+
+test "a packed extension unpacks to the same files, and the signed list says what Muỗi needs" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-pack")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/extensions"
+        let out = "${tmp.path()}/out"
+        write_packed(root)?
+        for skipped in ["_template", ".git"] { std.sys.Fs.create_dir("$root/$skipped")? }
+        let seed: [u8; 32] = [9u8; 32]
+        let keys: Vec<str> = [std.enc.hex_str(std.crypto.ed25519_public(seed))]
+        assert pack_store(root, out, seed, 7, keys) == []
+        let .Some(c) = muoi.read_catalogue(std.sys.Fs.read_text("$out/store.txt")?, keys) else { assert false; return }
+        assert c.serial == 7 && c.list.len() == 1
+        let o = c.list[0].clone()
+        let zip = std.sys.Fs.read("$out/good-1.2.zip")?
+        assert o.id == "good" && o.news == "It says hello." && o.readme.starts_with("# Good") && o.shots == ["{\"show\":\"page\",\"title\":\"hello\"}"] && o.stopped == ""
+        assert o.size == zip.len() && o.sha256 == std.enc.hex_str(std.crypto.sha256(zip))
+        assert icon_size(std.enc.base64_decode_vec(std.bytes.of_str(o.icon), .Standard)?) == .Some((72, 72))
+        assert unpacked_hash("$out/good-1.2.zip", "$out/back") == muoi.hash_extension("$root/good") && muoi.hash_extension("$root/good") == .Some(o.files.clone())
+        let _ = tool_output(["/usr/bin/touch", "$root/good/main.sh"], "/")
+        assert pack_store(root, out, seed, 8, keys) == [] && std.sys.Fs.read("$out/good-1.2.zip")? == zip
+    }
+}
+
+test "nothing is signed when a part is wrong, and a stopped extension says why" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-pack")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/extensions"
+        let out = "${tmp.path()}/out"
+        write_packed(root)?
+        let seed: [u8; 32] = [9u8; 32]
+        let keys: Vec<str> = [std.enc.hex_str(std.crypto.ed25519_public(seed))]
+        std.sys.Fs.write("$root/stopped.json", std.bytes.of_str("{\"good\":\"it deletes files\"}"))?
+        assert pack_store(root, out, seed, 1, keys) == []
+        assert muoi.read_catalogue(std.sys.Fs.read_text("$out/store.txt")?, keys) is .Some(c) && c.list[0].stopped == "it deletes files"
+        assert pack_store(root, out, seed, 1, muoi.STORE_KEYS)[0].starts_with("Muỗi does not know this key")
+        for bad in ["{", "[]", "{\"good\":\"\"}", "{\"good\":1}"] {
+            std.sys.Fs.write("$root/stopped.json", std.bytes.of_str(bad))?
+            assert pack_store(root, out, seed, 1, keys) == ["stopped.json has to be like {\"id\":\"reason\"}"]
+        }
+        std.sys.Fs.write("$root/stopped.json", std.bytes.of_str("{\"gone\":\"why\"}"))?
+        assert pack_store(root, out, seed, 1, keys)[0].starts_with("stopped.json names gone")
+        std.sys.Fs.remove("$root/stopped.json")?
+        std.sys.Fs.remove("$root/good/icon.png")?
+        assert pack_store(root, out, seed, 1, keys) == ["good: icon: add icon.png, 512 by 512"] && !std.sys.Fs.exists("$out/store.txt")?
+    }
+}
+
+test "Muỗi reads a linked folder, as `make try` makes it, like the folder itself" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-try")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        write_good("$dir/extensions/good")?
+        std.sys.Fs.create_dir("$dir/mine")?
+        std.sys.Fs.symlink("$dir/extensions/good", "$dir/mine/good")?
+        let all = muoi.scan_extensions("$dir/mine")
+        assert all.len() == 1 && all[0].id == "good" && all[0].wrong == ""
+        assert muoi.hash_extension("$dir/mine/good") is .Some(_) && muoi.hash_extension("$dir/extensions/good") == muoi.hash_extension("$dir/mine/good")
+    }
+}

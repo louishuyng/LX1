@@ -1,0 +1,377 @@
+/// The parts of a link that are filled in when it opens, written as Raycast writes them: what you
+/// type, the clipboard, the selection, the date.
+namespace muoi
+
+const MOST_ASKED: u64 = 3
+/// What Raycast fills in and Muỗi cannot.
+const UNKNOWN_BLANKS: [str; 4] = ["snippet", "cursor", "calculator", "browser-tab"]
+const CHANGES: [str; 6] = ["uppercase", "lowercase", "trim", "percent-encode", "json-stringify", "raw"]
+
+@derive(Copy, Eq)
+pub enum Origin { Typed, Clipboard, Selection, Date, Time, DateTime, Day, Uuid }
+
+/// One `{…}`. `usual` is what an argument is without an answer; `nth` counts back through what was
+/// copied. `changes` are the words after `|`.
+pub struct Blank { source: Origin, name: str = "", usual: Option<str> = .None, options: Vec<str> = [], offset: str = "", format: str = "", locale: str = "", nth: u64 = 0, changes: Vec<str> = [] }
+
+pub enum Part { Text(str), Fill(Blank) }
+
+/// What there is to fill in with. `clips`: the newest first.
+pub struct Known { typed: Vec<str> = [], clips: Vec<str> = [], selection: str = "", at: i64 = 0 }
+
+extern service Dates {
+    @objc_class("NSDate") fn date_class() -> Obj
+    @objc("dateWithTimeIntervalSince1970:") fn date(class: Obj, seconds: f64) -> Obj
+    @objc_class("NSCalendar") fn calendar_class() -> Obj
+    @objc("currentCalendar") fn calendar(class: Obj) -> Obj
+    @objc("dateByAddingUnit:value:toDate:options:") fn add(calendar: Obj, unit: u64, value: i64, date: Obj, options: u64) -> Option<Obj>
+    @objc_class("NSDateFormatter") fn formatter_class() -> Obj
+    @objc("new") fn new_formatter(class: Obj) -> Obj
+    @objc("setDateFormat:") fn set_format(formatter: Obj, format: Obj)
+    @objc("setDateStyle:") fn set_date_style(formatter: Obj, style: u64)
+    @objc("setTimeStyle:") fn set_time_style(formatter: Obj, style: u64)
+    @objc("setLocale:") fn set_locale(formatter: Obj, locale: Obj)
+    @objc("stringFromDate:") fn text(formatter: Obj, date: Obj) -> Option<Obj>
+    @objc_class("NSLocale") fn locale_class() -> Obj
+    @objc("localeWithLocaleIdentifier:") fn locale(class: Obj, name: Obj) -> Obj
+}
+
+fn is_name_byte(b: u8) -> bool { b >= 128u8 || b >= 48u8 && b <= 57u8 || b == 45u8 || b == 95u8 || lower(b) >= 97u8 && lower(b) <= 122u8 }
+
+/// The byte after the `}` that closes the `{` at `open`; braces inside quotes do not count.
+fn blank_end(link: str, open: u64) -> Option<u64> {
+    let quoted = false
+    for i in open + 1..link.len() {
+        let b = std.text.byte(link, i)
+        if b == 34u8 { quoted = !quoted }
+        if b == 125u8 && !quoted { return .Some(i + 1) }
+        if b == 123u8 && !quoted { return .None }
+    }
+    .None
+}
+
+/// `name="a b"` or `offset=-3d` at `at`, which moves past it.
+fn read_setting(text: str, mut at: u64) -> Option<(str, str)> {
+    let from = at
+    while at < text.len() && is_name_byte(std.text.byte(text, at)) { at += 1 }
+    if at == from || at >= text.len() || std.text.byte(text, at) != 61u8 { return .None }
+    let key = text[from..at].clone()
+    at += 1
+    if at < text.len() && std.text.byte(text, at) == 34u8 {
+        let end = std.text.find_byte_in(text, at + 1, text.len(), 34)
+        if end == text.len() { return .None }
+        let value = text[at + 1..end].clone()
+        at = end + 1
+        return .Some((key, value))
+    }
+    let end = std.text.find_byte_in(text, at, text.len(), 32)
+    let value = text[at..end].clone()
+    at = end
+    .Some((key, value))
+}
+
+/// What stands between the braces; none when it is not something to fill in, as in JSON.
+fn read_blank(inside: str) -> Option<Blank> {
+    let pieces = split_bare(inside, 124u8)
+    let text = std.text.trim(pieces[0]).clone()
+    let changes: Vec<str> = []
+    for i in 1..pieces.len() {
+        let word = std.text.trim(pieces[i]).clone()
+        let known = false
+        for c in CHANGES { if c == word { known = true } }
+        if !known { return .None }
+        changes.push(word)
+    }
+    let at: u64 = 0
+    while at < text.len() && is_name_byte(std.text.byte(text, at)) { at += 1 }
+    if at == 0 { return .None }
+    let source = match text[0..at] {
+        "argument" => Origin.Typed
+        "clipboard" => Origin.Clipboard
+        "selection" => Origin.Selection
+        "date" => Origin.Date
+        "time" => Origin.Time
+        "datetime" => Origin.DateTime
+        "day" => Origin.Day
+        "uuid" => Origin.Uuid
+        _ => {
+            // Any other name asks for text by that name.
+            for i in 0..text.len() { if !is_name_byte(std.text.byte(text, i)) && std.text.byte(text, i) != 32u8 { return .None } }
+            return .Some(Blank { source: Origin.Typed, name: text, changes })
+        }
+    }
+    let blank = Blank { source, changes }
+    while at < text.len() {
+        if std.text.byte(text, at) == 32u8 { at += 1; continue }
+        let .Some((key, value)) = read_setting(text, mut at) else { return .None }
+        match key {
+            "name" => blank.name = std.text.trim(value).clone()
+            "default" => blank.usual = .Some(value)
+            "options" => for o in std.text.split(value, ",") { if std.text.trim(o).len() > 0 { blank.options.push(std.text.trim(o).clone()) } }
+            "offset" => if source == Origin.Clipboard { blank.nth = std.num.parse_u64(value) ?? 0 } else { blank.offset = value }
+            "format" => blank.format = value
+            "locale" => blank.locale = value
+            _ => return .None
+        }
+    }
+    .Some(blank)
+}
+
+/// `text` cut at every `at` outside quotes.
+fn split_bare(text: str, at: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let quoted = false
+    for i in 0..text.len() {
+        let b = std.text.byte(text, i)
+        if b == 34u8 { quoted = !quoted }
+        if b == at && !quoted { out.push(text[from..i].clone()); from = i + 1 }
+    }
+    out.push(text[from..text.len()].clone())
+    out
+}
+
+fn link_parts(link: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < link.len() {
+        let open = std.text.find_byte_in(link, at, link.len(), 123)
+        if open == link.len() { break }
+        at = open + 1
+        let .Some(end) = blank_end(link, open) else { continue }
+        let .Some(blank) = read_blank(link[open + 1..end - 1]) else { continue }
+        if open > from { out.push(Part.Text(link[from..open].clone())) }
+        out.push(Part.Fill(blank))
+        from = end
+        at = end
+    }
+    if from < link.len() { out.push(Part.Text(link[from..link.len()].clone())) }
+    out
+}
+
+/// The blank Raycast fills in and Muỗi cannot, if the link has one.
+fn unknown_blank(link: str) -> Option<str> {
+    for part in link_parts(link) {
+        let .Fill(blank) = part else { continue }
+        if blank.source != Origin.Typed { continue }
+        let first = std.text.split(blank.name, " ")[0].clone()
+        for word in UNKNOWN_BLANKS { if first == word { return .Some(first) } }
+    }
+    for word in UNKNOWN_BLANKS { if std.text.contains(link, "{$word ") { return .Some(word.clone()) } }
+    .None
+}
+
+/// Each blank without a name is a question of its own; one name is one question.
+fn place_among(mut names: Vec<str>, blank: Blank) -> u64 {
+    if blank.name.len() > 0 { for i in 0..names.len() { if names[i] == blank.name { return i } } }
+    names.push(blank.name.clone())
+    names.len() - 1
+}
+
+/// What the link asks you to type, in order.
+fn asked(link: str) -> Vec<Blank> {
+    let out: Vec<Blank> = []
+    let names: Vec<str> = []
+    for part in link_parts(link) {
+        let .Fill(blank) = part else { continue }
+        if blank.source != Origin.Typed { continue }
+        if place_among(mut names, blank) == out.len() { out.push(blank.clone()) }
+    }
+    out
+}
+
+fn has_origin(link: str, source: Origin) -> bool {
+    for part in link_parts(link) { if part is .Fill(blank) && blank.source == source { return true } }
+    false
+}
+
+fn asked_name(blank: Blank) -> str { if blank.name.len() > 0 { std.text.lower(blank.name) } else { "text" } }
+
+/// The answers in `text`: a word each, or more in quotes, and the last one takes the rest. An answer
+/// from a list can be cut short.
+fn answers(asks: Vec<Blank>, text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let rest = std.text.trim(text).clone()
+    for i in 0..asks.len() {
+        let end = rest.len()
+        let word = rest.clone()
+        if rest.starts_with("\"") {
+            let close = std.text.find_byte_in(rest, 1, rest.len(), 34)
+            word = rest[1..close].clone()
+            end = std.num.min<u64>(close + 1, rest.len())
+        } else if i + 1 < asks.len() {
+            end = std.text.find_byte_in(rest, 0, rest.len(), 32)
+            word = rest[0..end].clone()
+        }
+        if asks[i].options.len() > 0 && rest.len() > 0 {
+            let whole = option_at_start(asks[i].options, rest)
+            if whole is .Some(o) { end = std.num.min<u64>(asks[i].options[o].len(), rest.len()); word = asks[i].options[o].clone() } else {
+                let short = plain(word)
+                word = ""
+                for o in asks[i].options { if plain(o).starts_with(short) { word = o.clone(); break } }
+            }
+        }
+        out.push(word)
+        while splits_char(rest, end) { end += 1 }
+        rest = std.text.trim(rest[end..rest.len()]).clone()
+    }
+    out
+}
+
+/// The longest option that `text` starts with, followed by a space or nothing.
+fn option_at_start(options: Vec<str>, text: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..options.len() {
+        let o = options[i]
+        if o.len() > text.len() || splits_char(text, o.len()) || plain(text[0..o.len()]) != plain(o) { continue }
+        if o.len() < text.len() && std.text.byte(text, o.len()) != 32u8 { continue }
+        if best is .Some(b) && options[b].len() >= o.len() { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// The first question without an answer.
+fn unanswered(asks: Vec<Blank>, typed: Vec<str>) -> Option<u64> {
+    for i in 0..asks.len() { if asks[i].usual is .None && (i >= typed.len() || typed[i].len() == 0) { return .Some(i) } }
+    .None
+}
+
+/// `value` after the words that follow `|`. A link escapes every special character unless it says `raw`.
+fn changed(value: str, changes: Vec<str>, escapes: bool) -> str {
+    let out = value.clone()
+    let escaped = false
+    for change in changes {
+        match change {
+            "uppercase" => out = std.text.upper(out)
+            "lowercase" => out = std.text.lower(out)
+            "trim" => out = std.text.trim(out).clone()
+            "json-stringify" => out = std.json.encode(out)
+            "percent-encode" => { out = escaped_text(out); escaped = true }
+            _ => escaped = true
+        }
+    }
+    if escapes && !escaped { escaped_text(out) } else { out }
+}
+
+fn escaped_text(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}
+
+/// `link` with its blanks filled in. `escapes`: not for a path of a file.
+fn filled(link: str, known: Known, escapes: bool) -> str needs { Dates, Board, std.sys.Random } {
+    let out = ""
+    let names: Vec<str> = []
+    for part in link_parts(link) {
+        match part {
+            .Text(text) => out.push(text)
+            .Fill(blank) => {
+                let value = match blank.source {
+                    .Typed => {
+                        let i = place_among(mut names, blank)
+                        if i < known.typed.len() && known.typed[i].len() > 0 { known.typed[i].clone() } else if blank.usual is .Some(usual) { usual.clone() } else { "" }
+                    }
+                    .Clipboard => if blank.nth < known.clips.len() { known.clips[blank.nth].clone() } else { "" }
+                    .Selection => known.selection.clone()
+                    .Uuid => new_uuid()
+                    _ => date_text(blank, known.at)
+                }
+                out.push(changed(value, blank.changes, escapes))
+            }
+        }
+    }
+    out
+}
+
+fn new_uuid() -> str needs { std.sys.Random } {
+    let id = std.Uuid.v4() catch { std.os.Errno { .. } => return "" }
+    std.text.upper(id.text())
+}
+
+/// `+2y -5M`: each sign, number and unit, in the calendar's units.
+fn offsets(text: str) -> Vec<(u64, i64)> {
+    let out: Vec<(u64, i64)> = []
+    for step in std.text.split(text, " ") {
+        if step.len() < 3 { continue }
+        let unit: u64 = match std.text.byte(step, step.len() - 1) { 121u8 => 4, 77u8 => 8, 100u8 => 16, 104u8 => 32, 109u8 => 64, _ => 0 }
+        let sign: i64 = match std.text.byte(step, 0) { 43u8 => 1, 45u8 => 0 - 1, _ => 0 }
+        let n = std.num.parse_u64(step[1..step.len() - 1]) ?? 0
+        if unit > 0 && sign != 0 && n > 0 && n < 1000000 { out.push((unit, sign * n.to_i64())) }
+    }
+    out
+}
+
+fn date_text(blank: Blank, at: i64) -> str needs { Dates, Board } {
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    let date = Dates.date(Dates.date_class(), at.to_f64())
+    let calendar = Dates.calendar(Dates.calendar_class())
+    for (unit, n) in offsets(blank.offset) { if Dates.add(calendar, unit, n, date, 0) is .Some(moved) { date = moved } }
+    let formatter = Dates.new_formatter(Dates.formatter_class())
+    defer Board.release(formatter)
+    if blank.locale.len() > 0 && board_string(blank.locale) is .Some(name) {
+        Dates.set_locale(formatter, Dates.locale(Dates.locale_class(), name))
+        Board.cf_release(name)
+    }
+    // Styles 1 and 2 are macOS's short and medium.
+    Dates.set_date_style(formatter, if blank.source == Origin.Time { 0 } else { 2 })
+    Dates.set_time_style(formatter, if blank.source == Origin.Date { 0 } else { 1 })
+    let format = if blank.format.len() > 0 { blank.format.clone() } else if blank.source == Origin.Day { "EEEE" } else { "" }
+    if format.len() > 0 && board_string(format) is .Some(name) {
+        Dates.set_format(formatter, name)
+        Board.cf_release(name)
+    }
+    if Dates.text(formatter, date) is .Some(text) { Board.utf8(text) ?? "" } else { "" }
+}
+
+fn named(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for link in names { for blank in asked(link) { out.push(asked_name(blank)) } }
+    out
+}
+
+test "a link asks for each name once, and for every blank without one" {
+    assert named(["https://a.vn/{argument name=\"Org\"}/{argument name=\"repo\"}?q={argument name=\"Org\"}"]) == ["org", "repo"]
+    assert named(["https://a.vn/{argument}/{argument}"]) == ["text", "text"]
+    assert named(["shortcuts://run-shortcut?Name={Test}", "https://a.vn/{search term}"]) == ["test", "search term"]
+    assert named(["https://a.vn/{clipboard}/{date}/{uuid}/{selection | trim}"]).len() == 0
+    // Braces that are part of the address stay.
+    assert named(["https://a.vn/?q={\"a\":1}", "https://a.vn/{", "https://a.vn/{}", "https://a.vn/{a:b}"]).len() == 0
+}
+
+test "typed words answer in order, and the last question takes the rest" {
+    let two = asked("https://a.vn/{org}/{argument name=\"repo\" default=\"all\"}")
+    assert answers(two, "blood ui kit") == ["blood", "ui kit"]
+    assert answers(two, "\"blood lang\" ui") == ["blood lang", "ui"]
+    assert unanswered(two, answers(two, "blood")) is .None
+    assert unanswered(two, answers(two, "")) == .Some(0)
+    let tone = asked("https://a.vn/{argument name=\"tone\" options=\"happy, very sad, sad\"}/{text}")
+    assert answers(tone, "very sad một hai") == ["very sad", "một hai"]
+    assert answers(tone, "hap x") == ["happy", "x"]
+    assert answers(tone, "angry x")[0] == ""
+}
+
+test "what is filled in cannot leave its place in the link" {
+    provide { Dates, Board, std.sys.Host } {
+        let known = Known { typed: ["a&b=c #/..?é", "2"], clips: ["mới", "cũ"], selection: " Muỗi " }
+        assert filled("https://a.vn/s?q={query}&x={argument}", known, true) == "https://a.vn/s?q=a%26b%3Dc%20%23%2F..%3F%C3%A9&x=2"
+        assert filled("https://a.vn/{clipboard offset=1 | uppercase}/{selection | trim | raw}", known, true) == "https://a.vn/C%C5%A8/Muỗi"
+        assert filled("https://a.vn/{query | percent-encode}", Known { typed: ["a b"] }, true) == "https://a.vn/a%20b"
+        assert filled("https://a.vn/{argument default=\"en\"}", Known {}, true) == "https://a.vn/en"
+        assert filled("https://a.vn/{uuid}", known, true).len() == 13 + 36
+    }
+}
+
+test "a date takes a format, an offset and a language" {
+    provide { Dates, Board, std.sys.Host } {
+        // Noon on 15 June 2022, UTC.
+        let known = Known { at: 1655294400 }
+        assert filled("{date format=\"yyyy-MM\" offset=\"+2y -5M\"}", known, true) == "2024-01"
+        assert filled("{date format=\"MMMM\" locale=\"fr-FR\"}", known, true) == "juin"
+        assert filled("{day locale=\"en-US\"}", known, true) == "Wednesday"
+        assert offsets("+3h -30m + 2d 5d") == [(32, 3), (64, 0 - 30)]
+    }
+}

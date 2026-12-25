@@ -1,0 +1,54 @@
+/// What a signed release file says. Its first line is an Ed25519 signature in hex over the line after it.
+namespace muoi
+
+/// More than one key may sign, so that a new key can take over from an old one.
+pub const RELEASE_KEYS: Vec<str> = ["32c07b2ba7217fe228a4b84f9aed08a3173954a37364797fe980507b06d2b961"]
+const MOST_RELEASE_BYTES: u64 = 104_857_600
+
+/// `muoi`: the version of this format. `macos`: the oldest macOS it runs on.
+@derive(std.Json) pub struct Release { muoi: u64, version: str, macos: str, size: u64, sha256: str }
+
+fn release_file() -> str { "$RELEASES/latest/download/update.txt" }
+
+fn release_app(version: str) -> str { "$RELEASES/download/v$version/Muoi-$version.zip" }
+
+/// None unless one of `keys` signed it and all of it makes sense.
+pub fn read_release(text: str, keys: Vec<str>) -> Option<Release> {
+    let lines = std.text.split(text, "\n")
+    if lines.len() < 2 || !is_signed(lines[1], std.text.trim(lines[0]), keys) { return .None }
+    let r = std.json.decode<Release>(lines[1]) catch { std.json.Bad { .. } => return .None }
+    if r.muoi != 1 || version_parts(r.version) is .None || version_parts(r.macos) is .None { return .None }
+    if r.size == 0 || r.size > MOST_RELEASE_BYTES || r.sha256.len() != 64 { return .None }
+    .Some(r)
+}
+
+pub fn sign_release(r: Release, seed: [u8; 32]) -> str { signed_line(std.json.encode(r), seed) }
+
+/// The text between the tags that follow `key` in an Info.plist.
+fn plist_text(plist: str, key: str) -> str {
+    let parts = std.text.split(plist, "<key>$key</key>")
+    if parts.len() != 2 { return "" }
+    let after = std.text.split(parts[1], "<string>")
+    if after.len() < 2 || std.text.trim(after[0]).len() > 0 { return "" }
+    std.text.split(after[1], "</string>")[0].clone()
+}
+
+test "a release counts only with the signature of a known key" {
+    let seed: [u8; 32] = [7u8; 32]
+    let key = std.enc.hex_str(std.crypto.ed25519_public(seed))
+    let r = Release { muoi: 1, version: "1.1", macos: "15.0", size: 9, sha256: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("x"))) }
+    let text = sign_release(r, seed)
+    let stranger: [u8; 32] = [8u8; 32]
+    let old = std.enc.hex_str(std.crypto.ed25519_public(stranger))
+    assert read_release(text, [key.clone()]) is .Some(_) && read_release(text, [old.clone(), key.clone()]) is .Some(_)
+    assert read_release(text, []) is .None && read_release(text, [old.clone()]) is .None && read_release(sign_release(r, stranger), [key.clone()]) is .None
+    assert read_release(std.text.replace(text, "1.1", "1.2"), [key.clone()]) is .None
+    assert read_release("<html>\nnot found", [key.clone()]) is .None && read_release("", [key.clone()]) is .None
+    r.version = "../../x"
+    assert read_release(sign_release(r, seed), [key.clone()]) is .None
+}
+
+test "a version is read from an Info.plist" {
+    let plist = "<dict>\n  <key>A</key><string>x</string>\n  <key>CFBundleShortVersionString</key>\n  <string>1.2</string>\n<key>B</key><true/><key>C</key><string>y</string>"
+    assert plist_text(plist, "CFBundleShortVersionString") == "1.2" && plist_text(plist, "B") == "" && plist_text(plist, "D") == ""
+}

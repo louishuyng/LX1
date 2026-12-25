@@ -1,0 +1,275 @@
+/// Checks that an ID token was signed by OpenAI for this sign-in.
+namespace muoi
+
+pub struct VerifiedIdentity {
+    pub sub: str
+    pub email: Option<str>
+}
+
+shareable extern service IdentitySecurity {
+    fn symbol(handle: i64, name: std.ffi.CStr) -> Option<std.ffi.Ptr<u64>> = "dlsym"
+    fn copy_symbol(@ptr mut out: [u64], address: std.ffi.Ptr<u64>, size: u64) -> std.ffi.Ptr<u64> = "memcpy"
+    fn data(allocator: u64, @ptr bytes: [u8], length: i64) -> u64 = "CFDataCreate"
+    fn dictionary(allocator: u64, @ptr keys: [u64], @ptr values: [u64], count: i64,
+        key_callbacks: std.ffi.Ptr<u64>, value_callbacks: std.ffi.Ptr<u64>) -> u64 = "CFDictionaryCreate"
+    fn release(object: u64) = "CFRelease"
+    fn create_key(data: u64, attributes: u64, error: Option<std.ffi.MutPtr<u64>>) -> u64 = "SecKeyCreateWithData"
+    fn verify(key: u64, algorithm: u64, message: u64, signature: u64, error: Option<std.ffi.MutPtr<u64>>) -> u8 = "SecKeyVerifySignature"
+}
+
+/// The caller supplies trusted OpenAI JWKS and must issue and consume the nonce once per login.
+/// Email is optional profile metadata; use the subject as the account identifier.
+pub fn verify_identity(token: str, jwks: str, client_id: str, nonce: str, now_seconds: u64) -> Option<VerifiedIdentity> needs { IdentitySecurity } {
+    if client_id.len() == 0 || nonce.len() == 0 || token.len() > 32 * 1024 || jwks.len() > 256 * 1024 {
+        return .None
+    }
+    try { identity_checked(token, jwks, client_id, nonce, now_seconds)? } catch {
+        std.json.Bad { .. } | std.Malformed => .None
+    }
+}
+
+fn identity_checked(token: str, jwks: str, client_id: str, nonce: str, now_seconds: u64) -> Option<VerifiedIdentity>
+    needs { IdentitySecurity } fails { std.json.Bad, std.Malformed } {
+    let bytes = std.bytes.of_str(token)
+    let first = 0u64
+    let second = 0u64
+    for i in 0..bytes.len() {
+        if bytes[i] == 46 {
+            if i == 0 || second != 0 { return .None }
+            if first == 0 { first = i } else { second = i }
+        }
+    }
+    if first == 0 || second <= first + 1 || second + 1 >= bytes.len() { return .None }
+
+    let header_bytes = identity_base64(bytes[0..first])?
+    let .Some(header) = identity_document(header_bytes.view_of())? else { return .None }
+    if !identity_fields(header, true)? || header.field("alg")?.as_str()? != "RS256" { return .None }
+    if header.get_field("typ")? is .Some(typ) {
+        if typ.as_str()? != "JWT" { return .None }
+    }
+    let kid = header.field("kid")?.as_str()?
+    if kid.len() == 0 { return .None }
+
+    let signature = identity_base64(bytes[second + 1..bytes.len()])?
+    let jwks_bytes = std.bytes.of_str(jwks)
+    let .Some(set) = identity_document(jwks_bytes.view_of())? else { return .None }
+    let .Some(key) = identity_key(set, kid)? else { return .None }
+    let n_text = std.bytes.of_str(key.n)
+    let e_text = std.bytes.of_str(key.e)
+    let modulus = identity_base64(n_text.view_of())?
+    let exponent = identity_base64(e_text.view_of())?
+    if !identity_rsa_shape(modulus.view_of(), exponent.view_of()) || signature.len() != modulus.len() { return .None }
+    let der = identity_rsa_der(modulus.view_of(), exponent.view_of())
+    if !identity_verify_signature(der.view_of(), bytes[0..second], signature.view_of()) { return .None }
+
+    let claims_bytes = identity_base64(bytes[first + 1..second])?
+    let .Some(claims) = identity_document(claims_bytes.view_of())? else { return .None }
+    identity_claims(claims, client_id, nonce, now_seconds)?
+}
+
+fn identity_base64(encoded: [u8]) -> Vec<u8> fails { std.Malformed } {
+    let decoded = std.enc.base64_decode_vec_with(encoded, .UrlNoPad, .Strict)?
+    let canonical = std.bytes.of_str(std.enc.base64_str(decoded.view_of(), .UrlNoPad))
+    if encoded.len() == 0 || !std.bytes.eq(encoded, canonical.view_of()) { fail std.Malformed { at: 0 } }
+    decoded
+}
+
+fn identity_document(bytes: [u8]) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    if !std.bytes.is_valid_utf8(bytes) { return .None }
+    let doc = std.json.Cursor.new(bytes)
+    if doc.kind()? != .Object { return .None }
+    let end = doc
+    end.skip_value()?
+    if !end.at_end() { return .None }
+
+    // The cursor can replace unpaired surrogate escapes instead of rejecting them.
+    let at = 0u64
+    while at < bytes.len() {
+        if bytes[at] == 34 {
+            let .Some(span) = std.json.scan_string_span(bytes, at, .Reject) else { return .None }
+            at = span.end
+        } else {
+            at += 1
+        }
+    }
+    .Some(doc)
+}
+
+// Compare decoded names so that an escaped spelling cannot hide a duplicate.
+fn identity_fields(object: std.json.Cursor, header: bool) -> bool fails { std.json.Bad } {
+    if object.kind()? != .Object { return false }
+    let fields = object
+    let seen = Vec.new<str>()
+    while fields.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        if header && name != "alg" && name != "kid" && name != "typ" { return false }
+        if seen.len() >= 128 { return false }
+        for i in 0..seen.len() {
+            if seen[i] == name { return false }
+        }
+        seen.push(move name)
+    }
+    true
+}
+
+struct IdentityRsaKey { n: str, e: str }
+
+fn identity_key(set: std.json.Cursor, kid: str) -> Option<IdentityRsaKey> fails { std.json.Bad } {
+    if !identity_fields(set, false)? { return .None }
+    let keys = set.field("keys")?
+    if keys.kind()? != .Array { return .None }
+    let selected: Option<IdentityRsaKey> = .None
+    while keys.next_elem()? is .Some(key) {
+        if !identity_fields(key, false)? { return .None }
+        let .Some(id) = key.get_field("kid")? else { continue }
+        if id.as_str()? != kid { continue }
+        if selected.is_some() || key.field("kty")?.as_str()? != "RSA" { return .None }
+        if key.get_field("alg")? is .Some(alg) {
+            if alg.as_str()? != "RS256" { return .None }
+        }
+        if key.get_field("use")? is .Some(use_value) {
+            if use_value.as_str()? != "sig" { return .None }
+        }
+        if key.get_field("key_ops")? is .Some(ops) {
+            if !identity_only_string(ops, "verify")? { return .None }
+        }
+        selected = .Some(IdentityRsaKey { n: key.field("n")?.as_str()?, e: key.field("e")?.as_str()? })
+    }
+    selected
+}
+
+fn identity_only_string(array: std.json.Cursor, expected: str) -> bool fails { std.json.Bad } {
+    if array.kind()? != .Array { return false }
+    let items = array
+    let .Some(item) = items.next_elem()? else { return false }
+    item.as_str()? == expected && items.next_elem()?.is_none()
+}
+
+fn identity_claims(claims: std.json.Cursor, client_id: str, nonce: str, now: u64) -> Option<VerifiedIdentity> fails { std.json.Bad } {
+    if !identity_fields(claims, false)? || claims.field("iss")?.as_str()? != "https://auth.openai.com" ||
+        claims.field("nonce")?.as_str()? != nonce { return .None }
+
+    let aud = claims.field("aud")?
+    if aud.kind()? == .Str {
+        if aud.as_str()? != client_id { return .None }
+    } else if !identity_only_string(aud, client_id)? { return .None }
+    if claims.get_field("azp")? is .Some(azp) {
+        if azp.as_str()? != client_id { return .None }
+    }
+
+    let exp = claims.field("exp")?.as_u64()?
+    let iat = claims.field("iat")?.as_u64()?
+    if exp <= now || iat > now { return .None }
+    if claims.get_field("nbf")? is .Some(nbf) {
+        if nbf.as_u64()? > now { return .None }
+    }
+
+    let sub = claims.field("sub")?.as_str()?
+    if sub.len() == 0 || sub.len() > 255 { return .None }
+    let sub_bytes = std.bytes.of_str(sub)
+    for i in 0..sub_bytes.len() {
+        if sub_bytes[i] < 32 || sub_bytes[i] >= 127 { return .None }
+    }
+    let email: Option<str> = .None
+    if claims.get_field("email")? is .Some(value) {
+        let text = value.as_str()?
+        let text_bytes = std.bytes.of_str(text)
+        if text_bytes.len() == 0 { return .None }
+        for i in 0..text_bytes.len() {
+            if text_bytes[i] < 32 || text_bytes[i] == 127 { return .None }
+        }
+        email = .Some(text)
+    }
+    .Some(VerifiedIdentity { sub, email })
+}
+
+fn identity_rsa_shape(n: [u8], e: [u8]) -> bool {
+    if n.len() < 256 || n.len() > 1024 || e.len() == 0 || e.len() > 4 { return false }
+    if n[0] == 0 || (n.len() == 256 && n[0] < 128) || e[0] == 0 { return false }
+    (n[n.len() - 1] & 1) == 1 && (e[e.len() - 1] & 1) == 1 && (e.len() > 1 || e[0] >= 3)
+}
+
+fn identity_der_length(mut der: Vec<u8>, length: u64) {
+    if length < 128 {
+        der.push_byte(length.to_u8())
+    } else if length < 256 {
+        der.push_byte(0x81)
+        der.push_byte(length.to_u8())
+    } else {
+        der.push_byte(0x82)
+        der.push_u16_be(length.to_u16())
+    }
+}
+
+fn identity_der_integer(mut der: Vec<u8>, magnitude: [u8]) {
+    let pad = magnitude[0] >= 128
+    der.push_byte(0x02)
+    identity_der_length(mut der, magnitude.len() + (if pad { 1u64 } else { 0u64 }))
+    if pad { der.push_byte(0) }
+    der.push_bytes(magnitude)
+}
+
+fn identity_rsa_der(n: [u8], e: [u8]) -> Vec<u8> {
+    // SecKey imports RSA public keys as a PKCS #1 sequence of positive integers.
+    let body = Vec.new<u8>()
+    identity_der_integer(mut body, n)
+    identity_der_integer(mut body, e)
+    let der = Vec.new<u8>()
+    der.push_byte(0x30)
+    identity_der_length(mut der, body.len())
+    der.push_bytes(body.view_of())
+    der
+}
+
+fn identity_security_constant(name: std.ffi.CStr) -> u64 needs { IdentitySecurity } {
+    // Darwin RTLD_DEFAULT is (void *)-2. These exported CFStringRef globals are pointer slots.
+    let .Some(address) = IdentitySecurity.symbol(-2, name) else { return 0 }
+    let value = [0u64]
+    let _ = IdentitySecurity.copy_symbol(mut value, address, 8)
+    value[0]
+}
+
+fn identity_verify_signature(der: [u8], message: [u8], signature: [u8]) -> bool needs { IdentitySecurity } {
+    let key_type = identity_security_constant(c"kSecAttrKeyType")
+    let key_class = identity_security_constant(c"kSecAttrKeyClass")
+    let rsa = identity_security_constant(c"kSecAttrKeyTypeRSA")
+    let public_key = identity_security_constant(c"kSecAttrKeyClassPublic")
+    let algorithm = identity_security_constant(c"kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256")
+    if key_type == 0 || key_class == 0 || rsa == 0 || public_key == 0 || algorithm == 0 { return false }
+    let .Some(key_callbacks) = IdentitySecurity.symbol(-2, c"kCFTypeDictionaryKeyCallBacks") else { return false }
+    let .Some(value_callbacks) = IdentitySecurity.symbol(-2, c"kCFTypeDictionaryValueCallBacks") else { return false }
+
+    let attrs = IdentitySecurity.dictionary(0, [key_type, key_class], [rsa, public_key], 2, key_callbacks, value_callbacks)
+    if attrs == 0 { return false }
+    defer IdentitySecurity.release(attrs)
+    let data = IdentitySecurity.data(0, der, der.len().to_i64())
+    if data == 0 { return false }
+    defer IdentitySecurity.release(data)
+    let key = IdentitySecurity.create_key(data, attrs, .None)
+    if key == 0 { return false }
+    defer IdentitySecurity.release(key)
+
+    let signed = IdentitySecurity.data(0, message, message.len().to_i64())
+    if signed == 0 { return false }
+    defer IdentitySecurity.release(signed)
+    let sig = IdentitySecurity.data(0, signature, signature.len().to_i64())
+    if sig == 0 { return false }
+    defer IdentitySecurity.release(sig)
+    IdentitySecurity.verify(key, algorithm, signed, sig, .None) != 0
+}
+
+test "identity accepts a signed fixture only for its login" {
+    // Synthetic token and public key; no account or network access.
+    let token = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImZpeHR1cmUta2V5IiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2F1dGgub3BlbmFpLmNvbSIsImF1ZCI6ImZpeHR1cmUtY2xpZW50IiwiZXhwIjoyMDAwLCJpYXQiOjEwMDAsIm5vbmNlIjoiZml4dHVyZS1ub25jZSIsInN1YiI6ImZpeHR1cmUtdXNlciIsImVtYWlsIjoidGVzdEBleGFtcGxlLmludmFsaWQifQ.DTqhYv_NuuYkiC2kVrSJXBpSJRRL6ht3taum7erx4eZY_tP77JwsBe5p2qJRfwsqZyPQnhmYCOT_AsZsJPISiQ783PRDIE-rYf8iCk37pwwxMvsiz47NxDvX46rk_c3-H66VboaOsLqzffVd7ZbHVKhzxQtmirU91sgN8bb2HqsevSvSPZCGxfXYKNTM80-Cisa5v7_wmOE_9m5vFtziDqiZfhP3xInxKikj_b87iDiiTNxeQP2nhsRBCfh3zDY1sPAAPMeYyBQXAIDmmJ9eW88TPCZPyISkCecqwjMqqMn7K9MAMFqPWrf2GQDuAUWru_CVJ9NA6atHqHPEP226iw"
+    let jwks = "{\"keys\":[{\"kty\":\"EC\",\"kid\":\"unrelated\"},{\"kid\":\"fixture-key\",\"kty\":\"RSA\",\"alg\":\"RS256\",\"use\":\"sig\",\"key_ops\":[\"verify\"],\"n\":\"mYDffn16ITxohAwrrlFIJnrQYdDweLiHhhWb3xpSwt52jhquyX_q8k4WRW_QcL8FTtQj5WBwa7Fs55e6SvG2AjroYmau9NAGjAGaBTYw9ob3jbza_eqxyFhcG-vDiaQohB6QfnEMNPfDawoF6M2-LHNg9gJ6ESsilyiRKxaNC_6n5lCBJB6x4PpKHpQmLy-Fl3gC1uqKdXUArJHvvHA_NrJ7xOnQtTz_dgvrrBRUM5YEppvg7O32a2o2mlvOEKJwNha1MeuXBke-60VMdJjECsXLdtvEJMGlM9tyUfs31Bzc6BvvYxuTwiHnmtt414uArcsJPgXPll5eBOCJoxaSRQ\",\"e\":\"AQAB\"}]}"
+    provide { IdentitySecurity } {
+        let .Some(identity) = verify_identity(token, jwks, "fixture-client", "fixture-nonce", 1500) else {
+            assert false
+            return
+        }
+        assert identity.sub == "fixture-user"
+        assert identity.email == .Some("test@example.invalid")
+        assert verify_identity(token, jwks, "fixture-client", "wrong-nonce", 1500).is_none()
+        assert verify_identity(token, jwks, "fixture-client", "fixture-nonce", 2000).is_none()
+    }
+}

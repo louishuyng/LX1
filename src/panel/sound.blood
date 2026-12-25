@@ -1,0 +1,138 @@
+/// The sounds of Muỗi, played by the sound server of macOS: Muỗi never holds the speaker, and other
+/// sound goes on.
+namespace muoi
+
+/// One sound for each kind of thing that happens, not for each action.
+@derive(Copy, Eq)
+pub enum Cue { Show, Move, Open, Turn, Done, Delete, No }
+
+/// In the order of `SOUND_FILES`: three takes of the move, then the quieter one for a held key.
+pub struct Sounds { ids: Vec<u32> = [], moved: u64 = 0, sounded: u64 = 0, take: u64 = 0 }
+
+const SOUND_FILES: Vec<str> = ["move1", "move2", "move3", "held", "show", "open", "turn", "done", "delete", "no"]
+/// Moves closer together than this come from a held key.
+const HELD_NS: u64 = 140_000_000
+/// A held key sounds no more often than this.
+const PACE_NS: u64 = 90_000_000
+
+extern service Speaker {
+    fn file_url(allocator: u64, @ptr path: [u8], len: i64, folder: u8) -> u64 = "CFURLCreateFromFileSystemRepresentation"
+    fn drop_url(url: u64) = "CFRelease"
+    fn load(url: u64, @ptr mut id: [u32]) -> i32 = "AudioServicesCreateSystemSoundID"
+    fn play(id: u32) = "AudioServicesPlaySystemSound"
+}
+
+/// A file that is missing or broken gives the id 0, which stays silent.
+fn load_sounds(dir: str) -> Sounds needs { Speaker } {
+    let s = Sounds {}
+    for name in SOUND_FILES {
+        let path = "$dir/$name.wav"
+        let id: Vec<u32> = [0u32]
+        let bytes = std.bytes.of_str(path)
+        let url = Speaker.file_url(0, bytes, bytes.len().to_i64(), 0u8)
+        if url != 0 {
+            if Speaker.load(url, mut id.view_of_mut()) != 0 { id[0] = 0u32 }
+            Speaker.drop_url(url)
+        }
+        s.ids.push(id[0])
+    }
+    s
+}
+
+/// The place in `SOUND_FILES` of what to play now, if anything.
+fn take_of(mut s: Sounds, cue: Cue, now: u64) -> Option<u64> {
+    let i: u64 = match cue {
+        .Move => {
+            let held = s.moved > 0 && now - s.moved < HELD_NS
+            s.moved = now
+            if held && now - s.sounded < PACE_NS { return .None }
+            s.sounded = now
+            if held { 3 } else {
+                s.take = (s.take + 1) % 3
+                s.take
+            }
+        }
+        .Show => 4
+        .Open => 5
+        .Turn => 6
+        .Done => 7
+        .Delete => 8
+        .No => 9
+    }
+    .Some(i)
+}
+
+pub fn hear(mut s: Sounds, cue: Cue, now: u64) needs { Speaker } {
+    let .Some(i) = take_of(mut s, cue, now) else { return }
+    if i < s.ids.len() && s.ids[i] != 0u32 { Speaker.play(s.ids[i]) }
+}
+
+const LONG_WAIT_MS: u64 = 2000
+
+/// Where the user is: the selected row, its place in what is open, and what is open.
+@derive(Copy, Eq)
+struct Stand { row: u64, item: u64, page: u64, action: u64, font: u64, pane: bool, view: View, menu: bool, fonts: bool, armed: bool, note: bool }
+
+fn stand_of(s: State) -> Stand {
+    Stand { row: s.sel, item: s.settings.sel, page: s.settings.page, action: s.menu.sel, font: s.fonts.sel, pane: s.settings.pane, view: s.view, menu: s.menu.open, fonts: s.fonts.picking, armed: s.menu.armed || s.settings.armed, note: holds_note(s) }
+}
+
+/// What to sound after a message, by what it changed; `stepped`: ↑ or ↓ was pressed.
+fn cue_of(s: State, was: Stand, stepped: bool) -> Option<Cue> {
+    if s.launch.len() > 0 || s.links.going is .Some(_) { return .Some(Cue.Open) }
+    if s.done { return .None }
+    let is_now = stand_of(s)
+    if is_now == was { return if s.prefs_changed || s.taste_changed { .Some(Cue.Turn) } else { .None } }
+    if stepped { return .Some(Cue.Move) }
+    if is_now.view != was.view || is_now.menu != was.menu || is_now.fonts != was.fonts || is_now.pane != was.pane || is_now.note != was.note || is_now.armed && !was.armed { .Some(Cue.Turn) } else { .None }
+}
+
+fn refuse(mut s: State, why: str) {
+    s.note = why.clone()
+    s.cue = .Some(Cue.No)
+}
+
+/// Says how an action went, with the sound of `cue` when it went well.
+fn tell(mut s: State, went_well: bool, good: str, bad: str, cue: Cue) {
+    if !went_well { refuse(mut s, bad); return }
+    s.note = good.clone()
+    s.cue = .Some(cue)
+}
+
+fn sounds_dir() -> str needs { Mac, Drag } { "${Mac.utf8(Drag.bundle_path(Drag.main_bundle(Drag.bundle_class()))) ?? ""}/Contents/Resources/sounds" }
+
+fn sound(mut s: State, mut sounds: Sounds) needs { Speaker, std.sys.Clock } {
+    let .Some(cue) = s.cue else { return }
+    s.cue = .None
+    if s.choices[SOUND] == 1 { hear(mut sounds, cue, std.sys.Clock.now()) }
+}
+
+test "a held key sounds softly and at most eleven times a second, a tapped one in full" {
+    let s = Sounds {}
+    let ms: u64 = 1_000_000
+    assert take_of(mut s, Cue.Move, 1000 * ms) == .Some(1)
+    assert take_of(mut s, Cue.Move, 1300 * ms) == .Some(2)
+    let heard: u64 = 0
+    for k in 1..=100 { if take_of(mut s, Cue.Move, (1300 + k * 30) * ms) is .Some(i) { assert i == 3; heard += 1 } }
+    assert heard == 33
+    assert take_of(mut s, Cue.Move, 4500 * ms) == .Some(0)
+    assert take_of(mut s, Cue.Delete, 4501 * ms) == .Some(8)
+}
+
+test "an action sounds once, by what it changed" {
+    let s = chat_state()
+    open_view(mut s, View.Open)
+    s.rows = place_rows(all_features(), "/")
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    on(mut s, .Down, mut cmds)
+    assert s.cue == .Some(Cue.Move)
+    s.cue = .None
+    s.sel = s.rows.len() - 1
+    on(mut s, .Down, mut cmds)
+    assert s.cue is .None
+    on(mut s, .Query("a"), mut cmds)
+    assert s.cue is .None
+    on(mut s, .Go(View.Settings), mut cmds)
+    assert s.cue == .Some(Cue.Turn)
+}

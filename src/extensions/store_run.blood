@@ -1,0 +1,170 @@
+/// Gets the catalogue and what it offers on a thread of its own. Nothing lands among the extensions
+/// before it is proven to be what the store signed.
+namespace muoi
+
+/// `was`: the hash of the files that are to go, "" when the store did not bring them. `force`: the user
+/// knows that their own changes go to the Trash.
+pub enum StoreAsk { Look, Get { offer: Offer, was: str, force: bool }, Remove(str) }
+
+pub enum StoreNews { Listed { list: Catalogue, fresh: bool }, NoAnswer(str), Getting { id: str, part: f32 }, Got(Offer), Changed(str), Removed(str), Failed { id: str, why: str } }
+
+enum Placed { Done, Changed, Refused(str) }
+
+fn icon_file(dir: str, offer: Offer) -> str { "$dir/icons/${offer.id}-${offer.version}.png" }
+
+fn data_dir(home: str, id: str) -> str { "$home/.config/muoi/extension-data/$id" }
+
+pub fn run_store(home: str, dir: str, inbox: std.sync.Channel<StoreAsk>, out: std.sync.Sink<StoreNews>) needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let serial: u64 = 0
+    if read_saved(dir) is .Some(list) {
+        serial = list.serial
+        let _ = out.send(.Listed { list, fresh: false })
+    }
+    while true {
+        let ask = inbox.recv() catch { std.sync.ChannelClosed => return }
+        match move ask {
+            .Look => {
+                let news = look_at_store(dir, serial)
+                if news is .Listed { list, .. } { serial = list.serial }
+                let _ = out.send(move news)
+            }
+            .Get { offer, was, force } => { let _ = out.send(get_offer(home, dir, offer, was, force, out)) }
+            .Remove(id) => { let _ = out.send(remove_files(home, id)) }
+        }
+    }
+}
+
+/// The list from the last look, which works without a network.
+fn read_saved(dir: str) -> Option<Catalogue> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("$dir/store.txt", MOST_STORE_BYTES) catch { std.sys.IoError { .. } => return .None }
+    read_catalogue(std.text.from_utf8_lossy(bytes.view_of()), STORE_KEYS)
+}
+
+fn look_at_store(dir: str, serial: u64) -> StoreNews needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let .Some(text) = fetch_text(store_file(), MOST_STORE_BYTES) else { return .NoAnswer("GitHub gave no answer") }
+    let .Some(list) = read_catalogue(text, STORE_KEYS) else { return .NoAnswer("the list is not signed by Muỗi") }
+    if list.serial < serial { return .NoAnswer("the list is older than the last one") }
+    keep_list(dir, text, list)
+    .Listed { list, fresh: true }
+}
+
+fn keep_list(dir: str, text: str, list: Catalogue) needs { std.sys.Fs, std.os.Libc } {
+    if !make_private_dir(dir) || !make_private_dir("$dir/icons") { return }
+    for o in list.list {
+        let path = icon_file(dir, o)
+        let is_here = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+        if o.icon.len() == 0 || is_here { continue }
+        let png = std.enc.base64_decode_vec(std.bytes.of_str(o.icon), .Standard) catch { std.Malformed { .. } => continue }
+        std.sys.Fs.write(path, png) catch { std.sys.IoError { .. } => {} }
+    }
+    std.os.save_atomic("$dir/store.txt", std.bytes.of_str(text)) catch { std.os.Errno { .. } => {} }
+}
+
+fn get_offer(home: str, dir: str, offer: Offer, was: str, force: bool, out: std.sync.Sink<StoreNews>) -> StoreNews needs { std.sys.Process, std.sys.Fs, std.os.Libc } {
+    let id = offer.id.clone()
+    if !make_private_dir(dir) { return .Failed { id, why: "Muỗi may not write to its own folder" } }
+    let zip = "$dir/get.zip"
+    let _ = out.send(.Getting { id: id.clone(), part: 0.0 })
+    let .Some(d) = start_download(pack_file(offer), zip, offer.size) else { return .Failed { id, why: "the download did not start" } }
+    let done = false
+    while true {
+        match d.step() {
+            .Part(part) => if out.send(.Getting { id: id.clone(), part }) is .Err(_) { break }
+            .Done => { done = true; break }
+            .Broken => break
+        }
+    }
+    end_download(move d)
+    let placed = if done { place_offer(zip, offer, extensions_dir(home), was, force) } else { Placed.Refused("the download stopped") }
+    std.sys.Fs.remove(zip) catch { std.sys.IoError { .. } => {} }
+    match placed {
+        .Done => .Got(offer.clone())
+        .Changed => .Changed(id)
+        .Refused(why) => .Failed { id, why }
+    }
+}
+
+/// Unpacks beside the extensions, proves the files, and only then lets them take the place of the old ones.
+fn place_offer(zip: str, offer: Offer, root: str, was: str, force: bool) -> Placed needs { std.sys.Process, std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(zip, MOST_PACK_BYTES) catch { std.sys.IoError { .. } => return .Refused("the download stopped") }
+    if bytes.len() != offer.size || std.enc.hex_str(std.crypto.sha256(bytes.view_of())) != offer.sha256 { return .Refused("the download is not what was signed") }
+    let new = "$root/.new-${offer.id}"
+    std.sys.Fs.remove_tree(new) catch { std.sys.IoError { .. } => {} }
+    std.sys.Fs.make_dir_all(new) catch { std.sys.IoError { .. } => return .Refused("Muỗi may not write to $root") }
+    let placed = prove_and_swap(zip, new, offer, root, was, force)
+    std.sys.Fs.remove_tree(new) catch { std.sys.IoError { .. } => {} }
+    placed
+}
+
+fn prove_and_swap(zip: str, new: str, offer: Offer, root: str, was: str, force: bool) -> Placed needs { std.sys.Process, std.sys.Fs } {
+    if run_tool(["/usr/bin/ditto", "-x", "-k", zip.clone(), new.clone()]) is .None { return .Refused("the disk may be full") }
+    let ext = read_extension(new, offer.id)
+    if ext.wrong.len() > 0 { return .Refused(ext.wrong) }
+    if ext.run != offer.run || hash_extension(new) != .Some(offer.files.clone()) { return .Refused("its files are not what was signed") }
+    let place = "$root/${offer.id}"
+    let old = "$root/.old-${offer.id}"
+    let kind = std.sys.Fs.lstat(place) catch { std.sys.IoError { .. } => return if moved(new, place) { .Done } else { .Refused("Muỗi may not write to $root") } }
+    if was.len() == 0 || !(kind.kind is .Dir) { return .Refused("you have an extension of your own called ${offer.id}") }
+    let is_changed = hash_extension(place) != .Some(was.clone())
+    if is_changed && !force { return .Changed }
+    if is_changed && !move_to_trash(place) { return .Refused("your changed files could not go to the Trash") }
+    std.sys.Fs.remove_tree(old) catch { std.sys.IoError { .. } => {} }
+    if !is_changed && !moved(place, old) { return .Refused("the old version could not move") }
+    if !moved(new, place) {
+        let _ = moved(old, place)
+        return .Refused("the new version could not take its place")
+    }
+    std.sys.Fs.remove_tree(old) catch { std.sys.IoError { .. } => {} }
+    .Done
+}
+
+fn moved(from: str, to: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.rename(from, to) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+fn remove_files(home: str, id: str) -> StoreNews needs { std.sys.Process, std.sys.Fs } {
+    let place = "${extensions_dir(home)}/$id"
+    if !move_to_trash(place) { return .Failed { id: id.clone(), why: "it could not go to the Trash" } }
+    let data = data_dir(home, id)
+    if std.sys.Fs.exists(data) catch { std.sys.IoError { .. } => false } { let _ = move_to_trash(data) }
+    .Removed(id.clone())
+}
+
+/// A zip of an extension that prints `says`, and what the store would say of it.
+fn made_offer(dir: str, version: str, says: str) -> (str, Offer) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let from = "$dir/make-$version"
+    std.sys.Fs.create_dir(from)?
+    std.sys.Fs.write("$from/muoi.json", std.bytes.of_str("{\"muoi\":1,\"id\":\"blood-rush\",\"title\":\"Blood Rush\",\"run\":[\"/usr/bin/ruby\",\"a.rb\"],\"version\":\"$version\"}"))?
+    std.sys.Fs.write("$from/a.rb", std.bytes.of_str(says))?
+    let zip = "$dir/$version.zip"
+    let _ = run_tool(["/usr/bin/ditto", "-c", "-k", "--norsrc", "--noextattr", from.clone(), zip.clone()])
+    let bytes = std.sys.Fs.read(zip)?
+    let offer = test_offer("blood-rush", version)
+    offer.size = bytes.len()
+    offer.sha256 = std.enc.hex_str(std.crypto.sha256(bytes))
+    offer.files = hash_extension(from) ?? ""
+    (zip, offer)
+}
+
+test "an extension lands only when it is what was signed, and the next version takes its place" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-store")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = "${tmp.path()}/extensions"
+        let (zip, offer) = made_offer(tmp.path(), "1.0", "puts 1")?
+        let bad = offer.clone()
+        bad.files = offer.sha256.clone()
+        assert place_offer(zip, bad, root, "", false) is .Refused(why) && why == "its files are not what was signed"
+        bad = offer.clone()
+        bad.sha256 = offer.files.clone()
+        assert place_offer(zip, bad, root, "", false) is .Refused(_) && scan_extensions(root).len() == 0
+        assert place_offer(zip, offer, root, "", false) is .Done && scan_extensions(root)[0].version == "1.0"
+        let (next_zip, next) = made_offer(tmp.path(), "1.1", "puts 2")?
+        assert place_offer(next_zip, next, root, "", false) is .Refused(why) && why == "you have an extension of your own called blood-rush"
+        assert place_offer(next_zip, next, root, offer.files, false) is .Done && scan_extensions(root)[0].version == "1.1"
+        std.sys.Fs.write("$root/blood-rush/a.rb", std.bytes.of_str("puts 3"))?
+        assert place_offer(zip, offer, root, next.files, false) is .Changed && std.sys.Fs.read_text("$root/blood-rush/a.rb")? == "puts 3"
+        assert std.sys.Fs.list(root)?.len() == 1
+    }
+}

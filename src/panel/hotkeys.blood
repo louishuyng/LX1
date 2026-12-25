@@ -1,0 +1,96 @@
+/// The shortcuts that work now, here and in every app.
+namespace muoi
+
+const HOTKEY: u32 = 1u32
+
+/// `HOTKEY` opens the panel; the shortcuts of features come after it.
+fn hotkey_id(key: u64) -> u32 { if key == OPEN { HOTKEY } else { HOTKEY + key.to_u32() } }
+
+/// The shortcuts that work only in the view on screen.
+fn view_keys(s: State) -> Vec<(u64, Msg)> {
+    if shows_monitor(s) { return [(FILTER, Msg.Filter), (SORT, Msg.Sort)] }
+    if shows_clips(s) { return [(CLIP_KIND, Msg.Clip(.NextKind)), (CLIP_PIN, Msg.Clip(.Pin)), (CLIP_FORGET, Msg.Clip(.Forget))] }
+    if shows_improve(s) { return [(WAY, Msg.Improve(.NextWay)), (COPY_TEXT, Msg.Improve(.Copy))] }
+    if shows_chat(s) { return [(NEXT_AI, Msg.Chat(.NextAi)), (COPY_ANSWER, Msg.Chat(.Copy)), (NEW_CHAT, Msg.Chat(.New))] }
+    if s.view == View.Notes && !is_slash(s.query) { return if holds_note(s) { [(FLOAT_NOTE, Msg.Note(.Swap(false))), (NEW_NOTE, Msg.Note(.New(false))), (FIND_NOTE, Msg.Escape)] } else { [(NEW_NOTE, Msg.Note(.New(false)))] } }
+    if shows_links(s) && s.links.form is .None {
+        let keys: Vec<(u64, Msg)> = [(NEW_LINK, Msg.Link(.New)), (EDIT_LINK, Msg.Link(.Edit)), (PIN_LINK, Msg.Link(.Pin)), (DELETE_LINK, Msg.Link(.Delete))]
+        if all_tags(s).len() > 0 { keys.push((LINK_TAG, Msg.Link(.NextTag))) }
+        return keys
+    }
+    []
+}
+
+/// The shortcuts that do something now, apart from `OPEN`.
+fn bindings(s: State) -> Vec<(u64, Msg)> {
+    let out: Vec<(u64, Msg)> = [(DOWN, Msg.Down), (UP, Msg.Up), (ACTIONS, Msg.Menu), (SETTINGS, Msg.Go(View.Settings))]
+    // While the menu is open, its rows are what the shortcuts of a view would do.
+    let own = if s.menu.open { [] } else { view_keys(s) }
+    for action in selected_actions(s) {
+        let .Some(key) = action_key(action) else { continue }
+        let known = key == FORCE
+        for (k, _) in own { if k == key { known = true } }
+        if !known { own.push((key, Msg.Act(action))) }
+    }
+    let shared = false
+    for (key, msg) in own {
+        if s.keys[key] == s.keys[COMPLETE] { shared = true }
+        out.push((key, msg.clone()))
+    }
+    if !shared { out.push((COMPLETE, Msg.Complete)) }
+    for f in s.features {
+        if feature_view(f) is .Some(view) { out.push((feature_keys(f)[0], Msg.Summon(view))) }
+        if f == Feature.ForceQuit { out.push((FORCE, Msg.Force)) }
+        if f == Feature.Google { out.push((GOOGLE, Msg.Google)) }
+        if f == Feature.Ask { out.push((ASK_THIS, Msg.Chat(.This))) }
+    }
+    out
+}
+
+/// The shortcut `key` has system-wide: the panel's and each view's always, one that types text
+/// while the panel shows. None while recording, so that pressing the old one is recorded.
+fn global_chord(s: State, live: Vec<(u64, Msg)>, key: u64) -> Option<Chord> {
+    if s.settings.recording { return .None }
+    if key == OPEN { return s.keys[OPEN] }
+    let .Some(chord) = s.keys[key] else { return .None }
+    for (bound, msg) in live {
+        if bound == key && (msg is .Summon(_) || s.shown && types_text(chord)) { return .Some(chord) }
+    }
+    .None
+}
+
+/// Registers the system-wide shortcuts that changed since `current`. One that another app holds stays
+/// where it is, for when that app lets it go.
+fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut current: Vec<Option<Chord>>) needs { ui.WindowHost } {
+    let host = r.window_handle(Win.Panel)
+    let live = bindings(s)
+    let changed: Vec<u64> = []
+    for key in 0..ACTION_COUNT {
+        if global_chord(s, live, key) == current[key] { continue }
+        let _ = ui.WindowHost.unregister_hotkey(host, hotkey_id(key).to_u64())
+        changed.push(key)
+    }
+    // Every old one is free by now, so two actions can swap shortcuts.
+    for key in changed {
+        current[key] = global_chord(s, live, key)
+        let .Some(chord) = current[key] else { continue }
+        let .Some(code) = key_code(chord.key) else { continue }
+        if ui.WindowHost.register_hotkey(host, hotkey_id(key).to_u64(), code, ui.engine.mac_mod_bits(chord.mods).to_u64()) != 0 { continue }
+        refuse(mut s, "${chord_text(chord, s.leader)} is taken by another app")
+        r.invalidate(Win.Panel)
+    }
+}
+
+/// Registers the shortcuts of links or extensions, numbered from `first`, when they are not `current`.
+fn sync_chords(mut s: State, mut r: ui.app.Runner<Win, Msg>, first: u32, wanted: Vec<(u64, Chord)>, mut current: Vec<(u64, Chord)>) needs { ui.WindowHost } {
+    if wanted == current { return }
+    let host = r.window_handle(Win.Panel)
+    for (id, _) in current { let _ = ui.WindowHost.unregister_hotkey(host, first.to_u64() + id) }
+    current = wanted.clone()
+    for (id, chord) in wanted {
+        let .Some(code) = key_code(chord.key) else { continue }
+        if ui.WindowHost.register_hotkey(host, first.to_u64() + id, code, ui.engine.mac_mod_bits(chord.mods).to_u64()) != 0 { continue }
+        refuse(mut s, "${chord_text(chord, s.leader)} is taken by another app")
+        r.invalidate(Win.Panel)
+    }
+}

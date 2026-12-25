@@ -1,0 +1,121 @@
+/// Sign in with ChatGPT: the link, the PKCE keys, and the answer that comes back to 127.0.0.1.
+namespace muoi
+
+const ISSUER: str = "https://auth.openai.com"
+const RESOURCE: str = "https://api.openai.com/v1"
+const SCOPE: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+const DIRECT: str = "chatgpt.tokens.use.direct"
+
+struct OAuthPending { client: str, state: str, nonce: str, verifier: str, redirect: str }
+struct OAuthCode { client: str, code: str }
+enum Callback { Reject, Denied, Code(OAuthCode) }
+
+fn pairs(fields: Vec<(str, str)>) -> str {
+    let out = ""
+    for (key, value) in fields {
+        if out.len() > 0 { out.push("&") }
+        out.push("$key=")
+        std.url.encode_form(mut out, value)
+    }
+    out
+}
+
+fn auth_link(p: OAuthPending, host: str, force: bool, id_hint: str) -> str {
+    let fields: Vec<(str, str)> = [
+        ("client_id", if p.client.len() > 0 { p.client.clone() } else { "dynamic_agent_client" }),
+        ("ext_agent_host_id", host.clone()), ("response_type", "code"),
+        ("redirect_uri", p.redirect.clone()), ("scope", SCOPE), ("resource", RESOURCE),
+        ("state", p.state.clone()), ("nonce", p.nonce.clone()), ("code_challenge_method", "S256"),
+        ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(p.verifier)), .UrlNoPad))
+    ]
+    if p.client.len() == 0 { fields.push(("agent_name_hint", "Muỗi")) }
+    if id_hint.len() > 0 { fields.push(("id_token_hint", id_hint.clone())) }
+    if force { fields.push(("prompt", "consent")) }
+    "$ISSUER/api/accounts/authorize?${pairs(fields)}"
+}
+
+fn random_url_key() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    std.enc.base64_str(std.sys.Random.bytes(32)?, .UrlNoPad)
+}
+
+fn callback(p: OAuthPending, target: str) -> Callback {
+    if !target.starts_with("/auth/callback?") { return .Reject }
+    let query = target[15..target.len()].clone()
+    let at = 0u64
+    let seen: Vec<str> = []
+    let state = ""
+    let code = ""
+    let client = ""
+    let error = ""
+    while at < query.len() {
+        let param = std.url.next_param(query, mut at) catch { std.NotFound => return .Reject, std.Malformed => return .Reject }
+        if param.key != "state" && param.key != "code" && param.key != "client_id" && param.key != "error" { continue }
+        for key in seen { if key == param.key { return .Reject } }
+        seen.push(param.key.clone())
+        match param.key {
+            "state" => state = param.value.clone()
+            "code" => code = param.value.clone()
+            "client_id" => client = param.value.clone()
+            "error" => error = param.value.clone()
+            _ => {}
+        }
+    }
+    if !std.crypto.ct_eq(std.bytes.of_str(state), std.bytes.of_str(p.state)) { return .Reject }
+    if error.len() > 0 { return .Denied }
+    if code.len() == 0 || code.len() > 4096 { return .Reject }
+    if p.client.len() > 0 {
+        if client.len() == 0 { client = p.client.clone() }
+        if client != p.client { return .Reject }
+    }
+    if !client.starts_with("oaiapp_") || safe_tag(client) != client { return .Reject }
+    .Code(OAuthCode { client, code })
+}
+
+fn open_callback() -> Option<(std.os.Fd, u16)> needs { std.os.Libc } {
+    for port in 1455u16..1465u16 {
+        let listening = std.os.tcp_listen(0x7f000001u32, port, 8) catch { std.os.Errno { .. } => continue }
+        std.os.set_nonblocking(listening) catch { std.os.Errno { .. } => { std.os.close_quiet(move listening); continue } }
+        return .Some((move listening, port))
+    }
+    .None
+}
+
+fn callback_request(fd: std.os.Fd, p: OAuthPending, port: u16) -> Callback needs { std.os.Libc, std.sys.Clock } {
+    std.os.set_option(fd, 0xffff, 0x1022, 1) catch { std.os.Errno { .. } => return .Reject }
+    let stop_at = std.sys.Clock.now() + 800_000_000u64
+    let raw = std.bytes.Bytes.new()
+    while std.sys.Clock.now() < stop_at && raw.len() < 8192 {
+        let n = raw.read_from_fd_upto(fd, 8192 - raw.len()) catch {
+            std.os.Errno { code } => {
+                if code != 35 && code != 4 { return .Reject }
+                std.sys.Clock.sleep(std.time.millis(5))
+                continue
+            }
+        }
+        if n == 0 { return .Reject }
+        let s = std.bytes.to_str(raw.view_of()) catch { std.Malformed => return .Reject }
+        let end = std.text.find(s, "\r\n\r\n") catch { std.NotFound => continue }
+        let eol = std.text.find_byte_in(s, 0, end, 13)
+        let first = s[0..eol].clone()
+        if !first.starts_with("GET ") || !first.ends_with(" HTTP/1.1") { return .Reject }
+        let headers = std.text.lower(s[eol..end+2].clone())
+        let _ = std.text.find(headers, "\r\nhost: 127.0.0.1:$port\r\n") catch { std.NotFound => return .Reject }
+        return callback(p, first[4..first.len()-9].clone())
+    }
+    .Reject
+}
+
+fn callback_reply(fd: std.os.Fd, good: bool) needs { std.os.Libc } {
+    let line = if good { "200 OK" } else { "400 Bad Request" }
+    let body = if good { "You can close this tab and return to Muoi." } else { "This callback does not match the sign-in attempt." }
+    let msg = "HTTP/1.1 $line\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+    let _ = std.os.send(fd, std.bytes.of_str(msg)) catch { std.os.Errno { .. } => 0u64 }
+}
+
+test "wrong state and duplicate state are refused" {
+    let p = OAuthPending { client: "", state: "expected", nonce: "", verifier: "", redirect: "" }
+    assert callback(p, "/auth/callback?state=wrong&code=example&client_id=oaiapp_test") is .Reject
+    assert callback(p, "/auth/callback?state=expected&state=wrong&code=example&client_id=oaiapp_test") is .Reject
+    assert callback(p, "/auth/callback?state=expected&code=example&client_id=oaiapp_test") is .Code(_)
+    assert callback(p, "/callback?state=expected&code=example&client_id=oaiapp_test") is .Reject
+}

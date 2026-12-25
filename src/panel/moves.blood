@@ -1,0 +1,330 @@
+/// What each message does to the state. Nothing here calls macOS: it sets a flag, and the loop acts on it.
+namespace muoi
+
+/// The rows of the list on screen.
+fn list_rows(s: State) -> Vec<Row> {
+    if is_slash(s.query) { place_rows(s.features, s.query) } else if s.view == View.Monitor { monitor_rows(s) } else if s.view == View.Clipboard { clip_rows(s) } else if s.view == View.Improve || s.view == View.Ask { [] } else if s.view == View.Notes { note_list(s) } else if s.view == View.Links { link_rows(s) } else if s.view == View.Extensions { ext_rows(s) } else if s.view == View.Store { store_rows(s) } else if s.view == View.News { news_rows() } else {
+        let rows = filter(s, s.query)
+        if s.query.len() > 0 { join_files(s, mut rows) } else { rows = lead_with_news(s, move rows) }
+        for r in links_under(s, rows) { rows.push(r.clone()) }
+        rows
+    }
+}
+
+/// What was found: not the links under every search, nor a suggestion of something else than an app.
+fn counted(s: State) -> u64 {
+    if s.view == View.Open && s.query.len() == 0 {
+        let n: u64 = 0
+        for r in s.rows { if app_of(r) is .Some(_) { n += 1 } }
+        return n
+    }
+    if shows_improve(s) { s.improve.marks.len() } else if shows_links(s) { count_links(s) } else { s.rows.count(|r| !r.under) }
+}
+
+/// Rolls the counter to `n`. It gets a fourth wheel only when it needs one.
+fn count_to(mut s: State, n: u64, at_once: bool) {
+    let wheels: u64 = if n > 999 { 4 } else { 3 }
+    if s.wheels != wheels {
+        s.wheels = wheels
+        s.odo = ui.kit.Odometer.new(n, wheels, 0.45)
+    } else { let _ = s.odo.set(n, at_once) }
+}
+
+fn visible_rows(s: State) -> u64 {
+    if shows_veins(s) { return rows_in(s, room(s) - band(s) - 4.0) }
+    if !shows_monitor(s) { return rows_in(s, room(s)) - 1 }
+    std.num.max<f32>(1.0, (room(s) / zoom(s) - SECTION_H) / TALL_ROW).to_u64()
+}
+
+fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
+    // In the box there is nothing to go to, only a wish to type.
+    if is_box(s) && is_slash(q) { q = "" }
+    if s.fonts.picking { search_font(mut s, move q); return }
+    // A search starts at the first page; clearing it goes back to the first feature.
+    s.settings = Settings { page: if q.len() > 0 { 0 } else { 1 } }
+    s.query = move q
+    // There is nothing to look for in the news, so typing is a search of everything.
+    if s.view == View.News && s.query.len() > 0 && !is_slash(s.query) { s.view = View.Open }
+    s.menu = Menu {}
+    s.links.armed = .None
+    s.note = ""
+    s.rows = list_rows(s)
+    s.sel = first_sel(s)
+    s.slide = new_slide(s.slide)
+    count_to(mut s, counted(s), s.reduced)
+    cmds.after(std.time.millis(16), .Tick)
+}
+
+/// Shows `view` with nothing typed.
+fn open_view(mut s: State, view: View) {
+    if s.links.form is .Some(form) && form.changed { s.links.draft = s.links.form.clone() }
+    s.links.form = .None
+    s.links.armed = .None
+    if view == View.Links && s.links.draft is .Some(_) { s.links.form = s.links.draft.clone(); s.links.draft = .None }
+    close_page(mut s)
+    close_extension(mut s)
+    s.view = view
+    if view == View.News && s.update.unread { s.update.unread = false; s.update.changed = true }
+    s.query = ""
+    s.note = ""
+    if view == View.Notes { s.notes.looked = 0 }
+    if view == View.Store { s.store.wants = true }
+    s.store.sure = ""
+    s.menu = Menu {}
+    s.settings = Settings {}
+    s.fonts.picking = false
+    s.unrolled = false
+    s.rolled = !wants_list(s)
+    if view == View.Monitor {
+        let sort = s.monitor.sort
+        s.monitor = new_monitor()
+        s.monitor.sort = sort
+    }
+    s.rows = list_rows(s)
+    s.sel = first_sel(s)
+    s.slide = new_slide(s.slide)
+    count_to(mut s, counted(s), true)
+}
+
+fn go(mut s: State, view: View, mut cmds: ui.Cmds<Msg>) {
+    if view == View.Improve {
+        // Only the app behind the panel knows what is selected, so the panel leaves and comes back.
+        s.done = true
+        s.next = view
+        s.wanted = true
+        return
+    }
+    open_view(mut s, view)
+    drip(mut s)
+    cmds.focus(field_id())
+}
+
+fn select(mut s: State, i: u64) {
+    let n = s.rows.len()
+    if n == 0 { return }
+    s.sel = std.num.min<u64>(i, n - 1)
+    reveal_row(mut s.slide, list_lay(s), s.sel)
+}
+
+/// The mosquito has the rest of the room.
+fn list_h(s: State) -> f32 { if shows_veins(s) { room(s) - band(s) - 4.0 } else { visible_rows(s).to_f32() * (if shows_monitor(s) { TALL_ROW * zoom(s) } else { row_h(s) }) } }
+
+fn in_settings(s: State) -> bool { s.view == View.Settings && !is_slash(s.query) }
+
+fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.rows.len() { return }
+    // A few milliseconds until the files are in, so that ↵ acts on the list the user will see. They
+    // never move an app or a link, so those open at once.
+    if s.view == View.Open && s.query.len() > 0 && s.files.since.is_some() && !stands_still(s.rows[i]) {
+        s.files.open = true
+        select(mut s, i)
+        return
+    }
+    if !(s.rows[i].target is .Link(_)) { learn(mut s, s.rows[i].target) }
+    match s.rows[i].target {
+        .App(a) => {
+            s.launch = s.apps[a].path.clone()
+            s.done = true
+        }
+        .Place(p) => go(mut s, p.view, mut cmds)
+        .Clip(clip) => use_clip(mut s, clip)
+        .File(f) => {
+            s.launch = s.files.list[f].path.clone()
+            s.done = true
+        }
+        .Knob(k) => open_knob(mut s, k, mut cmds)
+        .Deed(k) => do_deed(mut s, k, mut cmds)
+        .Note(id) => {
+            if s.view != View.Notes && !opens_floating(s) { go(mut s, View.Notes, mut cmds) }
+            open_note(mut s, id, false)
+            focus_view(s, mut cmds)
+        }
+        .Extension(k) => open_extension(mut s, k, mut cmds)
+        .Offer(k) => {
+            select(mut s, i)
+            press_offer(mut s, k, mut cmds)
+            focus_view(s, mut cmds)
+        }
+        .New(k) => {
+            let things = new_things()
+            if k < things.len() { go(mut s, things[k].view, mut cmds) } else { s.update.news = true }
+        }
+        .Item(_) => {
+            select(mut s, i)
+            do_action(mut s, 0)
+            focus_view(s, mut cmds)
+        }
+        .Ask => {
+            ask_typed(mut s)
+            cmds.focus(field_id())
+        }
+        .Link(_) => {
+            use_link(mut s, i, mut cmds)
+            cmds.focus(field_id())
+        }
+    }
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let had_menu = s.menu.open
+    let was = picked(s)
+    let turned = msg is .Wheel(_, _, _) || msg is .Settle(_)
+    let stepped = msg is .Up || msg is .Down
+    let typed = msg is .Query(_) || msg is .Find(_)
+    let stands = stand_of(s)
+    act(mut s, move msg, mut cmds)
+    if !turned { follow(mut s, was) }
+    if s.cue is .None && !turned && !typed { s.cue = cue_of(s, stands, stepped) }
+    if s.menu.open != had_menu { focus_view(s, mut cmds) }
+    roll(mut s)
+    lay_notes(mut s)
+}
+
+fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if on_access(mut s, msg) { return }
+    if s.links.form is .Some(_) && in_form(mut s, msg, mut cmds) { return }
+    // With the search bar alone, the keys of the list bring it out first.
+    if s.rolled && s.query.len() == 0 && (msg is .Down || msg is .Up || msg is .Open || msg is .OpenNth(_) || msg is .Menu) {
+        s.unrolled = true
+        return
+    }
+    if holds_note(s) && in_note(mut s, msg, mut cmds) { return }
+    if holds_ext(s) && !is_slash(s.query) && in_ext(mut s, msg, mut cmds) { return }
+    match move msg {
+        .Query(q) => set_query(mut s, move q, mut cmds)
+        .Signal => s.signalled = true
+        .Wheel(x, by, notched) => wheel(mut s, x, by, notched, mut cmds)
+        .Settle(turns) => settle(mut s, turns)
+        .Toggle => if s.shown { s.done = true } else { s.wanted = true }
+        .Go(view) => if view == View.Settings && ext_in_hand(s) is .Some(k) && !is_slash(s.query) { set_up_ext(mut s, k, mut cmds) } else { go(mut s, if s.view == view && !is_slash(s.query) { View.Open } else { view }, mut cmds) }
+        .Summon(view) => if view == View.Notes && opens_floating(s) && !s.shown { toggle_float(mut s) } else if s.shown && s.view == view { s.done = true } else if s.shown { go(mut s, view, mut cmds) } else {
+            s.next = view
+            s.wanted = true
+        }
+        .Record(chord) => record(mut s, chord, mut cmds)
+        .Hold(mods) => {
+            hold(mut s, mods)
+            if !s.menu.open { focus_view(s, mut cmds) }
+        }
+        .Left => sideways(mut s, false)
+        .Right => sideways(mut s, true)
+        .Wear(i, at) => {
+            s.settings.pane = true
+            s.settings.sel = taste_row(s, i)
+            wear(mut s, i, at)
+            cmds.focus(field_id())
+        }
+        .PickFont(i) => {
+            if i == s.fonts.sel { close_fonts(mut s, true) } else { select_font(mut s, i) }
+            cmds.focus(field_id())
+        }
+        .Erase => if is_box(s) || shows_chat(s) && s.chat.turns.len() > 0 { () } else if s.view == View.Settings { reset_key(mut s) } else { go(mut s, View.Open, mut cmds) }
+        .PickPage(i) => {
+            s.settings.recording = false
+            enter_page(mut s, false)
+            s.settings.page = i
+            cmds.focus(field_id())
+        }
+        .Flip(f) => {
+            s.settings.recording = false
+            toggle_feature(mut s, f)
+            cmds.focus(field_id())
+        }
+        .PickItem(i) => {
+            s.settings.recording = false
+            enter_page(mut s, true)
+            s.settings.sel = i
+            cmds.focus(field_id())
+            change_setting(mut s, mut cmds)
+        }
+        .Down => if s.fonts.picking { select_font(mut s, s.fonts.sel + 1) } else if in_settings(s) { move_setting(mut s, true) } else if s.menu.open { move_menu(mut s, true) } else if shows_improve(s) { scroll_improve(mut s, true) } else if shows_chat(s) { turn_chat(mut s, prose_line_h(s), true) } else { select(mut s, s.sel + 1) }
+        .Up => if s.fonts.picking { select_font(mut s, if s.fonts.sel > 0 { s.fonts.sel - 1 } else { 0 }) } else if in_settings(s) { move_setting(mut s, false) } else if s.menu.open { move_menu(mut s, false) } else if shows_improve(s) { scroll_improve(mut s, false) } else if shows_chat(s) { turn_chat(mut s, 0.0 - prose_line_h(s), true) } else if s.sel > 0 { select(mut s, s.sel - 1) }
+        .Select(i) => {
+            s.menu = Menu {}
+            select(mut s, i)
+            cmds.focus(field_id())
+        }
+        .Open => if s.fonts.picking { close_fonts(mut s, true) } else if in_settings(s) { change_setting(mut s, mut cmds) } else if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else { open_nth(mut s, s.sel, mut cmds) }
+        .OpenNth(n) => if in_settings(s) { () } else if s.menu.open { s.menu = Menu {} } else { open_nth(mut s, n, mut cmds) }
+        .Menu => if !in_settings(s) && !is_box(s) { toggle_menu(mut s) }
+        .Access(_) => {}
+        .Force => force_key(mut s, mut cmds)
+        .Find(text) => find_action(mut s, move text)
+        .Act(action) => press_action(mut s, action, mut cmds)
+        .Fire => if s.menu.fired is .Some(action) { perform(mut s, action, mut cmds) }
+        .Google => google(mut s)
+        // The click took the keyboard from the search field.
+        .Press(key) => if press_of(s, key) is .Some(msg) {
+            act(mut s, msg.clone(), mut cmds)
+            focus_view(s, mut cmds)
+        }
+        .Clip(m) => {
+            // In a text field ⌘⌫ clears the words; ⌘K still deletes the item they found.
+            if m == ClipMsg.Forget && s.query.len() > 0 { set_query(mut s, "", mut cmds) } else { on_clips(mut s, m) }
+            cmds.focus(field_id())
+        }
+        .Improve(m) => {
+            on_improve(mut s, m)
+            cmds.focus(field_id())
+        }
+        .Chat(m) => {
+            on_chat(mut s, m)
+            if !(m is .Key(_)) { focus_view(s, mut cmds) }
+        }
+        .Note(m) => on_notes(mut s, m, mut cmds)
+        .Link(m) => on_links(mut s, m, mut cmds)
+        .Ext(m) => match m {
+            .Do(i) => { do_action(mut s, i); focus_view(s, mut cmds) }
+            .Call(k) => call_ext(mut s, k, mut cmds)
+            .SetUp(k) => set_up_ext(mut s, k, mut cmds)
+            .Flip(k) => if k < s.ext.list.len() { s.settings.recording = false; flip_ext(mut s, s.ext.list[k].id); cmds.focus(field_id()) }
+            .Field(_) | .Send | .Write(_) | .Rub(_) => {}
+        }
+        .Filter => {
+            s.monitor.filter = (s.monitor.filter + 1) % FILTERS.len()
+            resort(mut s)
+            cmds.focus(field_id())
+        }
+        .Sort => {
+            s.monitor.sort = (s.monitor.sort + 1) % SORTS.len()
+            resort(mut s)
+        }
+        .MenuPick(i) => {
+            pick_menu(mut s, i, mut cmds)
+            focus_view(s, mut cmds)
+        }
+        .Complete => if s.fonts.picking { all_or_fixed(mut s) } else if !s.menu.open {
+            let rest = ghost(s)
+            if rest.len() > 0 { set_query(mut s, "${s.query}$rest", mut cmds) }
+        }
+        .Escape => if s.fonts.picking { close_fonts(mut s, false) } else if in_settings(s) { leave_settings(mut s, mut cmds) } else if s.menu.open { leave_menu(mut s) } else if shows_chat(s) && escape_chat(mut s) { focus_view(s, mut cmds) } else if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else if s.unrolled { s.unrolled = false } else if is_box(s) {
+            if s.improve.step == Step.Asking { cancel(mut s.improve.ai) }
+            s.done = true
+        } else if s.view == View.Store { go(mut s, View.Extensions, mut cmds) } else if s.view != View.Open && s.view != View.Ask { go(mut s, View.Open, mut cmds) } else { s.done = true }
+        .Tick => if s.odo.advance(0.016) { cmds.after(std.time.millis(16), .Tick) }
+        .Boot => focus_view(s, mut cmds)
+        // Clicking anywhere else closes the panel. A resize also reports the focus, even while the panel is hidden.
+        .Focus(f) => if !s.shown { s.had_focus = false } else if f { s.had_focus = true } else if s.had_focus && !s.dragging { s.done = true }
+        .Drag(k) => if k == 0u8 {
+            s.dragging = true
+            s.drag_begin = true
+        } else if k == 2u8 {
+            s.dragging = false
+            s.drag_end = true
+            // A press on the background takes the focus.
+            focus_view(s, mut cmds)
+        }
+    }
+}
+
+fn shows_monitor(s: State) -> bool { s.view == View.Monitor && !is_slash(s.query) }
+
+fn focus_view(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if s.settings.recording { settings_id() } else if s.menu.open { find_id() } else if holds_note(s) { pad_id(false) } else if shows_chat(s) && s.chat.connecting { key_field_id() } else if takes_keys(s) { type_id() } else { field_id() }) }
+
+test "the counter shows a thousand" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    count_to(mut s, 1000, true)
+    assert s.wheels == 4
+    count_to(mut s, 7, true)
+    assert s.wheels == 3
+}

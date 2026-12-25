@@ -1,0 +1,106 @@
+/// Where the panel sits: the saved centre on the screen under the mouse, dragging with centre
+/// snapping, and the guides drawn while dragging. All rects are AppKit's: points, origin bottom-left.
+namespace muoi
+
+const DOMAIN: str = "dev.louishuyng.muoi"
+const SNAP: f32 = 14.0
+
+fn read_fraction(key: str, fallback: f32) -> f32 needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    cmd.args = ["read", DOMAIN, key.clone()]
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return fallback }
+    if !(out.status is .Code(0)) { return fallback }
+    let v = std.num.parse_f32(out.stdout.trim()) ?? fallback
+    if v >= 0.0 && v <= 1.0 { v } else { fallback }
+}
+
+fn write_fraction(key: str, v: f32) needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    cmd.args = ["write", DOMAIN, key.clone(), "-float", "$v"]
+    let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
+}
+
+/// The panel's centre as fractions of the screen, as the last drag left it.
+fn read_center() -> ui.app.Point needs { std.sys.Process } {
+    ui.app.Point { x: read_fraction("centerX", 0.5), y: read_fraction("centerY", 0.58) }
+}
+
+/// The saved centre (`centerX`, `centerY` as fractions of the screen) on the screen under the
+/// mouse, kept inside its visible frame.
+fn origin_at(s: State, center: ui.app.Point) -> ui.app.Point needs { Mac } {
+    let m = mouse()
+    let (full, vis) = screen_at(m.x, m.y)
+    let x = full.x + full.w * center.x - win_w(s) / 2.0
+    let y = full.y + full.h * center.y - win_h(s) / 2.0
+    ui.app.Point {
+        x: std.num.min<f32>(std.num.max<f32>(x, vis.x), vis.x + vis.w - win_w(s))
+        y: std.num.min<f32>(std.num.max<f32>(y, vis.y), vis.y + vis.h - win_h(s))
+    }
+}
+
+fn save_center(s: State) -> ui.app.Point needs { Mac, std.sys.Process } {
+    let cx = s.origin.x + win_w(s) / 2.0
+    let cy = s.origin.y + win_h(s) / 2.0
+    let (full, _) = screen_at(cx, cy)
+    let center = ui.app.Point { x: (cx - full.x) / full.w, y: (cy - full.y) / full.h }
+    write_fraction("centerX", center.x)
+    write_fraction("centerY", center.y)
+    center
+}
+
+/// Moves the panel by the mouse's travel since the drag began, snapping its centre to the screen's
+/// centre lines within `SNAP` points.
+fn drag_to(mut s: State, start_mouse: ui.app.Point, start_origin: ui.app.Point) needs { Mac } {
+    let m = mouse()
+    let (full, _) = screen_at(m.x, m.y)
+    let x = start_origin.x + m.x - start_mouse.x
+    let y = start_origin.y + m.y - start_mouse.y
+    let dx = x + win_w(s) / 2.0 - (full.x + full.w / 2.0)
+    let dy = y + win_h(s) / 2.0 - (full.y + full.h / 2.0)
+    s.snap_x = dx.abs() < SNAP
+    s.snap_y = dy.abs() < SNAP
+    s.origin = ui.app.Point { x: if s.snap_x { x - dx } else { x }, y: if s.snap_y { y - dy } else { y } }
+    s.screen = full
+}
+
+/// The screen-sized guides: dotted centre lines, solid accent once snapped, broken around the panel.
+fn draw_guides(s: State, mut v: ui.View<Msg>) {
+    let sw = s.screen.w
+    let sh = s.screen.h
+    let px = s.origin.x - s.screen.x
+    let py = s.screen.y + sh - (s.origin.y + win_h(s))
+    let gap: f32 = 8.0
+    let solid = v.style(ui.Style { bg: .Some(c(paint(s).accent)) })
+    let dot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(paint(s).ink, 0.6)) })
+    v.stack("guides", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        guide(mut v, "v0", sw / 2.0, 0.0, py - gap, true, s.snap_x, solid, dot)
+        guide(mut v, "v1", sw / 2.0, py + win_h(s) + gap, sh, true, s.snap_x, solid, dot)
+        guide(mut v, "h0", sh / 2.0, 0.0, px - gap, false, s.snap_y, solid, dot)
+        guide(mut v, "h1", sh / 2.0, px + win_w(s) + gap, sw, false, s.snap_y, solid, dot)
+    }
+}
+
+/// One guide segment from `a` to `b` along the line at `at`: a solid rect once snapped, else 3 pt dots
+/// every 6 pt.
+fn guide(mut v: ui.View<Msg>, key: str, at: f32, a: f32, b: f32, vertical: bool, snapped: bool, solid: ui.StyleId, dot: ui.StyleId) {
+    if b - a < 1.0 { return }
+    let thick: f32 = if snapped { 1.5 } else { 1.0 }
+    let pad = if vertical { ui.Insets { left: at - thick / 2.0, top: a } } else { ui.Insets { left: a, top: at - thick / 2.0 } }
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+        if snapped {
+            let len = ui.Sizing.Fixed { pt: b - a }
+            let th = ui.Sizing.Fixed { pt: thick }
+            v.rect("s", ui.Box { style: solid, w: if vertical { th } else { len }, h: if vertical { len } else { th } })
+        } else {
+            let line = if vertical { ui.Box { w: .Fixed(thick), h: .Hug, gap: 3.0 } } else { ui.Box { w: .Hug, h: .Fixed(thick), gap: 3.0 } }
+            let n = ((b - a) / 6.0).to_u64()
+            let dash = ui.Sizing.Fixed { pt: 3.0 }
+            let th = ui.Sizing.Fixed { pt: thick }
+            if vertical {
+                v.col("d", line) { mut v => for i in 0..n { v.rect("r$i", ui.Box { style: dot, w: th, h: dash }) } }
+            } else {
+                v.row("d", line) { mut v => for i in 0..n { v.rect("r$i", ui.Box { style: dot, w: dash, h: th }) } }
+            }
+        }
+    }
+}

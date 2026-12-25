@@ -1,0 +1,453 @@
+/// The first screen's drawing: a vein runs from every open app down to the mosquito. A vein has a
+/// line for each `unit` of memory, and beats as much as the app uses the CPU.
+namespace muoi
+
+/// Bytes that one line stands for, until there are more than `MOST_LINES`.
+const LINE_BYTES: u64 = 536870912
+const MOST_LINES: u64 = 34
+const PITCH: f32 = 3.4
+const MS: u64 = 1_000_000
+const GROW_MS: u64 = 800
+/// A held key never drags the blood along: it waits this long on a row.
+const SETTLE_MS: u64 = 180
+const FLOW_MS: u64 = 380
+const FILL_MS: u64 = 240
+/// The first reading comes after the first frames, the second when there is CPU to compare.
+const READ_MS: u64 = 40
+const AGAIN_MS: u64 = 300
+/// Processes read in one turn: all at once take 10 ms, which a frame does not have.
+const READ_A_TURN: u64 = 80
+/// pkg/ui draws at most 256 strokes in one canvas, and a line has up to 58.
+const STRANDS_A_CANVAS: u64 = 4
+
+pub struct Veins {
+    usage: Vec<Usage> = []
+    readings: u64 = 0
+    /// Clock times: when the drawing came up (0 while it is away), of the next reading, and when the
+    /// selection moved.
+    since: u64 = 0
+    due: u64 = 0
+    turned: u64 = 0
+    /// The app the blood comes from, and how full the mosquito was when it was chosen.
+    to: Option<u64> = .None
+    had: f32 = 0.0
+    /// How far each motion is, 0 to 1.
+    grow: f32 = 1.0
+    flow: f32 = 1.0
+    fill: f32 = 1.0
+}
+
+fn shows_veins(s: State) -> bool { s.view == View.Open && !is_slash(s.query) && !s.rolled }
+
+/// The height the drawing has under the list.
+fn band(s: State) -> f32 {
+    let h = win_h(s)
+    if h < 500.0 { 64.0 } else if h < 600.0 { 84.0 } else if h < 700.0 { 96.0 } else { 124.0 }
+}
+
+fn swing(t: f32) -> f32 {
+    let x = ui.clamp01(t)
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn passed(now: u64, from: u64, ms: u64) -> f32 { if now <= from { 0.0 } else { swing((now - from).to_f32() / (ms * MS).to_f32()) } }
+
+/// Moves the drawing to clock time `now`. True when it has to be drawn again.
+fn beat_to(mut s: State, now: u64) -> bool {
+    if s.veins.since == 0 {
+        s.veins.since = now
+        s.veins.due = now + READ_MS * MS
+        s.veins.readings = 0
+        s.veins.had = 0.0
+        s.veins.to = open_app_selected(s)
+        // The veins grow first, then the blood comes.
+        s.veins.turned = now + (GROW_MS - SETTLE_MS - 100) * MS
+    }
+    let to = open_app_selected(s)
+    if to != s.veins.to {
+        s.veins.had = fullness(s)
+        s.veins.to = to
+        s.veins.turned = now
+    }
+    let was = (s.veins.grow, s.veins.flow, s.veins.fill)
+    let start = s.veins.turned + SETTLE_MS * MS
+    s.veins.grow = if s.reduced { 1.0 } else { passed(now, s.veins.since, GROW_MS) }
+    s.veins.flow = if s.reduced { 1.0 } else { passed(now, start, FLOW_MS) }
+    s.veins.fill = if s.reduced { 1.0 } else { passed(now, start + (FLOW_MS - 80) * MS, FILL_MS) }
+    was != (s.veins.grow, s.veins.flow, s.veins.fill)
+}
+
+/// How full the mosquito is right now.
+fn fullness(s: State) -> f32 { between(s.veins.had, share_of_blood(s, s.veins.to), s.veins.fill) }
+
+fn open_app_selected(s: State) -> Option<u64> { if selected_app(s) is .Some(a) && s.apps[a].running { .Some(a) } else { .None } }
+
+/// Keeps the drawing going. Returns the milliseconds until it wants another turn.
+fn run_veins(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut round: Option<Round>) -> u64 needs { Proc, std.sys.Clock, ui.WindowHost } {
+    if !s.shown || !shows_veins(s) {
+        s.veins.since = 0
+        round = .None
+        return ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+    let now = std.sys.Clock.now()
+    if beat_to(mut s, now) { r.invalidate(Win.Panel) }
+    if s.veins.readings < 2 && now >= s.veins.due {
+        if s.veins.readings == 0 && round.is_none() { meter = new_meter() }
+        let part = move round ?? new_round(s.apps.len())
+        if read_some(mut meter, mut part, s.apps, READ_A_TURN) {
+            take_pulse(mut s, end_round(mut meter, move part))
+            round = .None
+            s.veins.due = now + AGAIN_MS * MS
+            r.invalidate(Win.Panel)
+        } else {
+            round = .Some(move part)
+            return 1
+        }
+    }
+    if s.veins.fill < 1.0 || s.veins.grow < 1.0 { 4 } else if s.veins.readings < 2 { until(s.veins.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
+/// Takes a reading. The first one knows no CPU yet, so the last known stays until the next.
+fn take_pulse(mut s: State, move usage: Vec<Usage>) {
+    if s.veins.readings == 0 { for i in 0..usage.len() { usage[i].cpu = pulse_of(s, usage[i].app).cpu } }
+    s.veins.usage = move usage
+    s.veins.readings += 1
+}
+
+fn pulse_of(s: State, app: u64) -> Usage {
+    for u in s.veins.usage { if u.app == app { return u.clone() } }
+    Usage { app }
+}
+
+/// How strongly a vein beats: also a few percent should show.
+fn beat_of(cpu: f32) -> f32 { ui.clamp01(std.num.max<f32>(0.0, cpu) / 100.0).sqrt() }
+
+/// The app a vein comes from: its lines, its beat, and where its row has room, when it has a row.
+@derive(Copy)
+struct Source { app: u64, lines: u64, beat: f32, x: f32 = 0.0, y: f32 = 0.0, listed: bool = false }
+
+/// `under`: it passes below words and is not drawn.
+@derive(Copy)
+struct Piece { a: ui.canvas.Pt, bend: ui.canvas.Pt, b: ui.canvas.Pt, len: f32, under: bool = false }
+
+/// `row`: the part of `len` that is in the row.
+struct Strand { app: u64, beat: f32, pieces: Vec<Piece>, len: f32, row: f32 = 0.0 }
+
+/// Lines for `mem` bytes when each stands for `unit`.
+fn lines_of(mem: u64, unit: u64) -> u64 { std.num.max<u64>(1, (mem + unit / 2) / unit) }
+
+/// The smallest unit, doubled as often as it takes, that draws `mems` in `MOST_LINES`.
+fn unit_for(mems: Vec<u64>) -> u64 {
+    let unit = LINE_BYTES
+    for _ in 0..5 {
+        let n: u64 = 0
+        for mem in mems { n += lines_of(mem, unit) }
+        if n <= MOST_LINES || n == mems.len() { break }
+        unit *= 2
+    }
+    unit
+}
+
+fn Strand.bend(mut l: Strand, a: ui.canvas.Pt, bend: ui.canvas.Pt, b: ui.canvas.Pt) {
+    // Between the chord and the two sides, close enough for bends as gentle as these.
+    let len = (2.0 * ui.canvas.Pt.dist(a, b) + ui.canvas.Pt.dist(a, bend) + ui.canvas.Pt.dist(bend, b)) / 3.0
+    if len < 0.01 { return }
+    l.pieces.push(Piece { a, bend, b, len })
+    l.len += len
+}
+
+fn Strand.straight(mut l: Strand, a: ui.canvas.Pt, b: ui.canvas.Pt) { l.bend(a, ui.canvas.Pt.mid(a, b), b) }
+
+/// Straight down from `a` to `b`, out of sight where it passes `words`, which go from the top down.
+fn Strand.fall(mut l: Strand, a: ui.canvas.Pt, b: ui.canvas.Pt, words: Vec<ui.Rect>) {
+    let y = a.y
+    for r in words {
+        let top = std.num.max<f32>(r.y, y)
+        let end = std.num.min<f32>(r.y + r.h, b.y)
+        if a.x < r.x || a.x > r.x + r.w || end <= top { continue }
+        l.straight(pt(a.x, y), pt(a.x, top))
+        let seen = l.pieces.len()
+        l.straight(pt(a.x, top), pt(a.x, end))
+        for i in seen..l.pieces.len() { l.pieces[i].under = true }
+        y = end
+    }
+    l.straight(pt(a.x, y), b)
+}
+
+/// A quarter turn from `a` around the corner `at` to `b`.
+fn Strand.turn(mut l: Strand, a: ui.canvas.Pt, at: ui.canvas.Pt, b: ui.canvas.Pt) {
+    let near: f32 = 0.41421
+    let c0 = pt(between(a.x, at.x, near), between(a.y, at.y, near))
+    let c1 = pt(between(b.x, at.x, near), between(b.y, at.y, near))
+    let m = ui.canvas.Pt.mid(c0, c1)
+    l.bend(a, c0, m)
+    l.bend(m, c1, b)
+}
+
+/// The curve `p0` to `p3`, in four bends.
+fn Strand.sweep(mut l: Strand, p0: ui.canvas.Pt, p1: ui.canvas.Pt, p2: ui.canvas.Pt, p3: ui.canvas.Pt) {
+    let last = p0
+    for i in 1..5u64 {
+        let t0 = (i - 1).to_f32() / 4.0
+        let t1 = i.to_f32() / 4.0
+        let next = pt(cubic(p0.x, p1.x, p2.x, p3.x, t1), cubic(p0.y, p1.y, p2.y, p3.y, t1))
+        let in_x = slope(p0.x, p1.x, p2.x, p3.x, t0) - slope(p0.x, p1.x, p2.x, p3.x, t1)
+        let in_y = slope(p0.y, p1.y, p2.y, p3.y, t0) - slope(p0.y, p1.y, p2.y, p3.y, t1)
+        l.bend(last, pt((last.x + next.x) / 2.0 + in_x / 16.0, (last.y + next.y) / 2.0 + in_y / 16.0), next)
+        last = next
+    }
+}
+
+/// The part along the row: the lines of a vein spread from the name and beat together.
+fn Strand.beats(mut l: Strand, src: Source, y: f32, end: f32) {
+    if end <= src.x { return }
+    let n: u64 = if src.beat < 0.04 { 8 } else { 48 }
+    let points: Vec<ui.canvas.Pt> = []
+    for i in 0..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let (swell, _) = std.f32.sin_cos(std.f32.PI * ui.clamp01(t * 1.04))
+        let phase = (src.app % 64).to_f32()
+        let (slow, _) = std.f32.sin_cos(t * 21.0 + phase)
+        let (quick, _) = std.f32.sin_cos(t * 47.0 + phase * 3.0)
+        let opened = 1.0 - ui.clamp01(t * 3.0)
+        let at = between(src.y, y, 1.0 - opened * opened * opened)
+        points.push(pt(between(src.x, end, t), at + (0.55 * slow + 0.45 * quick) * std.num.max<f32>(0.0, swell) * src.beat * 7.0))
+    }
+    let last = points[0]
+    for i in 1..n {
+        let next = if i + 1 == n { points[n] } else { ui.canvas.Pt.mid(points[i], points[i + 1]) }
+        l.bend(last, points[i], next)
+        last = next
+    }
+}
+
+/// Where the mosquito drinks, in a list `h` high with `b` for the drawing.
+fn mouth(h: f32, b: f32) -> ui.canvas.Pt { pt(b * 1.42, h - 6.0 - b * 0.16) }
+
+/// The lines of all `sources`, those without a row first, in a list `w` wide and `h` high. The
+/// outermost vein runs down at `right`, under `words`.
+fn strands(sources: Vec<Source>, w: f32, h: f32, b: f32, right: f32, words: Vec<ui.Rect>) -> Vec<Strand> {
+    let n: u64 = 0
+    let away: u64 = 0
+    for src in sources {
+        n += src.lines
+        if !src.listed { away += src.lines }
+    }
+    let out: Vec<Strand> = []
+    if n == 0 { return out }
+    let gap = std.num.min<f32>(PITCH, (b - 10.0) / n.to_f32())
+    let foot = h - 6.0
+    let to = mouth(h, b)
+    let slot: u64 = 0
+    for src in sources {
+        for j in 0..src.lines {
+            let l = Strand { app: src.app, beat: src.beat, pieces: [], len: 0.0 }
+            let y = foot - slot.to_f32() * gap
+            let turn = std.num.min<f32>(8.0 + (n - 1 - slot).to_f32() * gap, right * 0.4)
+            let bow = to.x + b * 1.5
+            if src.listed {
+                let x = right - (slot - away).to_f32() * gap
+                let y0 = src.y + (j.to_f32() - (src.lines - 1).to_f32() / 2.0) * gap
+                let r = std.num.max<f32>(1.0, std.num.min<f32>(8.0 + (src.lines - 1 - j).to_f32() * gap, y - turn - y0))
+                l.beats(src, y0, x - r)
+                l.row = l.len
+                l.turn(pt(x - r, y0), pt(x, y0), pt(x, y0 + r))
+                l.fall(pt(x, y0 + r), pt(x, y - turn), words)
+                l.turn(pt(x, y - turn), pt(x, y), pt(x - turn, y))
+                l.straight(pt(x - turn, y), pt(bow, y))
+            } else { l.straight(pt(w, y), pt(bow, y)) }
+            l.sweep(pt(bow, y), pt(bow - 0.75 * b, y), pt(to.x + 0.3 * b, between(to.y, y, 0.42)), to)
+            // The ends stay apart, or they would melt into one knob.
+            l.len = std.num.max<f32>(1.0, l.len - 5.0 - [0.0f32, 9.0, 4.0, 15.0][slot % 4] * b / 84.0)
+            out.push(move l)
+            slot += 1
+        }
+    }
+    out
+}
+
+/// The part of `l` between two shares of its length.
+fn draw_strand(mut cx: ui.canvas.Ctx, l: Strand, from: f32, to: f32, width: f32, ink: ui.Color) {
+    let at: f32 = 0.0
+    for piece in l.pieces {
+        let s0 = ui.clamp01((from * l.len - at) / piece.len)
+        let s1 = ui.clamp01((to * l.len - at) / piece.len)
+        if s1 > s0 && !piece.under { cx.quad_bezier(piece.a, piece.bend, piece.b, ui.canvas.StrokeStyle { width, ink, s0, s1, caps: ui.CAP_ROUND }) }
+        at += piece.len
+    }
+}
+
+/// The open apps, the ones without a row first.
+fn vein_sources(s: State, shown: Vec<(u64, f32)>, lk: Look, mut v: ui.View<Msg>) -> Vec<Source> {
+    let mems: Vec<u64> = []
+    for a in 0..s.apps.len() { if s.apps[a].running && !s.apps[a].gone { mems.push(pulse_of(s, a).mem) } }
+    let unit = unit_for(mems)
+    let out: Vec<Source> = []
+    let rows: Vec<Source> = []
+    let listed: Vec<u64> = []
+    for (i, top) in shown {
+        let .Some(a) = app_of(s.rows[i]) else { continue }
+        listed.push(a)
+        if !s.apps[a].running { continue }
+        let u = pulse_of(s, a)
+        rows.push(Source { app: a, lines: lines_of(u.mem, unit), beat: v.spring("beat$a", beat_of(u.cpu), ui.motion.SETTLE), x: name_end(s, i, a, lk, mut v), y: top + lk.row / 2.0, listed: true })
+    }
+    for a in 0..s.apps.len() {
+        if !s.apps[a].running || s.apps[a].gone || listed.contains(a) { continue }
+        out.push(Source { app: a, lines: lines_of(pulse_of(s, a).mem, unit), beat: 0.0 })
+    }
+    for src in rows { out.push(src) }
+    out
+}
+
+/// The room that words take in the rows without a vein of their own, from the top down.
+fn words_passed(s: State, shown: Vec<(u64, f32)>, lk: Look, mut v: ui.View<Msg>) -> Vec<ui.Rect> {
+    let w = win_w(s) - 2.0 * PAD
+    let from = 46.0 + 26.0 * lk.k
+    let out: Vec<ui.Rect> = []
+    for (i, top) in shown {
+        let (left, right) = match s.rows[i].target {
+            .App(_) | .Clip(_) | .Item(_) | .Offer(_) | .New(_) => continue
+            .Note(_) | .Knob(_) | .Deed(_) => if columns(row_name(s, i)) > 0 { ((columns(row_name(s, i)) + columns(row_kind(s, i)) + 2).to_f32() * lk.em, 0.0f32) } else { continue }
+            .Extension(k) => ((columns(s.ext.list[k].title) + 11).to_f32() * lk.em, 0.0f32)
+            .Place(p) => (0.0f32, v.measure_text(place_about(p), ui.Font.sized(text_pt(s), FONT)))
+            .File(f) => (file_words_w(s, f, lk), 0.0f32)
+            .Ask => (columns(std.text.trim(s.query)).to_f32() * lk.em + 4.0 * lk.em, caps_w(key_of(s, ASK_THIS), lk))
+            .Link(id) => link_words_w(s, i, id, lk)
+        }
+        let y = top + 0.12 * lk.row
+        let h = 0.76 * lk.row
+        out.push(ui.Rect { x: 0.0, y, w: from + left + 8.0, h })
+        if right > 0.0 { out.push(ui.Rect { x: w - 18.0 - right, y, w: right + 18.0, h }) }
+    }
+    out
+}
+
+/// Where the words of row `i` end, with some air.
+fn name_end(s: State, i: u64, a: u64, lk: Look, mut v: ui.View<Msg>) -> f32 {
+    let app = s.apps[a]
+    let f = ui.Font.sized(text_pt(s), FONT)
+    let (fits, folder) = name_room(s, win_w(s) - 2.0 * PAD, app, lk)
+    let words = v.measure_text(cut(app.name, fits), f)
+    if folder > 0 && has_twin(s, a) { words += 2.0 * lk.em + v.measure_text(tail(app.folder, folder), f) }
+    46.0 + 26.0 * lk.k + words + 16.0
+}
+
+/// How full the mosquito gets from `app`.
+fn share_of_blood(s: State, app: Option<u64>) -> f32 {
+    let .Some(a) = app else { return 0.0 }
+    let most: u64 = 1
+    for u in s.veins.usage { most = std.num.max<u64>(most, u.mem) }
+    0.18 + 0.82 * ui.clamp01(pulse_of(s, a).mem.to_f32() / most.to_f32())
+}
+
+fn draw_veins(s: State, shown: Vec<(u64, f32)>, lk: Look, mut v: ui.View<Msg>) {
+    let w = win_w(s) - 2.0 * PAD
+    let h = room(s)
+    let b = band(s)
+    let all = strands(vein_sources(s, shown, lk, mut v), w, h, b, w - 27.0 - 4.0 * lk.em, words_passed(s, shown, lk, mut v))
+    let grow = s.veins.grow
+    let flow = s.veins.flow
+    let red = c(lk.p.accent)
+    let found: Vec<u64> = []
+    if s.query.len() > 0 { for r in s.rows { if app_of(r) is .Some(a) { found.push(a) } } }
+    let first: u64 = 0
+    while first < all.len() {
+        let end = std.num.min<u64>(all.len(), first + STRANDS_A_CANVAS)
+        v.canvas_static("veins$first", ui.Size { w, h }) { mut cx =>
+            for i in first..end {
+                let l = all[i]
+                let tone: f32 = if s.query.len() == 0 || found.contains(l.app) { 0.52 } else { 0.1 }
+                let width = 0.7 + 0.5 * l.beat
+                let mine = s.veins.to == .Some(l.app)
+                // The part in the row is red as soon as the row is.
+                let bled = if mine { std.num.min<f32>(grow, between(l.row / l.len, 1.0, flow)) } else { 0.0 }
+                if bled < grow { draw_strand(mut cx, l, bled, grow, width, lk.tint(lk.p.ink, tone)) }
+                if bled > 0.0 { draw_strand(mut cx, l, 0.0, bled, width + 0.35, red) }
+            }
+        }
+        first = end
+    }
+    draw_habits(s, shown, w, h, lk, mut v)
+    let to = mouth(h, b)
+    let blood = fullness(s)
+    v.canvas_static("wings", ui.Size { w, h }) { mut cx => engrave_wings(mut cx, to, b / 84.0, lk) }
+    v.canvas_static("body", ui.Size { w, h }) { mut cx => engrave_body(mut cx, to, b / 84.0, blood, lk) }
+}
+
+/// An app that is not open has a short line that ends: the longer, the more often it was opened of late.
+fn draw_habits(s: State, shown: Vec<(u64, f32)>, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    if !s.features.contains(Feature.Suggestions) { return }
+    let lines: Vec<(f32, f32, f32)> = []
+    for (i, top) in shown {
+        let .Some(a) = app_of(s.rows[i]) else { continue }
+        if s.apps[a].running { continue }
+        let .Some(id) = target_id(s, Target.App(a)) else { continue }
+        let .Some(k) = use_of(s.uses.list, id) else { continue }
+        let often = weight_at(s.uses.list[k].habit, s.uses.now).to_f32()
+        if often >= 0.5 { lines.push((name_end(s, i, a, lk, mut v), top + lk.row / 2.0, 6.0 + std.num.min<f32>(120.0, often * 5.0))) }
+    }
+    v.canvas_static("habits", ui.Size { w, h }) { mut cx =>
+        for (x, y, len) in lines {
+            let end = pt(x + len * s.veins.grow, y)
+            cx.line(pt(x, y), end, ui.canvas.StrokeStyle { width: 0.8, ink: lk.tint(lk.p.ink, 0.28) })
+            spot(mut cx, end, 1.5, lk.tint(lk.p.ink, 0.4))
+        }
+    }
+}
+
+test "the lines stay few enough to tell apart" {
+    let gb: u64 = 1073741824
+    assert unit_for([gb, 3 * gb]) == LINE_BYTES
+    let heavy = unit_for([12 * gb, 8 * gb, 6 * gb, gb])
+    assert heavy == 2 * LINE_BYTES
+    assert lines_of(0, heavy) == 1 && lines_of(12 * gb, heavy) == 12
+}
+
+test "every vein ends at the mosquito and stays in the drawing" {
+    let sources: Vec<Source> = [Source { app: 9, lines: 3, beat: 0.0 }, Source { app: 1, lines: 7, beat: 1.0, x: 180.0, y: 41.0, listed: true }, Source { app: 4, lines: 1, beat: 0.0, x: 200.0, y: 290.0, listed: true }]
+    for (w, h, b) in [(448.0f32, 336.0f32, 64.0f32), (528.0, 416.0, 84.0), (768.0, 616.0, 124.0)] {
+        let all = strands(sources, w, h, b, w - 58.0, [])
+        assert all.len() == 11
+        for l in all {
+            let end = l.pieces[l.pieces.len() - 1].b
+            assert ui.canvas.Pt.dist(end, mouth(h, b)) < 0.1
+            for i in 0..l.pieces.len() {
+                let p = l.pieces[i]
+                assert l.pieces.len() <= 58
+                assert p.a.x >= 0.0 && p.b.x <= w + 0.1 && p.b.y <= h
+                if i > 0 { assert ui.canvas.Pt.dist(l.pieces[i - 1].b, p.a) < 0.6 }
+            }
+        }
+    }
+}
+
+test "a vein goes under the words it passes" {
+    let above: Vec<Source> = [Source { app: 1, lines: 2, beat: 0.0, x: 180.0, y: 41.0, listed: true }]
+    let plain = strands(above, 448.0, 336.0, 64.0, 390.0, [])
+    let words: Vec<ui.Rect> = [ui.Rect { x: 0.0, y: 60.0, w: 200.0, h: 20.0 }, ui.Rect { x: 300.0, y: 60.0, w: 148.0, h: 20.0 }, ui.Rect { x: 380.0, y: 90.0, w: 60.0, h: 20.0 }, ui.Rect { x: 300.0, y: 10.0, w: 148.0, h: 20.0 }]
+    let all = strands(above, 448.0, 336.0, 64.0, 390.0, words)
+    for i in 0..2u64 {
+        let hidden: f32 = 0.0
+        for p in all[i].pieces { if p.under { hidden += p.len } }
+        assert (hidden - 40.0).abs() < 0.1 && (all[i].len - plain[i].len).abs() < 0.1
+    }
+}
+
+test "the blood waits for the selection to rest" {
+    let s = test_state(["One", "Two"])
+    s.apps[0].running = true
+    s.apps[1].running = true
+    s.rows = list_rows(s)
+    let start: u64 = 1_000 * MS
+    assert beat_to(mut s, start) && s.veins.grow == 0.0
+    let _ = beat_to(mut s, start + 3_000 * MS)
+    assert s.veins.fill == 1.0 && s.veins.to == selected_app(s)
+    let full = fullness(s)
+    s.sel = 1
+    let _ = beat_to(mut s, start + 3_010 * MS)
+    assert s.veins.flow == 0.0 && s.veins.to == selected_app(s) && fullness(s) == full
+    let _ = beat_to(mut s, start + 3_380 * MS)
+    assert s.veins.flow > 0.0 && s.veins.flow < 1.0
+    assert beat_to(mut s, start + 5_000 * MS) && !beat_to(mut s, start + 5_100 * MS)
+}

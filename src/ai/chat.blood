@@ -1,0 +1,466 @@
+/// Ask: a question typed in Muỗi and its answer, and the questions after it. Nothing of it is saved.
+namespace muoi
+
+/// Bytes of earlier questions and answers that go along with a new one.
+const MOST_BEFORE: u64 = 40_000
+/// How long a new word stays wet, and how much of that it is all blood.
+const DRY_MS: u64 = 1500
+const WET_MS: u64 = 450
+/// Words this close in time dry together.
+const WET_STEP_MS: u64 = 60
+const FALL_DROP_MS: f32 = 500.0
+
+const HELPER: str = "You answer questions typed into a small launcher window on a Mac. Lead with the answer and keep it short: a few sentences, or a short list. Write plain Markdown: paragraphs, lists, and fenced blocks for code or commands. No tables, images or HTML. Answer in the language of the question. You cannot see the screen or files, run commands or look things up on the web; say so when the question needs it."
+
+@derive(Eq)
+pub enum ChatMsg { This, NextAi, Copy, New, Key(str) }
+
+/// Work under way with the AI.
+@derive(Copy, Eq)
+pub enum ChatWork { None, Answer, SaveKey, DropKey }
+
+pub struct Turn { question: str, answer: str = "", trouble: Option<Trouble> = .None, claude: bool = false }
+
+/// `typed`: bytes of the last answer on show. `wet`: up to which byte they were by which millisecond.
+/// `pending`: a question that waits for an AI account. `waiting`: the user is in the browser to sign in.
+/// `connecting`: the page that takes a Claude key is open, and `key` is what it holds.
+pub struct Chat {
+    turns: Vec<Turn> = []
+    work: ChatWork = ChatWork.None
+    claude: bool = false
+    keyed: bool = false
+    saved: Vec<str> = []
+    pending: str = ""
+    waiting: bool = false
+    connecting: bool = false
+    key: str = ""
+    key_wrong: str = ""
+    /// The key page closed by itself, and the search bar takes the caret back.
+    refocus: bool = false
+    copies: bool = false
+    typed: u64 = 0
+    wet: Vec<(u64, u64)> = []
+    began: u64 = 0
+    ms: f32 = 0.0
+    ended: u64 = 0
+    fallen: f32 = 1.0
+    lines: Vec<Line> = []
+    laid: Laid = Laid {}
+    slide: Slide = Slide {}
+    /// The list stays at its end while the answer grows.
+    sticks: bool = true
+}
+
+/// What `Chat.lines` were laid out from.
+@derive(Copy, Eq)
+pub struct Laid { turns: u64 = 0, typed: u64 = 0, cols: u64 = 0, done: bool = false, keyed: bool = false }
+
+fn shows_chat(s: State) -> bool { s.view == View.Ask && !is_slash(s.query) }
+
+fn ai_name(claude: bool) -> str { if claude { "Claude" } else { "ChatGPT" } }
+
+/// The AI that is picked can answer.
+fn has_ai(s: State) -> bool { if s.chat.claude { s.chat.keyed } else { is_connected(s) } }
+
+fn is_answering(s: State) -> bool { s.chat.work == ChatWork.Answer }
+
+fn offers_ask(s: State) -> bool { s.view == View.Open && s.features.contains(Feature.Ask) && std.text.trim(s.query).len() > 0 && !is_slash(s.query) }
+
+fn chat_saved(chat: Chat) -> Vec<str> {
+    let out: Vec<str> = []
+    if chat.claude { out.push("with=claude") }
+    if chat.keyed { out.push("key=on") }
+    out
+}
+
+fn read_chat(mut chat: Chat, saved: Vec<str>) {
+    chat.saved = saved.clone()
+    chat.keyed = saved.contains("key=on")
+    chat.claude = saved.contains("with=claude") && chat.keyed
+}
+
+/// Asks what is typed in the search bar.
+fn ask_typed(mut s: State) {
+    if !offers_ask(s) { return }
+    let text = std.text.trim(s.query).clone()
+    forget_chat(mut s)
+    open_view(mut s, View.Ask)
+    s.chat.pending = text
+}
+
+/// What was said before, from the newest back as far as it fits.
+fn said_before(turns: Vec<Turn>) -> Vec<Said> {
+    let from = turns.len()
+    let size: u64 = 0
+    while from > 0 {
+        let t = turns[from - 1]
+        size += t.question.len() + t.answer.len()
+        if size > MOST_BEFORE { break }
+        from -= 1
+    }
+    let out: Vec<Said> = []
+    for i in from..turns.len() {
+        if turns[i].answer.len() == 0 { continue }
+        out.push(Said { mine: true, text: turns[i].question.clone() })
+        out.push(Said { mine: false, text: turns[i].answer.clone() })
+    }
+    out
+}
+
+fn send_question(mut s: State, text: str) {
+    let a = Ask { rules: HELPER, text: text.clone(), before: said_before(s.chat.turns) }
+    s.chat.turns.push(Turn { question: text.clone(), claude: s.chat.claude })
+    if s.chat.claude { ask_claude(mut s.improve.ai, a) } else {
+        resume_ai(mut s.improve.ai)
+        ask(mut s.improve.ai, a)
+    }
+    s.chat.work = ChatWork.Answer
+    s.chat.pending = ""
+    s.chat.typed = 0
+    s.chat.wet = []
+    s.chat.began = 0
+    s.chat.ms = 0.0
+    s.chat.ended = 0
+    s.chat.fallen = 0.0
+    s.chat.sticks = true
+    s.note = ""
+}
+
+/// Takes the last question back, to ask it again.
+fn ask_again(mut s: State) { if drop_turn(mut s) is .Some(question) { s.chat.pending = question } }
+
+/// Takes the last question back, off the screen too: a frame may come before the lines are laid out again.
+fn drop_turn(mut s: State) -> Option<str> {
+    let t = s.chat.turns.pop() catch { std.NotFound { .. } => return .None }
+    let n = s.chat.turns.len()
+    s.chat.lines.retain(|l| l.turn < n)
+    s.chat.laid = Laid {}
+    .Some(t.question)
+}
+
+fn open_key_page(mut s: State) {
+    s.chat.connecting = true
+    s.chat.key = ""
+    s.chat.key_wrong = ""
+}
+
+fn close_key_page(mut s: State) {
+    if s.chat.work == ChatWork.SaveKey { stop_work(mut s) }
+    s.chat.connecting = false
+    s.chat.key = ""
+}
+
+fn stop_work(mut s: State) {
+    cancel(mut s.improve.ai)
+    s.chat.work = ChatWork.None
+}
+
+/// ↵ in this view.
+fn enter_chat(mut s: State) {
+    if s.chat.connecting {
+        let key = std.text.trim(s.chat.key).clone()
+        if key.len() == 0 || s.chat.work != ChatWork.None { return }
+        s.chat.key_wrong = ""
+        save_claude_key(mut s.improve.ai, key)
+        s.chat.work = ChatWork.SaveKey
+        return
+    }
+    if s.chat.work != ChatWork.None { return }
+    let text = std.text.trim(s.query).clone()
+    if text.len() > 0 { s.chat.pending = text.clone(); s.query = "" }
+    if !has_ai(s) { sign_in_to_ask(mut s); return }
+    if s.improve.newcomer && !s.chat.claude { s.improve.newcomer = false; return }
+    if text.len() > 0 || s.chat.turns.len() == 0 { return }
+    let .Some(trouble) = s.chat.turns[s.chat.turns.len() - 1].trouble else { return }
+    match trouble {
+        .SignedOut | .NoConsent => sign_in_to_ask(mut s)
+        .BadKey => open_key_page(mut s)
+        .LimitReached => next_ai(mut s)
+        _ => {}
+    }
+    ask_again(mut s)
+}
+
+fn sign_in_to_ask(mut s: State) {
+    if s.chat.claude { open_key_page(mut s); return }
+    s.chat.waiting = true
+    s.improve.account = AccountAsk.SignIn
+}
+
+fn next_ai(mut s: State) {
+    if s.chat.work != ChatWork.None { return }
+    if s.chat.connecting { close_key_page(mut s); return }
+    if !s.chat.claude && !s.chat.keyed { open_key_page(mut s); return }
+    s.chat.claude = !s.chat.claude
+}
+
+fn on_chat(mut s: State, msg: ChatMsg) {
+    match msg {
+        .This => ask_typed(mut s)
+        .NextAi => next_ai(mut s)
+        .Copy => s.chat.copies = s.chat.turns.len() > 0 && !is_answering(s)
+        .New => if !is_answering(s) { forget_chat(mut s); s.note = "" }
+        .Key(text) => { s.chat.key = text.clone(); s.chat.key_wrong = "" }
+    }
+}
+
+/// Escape: true when there was something to stop or leave before the view itself.
+fn escape_chat(mut s: State) -> bool {
+    if s.chat.connecting { close_key_page(mut s); s.chat.pending = ""; return true }
+    if !is_answering(s) { return false }
+    stop_work(mut s)
+    let last = s.chat.turns.len() - 1
+    if s.chat.typed == 0 { s.query = drop_turn(mut s) ?? "" } else { s.chat.turns[last].answer = s.chat.turns[last].answer[0..s.chat.typed].clone() }
+    s.note = "stopped"
+    true
+}
+
+/// Closing the panel ends the talk. The browser only covers it while the user signs in.
+fn forget_chat(mut s: State) {
+    if s.chat.waiting && s.improve.ai.account is .SigningIn { return }
+    if is_answering(s) || s.chat.work == ChatWork.SaveKey { stop_work(mut s) }
+    s.chat.turns = []
+    s.chat.lines = []
+    s.chat.laid = Laid {}
+    s.chat.wet = []
+    s.chat.pending = ""
+    s.chat.waiting = false
+    s.chat.connecting = false
+    s.chat.key = ""
+    s.chat.slide = new_slide(s.chat.slide)
+}
+
+fn hear_answer(mut s: State) -> bool {
+    if s.chat.work == ChatWork.None { return false }
+    let replies = take(mut s.improve.ai)
+    for reply in replies {
+        let work = s.chat.work
+        let last = s.chat.turns.len()
+        match reply {
+            .Text(part) => if work == ChatWork.Answer && last > 0 { s.chat.turns[last - 1].answer.push(part) }
+            .Done => {
+                s.chat.work = ChatWork.None
+                if work == ChatWork.Answer && last > 0 && s.chat.turns[last - 1].answer.len() == 0 { s.chat.turns[last - 1].trouble = .Some(Trouble.Broken("nothing came back")) }
+                if work == ChatWork.SaveKey { s.chat.keyed = true; s.chat.claude = true; close_key_page(mut s); s.chat.refocus = true; s.note = "Claude is connected" }
+                if work == ChatWork.DropKey { s.chat.keyed = false; s.chat.claude = false; s.note = "the key is deleted" }
+            }
+            .Failed(trouble) => {
+                s.chat.work = ChatWork.None
+                if work == ChatWork.Answer && last > 0 { s.chat.turns[last - 1].trouble = .Some(trouble.clone()) }
+                if work == ChatWork.SaveKey { s.chat.key_wrong = ask_trouble(trouble, true, true).0 }
+                if work == ChatWork.DropKey { s.note = ask_trouble(trouble, true, true).0 }
+            }
+        }
+    }
+    replies.len() > 0
+}
+
+/// What went wrong, and what ↵ does about it.
+fn ask_trouble(t: Trouble, claude: bool, keyed: bool) -> (str, str) {
+    let who = ai_name(claude)
+    match t {
+        .SignedOut => ("ChatGPT signed you out", "↵ signs in again")
+        .NoConsent => ("Muỗi may not use your ChatGPT plan yet", "↵ asks ChatGPT for it")
+        .NotEligible => ("this ChatGPT account can't be used outside ChatGPT", if keyed { "⇥ picks Claude" } else { "⇥ connects Claude" })
+        .LimitReached => if claude { ("your Claude API key has no credit left", "↵ asks ChatGPT instead") } else { ("your ChatGPT plan has no more questions for now", if keyed { "↵ asks Claude instead" } else { "↵ connects Claude, or try again later" }) }
+        .Busy => ("$who is busy", "↵ tries again")
+        .Offline => ("no connection", "↵ tries again")
+        .BadKey => ("Anthropic did not accept this key", "↵ takes another one")
+        .Broken(why) => ("something broke: $why", "↵ tries again")
+    }
+}
+
+/// Moves the answer on to clock time `now`. True while the page changes by itself.
+fn write_answer(mut s: State, now: u64) -> bool {
+    if s.chat.turns.len() == 0 { return false }
+    if s.chat.began == 0 { s.chat.began = now }
+    let ms = (now - s.chat.began) / 1_000_000
+    s.chat.ms = ms.to_f32()
+    let last = s.chat.turns[s.chat.turns.len() - 1]
+    let all = last.answer.len()
+    if s.chat.typed < all {
+        let left = all - s.chat.typed
+        let to = if s.reduced { all } else { std.num.min<u64>(all, s.chat.typed + std.num.max<u64>(1, left / 14)) }
+        while splits_char(last.answer, to) { to += 1 }
+        s.chat.typed = to
+        let n = s.chat.wet.len()
+        if n > 0 && ms < s.chat.wet[n - 1].1 + WET_STEP_MS { s.chat.wet[n - 1].0 = to } else { s.chat.wet.push((to, ms)) }
+    }
+    if s.reduced { s.chat.wet = [] }
+    s.chat.wet.retain(|w| ms < w.1 + DRY_MS)
+    let writing = is_answering(s) || s.chat.typed < all
+    if writing { return !s.reduced || s.chat.typed < all }
+    if s.chat.ended == 0 {
+        s.chat.ended = now
+        // An answer that came at once was watched.
+        if ms > LONG_WAIT_MS && last.trouble is .None { s.cue = .Some(Cue.Done) }
+    }
+    let was = s.chat.fallen
+    s.chat.fallen = if s.reduced { 1.0 } else { std.num.min<f32>(1.0, (now - s.chat.ended).to_f32() / 1_000_000.0 / FALL_DROP_MS) }
+    s.chat.wet.len() > 0 || was < 1.0
+}
+
+/// Lays the talk out again when it grew or the panel's look changed.
+fn lay_chat(mut s: State) -> bool {
+    let n = s.chat.turns.len()
+    let want = Laid { turns: n, typed: s.chat.typed, cols: prose_cols(s), done: !is_answering(s), keyed: s.chat.keyed }
+    if want == s.chat.laid { return false }
+    // Only the last answer changes while the rest stays.
+    let from = if n > 0 && want.turns == s.chat.laid.turns && want.cols == s.chat.laid.cols && want.keyed == s.chat.laid.keyed { n - 1 } else { 0 }
+    s.chat.lines.retain(|l| l.turn < from)
+    for i in from..n { for line in turn_lines(s, i, want.cols) { s.chat.lines.push(line.clone()) } }
+    s.chat.laid = want
+    if s.chat.sticks { s.chat.slide.at = chat_lay(s).last_stop() }
+    true
+}
+
+fn whole(text: str) -> Vec<Bit> { [Bit { from: 0, to: text.len(), ink: Ink.Plain }] }
+
+fn turn_lines(s: State, i: u64, cols: u64) -> Vec<Line> {
+    let t = s.chat.turns[i]
+    let is_last = i + 1 == s.chat.turns.len()
+    let out: Vec<Line> = []
+    if i > 0 { out.push(Line { kind: LineKind.Blank, pieces: [], turn: i }) }
+    for row in bit_lines(t.question, whole(t.question), cols) { out.push(Line { kind: LineKind.Question, pieces: row.clone(), turn: i }) }
+    let shown = if is_last { t.answer[0..std.num.min<u64>(s.chat.typed, t.answer.len())].clone() } else { t.answer.clone() }
+    let lines = markdown(shown, cols - 3, is_last && (is_answering(s) || s.chat.typed < t.answer.len()))
+    for k in 0..lines.len() {
+        let line = lines[k].clone()
+        line.turn = i
+        if k == 0 { line.apart = true }
+        out.push(line)
+    }
+    if t.trouble is .Some(trouble) {
+        let (what, next) = ask_trouble(trouble, t.claude, s.chat.keyed)
+        for row in bit_lines(what, whole(what), cols) { out.push(Line { kind: LineKind.Trouble, pieces: row.clone(), turn: i, mark: what.clone(), apart: true }) }
+        if is_last { out.push(Line { kind: LineKind.Trouble, pieces: [Bit { from: 0, to: next.len(), ink: Ink.Quiet }], turn: i, mark: next }) }
+    }
+    out
+}
+
+/// Listens to the AI and moves the page. Returns the milliseconds until it wants another turn.
+fn run_chat(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, std.sys.Clock, ui.WindowHost } {
+    if s.chat.copies {
+        s.chat.copies = false
+        let text = s.chat.turns[s.chat.turns.len() - 1].answer.clone()
+        if text.len() > 0 && write_board(Board.general(Board.class()), std.bytes.of_str(text), false) is .Some(change) {
+            own_change(mut s, change)
+            tell(mut s, true, "copied", "", Cue.Done)
+            r.invalidate(Win.Panel)
+        }
+    }
+    if hear_answer(mut s) { r.invalidate(Win.Panel) }
+    if s.view == View.Ask && s.shown && s.chat.pending.len() > 0 && s.chat.work == ChatWork.None && !s.chat.connecting && has_ai(s) && (s.chat.claude || !s.improve.newcomer) {
+        let text = s.chat.pending.clone()
+        send_question(mut s, text)
+        r.invalidate(Win.Panel)
+    }
+    let saved = chat_saved(s.chat)
+    if saved != s.chat.saved { write_list("ask", saved); s.chat.saved = saved }
+    if s.view != View.Ask || !s.shown { return if s.chat.work == ChatWork.None { ui.app.DEFAULT_IDLE_WAIT_MS } else { 30 } }
+    let moving = write_answer(mut s, std.sys.Clock.now())
+    if lay_chat(mut s) || moving { r.invalidate(Win.Panel) }
+    if moving { 12 } else if s.chat.work != ChatWork.None { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
+fn chat_state() -> State {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    s.improve.ai.account = Account.In("a@example.com")
+    s.improve.ai.defaults = AiDefaults { profiles: [AiProfile { client_id: "a", sub: "1", email: "a@example.com" }], active: "a" }
+    s.view = View.Ask
+    s
+}
+
+test "an answer grows in the last turn, and the next question carries it along" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    s.improve.ai.replies = [Reply.Text("two "), Reply.Text("three"), Reply.Done]
+    assert hear_answer(mut s) && s.chat.turns[0].answer == "two three" && !is_answering(s)
+    let before = said_before(s.chat.turns)
+    assert before.len() == 2 && before[0].mine && before[1].text == "two three"
+}
+
+test "stopping keeps what is on show, and gives the question back when nothing is" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    assert escape_chat(mut s) && s.query == "one?" && s.chat.turns.len() == 0
+    send_question(mut s, "one?")
+    s.improve.ai.replies = [Reply.Text("a long answer")]
+    let _ = hear_answer(mut s)
+    s.chat.typed = 6
+    assert escape_chat(mut s) && s.chat.turns[0].answer == "a long"
+    assert !escape_chat(mut s)
+}
+
+test "a spent plan hands the question to Claude" {
+    let s = chat_state()
+    s.chat.keyed = true
+    send_question(mut s, "one?")
+    s.improve.ai.replies = [Reply.Failed(.LimitReached)]
+    let _ = hear_answer(mut s)
+    enter_chat(mut s)
+    assert s.chat.claude && s.chat.pending == "one?" && s.chat.turns.len() == 0
+}
+
+test "without a key the question waits until there is one" {
+    let s = chat_state()
+    next_ai(mut s)
+    assert s.chat.connecting && !s.chat.claude
+    s.chat.pending = "one?"
+    s.chat.key = " sk-x "
+    enter_chat(mut s)
+    assert s.chat.work == ChatWork.SaveKey
+    s.improve.ai.replies = [Reply.Failed(.BadKey)]
+    let _ = hear_answer(mut s)
+    assert s.chat.connecting && s.chat.key_wrong.len() > 0 && !s.chat.keyed
+    enter_chat(mut s)
+    s.improve.ai.replies = [Reply.Done]
+    let _ = hear_answer(mut s)
+    assert s.chat.keyed && s.chat.claude && !s.chat.connecting && s.chat.key == "" && s.chat.pending == "one?" && s.chat.refocus
+}
+
+test "closing forgets everything that was said" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    forget_chat(mut s)
+    assert s.chat.turns.len() == 0 && s.chat.work == ChatWork.None && s.chat.lines.len() == 0
+}
+
+test "a new word is wet at first, and the drop falls once all is written" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    s.improve.ai.replies = [Reply.Text("word"), Reply.Done]
+    let _ = hear_answer(mut s)
+    let now: u64 = 1_000_000_000
+    while s.chat.typed < 4 { assert write_answer(mut s, now); now += 12_000_000 }
+    assert s.chat.wet.len() > 0
+    assert write_answer(mut s, now)
+    now += 3_000_000_000
+    let _ = write_answer(mut s, now)
+    assert s.chat.wet.len() == 0 && s.chat.fallen == 1.0 && !write_answer(mut s, now + 12_000_000)
+}
+
+test "the search bar's question starts a new talk" {
+    let s = chat_state()
+    s.view = View.Open
+    s.query = " why? "
+    assert offers_ask(s)
+    ask_typed(mut s)
+    assert s.view == View.Ask && s.chat.pending == "why?" && s.query == ""
+}
+
+test "a question that is taken back leaves the screen with its lines" {
+    let s = chat_state()
+    for again in [true, false] {
+        send_question(mut s, "one?")
+        s.chat.work = ChatWork.None
+        s.chat.turns[0].answer = "yes"
+        send_question(mut s, "two?")
+        assert lay_chat(mut s) && s.chat.lines.any(|l| l.turn == 1)
+        if again { ask_again(mut s) } else { assert escape_chat(mut s) && s.query == "two?" }
+        assert s.chat.turns.len() == 1 && s.chat.lines.len() > 0
+        for l in s.chat.lines { assert l.turn == 0 }
+        assert lay_chat(mut s)
+        forget_chat(mut s)
+    }
+}

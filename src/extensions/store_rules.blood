@@ -1,0 +1,167 @@
+/// What the store asks of an extension. docs/publish-an-extension.md says the same to the people who write one.
+namespace muoi.store_tool
+
+const CATEGORIES: Vec<str> = ["developer", "system", "writing", "web", "fun", "more"]
+const PROGRAMS: Vec<str> = ["/bin/sh", "/bin/zsh", "/usr/bin/ruby", "/usr/bin/perl", "/usr/bin/osascript", "/usr/bin/python3"]
+const PYTHON: str = "/usr/bin/python3"
+const ICON_SIDE: u64 = 512
+const MOST_ICON_BYTES: u64 = 204_800
+const MOST_WORDS: u64 = 8
+const MOST_SHOTS: u64 = 3
+
+fn manifest_of(f: Sent) -> Option<muoi.ExtManifest> {
+    let m = std.json.decode<muoi.ExtManifest>(text_in(f, "muoi.json") ?? "") catch { std.json.Bad { .. } => return .None }
+    .Some(m)
+}
+
+/// `newest`: the version of Muỗi that people have.
+fn check_manifest(m: muoi.ExtManifest, f: Sent, newest: str, mut out: Vec<str>) {
+    if !muoi.is_ext_id(m.id) { out.push("id: use 2 to 32 of a-z, 0-9 and -, and do not start with -") }
+    check_title(m.title, mut out)
+    check_length("about", m.about, 40, 120, mut out)
+    if !m.about.ends_with(".") { out.push("about: end it with a period") }
+    if !is_version(m.version) { out.push("version: write it like 1.2") }
+    if !is_github_name(m.author) { out.push("author: write your GitHub name, without @") }
+    if m.license != "MIT" { out.push("license: it has to be MIT") }
+    if !CATEGORIES.contains(m.category) { out.push("category: choose one of ${std.text.join(CATEGORIES, ", ")}") }
+    check_words(m.words, mut out)
+    for use_ in m.uses { if !muoi.USES.contains(use_) { out.push("uses: “$use_” is not one of ${std.text.join(muoi.USES, ", ")}") } }
+    if !is_version(m.from) { out.push("from: write the oldest version of Muỗi it runs in, like 1.0") } else if muoi.is_newer(m.from, newest) { out.push("from: Muỗi ${m.from} is not out yet, $newest is the newest") }
+    check_run(m.run, f, mut out)
+}
+
+fn check_title(title: str, mut out: Vec<str>) {
+    check_length("title", title, 2, 30, mut out)
+    let first = if title.len() == 0 { "" } else { title[0..std.text.next_grapheme(title, 0)].clone() }
+    if std.text.upper(first) != first { out.push("title: start it with a capital letter") }
+    let bare = muoi.plain(title)
+    if bare.contains("muoi") || bare.contains("extension") { out.push("title: leave out “Muỗi” and “extension”") }
+}
+
+fn check_length(what: str, text: str, least: u64, most: u64, mut out: Vec<str>) {
+    let n = std.text.char_count(text)
+    if n < least || n > most { out.push("$what: it has $n characters: write $least to $most") }
+    if std.text.trim(text) != text || has_control(text) { out.push("$what: write it on one line, without spaces around it") }
+}
+
+fn has_control(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 32u8 || b == 127u8 { return true } }
+    false
+}
+
+/// At least two numbers, because a version is also part of a file name.
+fn is_version(text: str) -> bool { muoi.version_parts(text) is .Some(parts) && parts.len() >= 2 }
+
+fn is_github_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 39 || name.starts_with("-") || name.ends_with("-") || name.contains("--") { return false }
+    for b in std.bytes.of_str(name) { if !is_token_byte(b) || b == 95u8 { return false } }
+    true
+}
+
+fn check_words(words: Vec<str>, mut out: Vec<str>) {
+    if words.len() > MOST_WORDS { out.push("words: there are ${words.len()}: keep $MOST_WORDS") }
+    for w in words {
+        let n = std.text.char_count(w)
+        if n < 2 || n > 20 || has_control(w) { out.push("words: “${muoi.cut(w, 24)}” has $n characters: write 2 to 20") }
+    }
+}
+
+fn check_run(run: Vec<str>, f: Sent, mut out: Vec<str>) {
+    if run.len() == 0 { return }
+    if run[0].starts_with("./") {
+        let own = run[0][2..run[0].len()].clone()
+        for file in f.files {
+            if file.name != own { continue }
+            if !file.runs { out.push("run: ${run[0]} may not run: chmod +x it") }
+            return
+        }
+        out.push("run: ${run[0]} is not in the folder")
+        return
+    }
+    if !PROGRAMS.contains(run[0]) { out.push("run: start it with a script in the folder, as ./name, or with one of ${std.text.join(PROGRAMS, ", ")}"); return }
+    for arg in run[1..run.len()] { if holds(f, if arg.starts_with("./") { arg[2..arg.len()].clone() } else { arg.clone() }) { return } }
+    out.push("run: name the script in the folder that ${run[0]} runs")
+}
+
+fn check_icon(f: Sent, mut out: Vec<str>) {
+    for file in f.files {
+        if file.name != "icon.png" { continue }
+        if icon_size(file.bytes) is .Some((w, h)) {
+            if w != ICON_SIDE || h != ICON_SIDE { out.push("icon: icon.png is $w by $h: make it $ICON_SIDE by $ICON_SIDE") }
+        } else { out.push("icon: icon.png is not a PNG") }
+        if file.size > MOST_ICON_BYTES { out.push("icon: icon.png takes ${file.size} bytes: get it under $MOST_ICON_BYTES") }
+        return
+    }
+    out.push("icon: add icon.png, $ICON_SIDE by $ICON_SIDE")
+}
+
+/// The width and height that the header of a PNG gives.
+fn icon_size(bytes: [u8]) -> Option<(u64, u64)> {
+    if bytes.len() < 33 || std.enc.hex_str(bytes[0..16]) != "89504e470d0a1a0a0000000d49484452" { return .None }
+    .Some((big_endian(bytes[16..20]), big_endian(bytes[20..24])))
+}
+
+fn big_endian(bytes: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in bytes { n = n * 256 + b.to_u64() }
+    n
+}
+
+fn check_readme(m: muoi.ExtManifest, f: Sent, mut out: Vec<str>) {
+    let .Some(text) = text_in(f, "README.md") else { out.push("readme: add README.md"); return }
+    let n = std.text.char_count(std.text.trim(text))
+    if n < 200 || n > 5000 { out.push("readme: README.md has $n characters: write 200 to 5000") }
+    if m.run.contains(PYTHON) && !text.contains("Command Line Tools") { out.push("readme: say that $PYTHON needs Apple's Command Line Tools") }
+}
+
+fn check_changelog(m: muoi.ExtManifest, f: Sent, mut out: Vec<str>) {
+    let .Some(text) = text_in(f, "CHANGELOG.md") else { out.push("changelog: add CHANGELOG.md"); return }
+    if news_of(text, m.version).len() == 0 { out.push("changelog: write what is new under a line “## ${m.version}”") }
+}
+
+/// What stands under the heading of `version`.
+fn news_of(changelog: str, version: str) -> str {
+    let out: Vec<str> = []
+    let on = false
+    for line in std.text.split(changelog, "\n") {
+        if line.starts_with("## ") {
+            let words = std.text.split_whitespace(line)
+            on = words.len() > 1 && words[1] == version
+            continue
+        }
+        if on { out.push(line.clone()) }
+    }
+    std.text.trim(std.text.join(out, "\n"))
+}
+
+fn shots_of(f: Sent) -> Vec<Held> {
+    let out: Vec<Held> = []
+    for file in f.files { if file.name.starts_with("shots/") { out.push(file.clone()) } }
+    out
+}
+
+fn shot_line(shot: Held) -> str { std.text.trim(std.text.from_utf8_lossy(shot.bytes)) }
+
+fn check_shots(f: Sent, mut out: Vec<str>) {
+    let shots = shots_of(f)
+    if shots.len() == 0 || shots.len() > MOST_SHOTS { out.push("shots: there are ${shots.len()}: put 1 to $MOST_SHOTS screens in shots/, as 1.json") }
+    for shot in shots {
+        if !shot.name.ends_with(".json") { out.push("shots: ${shot.name} is not a .json file"); continue }
+        let line = shot_line(shot)
+        if line.contains("\n") { out.push("shots: ${shot.name} has to be one line, as a program sends it"); continue }
+        match muoi.read_ext_line(line) {
+            .Show(_) => {}
+            .Refused(why) => out.push("shots: Muỗi cannot show ${shot.name}: $why")
+            _ => out.push("shots: ${shot.name} is not a screen: save a line with “show”")
+        }
+    }
+}
+
+/// `hash`: of the folder. A version that people have never changes.
+fn check_known(m: muoi.ExtManifest, hash: str, known: Vec<muoi.Offer>, mut out: Vec<str>) {
+    for offer in known {
+        if offer.id != m.id { continue }
+        if offer.author != m.author { out.push("id: ${m.id} is an extension of ${offer.author} already: choose another, or keep its author") }
+        if offer.files != hash && !muoi.is_newer(m.version, offer.version) { out.push("version: the store has ${offer.version} and the files changed: write a higher one") }
+    }
+}

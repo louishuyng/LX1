@@ -1,0 +1,230 @@
+/// The page with what a version brought: its new things as a list, and a small moving picture of each.
+namespace muoi
+
+/// `Typed`: letters come in, then the rows they find. `Rows`: the rows alone. `Splash`: a drop lands.
+pub enum Demo { Typed { words: str, rows: Vec<(str, str)> }, Rows(Vec<(str, str)>), Splash }
+
+/// `view` is where ↵ goes to try it.
+pub struct NewThing { name: str, text: str, view: View, demo: Demo }
+
+/// `thing` has been on show for `at` milliseconds, since `began` on the clock.
+pub struct News { thing: u64 = 99, began: u64 = 0, at: f32 = 0.0 }
+
+/// The version that `new_things` is about. A release that brings nothing to try keeps the older one.
+const NEWS_OF: str = "1.0"
+
+const LETTER_MS: f32 = 130.0
+const ROW_MS: f32 = 120.0
+const SPLASH_MS: f32 = 1800.0
+/// The picture then rests, so that an open page costs nothing.
+const DEMO_MS: f32 = 7200.0
+
+fn new_things() -> Vec<NewThing> {
+    [
+        NewThing { name: "notes", text: "Markdown notes on a page, or floating over your apps. They are files in a folder you own.", view: View.Notes, demo: .Rows([("Groceries", "today"), ("Talk ideas", "yesterday"), ("Books", "3 days ago")]) }
+        NewThing { name: "ask", text: "A short answer in the panel, from your own AI account.", view: View.Ask, demo: .Typed { words: "why is the sky blue", rows: [("Air scatters blue light", ""), ("more than red.", "")] } }
+        NewThing { name: "extensions", text: "Your own small programs, in any language, drawn by Muỗi. It asks you before one runs.", view: View.Extensions, demo: .Typed { words: "ports", rows: [("5000 node", "127.0.0.1"), ("5432 postgres", "127.0.0.1")] } }
+        NewThing { name: "sound", text: "Short drops as you move, open and save. Settings can turn them off, under general.", view: View.Settings, demo: .Splash }
+    ]
+}
+
+/// The row over the list, until the page has been opened once.
+fn news_waits(s: State) -> bool { s.update.unread && is_of_news(s.update.version) }
+
+/// 1.0.2 brings nothing over 1.0 but fixes.
+fn is_of_news(version: str) -> bool { version == NEWS_OF || version.starts_with("$NEWS_OF.") }
+
+fn shows_news(s: State) -> bool { s.view == View.News && !is_slash(s.query) }
+
+fn news_rows() -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in 0..new_things().len() { rows.push(Row { target: Target.New(i), hits: [], head: if i == 0 { "new in $NEWS_OF" } else { "" } }) }
+    rows.push(Row { target: Target.New(rows.len()), hits: [], head: "before", under: true })
+    rows
+}
+
+/// Puts the row of the news over the list, and leaves the selection on the row that is usually first.
+fn lead_with_news(s: State, move rows: Vec<Row>) -> Vec<Row> {
+    if !news_waits(s) { return rows }
+    if rows.len() > 0 && rows[0].head.len() == 0 { rows[0].head = "apps" }
+    let out: Vec<Row> = [Row { target: Target.Place(Place { view: View.News, feature: .None }), hits: [], head: "new" }]
+    for r in rows { out.push(r.clone()) }
+    out
+}
+
+fn first_sel(s: State) -> u64 { if s.view == View.Open && s.rows.len() > 1 && s.rows[0].target is .Place(p) && p.view == View.News { 1 } else { 0 } }
+
+fn picked_news(s: State) -> Option<u64> { if shows_news(s) && s.sel < s.rows.len() && s.rows[s.sel].target is .New(k) { .Some(k) } else { .None } }
+
+/// Moves the picture to clock time `now`. True when it has to be drawn again.
+fn run_news(mut s: State, now: u64) -> bool {
+    let .Some(k) = picked_news(s) else { s.news.thing = 99; return false }
+    if s.news.thing != k {
+        s.news = News { thing: k, began: now }
+        if s.reduced { s.news.at = DEMO_MS }
+        return true
+    }
+    if s.news.at >= DEMO_MS { return false }
+    s.news.at = std.num.min<f32>(DEMO_MS, (now - s.news.began).to_f32() / 1_000_000.0)
+    true
+}
+
+/// How many letters are typed, and how many rows have come, `at` milliseconds in.
+fn typed_so_far(words: str, rows: u64, at: f32) -> (u64, u64) {
+    let typing = words.len().to_f32() * LETTER_MS
+    let letters = std.num.min<u64>(words.len(), (at / LETTER_MS).to_u64())
+    let after = at - typing - ROW_MS
+    (letters, if after < 0.0 { 0 } else { std.num.min<u64>(rows, (after / ROW_MS).to_u64() + 1) })
+}
+
+fn news_list_h(s: State) -> f32 {
+    if is_split(s) { return room(s) }
+    std.num.min<f32>(room(s), 2.0 * SECTION_H * zoom(s) + s.rows.len().to_f32() * row_h(s))
+}
+
+fn draw_news(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let h = news_list_h(s)
+    if is_split(s) {
+        v.row("news", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+            draw_news_list(s, h, lk, mut v)
+            split_line(lk, mut v)
+            draw_thing(s, detail_w(s), room(s), lk, mut v)
+        }
+        return
+    }
+    v.col("news", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        draw_news_list(s, h, lk, mut v)
+        if room(s) - h > 60.0 * lk.k { draw_thing(s, inner_w(s), room(s) - h, lk, mut v) }
+    }
+}
+
+fn draw_news_list(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let shown = window("news", list_lay(s), s.slide, mut v)
+    let row_st = v.style(ui.Style {})
+    v.stack("list", ui.Box { w: .Fixed(list_w(s)), h: .Fixed(h) }) { mut v =>
+        v.list("over", strip(h), slid(shown)) { mut v =>
+            v.stack("in", strip(h + shown.shift)) { mut v =>
+                selection("sel_news", shown, s.sel, ui.Size { w: list_w(s), h: h + shown.shift }, s.menu.open, lk, mut v)
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        if seat.head.len() > 0 { section("s_${seat.head}", seat.head, lk, mut v) }
+                        draw_row(s, seat.i, lk, row_st, mut v)
+                    }
+                }
+            }
+        }
+        soft_edges(shown, h, lk, mut v)
+    }
+}
+
+/// The first click shows a thing, the next one opens it.
+fn news_row(s: State, i: u64, k: u64, lk: Look, mut v: ui.View<Msg>) {
+    let things = new_things()
+    v.row("n$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(if i == s.sel { Msg.OpenNth(i) } else { Msg.Select(i) })
+        v.spacer("gut", .Fixed(28.0), .Fixed(1.0))
+        v.text("name", if k < things.len() { things[k].name } else { "earlier versions" }, lk.text)
+    }
+}
+
+fn draw_thing(s: State, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(k) = picked_news(s) else { return }
+    let things = new_things()
+    let words = if k < things.len() { things[k].text.clone() } else { "Every version and what it brought, on GitHub." }
+    let lines = wrapped(words, std.num.max<f32>(8.0, (w - 12.0) / lk.em).to_u64(), 5)
+    let text_h = lines.len().to_f32() * (text_pt(s) * 1.5) + 24.0
+    let demo_h = std.num.min<f32>(170.0 * lk.k, h - text_h)
+    v.col("thing$k", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets { top: 4.0 }, gap: 12.0 }) { mut v =>
+        if k < things.len() && demo_h > 70.0 * lk.k { draw_demo(s, things[k].demo, w, demo_h, lk, mut v) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: ui.Insets { left: 6.0 } }) { mut v =>
+            for i in 0..lines.len() { v.text("l$i", lines[i], lk.muted) }
+        }
+    }
+}
+
+fn draw_demo(s: State, demo: Demo, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let card = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.05)), radius: 10.0, clip_children: true })
+    v.col("demo", ui.Box { style: card, w: .Fill, h: .Fixed(h), pad: if demo is .Splash { ui.Insets {} } else { ui.Insets.xy(12.0, 10.0) } }) { mut v =>
+        match demo {
+            .Splash => draw_splash(s.news.at, w, h, lk, mut v)
+            .Rows(rows) => {
+                let (_, n) = typed_so_far("", rows.len(), s.news.at)
+                draw_demo_rows(rows, n, w - 24.0, lk, mut v)
+            }
+            .Typed { words, rows } => {
+                let (letters, n) = typed_so_far(words, rows.len(), s.news.at)
+                v.row("typed", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+                    v.text("mark", "› ", lk.accent)
+                    v.text("words", words[0..letters], lk.text)
+                }
+                draw_demo_rows(rows, n, w - 24.0, lk, mut v)
+            }
+        }
+    }
+}
+
+/// A drop falls on still blood, and rings run out from where it lands.
+fn draw_splash(at: f32, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let t = if at >= DEMO_MS { 0.75 } else { at / SPLASH_MS - (at / SPLASH_MS).floor() }
+    let ink = c(lk.p.accent)
+    v.canvas_static("splash", ui.Size { w, h }) { mut cx =>
+        let x = w / 2.0
+        let floor = h * 0.7
+        if t < 0.35 {
+            let y = -12.0 + (floor + 12.0) * (t / 0.35) * (t / 0.35)
+            cx.line(ui.canvas.Pt.new(x - 0.05, y), ui.canvas.Pt.new(x + 0.05, y), ui.canvas.StrokeStyle { width: 9.0, ink, caps: ui.CAP_ROUND })
+            for i in 0..6u64 {
+                let up = i.to_f32() + 1.0
+                cx.line(ui.canvas.Pt.new(x, y - 1.6 * up), ui.canvas.Pt.new(x, y - 1.6 * up - 2.0), ui.canvas.StrokeStyle { width: std.num.max<f32>(1.0, 8.0 - 1.2 * up), ink, caps: ui.CAP_ROUND })
+            }
+            return
+        }
+        for i in 0..3u64 {
+            let late = 0.35 + 0.09 * i.to_f32()
+            if t <= late { continue }
+            let far = (t - late) / (1.0 - late)
+            oval(mut cx, x, floor, 0.42 * w * far, 0.2 * h * far, lk.tint(lk.p.accent, 0.9 * (1.0 - far)))
+        }
+    }
+}
+
+fn oval(mut cx: ui.canvas.Ctx, x: f32, y: f32, rx: f32, ry: f32, ink: ui.Color) {
+    let last = ui.canvas.Pt.new(x + rx, y)
+    for i in 1..41u64 {
+        let a = i.to_f32() * 0.15708
+        let next = ui.canvas.Pt.new(x + rx * a.cos(), y + ry * a.sin())
+        cx.line(last, next, ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND })
+        last = next
+    }
+}
+
+test "the news leads the list until it is read, and ↵ still opens what was first" {
+    let s = chat_state()
+    s.view = View.Open
+    s.update.version = NEWS_OF
+    let rows: Vec<Row> = [listed(0, [])]
+    assert lead_with_news(s, rows.clone()).len() == 1
+    s.update.unread = true
+    s.rows = lead_with_news(s, rows.clone())
+    assert s.rows.len() == 2 && s.rows[0].head == "new" && s.rows[1].head == "apps" && first_sel(s) == 1
+    s.update.version = "0.9"
+    s.rows = lead_with_news(s, rows)
+    assert s.rows.len() == 1 && first_sel(s) == 0
+}
+
+test "each picture starts with its thing, then comes to rest" {
+    let s = chat_state()
+    s.view = View.News
+    s.rows = news_rows()
+    assert run_news(mut s, 1_000_000_000) && s.news.thing == 0
+    assert run_news(mut s, 9_000_000_000) && !run_news(mut s, 9_100_000_000)
+    s.sel = 1
+    assert run_news(mut s, 9_200_000_000) && s.news.at == 0.0
+    assert typed_so_far("abc", 2, 0.0) == (0, 0) && typed_so_far("abc", 2, 390.0) == (3, 0) && typed_so_far("abc", 2, DEMO_MS) == (3, 2)
+}
+
+test "every new thing says what it is in a few words" {
+    let things = new_things()
+    assert things.len() > 0 && things.len() < 7
+    for t in things { assert t.name.len() < 24 && t.text.len() > 0 && t.text.len() < 120 }
+}

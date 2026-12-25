@@ -1,0 +1,163 @@
+/// The pages of the store and of each installed extension in the settings.
+namespace muoi
+
+fn store_groups() -> Vec<Group> { [Group { name: "store", items: [Item.StoreOpen, Item.StoreLook] }, Group { name: "your own", items: [Item.Programs] }] }
+
+/// One that the user made has no version from the store, and nothing brings it a new one.
+fn ext_groups(s: State, k: u64) -> Vec<Group> {
+    let out: Vec<Group> = []
+    if k >= s.ext.list.len() { return out }
+    let o = owned(s, s.ext.list[k].id)
+    if o.on { out.push(Group { name: "open", items: [Item.ExtKey] }) }
+    if o.version.len() > 0 { out.push(Group { name: "version", items: [Item.ExtVersion, Item.ExtAuto] }) }
+    out.push(Group { name: "on this Mac", items: [Item.ExtFolder, Item.ExtRemove] })
+    out
+}
+
+/// The extension whose page is open.
+fn page_ext(s: State, page: Page) -> Option<Extension> { if page is .Ext(k) && k < s.ext.list.len() { .Some(s.ext.list[k].clone()) } else { .None } }
+
+fn ext_about(ext: Extension) -> str { if ext.wrong.len() > 0 { ext.wrong.clone() } else if ext.about.len() > 0 { ext.about.clone() } else { "it does not say what it does" } }
+
+fn store_about(s: State) -> str {
+    if s.store.looks { return "looking for new versions" }
+    let n: u64 = 0
+    for o in s.ext.owned { if next_version(s, o.id) is .Some(_) { n += 1 } }
+    if n > 0 { "$n with a new version" } else if s.store.wrong.len() > 0 { s.store.wrong.clone() } else { "looks once a day when one is installed" }
+}
+
+fn version_about(s: State, ext: Extension) -> str {
+    if s.store.busy == ext.id { return "on its way" }
+    if stop_reason(s, ext.id) is .Some(why) { return "stopped: $why" }
+    let .Some(next) = next_version(s, ext.id) else { return "the newest" }
+    if s.store.sure == ext.id { "you changed its files" } else if needs_muoi(s, next) { "${next.version} needs Muỗi ${next.from}" } else if reaches_further(s, next) { "${next.version} uses more: ${uses_text(next.uses)}" } else { "${next.version} is here" }
+}
+
+fn ext_item_about(s: State, item: Item) -> str {
+    match item {
+        .StoreOpen => "each one read by a person first"
+        .StoreLook => return store_about(s)
+        .ExtKey => "from any app"
+        .ExtVersion => if open_page(s) is .Some(page) && page_ext(s, page) is .Some(ext) { return version_about(s, ext) } else { "" }
+        .ExtAuto => "asks if it uses more"
+        .ExtRemove => "with what it saved"
+        _ => ""
+    }
+}
+
+fn change_ext_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
+    if item is .StoreOpen { go(mut s, View.Store, mut cmds); return }
+    if item is .StoreLook { s.store.wants = true; return }
+    let .Some(page) = open_page(s) else { return }
+    let .Some(ext) = page_ext(s, page) else { return }
+    match item {
+        .ExtKey => {
+            s.settings.recording = true
+            if read_chord(owned(s, ext.id).chord) is .Some(chord) { s.settings.held = chord.mods }
+            focus_view(s, mut cmds)
+        }
+        .ExtVersion => press_version(mut s, ext.id)
+        .ExtAuto => {
+            let o = owned(s, ext.id)
+            o.auto = !o.auto
+            own(mut s, move o)
+        }
+        .ExtFolder => { s.launch = ext.dir.clone(); s.done = true }
+        .ExtRemove => remove_ext(mut s, ext.id)
+        _ => {}
+    }
+}
+
+fn record_ext(mut s: State, chord: Chord) {
+    let .Some(page) = open_page(s) else { return }
+    let .Some(ext) = page_ext(s, page) else { return }
+    let is_kept = chord == (Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }) || write_chord(chord) == owned(s, ext.id).chord
+    if !is_kept {
+        if link_chord_refusal(s, chord, 0) is .Some(why) { refuse(mut s, why); return }
+        chord_ext(mut s, ext.id, write_chord(chord))
+    }
+    s.note = ""
+    s.settings.recording = false
+}
+
+fn ext_item_control(s: State, item: Item, lk: Look, mut v: ui.View<Msg>) {
+    if item is .StoreOpen { button("btn", "open", Cap.Main, lk, mut v); return }
+    if item is .StoreLook { if s.store.looks { busy_button("btn", "…", "check", 0.0, lk, mut v) } else { button("btn", "check", Cap.Main, lk, mut v) }; return }
+    let .Some(page) = open_page(s) else { return }
+    let .Some(ext) = page_ext(s, page) else { return }
+    let o = owned(s, ext.id)
+    match item {
+        .ExtKey => if read_chord(o.chord) is .Some(chord) { key_caps("caps", chord_text(chord, s.leader), NO_KEYS, false, lk, mut v) } else { v.text("none", "none", lk.muted) }
+        .ExtVersion => v.row("version", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            v.text("now", o.version, lk.muted)
+            if s.store.busy == ext.id { busy_button("btn", "${(s.store.part * 100.0).to_u64()} %", "update", s.store.part, lk, mut v) } else { button("btn", if s.store.sure == ext.id { "replace" } else if next_version(s, ext.id) is .Some(_) { "update" } else { "check" }, Cap.Main, lk, mut v) }
+        }
+        .ExtAuto => switch("auto", o.auto, lk, mut v)
+        .ExtFolder => button("btn", "open", Cap.Main, lk, mut v)
+        .ExtRemove => button("btn", if s.store.sure == "-${ext.id}" { "again" } else { "move" }, Cap.Main, lk, mut v)
+        _ => {}
+    }
+}
+
+fn ext_item_hint(s: State, item: Item) -> Option<str> {
+    match item {
+        .StoreOpen | .ExtFolder => .Some("↵ open · ← back")
+        .StoreLook => .Some("↵ check now · ← back")
+        .ExtKey => .Some("↵ change · ⌫ none · ← back")
+        .ExtVersion => .Some(version_hint(s))
+        .ExtRemove => .Some("↵ move to Trash · ← back")
+        _ => .None
+    }
+}
+
+fn version_hint(s: State) -> str {
+    if open_page(s) is .Some(page) && page_ext(s, page) is .Some(ext) && next_version(s, ext.id) is .Some(_) { return if s.store.sure == ext.id { "↵ replace your changes · ← back" } else { "↵ update now · ← back" } }
+    "↵ check now · ← back"
+}
+
+/// Under the rows: what a new version brings, or whose folder this is.
+fn ext_page_lines(s: State, ext: Extension, cols: u64) -> Vec<str> {
+    if !is_ext_on(s, ext.id) { return ["Off. It does not run, its shortcut is", "free, and the search leaves it out."] }
+    if next_version(s, ext.id) is .Some(next) && next.news.len() > 0 { return wrapped("New in ${next.version}: ${next.news}", cols, 6) }
+    if owned(s, ext.id).version.len() == 0 { return ["Your own folder. Nothing but you changes it."] }
+    ["Says it uses ${uses_text(ext.uses)}.", "It gets none of Muỗi's permissions."]
+}
+
+test "an extension's page changes with who made it and whether it is on" {
+    let s = store_state()
+    assert ext_groups(s, 0).len() == 3 && ext_groups(s, 1).len() == 2 && ext_groups(s, 9).len() == 0
+    flip_ext(mut s, "pulls")
+    assert ext_groups(s, 0).len() == 2 && version_about(s, s.ext.list[0]) == "1.1 is here"
+    s.store.list[1].uses = ["network"]
+    assert version_about(s, s.ext.list[0]) == "1.1 uses more: network"
+}
+
+test "⌘, on an extension opens its page, where a shortcut is recorded and removed" {
+    let s = store_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_view(mut s, View.Extensions)
+    on(mut s, .Go(View.Settings), mut cmds)
+    assert in_settings(s) && open_page(s) == .Some(Page.Ext(0)) && open_item(s) == .Some(Item.ExtKey)
+    on(mut s, .Open, mut cmds)
+    let .Some(taken) = s.keys[CLIPS] else { assert false; return }
+    on(mut s, .Record(taken), mut cmds)
+    assert s.settings.recording && s.note.starts_with("used by")
+    let .Some(chord) = read_chord("opt+cmd+p") else { assert false; return }
+    on(mut s, .Record(chord), mut cmds)
+    assert !s.settings.recording && owned(s, "pulls").chord == "opt+cmd+p" && link_with(s, chord, 0) == .Some("Pull requests")
+    on(mut s, .Erase, mut cmds)
+    assert owned(s, "pulls").chord == ""
+}
+
+test "the page stays on its extension when the list changes under it, and goes to the store when it is gone" {
+    let s = store_state()
+    let cmds = ui.Cmds.new<Msg>()
+    go(mut s, View.Settings, mut cmds)
+    show_ext_page(mut s, "pulls")
+    let list: Vec<Extension> = [Extension { id: "a", title: "A", dir: "/x/a" }]
+    list.push(s.ext.list[0].clone())
+    hear_extension(mut s, .Found(list))
+    assert open_page(s) == .Some(Page.Ext(1))
+    hear_extension(mut s, .Found([]))
+    assert open_page(s) == .Some(Page.Store) && !s.settings.pane
+}

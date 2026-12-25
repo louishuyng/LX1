@@ -1,0 +1,201 @@
+/// A search of the main list: everything it looks through, and what each row it finds opens.
+namespace muoi
+
+/// A setting that the main list finds: the page it is on, and its row, or none for the page itself.
+struct Knob { id: str, page: Page, item: Option<Item> }
+
+/// Settings by the ids that habits are saved under, so an id never changes.
+fn knobs() -> Vec<Knob> {
+    let general: Vec<(str, Item)> = [("open-key", Item.Key(OPEN)), ("leader", Item.Leader), ("caps", Item.Caps), ("sound", Item.Choice(SOUND)), ("accessibility", Item.Access), ("version", Item.Version), ("updates", Item.Choice(UPDATES)), ("news", Item.News)]
+    let look: Vec<(str, Item)> = [("theme", Item.Taste(THEME)), ("font", Item.Taste(TYPEFACE)), ("text-size", Item.Taste(TEXT)), ("layout", Item.Taste(STYLE)), ("window-size", Item.Taste(WINDOW))]
+    let out: Vec<Knob> = []
+    for (id, item) in move general { out.push(Knob { id, page: Page.General, item: .Some(item) }) }
+    for (id, item) in move look { out.push(Knob { id, page: Page.Look, item: .Some(item) }) }
+    out.push(Knob { id: "shortcuts", page: Page.Keys, item: .None })
+    out.push(Knob { id: "ai-account", page: Page.Account, item: .None })
+    out.push(Knob { id: "usage", page: Page.Account, item: .Some(Item.Usage) })
+    out.push(Knob { id: "api-key", page: Page.Account, item: .Some(Item.ApiKey) })
+    for f in [Feature.Suggestions, Feature.Files, Feature.Google, Feature.ForceQuit] { out.push(Knob { id: feature_id(f), page: Page.Of(f), item: .None }) }
+    let own: Vec<(str, Feature, Item)> = [("folders", Feature.Files, Item.Choice(FOLDERS)), ("hot", Feature.Monitor, Item.Choice(HOT)), ("heavy", Feature.Monitor, Item.Choice(HEAVY)), ("every", Feature.Monitor, Item.Choice(EVERY)), ("keep", Feature.Clipboard, Item.Choice(KEEP)), ("pass", Feature.Links, Item.Choice(PASS)), ("notes-as", Feature.Notes, Item.Choice(NOTES_AS)), ("notes-fit", Feature.Notes, Item.Choice(NOTE_FITS)), ("notes-folder", Feature.Notes, Item.Folder), ("ext-folder", Feature.Extensions, Item.Programs)]
+    for (id, f, item) in move own { out.push(Knob { id, page: Page.Of(f), item: .Some(item) }) }
+    out
+}
+
+/// Away from its page, a row needs a name that says what it is about.
+fn knob_name(s: State, knob: Knob) -> str {
+    match knob.id {
+        "sound" => "sounds"
+        "notes-folder" => "notes folder"
+        "ext-folder" => "extensions folder"
+        _ => if knob.item is .Some(item) { item_label(knob.page, item) } else { page_name(s, knob.page) }
+    }
+}
+
+/// What can be started without choosing a row first. Nothing here deletes.
+struct Deed { id: str, name: str, feature: Feature }
+
+fn deeds() -> Vec<Deed> { [Deed { id: "new-note", name: "new note", feature: Feature.Notes }, Deed { id: "new-link", name: "new link", feature: Feature.Links }, Deed { id: "import-links", name: "import from Raycast", feature: Feature.Links }, Deed { id: "new-question", name: "new question", feature: Feature.Ask }] }
+
+/// What was opened before, in the form a search needs. `often` is up to 15 points.
+struct Learned { often: std.Map<str, i64>, chosen: Vec<Chosen> }
+
+/// An app that moved to another folder keeps its habit, so it goes by the name of its bundle.
+fn habit_name(id: str) -> str { if is_app(id) { file_name(id) } else { id.clone() } }
+
+/// Letters teach the shorter searches they start with, never longer ones.
+fn known_for(s: State, key: [u8]) -> Learned {
+    let out = Learned { often: std.Map.new(), chosen: [] }
+    if !s.features.contains(Feature.Suggestions) { return out }
+    for u in s.uses.list {
+        let id = habit_name(u.id)
+        let often = weight_at(u.habit, s.uses.now)
+        out.often.insert(id.clone(), (15.0 * often / (often + 3.0)).to_i64())
+        let weight: f64 = 0.0
+        for t in u.typed { if std.bytes.starts_with(std.bytes.of_str(t.keys), key) { weight += weight_at(t.habit, s.uses.now) } }
+        if weight >= FAINT { out.chosen.push(Chosen { id, weight }) }
+    }
+    out
+}
+
+struct Everything { things: Vec<Thing>, targets: Vec<Target> }
+
+fn put(mut all: Everything, known: Learned, target: Target, id: str, kind: Kind, move key: Findable, extra: i64) {
+    let name = habit_name(id)
+    let often = known.often.get(name) catch { std.NotFound => 0 }
+    all.things.push(Thing { id: name, kind, key, alias: [], text_fit: 0, extra: extra + often })
+    all.targets.push(target)
+}
+
+fn everything(s: State, query: str, known: Learned) -> Everything {
+    let all = Everything { things: [], targets: [] }
+    for i in 0..s.apps.len() {
+        let app = s.apps[i]
+        if app.gone { continue }
+        put(mut all, known, Target.App(i), app.path, Kind.App, findable(app.name, app_words(app.name)), (if app.running { 10 } else { 0 }) + (if app.pinned { 15 } else { 0 }))
+    }
+    for p in places(s.features, "/") {
+        let word = view_word(p.view)
+        put(mut all, known, Target.Place(p), "view:$word", Kind.Feature, findable(place_name(p), search_words("feature:$word")), 0)
+    }
+    if s.features.contains(Feature.Extensions) {
+        let store = Place { view: View.Store, feature: .None }
+        put(mut all, known, Target.Place(store), "view:store", Kind.Feature, findable(place_name(store), search_words("feature:store")), 0)
+    }
+    for i in 0..s.ext.list.len() {
+        if !s.features.contains(Feature.Extensions) || !is_ext_on(s, s.ext.list[i].id) { continue }
+        put(mut all, known, Target.Extension(i), "ext:${s.ext.list[i].id}", Kind.Extension, findable(s.ext.list[i].title, s.ext.list[i].words), 0)
+    }
+    if s.features.contains(Feature.Links) { put_links(mut all, s, query, known) }
+    let ways = deeds()
+    for i in 0..ways.len() { if s.features.contains(ways[i].feature) { put(mut all, known, Target.Deed(i), "action:${ways[i].id}", Kind.Action, findable(ways[i].name, search_words("action:${ways[i].id}")), 0) } }
+    let settings = knobs()
+    for i in 0..settings.len() {
+        let knob = settings[i]
+        if knob.item is .Some(_) && knob.page is .Of(f) && !s.features.contains(f) { continue }
+        put(mut all, known, Target.Knob(i), "setting:${knob.id}", Kind.Setting, findable(knob_name(s, knob), search_words("setting:${knob.id}")), 0)
+    }
+    if s.features.contains(Feature.Notes) { for n in s.notes.shelf.list { put(mut all, known, Target.Note(n.id), "note:${n.file}", Kind.Note, findable(n.title, []), 0) } }
+    if s.features.contains(Feature.Files) { for i in 0..s.files.list.len() { put(mut all, known, Target.File(i), s.files.list[i].path, Kind.File, findable(file_name(s.files.list[i].path), []), 0) } }
+    all
+}
+
+/// A link that takes text is found by its alias or its name with that text after it. By its name it stays
+/// below what is called by all of the words.
+fn put_links(mut all: Everything, s: State, query: str, known: Learned) {
+    for l in s.links.list {
+        if l.hidden { continue }
+        put(mut all, known, Target.Link(l.id), "link:${l.id}", Kind.Link, findable(l.name, []), if l.pinned { 15 } else { 0 })
+        let at = all.things.len() - 1
+        all.things[at].alias = query_key(l.alias)
+        if fill_from(l, query) is .Some(end) {
+            all.things[at].alias = query_key(query[0..end])
+            all.things[at].text_fit = if has_alias(l, query[0..end]) { FIT_ALIAS } else { FIT_WORDS }
+        }
+    }
+}
+
+/// The rows for a query that is not empty, best first.
+fn search_all(s: State, query: str) -> Vec<Row> {
+    let key = query_key(query)
+    let known = known_for(s, key.view_of())
+    let all = everything(s, query, known)
+    let (ranked, guess) = best_of(all.things, query, known.chosen)
+    let rows: Vec<Row> = []
+    for r in ranked { rows.push(Row { target: all.targets[r.at], hits: r.hits.clone(), guess }) }
+    if guess && rows.len() > 0 { rows[0].head = "similar" }
+    rows
+}
+
+/// ↵ on a setting shows it in the settings and changes nothing.
+fn open_knob(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let all = knobs()
+    if i >= all.len() { return }
+    if all[i].item == .Some(Item.News) { go(mut s, View.News, mut cmds); return }
+    go(mut s, View.Settings, mut cmds)
+    let shown = pages(s, "")
+    for p in 0..shown.len() { if shown[p] == all[i].page { s.settings.page = p } }
+    let items = page_items(s, all[i].page)
+    let .Some(item) = all[i].item else { return }
+    for k in 0..items.len() { if items[k] == item { s.settings.pane = true; s.settings.sel = k } }
+}
+
+fn do_deed(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    match i {
+        0 => { go(mut s, View.Notes, mut cmds); start_note(mut s) }
+        1 => { go(mut s, View.Links, mut cmds); new_form(mut s, QuickLink {}) }
+        2 => { go(mut s, View.Links, mut cmds); s.links.ask = LinkAsk.Import }
+        _ => { go(mut s, View.Ask, mut cmds); if !is_answering(s) { forget_chat(mut s) } }
+    }
+    focus_view(s, mut cmds)
+}
+
+/// The name of a note, a setting or an action in the main list.
+fn row_name(s: State, i: u64) -> str {
+    match s.rows[i].target {
+        .Note(id) => if s.view != View.Notes && s.notes.shelf.at(id) is .Some(k) { s.notes.shelf.list[k].title.clone() } else { "" }
+        .Knob(k) => knob_name(s, knobs()[k])
+        .Deed(k) => deeds()[k].name.clone()
+        _ => ""
+    }
+}
+
+/// What it is, for the muted words behind the name.
+fn row_kind(s: State, i: u64) -> str {
+    match s.rows[i].target {
+        .Note(_) => "note"
+        .Knob(k) => if knobs()[k].item is .Some(_) { "settings, ${page_name(s, knobs()[k].page)}" } else { "settings" }
+        _ => ""
+    }
+}
+
+fn thing_row(s: State, i: u64, icon: Icon, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) { named_row(s, i, .Some(icon), row_name(s, i), row_kind(s, i), "", lk, row_st, mut v) }
+
+test "a setting, an action and a note open from a search, and a setting changes nothing" {
+    let s = test_state(["Things"])
+    let cmds = ui.Cmds.new<Msg>()
+    set_query(mut s, "sound", mut cmds)
+    let before = s.choices.clone()
+    assert row_name(s, 0) == "sounds" && row_kind(s, 0) == "settings, general"
+    open_nth(mut s, 0, mut cmds)
+    assert s.view == View.Settings && s.settings.pane && s.choices == before
+    assert page_items(s, Page.General)[s.settings.sel] == Item.Choice(SOUND)
+    open_view(mut s, View.Open)
+    s.notes.shelf.list.push(made_note(1, "trip.md", "Kyoto trip", 0, 0))
+    set_query(mut s, "kyoto", mut cmds)
+    assert target_id(s, s.rows[0].target) == .Some("note:trip.md")
+    open_view(mut s, View.Open)
+    set_query(mut s, "new link", mut cmds)
+    open_nth(mut s, 0, mut cmds)
+    assert s.view == View.Links && s.links.form is .Some(_)
+}
+
+test "files that fit go above rows that are only near, and return waits for them" {
+    let s = test_state(["Calendar"])
+    with_files(mut s, "calender", [])
+    assert s.rows[0].target == Target.App(0) && s.rows[0].guess && s.rows[0].head == "similar" && !stands_still(s.rows[0])
+    with_files(mut s, "calender", ["/Users/a/calender.txt"])
+    assert s.rows[0].target == Target.File(0) && s.rows[1].target == Target.App(0)
+    s.files.guess = true
+    s.rows = list_rows(s)
+    assert s.rows[0].target == Target.App(0) && s.rows[1].head == "similar files"
+}

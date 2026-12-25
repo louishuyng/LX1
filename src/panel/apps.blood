@@ -1,0 +1,177 @@
+/// The app list: bundles on disk, the pinned ones, and the fuzzy ranking.
+namespace muoi
+
+pub struct App {
+    name: str
+    path: str
+    folder: str
+    running: bool = false
+    pinned: bool = false
+    /// Seconds since 1970 when macOS last saw it open, or 0.
+    used: i64 = 0
+    /// No longer on disk.
+    gone: bool = false
+    icon: ui.ImageId = ui.ImageId.none()
+    dither: ui.ImageId = ui.ImageId.none()
+}
+
+/// What a row stands for, and so what ↵ acts on. A feature that lists something new adds a case.
+/// `Ask` asks what is typed. `Clip` and `Link` hold an id, because their place in the list moves. `File` is a place in `FileSearch.list`,
+/// `Extension` in `Extensions.list`, `Item` in the list that an extension shows, `Knob` in `knobs()` and
+/// `Deed` in `deeds()`.
+@derive(Copy, Eq)
+pub enum Target { App(u64), Place(Place), Clip(u64), Link(u64), File(u64), Note(u64), Extension(u64), Item(u64), Offer(u64), New(u64), Knob(u64), Deed(u64), Ask }
+
+/// One listed row; `hits` are the byte offsets of its name that matched the query. `head` is the title
+/// of the section that starts with it. `under`: offered below the matches, with all of the query as text.
+/// `guess`: nothing fits what was typed, and this comes near.
+pub struct Row { target: Target, hits: Vec<u64>, head: str = "", under: bool = false, guess: bool = false }
+
+fn listed(app: u64, move hits: Vec<u64>) -> Row { Row { target: Target.App(app), hits } }
+
+fn app_of(row: Row) -> Option<u64> { if row.target is .App(a) { .Some(a) } else { .None } }
+
+fn is_app(name: str) -> bool { name.ends_with(".app") }
+
+fn add_app(mut apps: Vec<App>, dir: str, file: str, home: str) {
+    let path = "$dir/$file"
+    for a in apps { if a.path == path { return } }
+    let name: str = file[0..file.len() - 4].clone()
+    let folder = if home.len() > 0 && dir.starts_with(home) { "~${dir[home.len()..dir.len()]}" } else { dir.clone() }
+    apps.push(App { name, path, folder })
+}
+
+/// `.app` bundles in `dir` and one level of its subfolders.
+fn scan_dir(mut apps: Vec<App>, dir: str, home: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if e.hidden { continue }
+        if is_app(e.name) {
+            add_app(mut apps, dir, e.name, home)
+        } else if e.kind is .Dir {
+            let sub = "$dir/${e.name}"
+            let inner = std.sys.Fs.list(sub) catch { std.sys.IoError { .. } => continue }
+            for f in inner {
+                if !f.hidden && is_app(f.name) { add_app(mut apps, sub, f.name, home) }
+            }
+        }
+    }
+}
+
+fn scan_apps(home: str) -> Vec<App> needs { std.sys.Fs } {
+    let apps: Vec<App> = []
+    scan_dir(mut apps, "/Applications", home)
+    scan_dir(mut apps, "/System/Applications", home)
+    scan_dir(mut apps, "/System/Applications/Utilities", home)
+    if home.len() > 0 { scan_dir(mut apps, "$home/Applications", home) }
+    add_app(mut apps, "/System/Library/CoreServices", "Finder.app", home)
+    apps
+}
+
+/// Updates `apps` in place from a new scan, because rows and icons refer to apps by index. The
+/// indexes of new apps are added to `added`. True when an app came or went.
+fn merge_apps(mut apps: Vec<App>, move fresh: Vec<App>, mut added: Vec<u64>) -> bool {
+    let before = apps.len()
+    let was_gone: Vec<bool> = []
+    for i in 0..before {
+        was_gone.push(apps[i].gone)
+        apps[i].gone = true
+    }
+    for f in move fresh {
+        let known = false
+        for i in 0..apps.len() { if apps[i].path == f.path { apps[i].gone = false; known = true; break } }
+        if !known {
+            added.push(apps.len())
+            apps.push(move f)
+        }
+    }
+    if apps.len() != before { return true }
+    for i in 0..before { if apps[i].gone != was_gone[i] { return true } }
+    false
+}
+
+fn is_word_start(b: u8) -> bool { b == 32u8 || b == 45u8 || b == 46u8 || b == 95u8 }
+
+/// Where `query` stands in one piece, at the start of a word if it can; else 0.
+fn run_start(name: [u8], query: [u8]) -> u64 {
+    let found: Option<u64> = .None
+    for i in 0..name.len() {
+        if i + query.len() > name.len() { break }
+        if name[i..i + query.len()] != query { continue }
+        if i == 0 || is_word_start(name[i - 1]) { return i }
+        if found is .None { found = .Some(i) }
+    }
+    found ?? 0
+}
+
+/// Greedy left-to-right hits, +1 each, +5 in a run, +8 at a word start;
+/// then `score * 10 - len`, and up to `MOST_EXTRA`: `extra`. `.None` when a query char is never hit.
+fn score(text: str, query: [u8], extra: i64, mut hits: Vec<u64>) -> Option<i64> {
+    hits.clear()
+    let (name, from) = plain_bytes(text)
+    let n = name.len()
+    let q: u64 = 0
+    let s: i64 = 0
+    let prev_hit = false
+    for i in run_start(name.view_of(), query)..n {
+        if q >= query.len() { break }
+        if name[i] == query[q] {
+            s += 1
+            if prev_hit { s += 5 }
+            if i == 0 || is_word_start(name[i - 1]) { s += 8 }
+            hits.push(from[i])
+            q += 1
+            prev_hit = true
+        } else {
+            prev_hit = false
+        }
+    }
+    if q < query.len() { return .None }
+    .Some(s * 10 - n.to_i64() + std.num.min<i64>(extra, MOST_EXTRA))
+}
+
+/// A query as `score` takes it: plain, without spaces.
+fn query_key(query: str) -> Vec<u8> {
+    let (out, _) = plain_bytes(query)
+    out.retain(|b| b != 32u8)
+    out
+}
+
+/// Empty query: pinned by name, then suggestions, then running, then the rest by name.
+fn filter(s: State, query: str) -> Vec<Row> {
+    let apps = s.apps
+    if query_key(query).len() > 0 { return search_all(s, query) }
+    let rows: Vec<Row> = []
+    let best = suggested(s)
+    let order: Vec<(u64, str, Target)> = []
+    if s.features.contains(Feature.Links) { for l in s.links.list { if l.pinned && !l.hidden { order.push((0, plain(l.name), Target.Link(l.id))) } } }
+    for i in 0..apps.len() {
+        let a = apps[i]
+        if a.gone || best.contains(Target.App(i)) { continue }
+        let group: u64 = if a.pinned { 0 } else if a.running { 1 } else { 2 }
+        order.push((group, plain(a.name), Target.App(i)))
+    }
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { std.text.cmp(a.1, b.1) } }
+    for o in order { if o.0 == 0 { rows.push(Row { target: o.2, hits: [] }) } }
+    let pinned = rows.len()
+    for t in best { rows.push(Row { target: t, hits: [] }) }
+    let rest = rows.len()
+    for o in order { if o.0 > 0 { rows.push(Row { target: o.2, hits: [] }) } }
+    if best.len() == 0 && pinned == 0 { return rows }
+    if pinned > 0 { rows[0].head = "favorites" }
+    if best.len() > 0 { rows[pinned].head = "suggestions" }
+    if rest < rows.len() { rows[rest].head = "apps" }
+    rows
+}
+
+/// Pins may name a bundle through a linked folder (`/Applications/Applications/Aside.app`), so two
+/// paths are the same app when their bundle file names match.
+fn same_app(a: str, b: str) -> bool {
+    let slash = std.text.rfind(b, "/") ?? 0
+    a == b || a.ends_with(b[slash..b.len()])
+}
+
+fn is_pinned(pins: Vec<str>, path: str) -> bool {
+    for p in pins { if same_app(p, path) { return true } }
+    false
+}

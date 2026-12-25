@@ -1,0 +1,221 @@
+/// What stands around a note: the page in the panel, the window that floats, and the lists of notes.
+namespace muoi
+
+const GRIP: f32 = 22.0
+
+fn find_h(s: State) -> f32 { std.f32.round(40.0 * zoom(s)) }
+
+/// The height the window has between its header and its footer.
+fn note_room(s: State) -> f32 { std.num.max<f32>(0.0, s.notes.frame.h - note_head_h(s) - note_foot_h(s) - 14.0) }
+
+fn found_lay(s: State, find: NoteSearch) -> Lay {
+    let heads: Vec<str> = []
+    for _ in find.found { heads.push("") }
+    lay_out(heads, row_h(s), 0.0, 0.0, std.num.max<f32>(row_h(s), note_room(s) - find_h(s)))
+}
+
+/// Words and their key, which do `msg` when clicked.
+fn note_hint(id: str, words: str, key: str, msg: Msg, lk: Look, mut v: ui.View<Msg>) {
+    v.row(id, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        v.on_click(msg.clone())
+        if words.len() > 0 { v.text("w", words, v.style(ui.Style { color: .Some(c(lk.p.muted)), hover_color: .Some(c(lk.p.accent)), pressed_color: .Some(c(lk.p.accent)), inherit_hover: true, font: ui.Font.sized(13.0 * lk.k, FONT) })) }
+        if key.len() > 0 { key_caps("k", key, NO_KEYS, false, lk, mut v) }
+    }
+}
+
+fn page_head(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let cols = std.num.max<f32>(8.0, (inner_w(s) - 150.0 * lk.k) / lk.em).to_u64()
+    v.row("hdr", ui.Box { w: .Fill, h: .Fixed(head_h(s)), align: .Center, gap: 10.0 }) { mut v =>
+        mark(lk, mut v)
+        v.text("word", "${cut(sheet_title(s.notes.page), cols)} ›", lk.accent)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        picker("new", false, key_of(s, NEW_NOTE), Msg.Note(.New(false)), lk, mut v)
+    }
+}
+
+fn draw_page_note(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.stack("sheet", strip(room(s))) { mut v =>
+        draw_sheet(s.notes.page, false, inner_w(s), room(s), lk, mut v)
+        draw_drain(s.notes.page, inner_w(s), room(s), false, lk, mut v)
+    }
+}
+
+/// `text` in the muted ink, with the bytes `hits` in the accent.
+fn lit_line(id: str, text: str, hits: Vec<u64>, lk: Look, mut v: ui.View<Msg>) {
+    v.row(id, ui.Box { w: .Hug, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        let done: u64 = 0
+        let chars = hit_chars(text, hits)
+        let i: u64 = 0
+        while i < chars.len() {
+            let (from, to) = chars[i]
+            i += 1
+            while i < chars.len() && chars[i].0 == to { to = chars[i].1; i += 1 }
+            if from > done { v.text("t$done", text[done..from], lk.muted) }
+            v.text("h$from", text[from..to], lk.accent)
+            done = to
+        }
+        if done < text.len() { v.text("t$done", text[done..text.len()], lk.muted) }
+    }
+}
+
+/// A note of a list `w` wide: its title, and beside it the line that a search found or the next one.
+fn draw_note_item(s: State, key: str, id: u64, hits: Vec<u64>, query: str, w: f32, msg: Msg, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let .Some(i) = s.notes.shelf.at(id) else { return }
+    let note = s.notes.shelf.list[i]
+    let all = std.num.max<f32>(6.0, (w - 28.0) / lk.em).to_u64()
+    let title = cut(note.title, if all > 40 { all * 55 / 100 } else { all })
+    let left = all - std.num.min<u64>(all, columns(title) + 3)
+    v.row(key, ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        v.spacer("gut", .Fixed(18.0), .Fixed(1.0))
+        if title == note.title { name_stamps(title, hits, lk, mut v) } else { v.text("name", title, lk.text) }
+        if left >= 10 {
+            let (line, lit) = note_line(note, std.text.split_whitespace(plain(query)), left)
+            v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
+            lit_line("line", line, lit, lk, mut v)
+        }
+    }
+}
+
+fn note_row(s: State, i: u64, id: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) { draw_note_item(s, "n$id", id, s.rows[i].hits, s.query, inner_w(s), Msg.OpenNth(i), lk, row_st, mut v) }
+
+fn note_window_keys(s: State, mut v: ui.View<Msg>) {
+    let keys: Vec<(u64, NoteMsg)> = [(FLOAT_NOTE, NoteMsg.Swap(true)), (NEW_NOTE, NoteMsg.New(true)), (FIND_NOTE, NoteMsg.Find)]
+    for (key, msg) in keys { if s.keys[key] is .Some(k) { v.key(k.key, k.mods, .Note(msg.clone())) } }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Note(.Leave))
+    if s.notes.find is .None { return }
+    v.key(ui.KeyIn.Down, ui.Mods {}, .Note(.Down))
+    v.key(ui.KeyIn.Up, ui.Mods {}, .Note(.Up))
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .Note(.Enter))
+}
+
+fn draw_note_window(s: State, mut v: ui.View<Msg>) {
+    if !floats(s) { return }
+    note_window_keys(s, mut v)
+    let lk = look(s, mut v)
+    // Pictures belong to one window.
+    lk.sign = ui.ImageId.none()
+    for i in 0..lk.signs.len() { lk.signs[i] = if i < s.notes.signs.len() { s.notes.signs[i] } else { ui.ImageId.none() } }
+    let hole = v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true })
+    let ground = v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0 })
+    let f = s.notes.frame
+    let w = f.w - 2.0 * NOTE_PAD
+    let head = note_head_h(s)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("hole", ui.Box { style: hole, w: .Fill, h: .Fill })
+        v.rect("bg", ui.Box { style: ground, w: .Fill, h: .Fill })
+        v.col("main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(NOTE_PAD, 0.0) }) { mut v =>
+            note_window_head(s, w, lk, mut v)
+            hairline(lk, mut v, "h1")
+            v.spacer("s1", .Fill, .Fixed(7.0))
+            if s.notes.find is .Some(find) { draw_found(s, find, w, lk, mut v) } else { v.stack("sheet", strip(note_room(s))) { mut v => draw_sheet(s.notes.float, true, w, note_room(s), lk, mut v) } }
+            v.spacer("s2", .Fill, .Fixed(6.0))
+            note_window_foot(s, w, lk, mut v)
+        }
+        v.col("drain", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: head + 1.0 } }) { mut v =>
+            v.decorative()
+            v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_drain(s.notes.float, f.w, f.h - head - 1.0, true, lk, mut v) }
+        }
+        draw_grip(lk, mut v)
+    }
+}
+
+fn note_window_head(s: State, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let words = if w > 26.0 * lk.em { "find" } else { "" }
+    let cols = std.num.max<f32>(4.0, (w - 40.0 - 100.0 * lk.k) / lk.em - words.len().to_f32()).to_u64()
+    v.row("hdr", ui.Box { w: .Fill, h: .Fixed(note_head_h(s)), align: .Center, gap: 10.0 }) { mut v =>
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .Some(Msg.Note(.Grab(0u8)))
+                .Move => .Some(Msg.Note(.Grab(1u8)))
+                .End | .Cancel => .Some(Msg.Note(.Grab(2u8)))
+            }
+        }
+        mark(lk, mut v)
+        v.text("title", cut(sheet_title(s.notes.float), cols), lk.text)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        note_hint("find", words, key_of(s, FIND_NOTE), Msg.Note(.Find), lk, mut v)
+        note_hint("esc", "", "esc", Msg.Note(.Leave), lk, mut v)
+    }
+}
+
+fn note_window_foot(s: State, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let keys = key_of(s, FLOAT_NOTE)
+    let label = if s.notes.find is .Some(find) { if find.found.len() == 1 { "1 note" } else { "${find.found.len()} notes" } } else { sheet_note(s, s.notes.float) }
+    let cols = std.num.max<f32>(0.0, (w - caps_w(keys, lk) - 6.0 - GRIP) / lk.em - 6.0).to_u64()
+    let alarm = s.notes.shelf.say.len() > 0 && s.notes.find is .None
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(note_foot_h(s)), align: .Center }) { mut v =>
+        if cols > 6 { v.text("note", cut(label, cols), if alarm { lk.accent } else { lk.muted }) }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        note_hint("page", "page", keys, Msg.Note(.Swap(true)), lk, mut v)
+        v.spacer("end", .Fixed(GRIP - 4.0), .Fixed(1.0))
+    }
+}
+
+fn draw_grip(lk: Look, mut v: ui.View<Msg>) {
+    v.col("corner", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+        v.canvas_static("grip", ui.Size { w: GRIP, h: GRIP }) { mut cx =>
+            let ink = ui.canvas.StrokeStyle { width: 2.0, ink: lk.tint(lk.p.ink, 0.45) }
+            let end = GRIP - 9.0
+            cx.line(ui.canvas.Pt.new(end - 7.0, end), ui.canvas.Pt.new(end - 1.5, end), ink)
+            cx.line(ui.canvas.Pt.new(end - 1.5, end), ui.canvas.Pt.new(end, end - 1.5), ink)
+            cx.line(ui.canvas.Pt.new(end, end - 1.5), ui.canvas.Pt.new(end, end - 7.0), ink)
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { clicks, .. } => .Send(Msg.Note(if clicks == 2u32 { NoteMsg.Fit } else { NoteMsg.Size(0u8) }))
+                .Up { .. } | .Cancel => .Send(Msg.Note(.Size(2u8)))
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn draw_found(s: State, find: NoteSearch, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let l = found_lay(s, find)
+    let h = l.h
+    let shown = window("found", l, find.slide, mut v)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero(), color: .Some(c(lk.p.ink)), font: ui.Font.sized(text_pt(s), FONT), caret_ink: .Some(c(lk.p.accent))
+    })
+    v.col("look", strip(note_room(s))) { mut v =>
+        v.row("find", ui.Box { w: .Fill, h: .Fixed(find_h(s)), align: .Center, pad: ui.Insets { left: 18.0 } }) { mut v =>
+            v.stack("qwrap", ui.Box { w: .Fill, h: .Fixed(line_h(s)) }) { mut v =>
+                if find.query.len() == 0 { v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v => v.decorative(); v.text("t", "find a note", lk.muted) } }
+                v.field("q", "", find.query, ui.FieldSpec { w: .Fill, h: .Fixed(line_h(s)), style: st }, |move t| Msg.Note(.Query(move t)))
+            }
+        }
+        v.stack("found", strip(h)) { mut v =>
+            if find.found.len() == 0 { v.row("none", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0 } }) { mut v => v.text("t", cut("none has it. ↵ starts one", ((w - 18.0) / lk.em).to_u64()), lk.muted) } }
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    selection("nsel", shown, find.sel, ui.Size { w, h: h + shown.shift }, false, lk, mut v)
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        for seat in shown.seats {
+                            let found = find.found[seat.i]
+                            draw_note_item(s, "n${found.id}", found.id, found.hits, find.query, w, Msg.Note(.Pick(seat.i)), lk, ui.StyleId.none(), mut v)
+                        }
+                    }
+                }
+            }
+            soft_edges(shown, h, lk, mut v)
+        }
+        v.on_input { move ev => match ev.kind { .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Note(.Turn(true, dy))) }, _ => .Pass } }
+    }
+}
+
+/// The wheel goes from row to row.
+fn turn_found(mut s: State, by: f32) {
+    let .Some(old) = s.notes.find else { return }
+    let find = old.clone()
+    let l = found_lay(s, find)
+    find.turned += by
+    while find.turned.abs() >= l.row {
+        let one = if find.turned > 0.0 { l.row } else { 0.0 - l.row }
+        turn(mut find.slide, l, one, true)
+        find.turned -= one
+    }
+    find.sel = row_in_sight(find.slide, l, find.sel)
+    s.notes.find = .Some(find)
+}

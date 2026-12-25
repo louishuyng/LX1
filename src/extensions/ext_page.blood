@@ -1,0 +1,214 @@
+/// How the screens of an extension look: the rows of a list, a page with its facts, a form, and the
+/// question before one runs.
+namespace muoi
+
+fn ext_page_h(s: State, facts: u64) -> f32 { room(s) - 6.0 - (if facts > 0 { (SECTION_H + std.num.min<u64>(facts, fact_room(s)).to_f32() * FACT_H) * zoom(s) + 14.0 } else { 0.0 }) }
+
+fn ext_page_lay(s: State, pane: ExtPane) -> Lay {
+    let heads: Vec<str> = []
+    for line in pane.lines { heads.push(if line.apart { "." } else { "" }) }
+    let facts = if pane.screen is .Page { facts, .. } { facts.len() } else { 0 }
+    lay_out(heads, prose_line_h(s), APART * zoom(s), 0.0, ext_page_h(s, facts))
+}
+
+/// Lays the page on top out again when it or the panel's look changed.
+fn lay_ext_page(mut s: State) -> bool {
+    let .Some(pane) = ext_pane(s) else { return false }
+    let .Page { text, .. } = pane.screen else { return false }
+    let cols = prose_cols(s)
+    if pane.cols == cols { return false }
+    let n = s.ext.panes.len()
+    s.ext.panes[n - 1].lines = markdown(text, cols, false)
+    s.ext.panes[n - 1].cols = cols
+    true
+}
+
+fn turn_page(mut s: State, by: f32, notched: bool) {
+    let .Some(pane) = ext_pane(s) else { return }
+    if !(pane.screen is .Page { .. }) { return }
+    let slide = pane.slide
+    turn(mut slide, ext_page_lay(s, pane), by, notched)
+    s.ext.panes[s.ext.panes.len() - 1].slide = slide
+}
+
+/// What the header calls the screen, before the ›.
+fn ext_word(s: State) -> str {
+    if ext_form(s) is .Some(pane) && ext_field(pane) is .Some(f) { return cut(f.label, 24) }
+    if ext_pane(s) is .Some(pane) { return cut(ext_title(pane.screen), 32) }
+    if s.ext.open is .Some(ext) && !is_slash(s.query) { cut(ext.title, 32) } else { view_word(View.Extensions) }
+}
+
+fn ext_hint(s: State) -> str {
+    if !holds_ext(s) { return "find an extension" }
+    let .Some(pane) = ext_pane(s) else { return "" }
+    match pane.screen {
+        .List { .. } => "find in this list"
+        .Page { .. } => ""
+        .Form { .. } => if ext_field(pane) is .Some(f) && f.options.len() > 0 { "← or → to choose" } else { "" }
+        .Type { seconds, .. } => type_hint(pane.typing, seconds)
+    }
+}
+
+fn ext_label(s: State) -> str {
+    let n = counted(s)
+    if !holds_ext(s) { return if n == 1 { " extension" } else { " extensions" } }
+    if s.ext.waits && s.ext.late { return " waiting for an answer" }
+    let title = if s.ext.open is .Some(ext) { cut(ext.title, 24) } else { "" }
+    if counts_ext(s) { " $title" } else { title }
+}
+
+/// A list has a number in the footer; a page and a form have not.
+fn counts_ext(s: State) -> bool { !holds_ext(s) || ext_pane(s) is .Some(pane) && pane.screen is .List { .. } }
+
+fn ext_hints(s: State) -> str {
+    if !holds_ext(s) { return if s.rows.len() == 0 { "↵ open the folder · esc back" } else { "${hint(s, ACTIONS, "actions")}↵ open · esc back" } }
+    if s.ext.hash.len() > 0 { return "↵ run it · esc back" }
+    let .Some(pane) = ext_pane(s) else { return if s.ext.waits { "esc back" } else { "↵ try again · esc back" } }
+    if pane.screen is .Form { send, .. } {
+        let what = cut(send, 16)
+        return if pane.field + 1 == pane.values.len() { "esc back · ↵ $what" } else { "esc back · ↵ next · ⌘↵ $what" }
+    }
+    let actions = ext_actions(pane.screen)
+    if pane.screen is .Type { .. } { return type_hints(s, actions) }
+    if actions.len() == 0 || pane.screen is .List { .. } && s.rows.len() == 0 { return "esc back" }
+    "${if actions.len() > 1 { hint(s, ACTIONS, "actions") } else { "" }}↵ ${cut(actions[0].title, 24)} · esc back"
+}
+
+/// The rows of a list are drawn as every list; the rest has a page of its own.
+fn has_ext_page(s: State) -> bool { holds_ext(s) && !is_slash(s.query) && !(ext_pane(s) is .Some(pane) && pane.screen is .List { .. }) }
+
+fn draw_ext(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(ext) = s.ext.open else { return }
+    let cols = ((inner_w(s) - 40.0) / lk.em).to_u64()
+    if s.ext.hash.len() > 0 {
+        let command = ""
+        for a in ext.run { command = if command.len() == 0 { a.clone() } else { "$command $a" } }
+        let was_run = known_hash(s, ext.id).len() > 0
+        let lines: Vec<str> = [if was_run { "${ext.title} changed. Run it?" } else { "Run ${ext.title}?" }, if ext.about.len() > 0 { ext.about.clone() } else { "It does not say what it does." }]
+        for line in wrapped(command, cols, 3) { lines.push(line.clone()) }
+        lines.push("in ${short_path(ext.dir, s.home)}")
+        lines.push("")
+        lines.push("It can read your files and go online, as any program.")
+        lines.push("It gets none of Muỗi's permissions or tokens.")
+        for i in 0..lines.len() { lines[i] = cut(lines[i], cols) }
+        invite(s, lines, "run it", lk, mut v)
+        return
+    }
+    let .Some(pane) = ext_pane(s) else {
+        if s.ext.wrong.len() > 0 {
+            let lines: Vec<str> = [cut("${ext.title} stopped", cols), cut(s.ext.wrong, cols)]
+            for line in wrapped(s.ext.said, cols, 3) { if line.len() > 0 { lines.push(line.clone()) } }
+            invite(s, lines, "try again", lk, mut v)
+            return
+        }
+        v.row("wait", ui.Box { w: .Fill, h: .Fixed(room(s)), pad: ui.Insets { left: 18.0, top: 8.0 } }) { mut v => if s.ext.late { v.text("t", "starting ${cut(ext.title, 40)}…", lk.muted) } }
+        return
+    }
+    match pane.screen {
+        .Page { facts, .. } => draw_ext_page(s, pane, facts, lk, mut v)
+        .Form { fields, .. } => draw_ext_form(s, pane, fields, lk, mut v)
+        .Type { .. } => draw_ext_type(s, pane, lk, mut v)
+        .List { .. } => {}
+    }
+}
+
+fn draw_ext_page(s: State, pane: ExtPane, told: Vec<ExtFact>, lk: Look, mut v: ui.View<Msg>) {
+    let text = if pane.screen is .Page { text, .. } { text } else { "" }
+    let lay = ext_page_lay(s, pane)
+    let shown = window("page", lay, pane.slide, mut v)
+    let h = ext_page_h(s, told.len())
+    v.col("extpage", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        v.stack("list", strip(h)) { mut v =>
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    draw_code_boxes(pane.lines, shown, ANSWER_X, prose_line_h(s), inner_w(s) - 2.0 * ANSWER_X, lk, mut v)
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        for seat in shown.seats {
+                            if seat.head.len() > 0 { v.spacer("g${seat.i}", .Fill, .Fixed(lay.caption)) }
+                            let line = pane.lines[seat.i]
+                            let ink = if line.kind == LineKind.Title { v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(text_pt(s) + 1.0, FONT) }) } else { lk.text }
+                            let all = 0xffff_ffffu64
+                            draw_line(seat.i, line, text, ANSWER_X + 2.0, prose_line_h(s), [Cut { to: all, ink }], [Cut { to: all, ink: lk.muted }], lk, mut v)
+                        }
+                    }
+                }
+            }
+            soft_edges(shown, h, lk, mut v)
+        }
+        if told.len() > 0 {
+            let list: Vec<Fact> = []
+            for fact in told { list.push(Fact { name: cut(fact.name, 24), value: fact.value.clone() }) }
+            v.spacer("s1", .Fill, .Fixed(6.0))
+            hairline(lk, mut v, "rule")
+            wide_facts(s, list, inner_w(s), lk, mut v)
+        }
+    }
+}
+
+fn draw_ext_form(s: State, pane: ExtPane, fields: Vec<ExtField>, lk: Look, mut v: ui.View<Msg>) {
+    let w = inner_w(s)
+    let heads: Vec<str> = []
+    let label = 6u64
+    for f in fields { heads.push(""); label = std.num.max<u64>(label, std.num.min<u64>(columns(f.label), 22)) }
+    let label_w = (label + 3).to_f32() * lk.em
+    let chars = std.num.max<f32>(4.0, (w - 34.0 - label_w) / lk.em).to_u64()
+    let lay = lay_out(heads, lk.row, 0.0, 0.0, fields.len().to_f32() * lk.row)
+    v.stack("list", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        selection("sel_ext", window_at(lay, 0.0, 0.0), pane.field, ui.Size { w, h: lay.h }, false, lk, mut v)
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..fields.len() {
+                v.row("f$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+                    v.on_click(.Ext(.Field(i)))
+                    v.spacer("gut", .Fixed(22.0), .Fixed(1.0))
+                    v.text_box("l", cut(fields[i].label, 22), .Fixed(label_w), .Hug, lk.muted)
+                    if fields[i].options.len() > 0 { draw_options(fields[i].options, pane.values[i], chars, lk, mut v) } else if pane.values[i].len() > 0 { v.text("v", cut(pane.values[i], chars), lk.text) } else { v.text("v", "empty", lk.faint) }
+                }
+            }
+        }
+    }
+}
+
+/// Every option when they fit, the chosen one in ink; else the chosen one alone.
+fn draw_options(options: Vec<str>, value: str, chars: u64, lk: Look, mut v: ui.View<Msg>) {
+    let wide: u64 = 0
+    for o in options { wide += columns(o) + 2 }
+    if wide > chars { v.text("v", cut(value, chars), lk.text); return }
+    for i in 0..options.len() {
+        v.text("o$i", options[i], if options[i] == value { lk.text } else { lk.faint })
+        v.spacer("g$i", .Fixed(2.0 * lk.em), .Fixed(1.0))
+    }
+}
+
+/// A row with a name, more about it, and one word at the right edge.
+fn named_row(s: State, i: u64, icon: Option<Icon>, name: str, about: str, tag: str, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>, pic: Option<Extension> = .None) {
+    let edge = cut(tag, 16)
+    let all = std.num.max<f32>(4.0, (win_w(s) - 2.0 * PAD - 38.0 - 26.0 * lk.k - (if icon is .Some(_) { 28.0 } else { 0.0 })) / lk.em).to_u64()
+    let left = if all > columns(edge) + 6 { all - columns(edge) - 2 } else { all }
+    let shown = cut(name, left)
+    let rest = left - columns(shown)
+    v.row("x$i", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.spacer("gut", .Fixed(18.0), .Fixed(1.0))
+        v.text_box("ix", two_digits(i + 1), .Fixed(26.0 * lk.k), .Hug, lk.muted)
+        if icon is .Some(picture) { v.row("mark", ui.Box { w: .Fixed(28.0), h: .Hug, align: .Center }) { mut v => if pic is .Some(ext) { draw_ext_pic(s, ext, false, false, lk, mut v) } else { draw_icon(s, picture, false, false, lk, mut v) } } }
+        name_stamps(shown, if shown == name { s.rows[i].hits.clone() } else { [] }, lk, mut v)
+        if about.len() > 0 && rest > 8 {
+            v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
+            v.text("about", cut(about, rest - 2), lk.muted)
+        }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if edge.len() > 0 && all > columns(edge) + 6 { v.text("tag", edge, lk.muted) }
+        v.spacer("end", .Fixed(10.0), .Fixed(1.0))
+    }
+}
+
+fn extension_row(s: State, i: u64, k: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let ext = s.ext.list[k]
+    let about = if ext.wrong.len() > 0 { ext.wrong.clone() } else if s.view == View.Extensions { ext.about.clone() } else { "extension" }
+    named_row(s, i, .Some(Icon.Extensions), ext.title, about, if next_version(s, ext.id) is .Some(_) && s.view == View.Extensions { "update" } else { "" }, lk, row_st, mut v, .Some(ext.clone()))
+}
+
+fn ext_item_row(s: State, i: u64, k: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let .Some(item) = ext_item(s, k) else { return }
+    named_row(s, i, .None, item.title, item.note, item.tag, lk, row_st, mut v)
+}

@@ -1,0 +1,212 @@
+/// How the store looks: its list, and beside it what the selected extension does, runs and uses.
+namespace muoi
+
+fn draw_store(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let h = store_list_h(s)
+    if is_split(s) {
+        v.row("store", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+            draw_store_list(s, h, lk, mut v)
+            split_line(lk, mut v)
+            draw_offer(s, detail_w(s), room(s), lk, mut v)
+        }
+        return
+    }
+    v.col("store", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        draw_store_list(s, h, lk, mut v)
+        if room(s) - h > 90.0 * lk.k { draw_offer(s, inner_w(s), room(s) - h, lk, mut v) }
+    }
+}
+
+/// With one side, the list leaves room for what it is about.
+fn store_list_h(s: State) -> f32 { if is_split(s) { room(s) } else { std.num.min<f32>(room(s) * 0.5, 2.0 * SECTION_H * zoom(s) + s.rows.len().to_f32() * row_h(s)) } }
+
+fn draw_store_list(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let shown = window("store", list_lay(s), s.slide, mut v)
+    v.stack("list", ui.Box { w: .Fixed(list_w(s)), h: .Fixed(h) }) { mut v =>
+        if s.rows.len() == 0 { section("none", "no match", lk, mut v); return }
+        v.list("over", strip(h), slid(shown)) { mut v =>
+            v.stack("in", strip(h + shown.shift)) { mut v =>
+                selection("sel_store", shown, s.sel, ui.Size { w: list_w(s), h: h + shown.shift }, s.menu.open, lk, mut v)
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        if seat.head.len() > 0 { section("s_${seat.head}", seat.head, lk, mut v) }
+                        if s.rows[seat.i].target is .Offer(k) { offer_row(s, seat.i, k, lk, mut v) }
+                    }
+                }
+            }
+        }
+        soft_edges(shown, h, lk, mut v)
+    }
+}
+
+fn offer_word(step: OfferStep) -> str {
+    match step {
+        .Get | .Needs(_) => ""
+        .Update | .Replace => "update"
+        .Open | .Own => "installed"
+        .Busy => "…"
+        .Stopped(_) => "stopped"
+    }
+}
+
+/// The first click shows an extension, the next one does what ↵ does.
+fn offer_row(s: State, i: u64, k: u64, lk: Look, mut v: ui.View<Msg>) {
+    let is_own = k >= s.store.list.len()
+    v.row("o$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(if i == s.sel { Msg.OpenNth(i) } else { Msg.Select(i) })
+        v.spacer("gut", .Fixed(24.0), .Fixed(1.0))
+        v.row("mark", ui.Box { w: .Fixed(18.0 * lk.k + 10.0), h: .Hug, align: .Center }) { mut v => if is_own { draw_icon(s, Icon.Extensions, false, false, lk, mut v) } else { draw_pic(s, offer_pic(s, s.store.list[k]), false, false, lk, mut v) } }
+        if is_own { v.text("name", "make your own", lk.text); return }
+        let o = s.store.list[k]
+        let word = offer_word(offer_step(s, o))
+        let cols = std.num.max<f32>(4.0, (list_w(s) - 52.0 - 18.0 * lk.k) / lk.em).to_u64()
+        name_stamps(cut(o.title, std.num.max<u64>(cols, word.len() + 6) - word.len() - 2), s.rows[i].hits, lk, mut v)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if word.len() > 0 { v.text("word", word, if word == "installed" { lk.muted } else { lk.accent }) }
+        v.spacer("end", .Fixed(10.0), .Fixed(1.0))
+    }
+}
+
+fn offer_pic(s: State, o: Offer) -> str { pic_key(icon_file(s.store.dir, o), o.version) }
+
+fn uses_text(uses: Vec<str>) -> str {
+    let out = ""
+    for u in uses { out = if out.len() == 0 { u.clone() } else { "$out, $u" } }
+    if out.len() == 0 { "nothing" } else { out }
+}
+
+fn command_text(run: Vec<str>) -> str {
+    let out = ""
+    for a in run { out = if out.len() == 0 { file_name(a) } else { "$out $a" } }
+    out
+}
+
+/// What a person should know before the button, in lines `cols` wide.
+fn offer_lines(s: State, o: Offer, cols: u64) -> Vec<str> {
+    let step = offer_step(s, o)
+    let out = wrapped(o.about, cols, 3)
+    let more = match step {
+        .Update | .Replace => if o.news.len() > 0 { "New in ${o.version}: ${o.news}" } else { "${o.version} is here." }
+        .Stopped(why) => "Stopped: $why"
+        .Needs(version) => "Needs Muỗi $version or newer."
+        .Own => "You have a folder of your own with this name."
+        .Get => "It runs as you, as any program you start."
+        .Open | .Busy => ""
+    }
+    if more.len() > 0 { for line in wrapped(more, cols, 3) { out.push(line.clone()) } }
+    out
+}
+
+fn draw_offer(s: State, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let cols = std.num.max<f32>(8.0, (w - 12.0) / lk.em).to_u64()
+    let .Some(o) = picked_offer(s) else { draw_no_offer(s, w, cols, lk, mut v); return }
+    let lines = offer_lines(s, o, cols)
+    let list: Vec<Fact> = [Fact { name: "runs", value: command_text(o.run) }, Fact { name: "says it uses", value: uses_text(o.uses) }, Fact { name: "checked by", value: "Muỗi's store" }]
+    let line_h = std.f32.round(text_pt(s) * 1.5)
+    let head = 44.0 * lk.k
+    let foot = 34.0 * lk.k
+    let facts_h = (SECTION_H + list.len().to_f32() * FACT_H) * lk.k
+    let left = h - head - foot - lines.len().to_f32() * line_h - 40.0
+    let has_facts = left > facts_h
+    let shot_h = std.num.min<f32>(170.0 * lk.k, if has_facts { left - facts_h } else { left })
+    v.col("offer_${o.id}", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 10.0 }) { mut v =>
+        offer_title(s, o, w, head, lk, mut v)
+        if shot_h > 70.0 * lk.k && o.shots.len() > 0 { draw_shot(o.shots[0], w, shot_h, lk, mut v) }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 6.0 } }) { mut v =>
+            for i in 0..lines.len() { v.text_box("l$i", lines[i], .Fill, .Fixed(line_h), lk.muted) }
+        }
+        if has_facts { v.col("facts", ui.Box { w: .Fill, h: .Hug }) { mut v => wide_facts(s, list, w, lk, mut v) } }
+        v.row("go", ui.Box { w: .Fill, h: .Fixed(foot), align: .Center, gap: 10.0, pad: ui.Insets { left: 6.0 } }) { mut v => offer_buttons(s, o, lk, mut v) }
+    }
+}
+
+fn offer_title(s: State, o: Offer, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let big = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(text_pt(s) + 3.0, FONT) })
+    let cols = std.num.max<f32>(6.0, (w - 60.0 * lk.k) / lk.em).to_u64()
+    v.row("title", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 12.0, pad: ui.Insets { left: 6.0 } }) { mut v =>
+        draw_pic(s, offer_pic(s, o), true, false, lk, mut v)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("name", cut(o.title, cols * 4 / 5), big)
+            v.text("by", cut("${o.version} by ${o.author}", cols), small(s, lk, mut v))
+        }
+    }
+}
+
+fn offer_buttons(s: State, o: Offer, lk: Look, mut v: ui.View<Msg>) {
+    let step = offer_step(s, o)
+    if step == .Busy { busy_button("go", "${(s.store.part * 100.0).to_u64()} %", "install", s.store.part, lk, mut v); return }
+    let word = match step { .Get => "install", .Update => "update", .Replace => "replace", .Open | .Own => "open", _ => "" }
+    if word.len() == 0 { return }
+    v.row("b1", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.on_click(.Press("↵"))
+        button("go", word, Cap.Lit, lk, mut v)
+    }
+    if ext_named(s, o.id) is .Some(k) { v.row("b2", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.on_click(.Ext(.SetUp(k)))
+        button("set", "settings", Cap.Main, lk, mut v)
+    } }
+}
+
+/// The last row, or a store that is still empty.
+fn draw_no_offer(s: State, w: f32, cols: u64, lk: Look, mut v: ui.View<Msg>) {
+    let lines: Vec<str> = if s.store.list.len() == 0 && s.store.looks { ["getting the list…"] } else if s.store.list.len() == 0 && s.store.wrong.len() > 0 { [s.store.wrong.clone(), "It needs the network once."] } else if s.rows.len() == 0 { [] } else { wrapped("A small program in any language, a folder and a picture. Send it, a person reads it, and it is here for all.", cols, 5) }
+    v.col("say", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { left: 6.0, top: 10.0 }, gap: 3.0 }) { mut v =>
+        for i in 0..lines.len() { v.text("l$i", lines[i], lk.muted) }
+        if s.rows.len() == 0 { return }
+        v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
+        v.row("go", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            v.on_click(.Press("↵"))
+            button("b", "open the guide", Cap.Lit, lk, mut v)
+        }
+    }
+}
+
+/// One screen of the extension, drawn small from the line its maker sent along.
+fn draw_shot(line: str, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let .Show(screen) = read_ext_line(line) else { return }
+    let card = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.05)), radius: 10.0, clip_children: true })
+    let most = std.num.max<f32>(1.0, (h - 20.0) / lk.row).to_u64() - 1
+    let cols = std.num.max<f32>(8.0, (w - 40.0) / lk.em).to_u64()
+    v.col("shot", ui.Box { style: card, w: .Fill, h: .Fixed(h), pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v => v.text("t", "${cut(ext_title(screen), cols - 2)} ›", lk.accent) }
+        let rows = shot_rows(screen, cols)
+        draw_demo_rows(rows, std.num.min<u64>(rows.len(), most), w - 24.0, lk, mut v)
+    }
+}
+
+fn shot_rows(screen: ExtScreen, cols: u64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    match screen {
+        .List { items, .. } => for i in items { out.push((i.title.clone(), if i.tag.len() > 0 { i.tag.clone() } else { i.note.clone() })) }
+        .Page { text, facts, .. } => {
+            for f in facts { out.push((f.name.clone(), f.value.clone())) }
+            for part in std.text.split(text, "\n") { for line in wrapped(std.text.trim(part), cols, 3) { if line.len() > 0 { out.push((line.clone(), "")) } } }
+        }
+        .Form { fields, .. } => for f in fields { out.push((f.label.clone(), f.value.clone())) }
+        .Type { text, .. } => for line in wrapped(text, cols, 12) { out.push((line.clone(), "")) }
+    }
+    out
+}
+
+fn store_hints(s: State) -> str {
+    if s.rows.len() == 0 { return "esc clear" }
+    let .Some(o) = picked_offer(s) else { return "↵ ${offer_deed(s)} · esc back" }
+    let more = if ext_named(s, o.id) is .Some(_) { hint(s, SETTINGS, "settings") } else { "" }
+    match offer_step(s, o) {
+        .Busy | .Stopped(_) | .Needs(_) => "esc back"
+        _ => "$more↵ ${offer_deed(s)} · esc back"
+    }
+}
+
+test "a picture of the store is drawn from the line of a program" {
+    let .Show(list) = read_ext_line(LIST_LINE) else { assert false; return }
+    assert shot_rows(list, 40) == [("Keep the drop", "an"), ("Read twice", "ready")]
+    let .Show(page) = read_ext_line("{\"show\":\"page\",\"title\":\"62 wpm\",\"text\":\"Your best yet.\",\"facts\":[{\"name\":\"exact\",\"value\":\"98 %\"}]}") else { assert false; return }
+    assert shot_rows(page, 40) == [("exact", "98 %"), ("Your best yet.", "")]
+}
+
+test "the page says what it runs and uses before it is installed" {
+    let s = store_state()
+    assert offer_lines(s, s.store.list[0], 60).contains("It runs as you, as any program you start.")
+    assert command_text(["/usr/bin/ruby", "a.rb"]) == "ruby a.rb" && uses_text([]) == "nothing" && uses_text(["network", "files"]) == "network, files"
+}

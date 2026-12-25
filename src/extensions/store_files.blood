@@ -1,0 +1,132 @@
+/// The files of an extension that wants into the store: how many, how big, and what a reviewer could not read.
+namespace muoi.store_tool
+
+const MOST_FILES: u64 = 100
+const MOST_BYTES: u64 = 1_048_576
+
+/// `name`: from the folder of the extension on. `bytes` is empty for a file that alone is too big.
+struct Held { name: str, size: u64, runs: bool, bytes: Vec<u8> }
+
+struct Sent { files: Vec<Held> = [], size: u64 = 0, odd: Vec<str> = [] }
+
+const COMPILED: Vec<str> = ["cffaedfe", "cefaedfe", "feedface", "feedfacf", "cafebabe", "cafebabf", "bebafeca", "7f454c46", "0061736d", "4661736455415320"]
+const ARCHIVES: Vec<str> = ["504b0304", "504b0506", "1f8b", "425a68", "fd377a585a00", "377abcaf271c", "52617221", "28b52ffd", "78617221"]
+const ARCHIVE_ENDS: Vec<str> = [".zip", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".7z", ".rar", ".dmg", ".pkg", ".gem", ".whl", ".jar"]
+const COMPILED_ENDS: Vec<str> = [".pyc", ".dylib", ".so", ".bundle", ".scpt"]
+
+/// How a key or token starts, and how many letters follow it at least.
+const TOKENS: Vec<(str, u64)> = [("ghp_", 30), ("gho_", 30), ("ghu_", 30), ("ghs_", 30), ("ghr_", 30), ("github_pat_", 30), ("glpat-", 20), ("sk-", 20), ("xoxb-", 20), ("xoxp-", 20), ("AKIA", 16), ("ASIA", 16), ("AIza", 35)]
+
+/// Every file in `dir`, by name. It stops soon after the first file too many.
+fn read_sent(dir: str) -> Sent needs { std.sys.Fs } {
+    let out = Sent {}
+    read_inside(mut out, dir, "")
+    out
+}
+
+fn read_inside(mut out: Sent, dir: str, inside: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(if inside.len() == 0 { dir.clone() } else { "$dir/$inside" }) catch { std.sys.IoError { .. } => { out.odd.push("cannot read the folder “$inside”"); return } }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    for e in entries {
+        if out.files.len() > MOST_FILES { return }
+        // Finder makes it, git ignores it and it is never packed.
+        if e.name == ".DS_Store" { continue }
+        let name = if inside.len() == 0 { e.name.clone() } else { "$inside/${e.name}" }
+        if e.name.starts_with(".") { out.odd.push("$name is hidden: remove it, or give it a name that people see"); continue }
+        match e.kind {
+            .Dir => read_inside(mut out, dir, name)
+            .File => read_one(mut out, dir, name)
+            .Symlink => out.odd.push("$name is a link: put the file itself there")
+            .Other => out.odd.push("$name is not a file: remove it")
+        }
+    }
+}
+
+fn read_one(mut out: Sent, dir: str, name: str) needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat("$dir/$name") catch { std.sys.IoError { .. } => { out.odd.push("cannot read $name"); return } }
+    out.size += info.len
+    let file = Held { name: name.clone(), size: info.len, runs: info.mode & 0o111 != 0, bytes: [] }
+    if info.len <= MOST_BYTES { file.bytes = std.sys.Fs.read("$dir/$name") catch { std.sys.IoError { .. } => { out.odd.push("cannot read $name"); return } } }
+    out.files.push(move file)
+}
+
+fn text_in(f: Sent, name: str) -> Option<str> {
+    for file in f.files { if file.name == name { return .Some(std.text.from_utf8_lossy(file.bytes)) } }
+    .None
+}
+
+fn holds(f: Sent, name: str) -> bool { text_in(f, name) is .Some(_) }
+
+fn check_files(f: Sent, mut out: Vec<str>) {
+    for why in f.odd { out.push("files: $why") }
+    if f.files.len() > MOST_FILES { out.push("files: there are more than $MOST_FILES: keep only what the program needs") }
+    if f.size > MOST_BYTES { out.push("files: they take ${f.size} bytes together: get them under $MOST_BYTES") }
+    for file in f.files {
+        if is_kind(file, COMPILED, COMPILED_ENDS) { out.push("files: ${file.name} is a compiled program: send its source, or remove it") }
+        if is_archive(file) { out.push("files: ${file.name} is an archive: put the files in it there, or remove it") }
+    }
+}
+
+fn is_kind(file: Held, starts: Vec<str>, ends: Vec<str>) -> bool {
+    let first = std.enc.hex_str(file.bytes[0..std.num.min<u64>(file.bytes.len(), 8)])
+    for start in starts { if first.starts_with(start) { return true } }
+    let name = std.text.ascii_lower_str(file.name)
+    for end in ends { if name.ends_with(end) { return true } }
+    false
+}
+
+fn is_archive(file: Held) -> bool {
+    if is_kind(file, ARCHIVES, ARCHIVE_ENDS) { return true }
+    file.bytes.len() > 262 && std.enc.hex_str(file.bytes[257..262]) == "7573746172"
+}
+
+/// Says where, never what: the log of a check is public.
+fn check_secrets(f: Sent, mut out: Vec<str>) {
+    for file in f.files {
+        if secret_line(std.text.from_utf8_lossy(file.bytes)) is .Some(line) { out.push("secrets: ${file.name} line $line looks like a private key or a token: remove it, and make a new one where it came from") }
+    }
+}
+
+/// The first line of `text` with a secret in it.
+fn secret_line(text: str) -> Option<u64> {
+    let nth: u64 = 0
+    for line in std.text.split(text, "\n") {
+        nth += 1
+        if has_private_key(line) { return .Some(nth) }
+        for (start, most) in TOKENS { if has_token(line, start, most) { return .Some(nth) } }
+    }
+    .None
+}
+
+fn has_private_key(line: str) -> bool {
+    let .Some(at) = std.text.find_sub_in(line, 0, line.len(), "-----BEGIN ") else { return false }
+    std.text.find_sub_in(line, at, line.len(), "PRIVATE KEY") is .Some(_)
+}
+
+fn has_token(line: str, start: str, least: u64) -> bool {
+    let b = std.bytes.of_str(line)
+    let from: u64 = 0
+    while std.text.find_sub_in(line, from, line.len(), start) is .Some(at) {
+        from = at + start.len()
+        let to = from
+        let digits: u64 = 0
+        while to < b.len() && is_token_byte(b[to]) {
+            if b[to] >= 48u8 && b[to] <= 57u8 { digits += 1 }
+            to += 1
+        }
+        let alone = at == 0 || !is_token_byte(b[at - 1])
+        // Words joined by dashes, such as a CSS class, also follow “sk-”.
+        if alone && to - from >= least && (digits > 0 || start != "sk-") { return true }
+    }
+    false
+}
+
+fn is_token_byte(b: u8) -> bool { b >= 48u8 && b <= 57u8 || b >= 65u8 && b <= 90u8 || b >= 97u8 && b <= 122u8 || b == 95u8 || b == 45u8 }
+
+test "a private key and a token are found, and words that only start like one are not" {
+    let long = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    for start in ["ghp_", "github_pat_", "sk-", "sk-ant-api03-"] { assert secret_line("one\nkey = \"$start$long\"") == .Some(2) }
+    assert secret_line("AKIAABCDEFGHIJKLMNOP") == .Some(1)
+    assert secret_line("a\nb\n-----BEGIN OPENSSH PRIVATE KEY-----") == .Some(3)
+    for fine in ["-----BEGIN PUBLIC KEY-----", "ghp_ is how a token starts", "class=\"sk-very-long-name-of-a-style-here\"", "task-$long", "AKIA", ""] { assert secret_line(fine) is .None }
+}

@@ -1,0 +1,318 @@
+/// The extension store in the panel: what it offers, what ↵ does with it, and when Muỗi looks by itself.
+namespace muoi
+
+/// `looked`: when it last asked for the list, in seconds. `busy`: the extension on its way, `part` of
+/// it here. `sure`: what a second press confirms. `tried`: versions that did not come in this run.
+pub struct ExtStore { list: Vec<Offer> = [], looked: u64 = 0, looks: bool = false, wants: bool = false, wrong: str = "", asks: Vec<StoreAsk> = [], busy: str = "", part: f32 = 0.0, sure: str = "", tried: Vec<str> = [], dir: str = "", changed: bool = false, pics: Vec<(str, ui.ImageId)> = [] }
+
+/// What ↵ does with an offer. `Own`: the user has a folder of that name that is not from the store.
+@derive(Eq)
+pub enum OfferStep { Get, Update, Replace, Open, Own, Busy, Stopped(str), Needs(str) }
+
+pub linear struct StoreWire { ask: std.sync.Sink<StoreAsk>, news: std.sync.Channel<StoreNews> }
+
+const MAKE_LINK: str = "https://github.com/louishuyng/muoi/blob/main/docs/publish-an-extension.md"
+
+fn shows_store(s: State) -> bool { s.view == View.Store && !is_slash(s.query) }
+
+fn offer_of(s: State, id: str) -> Option<Offer> {
+    for o in s.store.list { if o.id == id { return .Some(o.clone()) } }
+    .None
+}
+
+/// What ↵ does with the selected row of the store.
+fn offer_deed(s: State) -> str {
+    let .Some(o) = picked_offer(s) else { return "open the guide" }
+    match offer_step(s, o) {
+        .Get => "install"
+        .Update => "update"
+        .Replace => "replace your changes"
+        _ => "open"
+    }
+}
+
+fn picked_offer(s: State) -> Option<Offer> { if shows_store(s) && s.sel < s.rows.len() && s.rows[s.sel].target is .Offer(i) && i < s.store.list.len() { .Some(s.store.list[i].clone()) } else { .None } }
+
+/// A newer version of an extension that the store brought.
+fn next_version(s: State, id: str) -> Option<Offer> {
+    let have = owned(s, id).version
+    if have.len() > 0 && offer_of(s, id) is .Some(o) && is_newer(o.version, have) && o.stopped.len() == 0 { .Some(o) } else { .None }
+}
+
+fn needs_muoi(s: State, o: Offer) -> bool { is_newer(o.from, s.update.version) }
+
+/// Whether the new version starts something else, or says that it uses more than the one here.
+fn reaches_further(s: State, o: Offer) -> bool {
+    let .Some(i) = ext_named(s, o.id) else { return true }
+    if s.ext.list[i].run != o.run { return true }
+    for u in o.uses { if !s.ext.list[i].uses.contains(u) { return true } }
+    false
+}
+
+fn offer_step(s: State, o: Offer) -> OfferStep {
+    if s.store.busy == o.id { return .Busy }
+    if o.stopped.len() > 0 { return .Stopped(o.stopped.clone()) }
+    let is_here = ext_named(s, o.id) is .Some(_)
+    if is_here && owned(s, o.id).version.len() == 0 { return .Own }
+    if is_here && next_version(s, o.id) is .None { return .Open }
+    if needs_muoi(s, o) { return .Needs(o.from.clone()) }
+    if !is_here { .Get } else if s.store.sure == o.id { .Replace } else { .Update }
+}
+
+/// Why nobody should run it any more; only the store can say so, of what it brought.
+fn stop_reason(s: State, id: str) -> Option<str> { if owned(s, id).version.len() > 0 && offer_of(s, id) is .Some(o) && o.stopped.len() > 0 { .Some(o.stopped) } else { .None } }
+
+fn store_rows(s: State) -> Vec<Row> {
+    let key = query_key(s.query)
+    let found: Vec<(i64, u64, Vec<u64>)> = []
+    for i in 0..s.store.list.len() {
+        let o = s.store.list[i]
+        let hits: Vec<u64> = []
+        if key.len() == 0 { found.push((0, i, hits)); continue }
+        if score(o.title, key, 0, mut hits) is .Some(points) { found.push((0 - points, i, hits)); continue }
+        let more = "${o.about} ${o.category} ${o.author}"
+        for w in o.words { more = "$more $w" }
+        if std.text.contains(plain(more), plain(std.text.trim(s.query))) { found.push((0, i, [])) }
+    }
+    found.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 < b.1 { .Less } else { .Greater } }
+    let rows: Vec<Row> = []
+    for f in found { rows.push(Row { target: Target.Offer(f.1), hits: f.2.clone(), head: if rows.len() == 0 { "extensions" } else { "" } }) }
+    if key.len() == 0 { rows.push(Row { target: Target.Offer(s.store.list.len()), hits: [], head: "yours", under: true }) }
+    rows
+}
+
+fn get_offered(mut s: State, o: Offer, force: bool) {
+    if s.store.busy.len() > 0 { refuse(mut s, "one at a time, ${s.store.busy} is on its way"); return }
+    s.store.busy = o.id.clone()
+    s.store.part = 0.0
+    s.store.sure = ""
+    s.note = ""
+    s.store.asks.push(StoreAsk.Get { offer: o.clone(), was: owned(s, o.id).files, force })
+}
+
+/// ↵ on row `i` of the store.
+fn press_offer(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.store.list.len() {
+        s.launch = MAKE_LINK
+        s.done = true
+        return
+    }
+    let o = s.store.list[i].clone()
+    match offer_step(s, o) {
+        .Get | .Update => get_offered(mut s, o, false)
+        .Replace => get_offered(mut s, o, true)
+        .Open | .Own => if ext_named(s, o.id) is .Some(k) { open_extension(mut s, k, mut cmds) }
+        .Busy => {}
+        .Stopped(why) => refuse(mut s, "stopped: $why")
+        .Needs(version) => refuse(mut s, "needs Muỗi $version")
+    }
+}
+
+/// ↵ on the version in the settings: brings the next one, or looks for it.
+fn press_version(mut s: State, id: str) {
+    let .Some(o) = next_version(s, id) else { s.store.wants = true; return }
+    if needs_muoi(s, o) { refuse(mut s, "needs Muỗi ${o.from}"); return }
+    get_offered(mut s, o, s.store.sure == id)
+}
+
+/// Asks once more, then moves the extension and what it saved to the Trash.
+fn remove_ext(mut s: State, id: str) {
+    if s.store.busy.len() > 0 { return }
+    if s.store.sure != "-$id" {
+        s.store.sure = "-$id"
+        s.note = "again to move it to the Trash"
+        return
+    }
+    s.store.sure = ""
+    s.store.busy = id.clone()
+    s.store.part = 0.0
+    s.store.asks.push(StoreAsk.Remove(id.clone()))
+}
+
+fn hear_store(mut s: State, move news: StoreNews, wall: u64) {
+    match move news {
+        .Listed { list, fresh } => {
+            s.store.list = list.list
+            if fresh { s.store.looks = false; s.store.wrong = "" }
+            if s.view == View.Store { relist(mut s) }
+        }
+        .NoAnswer(why) => {
+            s.store.looks = false
+            s.store.wrong = why.clone()
+            // Without a network, once more in an hour.
+            s.store.looked = wall - std.num.min<u64>(wall, DAY_S - HOUR_S)
+            s.store.changed = true
+            if s.view == View.Store { s.note = if s.store.list.len() > 0 { "$why, this is the last list" } else { why } }
+        }
+        .Getting { id, part } => if s.store.busy == id { s.store.part = part }
+        .Got(offer) => take_offer(mut s, offer)
+        .Changed(id) => {
+            s.store.busy = ""
+            s.store.sure = id.clone()
+            if s.view == View.Store || in_settings(s) { s.note = "you changed its files, again to replace them" }
+        }
+        .Removed(id) => {
+            s.store.busy = ""
+            disown(mut s, id)
+            s.ext.asks.push(ExtAsk.Look)
+            tell(mut s, true, "$id is in the Trash", "", Cue.Delete)
+        }
+        .Failed { id, why } => {
+            s.store.busy = ""
+            if offer_of(s, id) is .Some(o) { s.store.tried.push("$id ${o.version}") }
+            if s.shown { refuse(mut s, why) }
+        }
+    }
+}
+
+/// To install it was the user's yes to these files, so it does not ask again before it runs.
+fn take_offer(mut s: State, offer: Offer) {
+    let is_new = owned(s, offer.id).version.len() == 0
+    let o = owned(s, offer.id)
+    o.version = offer.version.clone()
+    o.files = offer.files.clone()
+    s.store.busy = ""
+    s.ext.allowed.retain(|a| !a.starts_with("${offer.id}="))
+    s.ext.allowed.push("${offer.id}=${offer.files}")
+    s.ext.allowed_changed = true
+    own(mut s, move o)
+    s.ext.asks.push(ExtAsk.Look)
+    if s.shown { tell(mut s, true, if is_new { "${offer.title} is installed" } else { "${offer.title} is now ${offer.version}" }, "", Cue.Done) }
+}
+
+fn has_from_store(s: State) -> bool {
+    for o in s.ext.owned { if o.version.len() > 0 { return true } }
+    false
+}
+
+/// The next version to bring without a press: never one that reaches further, that failed before, or
+/// of an extension that is open.
+fn due_offer(s: State) -> Option<Offer> {
+    if s.store.busy.len() > 0 { return .None }
+    for o in s.ext.owned {
+        if !o.auto || s.ext.open is .Some(ext) && ext.id == o.id || s.store.sure == o.id { continue }
+        let .Some(next) = next_version(s, o.id) else { continue }
+        if ext_named(s, o.id) is .None || needs_muoi(s, next) || reaches_further(s, next) || s.store.tried.contains("${next.id} ${next.version}") { continue }
+        return .Some(next)
+    }
+    .None
+}
+
+/// The list is asked for when the store opens, and once a day while something from it is here.
+fn should_look(s: State, wall: u64) -> bool {
+    if s.store.looks || !s.features.contains(Feature.Extensions) { return false }
+    if s.store.wants { return true }
+    has_from_store(s) && (wall >= s.store.looked + DAY_S || wall + DAY_S < s.store.looked)
+}
+
+fn read_store(mut s: State, saved: Vec<str>) { for line in saved { if line.starts_with("looked=") { s.store.looked = std.num.parse_u64(line[7..line.len()]) ?? 0 } } }
+
+/// Carries messages to and from the thread. Returns the milliseconds until it wants another turn.
+fn run_store_wire(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: StoreWire, wall: u64) -> u64 needs { Mac, ui.WindowHost } {
+    for _ in 0..8 {
+        let next = wire.news.try_recv()
+        let .Some(news) = move next.ok() else { break }
+        hear_store(mut s, move news, wall)
+        r.invalidate(Win.Panel)
+    }
+    if should_look(s, wall) {
+        s.store.asks.push(StoreAsk.Look)
+        s.store.looks = true
+        s.store.looked = wall
+        s.store.changed = true
+        r.invalidate(Win.Panel)
+    }
+    s.store.wants = false
+    if due_offer(s) is .Some(o) { let note = s.note.clone(); get_offered(mut s, o, false); s.note = note }
+    for ask in s.store.asks { let _ = wire.ask.try_send(ask.clone()) }
+    s.store.asks = []
+    if s.store.changed { s.store.changed = false; write_list("store", ["looked=${s.store.looked}"]) }
+    if s.ext.owned_changed { s.ext.owned_changed = false; write_list("owned", owned_lines(s.ext.owned)) }
+    if s.shown && (s.store.busy.len() > 0 || s.store.looks) { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
+pub fn close_store_wire(move wire: StoreWire) {
+    let StoreWire { ask, news } = move wire
+    ask.close()
+    news.close()
+    ask.release()
+    news.release()
+}
+
+/// "Pull requests" 1.0 from the store, with 1.1 on offer, and one more to install.
+fn store_state() -> State {
+    let s = ext_state()
+    s.ext.list[0].run = ["/usr/bin/ruby", "a.rb"]
+    s.store.list = [test_offer("blood-rush", "1.0"), test_offer("pulls", "1.1")]
+    own(mut s, Owned { id: "pulls", version: "1.0", files: "ab" })
+    s
+}
+
+test "the store installs, and what it brought runs without a question" {
+    let s = store_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_view(mut s, View.Store)
+    assert s.rows.len() == 3 && s.store.wants && offer_step(s, s.store.list[0]) == .Get
+    on(mut s, .Open, mut cmds)
+    assert s.store.busy == "blood-rush" && s.store.asks[0] is .Get { was, force, .. } && was == "" && !force
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.store.asks.len() == 1 && s.note.starts_with("one at a time")
+    hear_store(mut s, .Got(s.store.list[0].clone()), 9)
+    assert s.store.busy == "" && owned(s, "blood-rush").version == "1.0" && known_hash(s, "blood-rush") == s.store.list[0].files
+    assert s.ext.asks[s.ext.asks.len() - 1] is .Look
+}
+
+test "a new version comes by itself unless it reaches further, failed before or is not wanted" {
+    let s = store_state()
+    assert due_offer(s) is .Some(o) && o.version == "1.1"
+    s.store.list[1].uses = ["network"]
+    assert due_offer(s) is .None && next_version(s, "pulls") is .Some(_)
+    s.store.list[1].uses = []
+    s.store.list[1].from = "9.0"
+    s.update.version = "1.0"
+    assert due_offer(s) is .None && offer_step(s, s.store.list[1]) == .Needs("9.0")
+    s.store.list[1].from = "1.0"
+    s.ext.owned[0].auto = false
+    assert due_offer(s) is .None
+    s.ext.owned[0].auto = true
+    s.store.busy = "pulls"
+    hear_store(mut s, .Failed { id: "pulls", why: "the download stopped" }, 9)
+    assert due_offer(s) is .None && offer_step(s, s.store.list[1]) == .Update
+}
+
+test "changed files are replaced only after a second yes, and a stopped extension does not run" {
+    let s = store_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.store.busy = "pulls"
+    hear_store(mut s, .Changed("pulls"), 9)
+    assert offer_step(s, s.store.list[1]) == .Replace && due_offer(s) is .None
+    press_version(mut s, "pulls")
+    assert s.store.asks[0] is .Get { force, was, .. } && force && was == "ab"
+    s.store.busy = ""
+    s.store.list[1].stopped = "it sent mail"
+    open_extension(mut s, 0, mut cmds)
+    assert s.ext.open is .None && s.note == "stopped: it sent mail"
+}
+
+test "the store is asked once a day, and only while something from it is here" {
+    let s = store_state()
+    s.store.looked = 900_000
+    assert !should_look(s, 900_000 + DAY_S - 1) && should_look(s, 900_000 + DAY_S)
+    disown(mut s, "pulls")
+    assert !should_look(s, 9_000_000)
+    s.store.wants = true
+    assert should_look(s, 900_001)
+    s.features.retain(|f| f != Feature.Extensions)
+    assert !should_look(s, 900_001)
+}
+
+test "removing asks twice" {
+    let s = store_state()
+    remove_ext(mut s, "pulls")
+    assert s.store.asks.len() == 0
+    remove_ext(mut s, "pulls")
+    assert s.store.asks[0] is .Remove(id) && id == "pulls"
+    hear_store(mut s, .Removed("pulls"), 9)
+    assert owned(s, "pulls").version == "" && s.store.busy == ""
+}

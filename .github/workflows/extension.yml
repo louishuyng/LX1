@@ -1,0 +1,71 @@
+name: extension
+on:
+  pull_request:
+    paths: ["extensions/**", "!extensions/_template/**", "!extensions/README.md", "!extensions/stopped.json"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extension-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      # The rules come from main, so a pull request cannot change the rules that check it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      # The merge of the pull request into main: its first parent is main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: build/proposed
+          fetch-depth: 2
+          persist-credentials: false
+      - name: The pull request changes one extension and nothing else
+        id: one
+        run: |
+          changed="$RUNNER_TEMP/changed.txt"
+          git -C build/proposed -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD > "$changed"
+          if other="$(LC_ALL=C grep -Ev '^extensions/[a-z0-9][a-z0-9-]{1,31}/' "$changed")"; then
+            echo "only: a pull request for an extension changes one folder in extensions/. This one also changes:"
+            echo "$other"
+            exit 1
+          fi
+          id="$(cut -d/ -f2 "$changed" | sort -u)"
+          if [ "$(echo "$id" | wc -l)" -ne 1 ]; then
+            echo "only: send one pull request for each of these extensions:"
+            echo "$id"
+            exit 1
+          fi
+          if [ ! -d "build/proposed/extensions/$id" ]; then
+            echo "only: this deletes $id. Open an issue instead, so that the people who have it are told"
+            exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - run: make toolchain
+      - run: blood pkg fetch
+      - run: make build/store-tool
+      - name: Get what the store has now
+        run: |
+          code="$(curl -sL --retry 3 -o "$RUNNER_TEMP/store.txt" -w '%{http_code}' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/store/store.txt")"
+          case "$code" in
+            200) ;;
+            404) rm -f "$RUNNER_TEMP/store.txt"; echo "The store has no list yet, so no version is compared" ;;
+            *) echo "GitHub answered $code for the list of the store: run this again"; exit 1 ;;
+          esac
+      - name: Check the extension
+        env:
+          ID: ${{ steps.one.outputs.id }}
+        run: |
+          rm -rf "extensions/$ID"
+          cp -R "build/proposed/extensions/$ID" "extensions/$ID"
+          if [ -f "$RUNNER_TEMP/store.txt" ]; then
+            build/store-tool check "extensions/$ID" "$RUNNER_TEMP/store.txt"
+          else
+            build/store-tool check "extensions/$ID"
+          fi

@@ -1,0 +1,120 @@
+/// The update trade as a machine: `trade_update` in src/update/update_run.blood, step by step, with a power
+/// cut allowed at every step.
+namespace trade
+
+/// What can stand at a path. `Old` is the version that ran until now, `Good` a new one that starts,
+/// `Dead` a new one that does not, `Unsigned` and `Other` what no proof lets through.
+@derive(Eq, Hash, Copy)
+pub enum Bundle { None, Old, Good, Dead, Unsigned, Other }
+
+/// Where the trading process stands. `Gone`: it ended, or the power was cut.
+@derive(Eq, Hash, Copy)
+pub enum At { Waits, Proves, Swaps, Opens, Listens, Kills, SwapsBack, Cleans, Gone }
+
+/// `place`: the app the user opens. `beside`: `.muoi-update/Muoi.app` next to it.
+@derive(Eq, Hash, Copy)
+pub struct Trade { place: Bundle, beside: Bundle, at: At, runs: bool, cut: bool }
+
+@derive(Eq, Hash, Copy)
+pub enum Act { Ends, StaysOpen, Prove, Swap, SwapFails, Open, Hear, HearNothing, Kill, SwapBack, SwapBackFails, Clean, PowerCut, LookAgain }
+
+/// `KeepsOld` is the code: it cleans up only when a working app is in place. `AlwaysCleans` is a mutant without that.
+/// `NoProof` is a mutant: it swaps without asking codesign, the version and Gatekeeper.
+@derive(Eq, Copy)
+pub enum Rule { AlwaysCleans, KeepsOld, NoProof }
+
+@derive(Copy)
+pub struct Machine { rule: Rule }
+
+fn starts(b: Bundle) -> bool { b == Bundle.Old || b == Bundle.Good }
+
+fn proven(b: Bundle) -> bool { b == Bundle.Good || b == Bundle.Dead }
+
+impl verify.Model<Trade, Act> for Machine {
+    fn init(_m: Self, mut out: Vec<Trade>) {
+        for b in [Bundle.Good, Bundle.Dead, Bundle.Unsigned, Bundle.Other, Bundle.None] {
+            out.push(Trade { place: Bundle.Old, beside: b, at: At.Waits, runs: false, cut: false })
+        }
+    }
+
+    fn actions(m: Self, s: Trade, mut out: Vec<Act>) {
+        for a in [Act.Ends, Act.StaysOpen, Act.Prove, Act.Swap, Act.SwapFails, Act.Open, Act.Hear, Act.HearNothing, Act.Kill, Act.SwapBack, Act.SwapBackFails, Act.Clean, Act.PowerCut, Act.LookAgain] {
+            if verify.Model.step(m, s, a) is .Some(_) { out.push(a) }
+        }
+    }
+
+    fn step(m: Self, s: Trade, a: Act) -> Option<Trade> {
+        let n = s
+        match a {
+            .Ends => { if s.at != At.Waits { return .None }; n.at = At.Proves }
+            .StaysOpen => { if s.at != At.Waits { return .None }; n.at = At.Gone }
+            .Prove => { if s.at != At.Proves { return .None }; n.at = if proven(s.beside) || m.rule == Rule.NoProof { At.Swaps } else { At.Gone } }
+            .Swap => {
+                if s.at != At.Swaps || s.beside == Bundle.None { return .None }
+                n.place = s.beside; n.beside = s.place; n.at = At.Opens
+            }
+            .SwapFails => { if s.at != At.Swaps { return .None }; n.at = At.Gone }
+            .Open => { if s.at != At.Opens { return .None }; n.at = At.Listens }
+            // The new version writes the file `runs` once its panel is ready.
+            .Hear => { if s.at != At.Listens || !starts(s.place) { return .None }; n.runs = true; n.at = At.Cleans }
+            // A good version can be slower than 15 s.
+            .HearNothing => { if s.at != At.Listens { return .None }; n.at = At.Kills }
+            .Kill => { if s.at != At.Kills { return .None }; n.at = At.SwapsBack }
+            .SwapBack => { if s.at != At.SwapsBack { return .None }; n.place = s.beside; n.beside = s.place; n.at = At.Cleans }
+            // Such as when the user dragged the app to the Trash in those 15 s.
+            .SwapBackFails => { if s.at != At.SwapsBack { return .None }; n.at = if m.rule == Rule.KeepsOld { At.Gone } else { At.Cleans } }
+            .Clean => { if s.at != At.Cleans { return .None }; n.beside = Bundle.None; n.at = At.Gone }
+            .PowerCut => { if s.at == At.Gone { return .None }; n.at = At.Gone; n.cut = true }
+            // Muỗi was opened again and looks for an update, which empties the folder first.
+            .LookAgain => { if s.at != At.Gone || !starts(s.place) || s.beside == Bundle.None { return .None }; n.beside = Bundle.None }
+        }
+        .Some(n)
+    }
+
+    fn check(_m: Self, s: Trade, mut broken: Vec<verify.FailureId>) {
+        if !starts(s.place) && !starts(s.beside) { broken.push(verify.FailureId.invariant("trade", verify.FailureKind.Custom("no working app is left"))) }
+        if s.place == Bundle.Unsigned || s.place == Bundle.Other { broken.push(verify.FailureId.invariant("trade", verify.FailureKind.Custom("an unproven app is in place"))) }
+    }
+}
+
+impl verify.Named<Act> for Machine {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Ends => "the old one ends", .StaysOpen => "the old one stays open", .Prove => "prove", .Swap => "swap", .SwapFails => "the swap fails",
+            .Open => "open the new one", .Hear => "it says it runs", .HearNothing => "15 s without a word", .Kill => "stop it", .SwapBack => "swap back",
+            .SwapBackFails => "swapping back fails", .Clean => "empty the folder", .PowerCut => "power cut", .LookAgain => "look for an update again"
+        }
+    }
+}
+
+fn walked(rule: Rule) -> verify.Proof<Act> { verify.spec<Machine, Trade, Act>(Machine { rule }).try_explore(.{ name: "trade" }).verdict }
+
+fn told(name: str, m: Machine, p: verify.Proof<Act>) -> str {
+    match p {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => "$name: Proved, $states states, $edges steps, depth $depth"
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let out = "$name: Violated, ${id.text()}:"
+            for a in steps { out.push(" > ${verify.Named.action_name(m, a)}") }
+            out
+        }
+        _ => "$name: something else"
+    }
+}
+
+test "at every step, and after a power cut at any of them, one working app is left and only a proven one is in place" {
+    let p = walked(Rule.KeepsOld)
+    dbg(told("keeps old", Machine { rule: Rule.KeepsOld }, p))
+    p.assert_proved()
+}
+
+test "cleaning up without a look can lose the last working app, when swapping back fails" {
+    let p = walked(Rule.AlwaysCleans)
+    dbg(told("always cleans", Machine { rule: Rule.AlwaysCleans }, p))
+    verify.breaks("always cleans", p, .{ kind: .Some(verify.FailureKind.Custom("no working app is left")) }).assert_caught()
+}
+
+test "a trade without the proof is caught" {
+    let p = walked(Rule.NoProof)
+    dbg(told("no proof", Machine { rule: Rule.NoProof }, p))
+    verify.breaks("no proof", p, .{}).assert_caught()
+}

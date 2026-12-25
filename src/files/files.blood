@@ -1,0 +1,254 @@
+/// Finding files by name: what the panel asks the threads in `watch.blood`, and the rows it gets.
+namespace muoi
+
+pub struct FileSearch {
+    /// Best first, for the query `asked`. With nothing typed, the files opened most.
+    list: Vec<FoundFile> = []
+    /// None of `list` fits, they only come near.
+    guess: bool = false
+    asked: str = ""
+    serial: u64 = 0
+    /// When the question went out, until its answer is here.
+    since: Option<u64> = .None
+    /// ↵ came before the answer, and acts on it.
+    open: bool = false
+    /// What the threads were last told: off, or on with or without the folders macOS asks about.
+    told: Told = Told.Off
+}
+
+@derive(Copy, Eq)
+enum Told { Off, Open, All }
+
+/// The panel's end of the channels.
+pub linear struct FileWire {
+    ask: std.sync.Sink<Errand>
+    listen: std.sync.Sink<bool>
+    answers: std.sync.Channel<Answer>
+}
+
+/// Files opened before that a question carries.
+const MOST_USED: u64 = 8
+/// ↵ waits this long for an answer.
+const PATIENCE_MS: u64 = 200
+
+fn told_of(s: State) -> Told { if !s.features.contains(Feature.Files) { Told.Off } else if s.choices[FOLDERS] == 1 { Told.All } else { Told.Open } }
+
+fn left_out(told: Told) -> Vec<str> {
+    let out: Vec<str> = ["Library"]
+    if told != Told.All { for f in GUARDED { out.push(f.clone()) } }
+    out
+}
+
+/// Asks for the files of a new query and takes in the answer. Gives the milliseconds until it wants
+/// to look again.
+fn run_files(mut s: State, wire: FileWire, now: u64) -> u64 {
+    let told = told_of(s)
+    if told != s.files.told {
+        if wire.ask.try_send(if told == Told.Off { Errand.Stop } else { Errand.Start(left_out(told)) }) is .Err(_) { return 4 }
+        let _ = wire.listen.try_send(told != Told.Off)
+        place_files(mut s, [])
+        // No query has this, so the next look asks at once.
+        s.files = FileSearch { told, serial: s.files.serial, asked: "\u{0}" }
+    }
+    if told == Told.Off { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    while true {
+        let next = wire.answers.try_recv()
+        let answer = move next.ok()
+        let .Some(a) = answer else { break }
+        if a.serial != s.files.serial { continue }
+        s.files.since = .None
+        s.files.guess = a.guess
+        place_files(mut s, a.files.clone())
+    }
+    if s.view == View.Open && !is_slash(s.query) && s.files.asked != s.query {
+        let serial = s.files.serial + 1
+        if wire.ask.try_send(.Look { serial, query: s.query.clone(), used: used_files(s) }) is .Ok(_) {
+            s.files.serial = serial
+            s.files.asked = s.query.clone()
+            s.files.since = .Some(now)
+        }
+    }
+    let .Some(since) = s.files.since else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if now - since < PATIENCE_MS * 1_000_000 { return 2 }
+    s.files.since = .None
+    ui.app.DEFAULT_IDLE_WAIT_MS
+}
+
+/// The files opened before that this query, or an empty one, should know about, most points first.
+fn used_files(s: State) -> Vec<UsedFile> {
+    let key = query_key(s.query)
+    let out: Vec<UsedFile> = []
+    for u in s.uses.list {
+        if !u.id.starts_with("/") || is_app(u.id) { continue }
+        let points = habit_points(s, u.id, key.view_of())
+        if points > 0 { out.push(UsedFile { path: u.id.clone(), points }) }
+    }
+    out.sort_by { a, b => if a.points > b.points { .Less } else if a.points < b.points { .Greater } else { std.text.cmp(a.path, b.path) } }
+    out.truncate(MOST_USED)
+    out
+}
+
+/// Takes in `list` and shows it; what was selected stays selected.
+fn place_files(mut s: State, move list: Vec<FoundFile>) {
+    if s.view != View.Open || is_slash(s.query) { s.files.list = move list; return }
+    let kept = if s.sel > 0 && s.sel < s.rows.len() { target_id(s, s.rows[s.sel].target) } else { Option.None<str> }
+    s.files.list = move list
+    s.rows = list_rows(s)
+    let at: u64 = 0
+    if kept is .Some(id) { for i in 0..s.rows.len() { if target_id(s, s.rows[i].target) == .Some(id.clone()) { at = i } } }
+    select(mut s, at)
+    count_to(mut s, counted(s), true)
+}
+
+/// Puts the files below everything else that fits. Those rows are there first, so none of them moves when
+/// the files arrive. Only rows that are guesses make room for files that fit.
+fn join_files(s: State, mut rows: Vec<Row>) {
+    if !s.features.contains(Feature.Files) { return }
+    let guesses: Vec<Row> = []
+    if rows.len() > 0 && rows[0].guess && !s.files.guess { guesses = rows.clone(); rows.clear() }
+    let head = if s.files.guess { "similar files" } else { "files" }
+    for i in 0..s.files.list.len() {
+        if rows.any(|r| r.target == Target.File(i)) { continue }
+        let hits = name_hits(file_name(s.files.list[i].path), s.query)
+        rows.push(Row { target: Target.File(i), hits, head })
+        head = ""
+    }
+    for r in guesses { rows.push(r.clone()) }
+}
+
+/// The files that are still to come go below it.
+fn stands_still(row: Row) -> bool { !row.under && !row.guess && !(row.target is .File(_)) }
+
+fn file_name(path: str) -> str { path[(std.text.rfind(path, "/") ?? 0) + 1..path.len()].clone() }
+
+fn folder_name(path: str, home: str) -> str {
+    let dir = path[0..std.text.rfind(path, "/") ?? 0]
+    if home.len() > 0 && dir.starts_with(home) { "~${dir[home.len()..dir.len()]}" } else { dir.clone() }
+}
+
+/// Where each word of the query stands in the name, as byte offsets.
+fn name_hits(name: str, query: str) -> Vec<u64> {
+    let (bytes, from) = plain_bytes(name)
+    let plain = bytes.view_of()
+    let out: Vec<u64> = []
+    for t in terms_of(query) {
+        let term = t.bytes.view_of()
+        if term.len > plain.len { continue }
+        let found: Option<u64> = .None
+        for i in 0..=plain.len - term.len {
+            if !begins(plain, i, term) { continue }
+            if starts_word(plain, i) { found = .Some(i); break }
+            if found.is_none() { found = .Some(i) }
+        }
+        if found is .Some(at) { for k in at..at + term.len { if !out.contains(from[k]) { out.push(from[k]) } } }
+    }
+    out.sort()
+    out
+}
+
+/// How wide the name and the folder of a file are in its row.
+fn file_words_w(s: State, f: u64, lk: Look) -> f32 {
+    let path = s.files.list[f].path.clone()
+    std.num.min<f32>(win_w(s) - 2.0 * PAD, (columns(file_name(path)) + 2 + columns(folder_name(path, s.home))).to_f32() * lk.em)
+}
+
+fn file_row(s: State, i: u64, f: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let file = s.files.list[f]
+    let name = file_name(file.path)
+    let room = std.num.max<f32>(4.0, (win_w(s) - 2.0 * PAD - 56.0 - 40.0 * lk.k) / lk.em).to_u64()
+    let fits = std.num.min<u64>(name.len(), room * 2 / 3)
+    v.row("f${file.path}", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.spacer("gut", .Fixed(18.0), .Fixed(1.0))
+        v.text_box("ix", two_digits(i + 1), .Fixed(26.0 * lk.k), .Hug, lk.muted)
+        v.row("mark", ui.Box { w: .Fixed(28.0), h: .Hug, align: .Center }) { mut v => sheet(file.folder, lk, mut v) }
+        if name.len() <= fits { name_stamps(name, s.rows[i].hits, lk, mut v) } else { v.text("name", cut(name, fits), lk.text) }
+        v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
+        v.text("dir", tail(folder_name(file.path, s.home), room - std.num.min<u64>(room - 4, fits + 2)), lk.muted)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+    }
+}
+
+/// A sheet of paper with a folded corner, or a folder.
+fn sheet(folder: bool, lk: Look, mut v: ui.View<Msg>) {
+    v.canvas_static(if folder { "folder" } else { "sheet" }, ui.Size { w: 18.0, h: 18.0 }) { mut cx =>
+        let st = ui.canvas.StrokeStyle { width: 1.4, ink: c(lk.p.muted) }
+        let line: Vec<(f32, f32)> = if folder { [(2.0, 14.5), (2.0, 3.5), (7.0, 3.5), (8.8, 5.6), (16.0, 5.6), (16.0, 14.5), (2.0, 14.5)] } else { [(10.8, 2.0), (3.8, 2.0), (3.8, 16.0), (14.2, 16.0), (14.2, 5.4), (10.8, 2.0), (10.8, 5.4), (14.2, 5.4)] }
+        for k in 1..line.len() { cx.line(ui.canvas.Pt.new(line[k - 1].0, line[k - 1].1), ui.canvas.Pt.new(line[k].0, line[k].1), st) }
+    }
+}
+
+pub fn close_file_wire(move wire: FileWire) {
+    let FileWire { ask, listen, answers } = move wire
+    ask.close()
+    listen.close()
+    answers.close()
+    ask.release()
+    listen.release()
+    answers.release()
+}
+
+fn with_files(mut s: State, query: str, paths: Vec<str>) {
+    s.query = query.clone()
+    s.files.list = []
+    for p in paths { s.files.list.push(FoundFile { path: p.clone() }) }
+    s.rows = list_rows(s)
+}
+
+test "files stand below every app and link, however loosely those fit" {
+    let s = test_state(["Notes", "Notion", "Keynote", "Time Machine", "System Settings", "Adobe Photoshop"])
+    for q in ["not", "main", "settings", "ps"] {
+        with_files(mut s, q, [])
+        let found: Vec<Target> = []
+        for r in s.rows { if !r.under { found.push(r.target) } }
+        with_files(mut s, q, ["/Users/a/$q", "/Users/a/$q notes.txt"])
+        assert found.len() > 0
+        for i in 0..found.len() { assert s.rows[i].target == found[i] && s.rows[i].head == "" }
+        assert s.rows[found.len()].target == Target.File(0) && s.rows[found.len()].head == "files"
+    }
+    // Opened before with these letters: first of the files, still not above an app.
+    note_use(mut s.uses.list, "/Users/a/main", "main", s.uses.now)
+    with_files(mut s, "main", ["/Users/a/main"])
+    assert s.rows[0].target is .App(_)
+    with_files(mut s, "invoice", ["/Users/a/invoice.pdf"])
+    assert s.rows[0].target == Target.File(0)
+    s.features.retain(|f| f != Feature.Files)
+    s.rows = list_rows(s)
+    assert s.rows.all(|r| !(r.target is .File(_)))
+}
+
+test "the answer keeps the selected row, and the hit letters are the typed ones" {
+    let s = test_state(["Notes", "Notion"])
+    with_files(mut s, "not", ["/Users/a/b not.txt", "/Users/a/not.txt"])
+    for i in 0..s.rows.len() { if s.rows[i].target == Target.File(1) { s.sel = i } }
+    place_files(mut s, [FoundFile { path: "/Users/a/new not.txt" }, FoundFile { path: "/Users/a/b not.txt" }, FoundFile { path: "/Users/a/not.txt" }])
+    assert s.rows[s.sel].target == Target.File(2)
+    assert name_hits("Hợp đồng nhà.pdf", "nha hop").len() == 6
+    assert name_hits("my report.txt", "rep") == [3, 4, 5]
+}
+
+test "a file opened often is suggested, and helps the search that found it" {
+    let s = test_state(["Notes"])
+    note_use(mut s.uses.list, "/Users/a/plan.txt", "pla", s.uses.now)
+    s.query = "pl"
+    assert used_files(s).len() == 1 && used_files(s)[0].points > 20
+    with_files(mut s, "", ["/Users/a/plan.txt"])
+    assert s.rows[0].target == Target.File(0) && s.rows[0].head == "suggestions"
+}
+
+test "return opens an app at once, and waits for the files on any other row" {
+    let s = test_state(["Notes"])
+    let cmds = ui.Cmds.new<Msg>()
+    with_files(mut s, "plan", ["/Users/a/plan.txt"])
+    s.files.since = .Some(1)
+    open_nth(mut s, 0, mut cmds)
+    assert s.files.open && !s.done
+    s.files.since = .None
+    open_nth(mut s, 0, mut cmds)
+    assert s.done && s.launch == "/Users/a/plan.txt"
+    s.done = false
+    with_files(mut s, "not", [])
+    s.files.since = .Some(1)
+    open_nth(mut s, 0, mut cmds)
+    assert s.done && s.launch.ends_with("Notes.app")
+}

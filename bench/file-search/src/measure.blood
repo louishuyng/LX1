@@ -1,0 +1,218 @@
+/// The measurements around the search: other tools, how soon a change is found, and what waiting costs.
+namespace muoi
+
+const R_USER: u64 = 2
+const R_SYSTEM: u64 = 3
+const R_WAKES: u64 = 5
+const R_FOOTPRINT: u64 = 9
+const R_ENERGY: u64 = 42
+
+fn usage_now() -> Vec<u64> needs { Me } {
+    let out: Vec<u64> = Vec.filled<u64>(80, 0)
+    let _ = Me.usage(Me.me(), 6, mut out.view_of_mut())
+    out
+}
+
+/// Ticks of the 24 MHz clock of Apple silicon, as nanoseconds.
+fn ticks(n: u64) -> u64 { n * 125 / 3 }
+
+fn mb(bytes: u64) -> str { std.text.fmt_f64_fixed(bytes.to_f64() / 1_000_000.0, 1) }
+
+/// Runs a command and gives its lines and its time.
+fn timed(program: str, args: Vec<str>) -> (Vec<str>, u64) needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    let b = std.perf.now_ns()
+    let out = std.sys.run_bytes(cmd, 512_000_000) catch { std.sys.IoError { .. } => return ([], 0) }
+    let took = std.perf.now_ns() - b
+    let lines: Vec<str> = []
+    for l in std.text.split(std.text.from_utf8_lossy(out.stdout.view_of()), "\n") { if l.len() > 0 { lines.push(l.clone()) } }
+    (lines, took)
+}
+
+fn joined(text: str, with: str) -> str {
+    let out = ""
+    for w in std.text.split(text, " ") { if out.len() > 0 { out = "$out$with" }; out = "$out$w" }
+    out
+}
+
+/// One line for a tool: its times, how often the wanted file was first, in the first five, and there at all.
+fn run_tool(name: str, root: str, count: u64, rounds: u64, most: u64, tool: u64, names: str) needs { std.sys.Stdio, std.sys.Process } {
+    let (_, wanted) = made_paths(count, SEED)
+    let list = asks()
+    let times: Vec<u64> = []
+    let first: u64 = 0
+    let five: u64 = 0
+    let there: u64 = 0
+    let n = std.num.min<u64>(most, list.len())
+    for r in 0..rounds {
+        for k in 0..n {
+            let q = list[k * list.len() / n]
+            let (lines, took) = call(tool, q.text, root, names)
+            times.push(took)
+            if r > 0 { continue }
+            let want = "$root/${wanted[q.goal]}"
+            for i in 0..lines.len() {
+                if lines[i] != want { continue }
+                if i == 0 { first += 1 }
+                if i < 5 { five += 1 }
+                there += 1
+                break
+            }
+        }
+    }
+    say("$name,${spread(mut times)},runs=${times.len()},first=$first,top5=$five,found=$there,of=$n")
+}
+
+fn run_tools(root: str, count: u64, rounds: u64, slow: u64, names: str) needs { std.sys.Stdio, std.sys.Process } {
+    say("tool,p50_ms,p95_ms,p99_ms,max_ms")
+    run_tool("fd -uu -i a.*b", root, count, rounds, 48, 0, names)
+    run_tool("fzf --scheme=path --filter < list", root, count, rounds, 48, 1, names)
+    run_tool("fd -uu . | fzf --scheme=path --filter", root, count, rounds, 48, 2, names)
+    run_tool("find -iname *a*b*", root, count, 1, slow, 3, names)
+}
+
+fn call(tool: u64, q: str, root: str, names: str) -> (Vec<str>, u64) needs { std.sys.Process } {
+    match tool {
+        0 => timed("/opt/homebrew/bin/fd", ["-uu", "-i", "--", joined(q, ".*"), root.clone()])
+        1 => timed("/bin/sh", ["-c", "exec fzf --scheme=path --filter \"$$1\" < \"$$2\"", "sh", q.clone(), names.clone()])
+        2 => timed("/bin/sh", ["-c", "fd -uu . \"$$2\" | fzf --scheme=path --filter \"$$1\"", "sh", q.clone(), root.clone()])
+        _ => timed("/usr/bin/find", [root.clone(), "-iname", "*${joined(q, "*")}*"])
+    }
+}
+
+fn found_first(ask: std.sync.Sink<Errand>, answers: std.sync.Channel<Answer>, mut serial: u64, query: str, path: str) -> bool {
+    serial += 1
+    let _ = ask.send(.Look { serial, query: query.clone(), used: [] })
+    let a = answers.recv() catch { std.sync.ChannelClosed => return false }
+    for f in a.files { if f.path == path { return true } }
+    false
+}
+
+/// Milliseconds until the search says `there` about `path`, or a second and a half when it never does.
+fn until_found(ask: std.sync.Sink<Errand>, answers: std.sync.Channel<Answer>, mut serial: u64, query: str, path: str, there: bool) -> u64 needs { std.sys.Clock } {
+    let b = std.perf.now_ns()
+    while found_first(ask, answers, mut serial, query, path) != there {
+        if std.perf.now_ns() - b > 1_500_000_000 { return 1_500_000_000 }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    std.perf.now_ns() - b
+}
+
+fn some_folders(root: str, skip: Vec<str>, count: u64) -> Vec<str> needs { std.os.Libc, Threads, std.tasks.Tasks } {
+    let ix = build(root, skip)
+    let d = Dice { state: 7 }
+    let out: Vec<str> = []
+    for _ in 0..count { out.push(path_of(ix, ix.folders[roll(mut d, ix.folders.len())].item.to_u64())) }
+    out
+}
+
+fn make_file(path: str) needs { std.os.Libc } {
+    let fd = std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT, 0o600u32) catch { std.os.Errno { .. } => return }
+    std.os.close_quiet(move fd)
+}
+
+fn last_folder(root: str, skip: Vec<str>) -> str needs { std.os.Libc, Threads, std.tasks.Tasks } {
+    let ix = build(root, skip)
+    path_of(ix, ix.folders[ix.folders.len() - 1].item.to_u64())
+}
+
+fn run_live(root: str, skip: Vec<str>, changes: u64, idle_s: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, Threads, Me, std.tasks.Tasks } {
+    let listens = std.sync.Channel.new<bool>(2)
+    let inbox = std.sync.Channel.new<Errand>(64)
+    let ask = inbox.sink()
+    let news = inbox.sink()
+    let answers = std.sync.Channel.new<Answer>(4)
+    let reply = answers.sink()
+    let begin = std.perf.now_ns()
+    scope {
+        let watcher = fork { watch_files(root, listens, news) }
+        let keeper = fork { keep_files(root, inbox, reply) }
+        let serial: u64 = 0
+        let _ = ask.send(.Start(skip.clone()))
+        let _ = listens.send(true)
+        if changes == 0 { std.sys.Clock.sleep(std.time.seconds(20)) } else {
+            // A file in the last folder is found only when everything was read.
+            let last = "${last_folder(root, skip)}/yak last one.txt"
+            make_file(last)
+            begin = std.perf.now_ns()
+            let _ = ask.send(.Start(skip.clone()))
+            while !found_first(ask, answers, mut serial, "yak last one", last) { std.sys.Clock.sleep(std.time.millis(5)) }
+            say("all_read_ms,${ms(std.perf.now_ns() - begin)}")
+            std.sys.Fs.remove(last) catch { std.sys.IoError { .. } => {} }
+        }
+        std.sys.Clock.sleep(std.time.millis(1500))
+        say("memory_mb,${mb(usage_now()[R_FOOTPRINT])}")
+        if changes > 0 {
+            let places = some_folders(root, skip, changes)
+            say("memory_mb_with_bench,${mb(usage_now()[R_FOOTPRINT])}")
+            let made: Vec<u64> = []
+            let moved: Vec<u64> = []
+            let gone: Vec<u64> = []
+            let trees: Vec<u64> = []
+            for n in 0..changes {
+                let folder = places[n].clone()
+                let a = "$folder/zebra$n-new.txt"
+                let b = "$folder/walrus$n-moved.txt"
+                make_file(a)
+                made.push(until_found(ask, answers, mut serial, "zebra$n-new", a, true))
+                std.sys.Fs.rename(a, b) catch { std.sys.IoError { .. } => continue }
+                moved.push(until_found(ask, answers, mut serial, "walrus$n-moved", b, true))
+                std.sys.Fs.remove(b) catch { std.sys.IoError { .. } => continue }
+                gone.push(until_found(ask, answers, mut serial, "walrus$n-moved", b, false))
+                let c = "$folder/ostrich$n"
+                let e = "$folder/pelican$n"
+                std.sys.Fs.create_dir(c) catch { std.sys.IoError { .. } => continue }
+                make_file("$c/heron$n.txt")
+                let _ = until_found(ask, answers, mut serial, "heron$n", "$c/heron$n.txt", true)
+                std.sys.Fs.rename(c, e) catch { std.sys.IoError { .. } => continue }
+                trees.push(until_found(ask, answers, mut serial, "heron$n", "$e/heron$n.txt", true))
+                std.sys.Fs.remove_tree(e) catch { std.sys.IoError { .. } => {} }
+            }
+            say("change,p50_ms,p95_ms,p99_ms,max_ms")
+            say("new file,${spread(mut made)},n=${made.len()}")
+            say("renamed file,${spread(mut moved)},n=${moved.len()}")
+            say("deleted file,${spread(mut gone)},n=${gone.len()}")
+            say("file in a renamed folder,${spread(mut trees)},n=${trees.len()}")
+            std.sys.Clock.sleep(std.time.millis(1000))
+        }
+        if idle_s > 0 {
+            let u = usage_now()
+            std.sys.Clock.sleep(std.time.seconds(idle_s.to_i64()))
+            let v = usage_now()
+            let cpu = ticks(v[R_USER] + v[R_SYSTEM] - u[R_USER] - u[R_SYSTEM])
+            say("idle,seconds=$idle_s,cpu_ms=${ms(cpu)},cpu_percent_of_a_core=${std.text.fmt_f64_fixed(cpu.to_f64() / (idle_s.to_f64() * 10_000_000.0), 4)},energy_mj=${std.text.fmt_f64_fixed((v[R_ENERGY] - u[R_ENERGY]).to_f64() / 1_000_000.0, 3)},wakes=${v[R_WAKES] - u[R_WAKES]},memory_mb=${mb(v[R_FOOTPRINT])}")
+        }
+        listens.close()
+        inbox.close()
+        watcher.join_ok()
+        keeper.join_ok()
+    }
+    ask.release()
+    news.release()
+    reply.release()
+    answers.release()
+    inbox.release()
+    listens.release()
+}
+
+/// His own disk: counts and times only, never a name.
+fn run_counts(root: str, skip: Vec<str>, rounds: u64) needs { std.sys.Stdio, std.os.Libc, Threads, Me, std.tasks.Tasks } {
+    let b = std.perf.now_ns()
+    let ix = build(root, skip)
+    say("scan_ms,${ms(std.perf.now_ns() - b)}")
+    ix = packed(ix)
+    say("items,${size(ix)},folders,${ix.folders.len()},index_mb,${mb(bytes_in(ix))}")
+    let keys: Vec<u64> = []
+    for _ in 0..rounds {
+        for q in asks() {
+            for t in typed(q.text) {
+                let a = std.perf.now_ns()
+                dated(ix, find(ix, t, [], LOOKED).0, MADE_DAY, FILE_ROWS).len().black_box()
+                keys.push(std.perf.now_ns() - a)
+            }
+        }
+    }
+    say("key_ms p50/p95/p99/max,${spread(mut keys)},n=${keys.len()}")
+    say("memory_mb,${mb(usage_now()[R_FOOTPRINT])}")
+}

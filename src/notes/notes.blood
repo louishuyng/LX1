@@ -1,0 +1,372 @@
+/// Notes: Markdown files in a folder of the user's own. How they are read and found, and how an edit
+/// is saved without losing one that was made elsewhere.
+namespace muoi
+
+const NOTE_LIMIT: u64 = 1024 * 1024
+const MOST_NOTES: u64 = 2000
+/// The line beside a title is looked for in this much of a note, on every frame of the list.
+const SEARCHED: u64 = 20_000
+/// A note is saved this long after the last key.
+const SAVE_NS: u64 = 700_000_000
+
+/// `file`: its name in the folder. `stamp` and `size`: of the file when `text` was read. `title` and
+/// `flat`: the title, and all of the text as a search sees it.
+pub struct Note { id: u64, file: str, text: str, title: str, flat: str, stamp: i64, size: u64 }
+
+/// A note that is open. `base`: what its file held when it was last read or written. `fresh`: it was
+/// made here, so its file takes the name of the title. `due`: clock time to save at, 0 with nothing new.
+pub struct Sheet { id: u64 = 0, file: str = "", pad: Pad = Pad {}, base: str = "", fresh: bool = false, due: u64 = 0, view: SheetView = SheetView {} }
+
+/// `all`: how many ids were given out. `closed`: sheets that wait to be saved and put away. `say`: what
+/// became of the last save.
+pub struct Shelf { dir: str = "", list: Vec<Note> = [], ids: u64 = 0, closed: Vec<Sheet> = [], say: str = "" }
+
+@derive(Copy, Eq)
+pub enum Saved { Fine, Both, Failed }
+
+/// The first line with words in it, without its marks.
+fn note_title(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = line_to(text, at)
+        if has_words(text, at, end) && !is_fence(text, at, end) {
+            let words = read_line(text, at, end)
+            if words.len() > 0 { return words }
+        }
+        at = end + 1
+    }
+    ""
+}
+
+/// The name of a file for a note called `title`, without its ending.
+fn slug_of(title: str) -> str {
+    let out = ""
+    let gap = false
+    for b in std.bytes.of_str(plain(title)) {
+        let keeps = b >= 97u8 && b <= 122u8 || b >= 48u8 && b <= 57u8
+        if !keeps { gap = out.len() > 0; continue }
+        if out.len() >= 48 { break }
+        if gap { out.push("-") }
+        gap = false
+        out.push(std.text.from_utf8_lossy([b]))
+    }
+    if out.len() == 0 { "note" } else { out }
+}
+
+fn made_note(id: u64, file: str, text: str, stamp: i64, size: u64) -> Note {
+    let title = note_title(text)
+    Note { id, file: file.clone(), title: if title.len() > 0 { title } else { std.text.replace(file, ".md", "") }, flat: plain(text), text: text.clone(), stamp, size }
+}
+
+fn Shelf.at(n: Shelf, id: u64) -> Option<u64> {
+    for i in 0..n.list.len() { if n.list[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Shelf.path(n: Shelf, file: str) -> str { "${n.dir}/$file" }
+
+/// The time and the size of a note's file.
+fn note_stamp(path: str) -> Option<(i64, u64)> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if info.kind is .File { .Some((info.modified.ns, info.len)) } else { .None }
+}
+
+fn read_note(path: str) -> Option<str> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, NOTE_LIMIT) catch { std.sys.IoError { .. } => return .None }
+    .Some(std.bytes.to_str(raw.view_of()) catch { std.Malformed => return .None })
+}
+
+/// Reads what changed in the folder since the last time, the newest first. True when something did.
+fn Shelf.read(mut n: Shelf) -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(n.dir) catch { std.sys.IoError { .. } => [] }
+    let list: Vec<Note> = []
+    let changed = false
+    for e in entries {
+        if !(e.kind is .File) || e.name.starts_with(".") || !e.name.ends_with(".md") || list.len() >= MOST_NOTES { continue }
+        let path = n.path(e.name)
+        let .Some((stamp, size)) = note_stamp(path) else { continue }
+        let known: Option<u64> = .None
+        for i in 0..n.list.len() { if n.list[i].file == e.name { known = .Some(i); break } }
+        if known is .Some(i) && n.list[i].stamp == stamp && n.list[i].size == size { list.push(n.list[i].clone()); continue }
+        let .Some(text) = read_note(path) else { continue }
+        changed = true
+        if known.is_none() { n.ids += 1 }
+        list.push(made_note(if known is .Some(i) { n.list[i].id } else { n.ids }, e.name, text, stamp, size))
+    }
+    if !changed && list.len() == n.list.len() { return false }
+    list.sort_by { a, b => if a.stamp != b.stamp { if a.stamp > b.stamp { .Less } else { .Greater } } else { std.text.cmp(a.file, b.file) } }
+    n.list = move list
+    true
+}
+
+/// A name in the folder that no file has.
+fn Shelf.free_file(n: Shelf, slug: str) -> str needs { std.sys.Fs } {
+    for i in 1..1000u64 {
+        let file = if i == 1 { "$slug.md" } else { "$slug-$i.md" }
+        let taken = std.sys.Fs.exists(n.path(file)) catch { std.sys.IoError { .. } => true }
+        if !taken { return file }
+    }
+    "$slug-${n.ids}-${n.list.len()}.md"
+}
+
+/// `file` is `slug.md`, or that with a number behind it.
+fn is_named(file: str, slug: str) -> bool {
+    if file == "$slug.md" { return true }
+    if !file.starts_with("$slug-") || !file.ends_with(".md") { return false }
+    for b in std.bytes.of_str(file)[slug.len() + 1..file.len() - 3] { if b < 48u8 || b > 57u8 { return false } }
+    true
+}
+
+/// Writes the sheet to its file. When the file holds an edit from elsewhere, or cannot be read, the sheet goes on in a file
+/// of its own, and both stay.
+fn Shelf.save(mut n: Shelf, mut sheet: Sheet) -> Saved needs { std.sys.Fs } {
+    sheet.due = 0
+    let text = sheet.pad.text.clone()
+    let saved = Saved.Fine
+    if sheet.file.len() == 0 {
+        if !has_words(text, 0, text.len()) { return saved }
+        std.sys.Fs.make_dir_all(n.dir) catch { std.sys.IoError { .. } => return .Failed }
+        sheet.file = n.free_file(slug_of(note_title(text)))
+    } else {
+        if text == sheet.base { return saved }
+        let slug = slug_of(note_title(text))
+        let changed = match read_note(n.path(sheet.file)) {
+            .Some(now) => now != sheet.base && now != text
+            // A note that Muỗi itself wrote may be too long to read back.
+            .None => sheet.base.len() <= NOTE_LIMIT && (std.sys.Fs.exists(n.path(sheet.file)) catch { std.sys.IoError { .. } => false })
+        }
+        if changed {
+            sheet.file = n.free_file(slug)
+            n.ids += 1
+            sheet.id = n.ids
+            sheet.fresh = false
+            saved = Saved.Both
+        } else if sheet.fresh && has_words(text, 0, text.len()) && !is_named(sheet.file, slug) {
+            let file = n.free_file(slug)
+            let moved = true
+            std.sys.Fs.rename(n.path(sheet.file), n.path(file)) catch { std.sys.IoError { .. } => { moved = false } }
+            if moved { sheet.file = file }
+        }
+    }
+    let path = n.path(sheet.file)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return .Failed }
+    sheet.base = text.clone()
+    let (stamp, size) = note_stamp(path) ?? (0, 0)
+    let note = made_note(sheet.id, sheet.file, text, stamp, size)
+    if n.at(sheet.id) is .Some(i) { n.list[i] = note } else {
+        let all: Vec<Note> = [note]
+        for old in n.list { all.push(old.clone()) }
+        n.list = move all
+    }
+    saved
+}
+
+/// Takes in what the file holds now, unless the sheet has something to save itself.
+fn Shelf.catch_up(n: Shelf, mut sheet: Sheet) -> bool {
+    if sheet.due != 0 { return false }
+    let .Some(i) = n.at(sheet.id) else { return false }
+    if n.list[i].text == sheet.base { return false }
+    sheet.base = n.list[i].text.clone()
+    sheet.pad.reload(sheet.base)
+    true
+}
+
+fn Shelf.new_sheet(mut n: Shelf) -> Sheet {
+    n.ids += 1
+    Sheet { id: n.ids, fresh: true, pad: new_pad("", 0) }
+}
+
+fn Shelf.sheet(mut n: Shelf, id: u64) -> Option<Sheet> {
+    // It may still wait to be saved.
+    for k in 0..n.closed.len() { if n.closed[k].id == id { return .Some(n.closed.remove(k) catch { std.NotFound { .. } => return .None }) } }
+    let .Some(i) = n.at(id) else { return .None }
+    let note = n.list[i]
+    .Some(Sheet { id, file: note.file.clone(), base: note.text.clone(), pad: new_pad(note.text, note.text.len()) })
+}
+
+/// Saves the sheets that were closed. A new note that was emptied again leaves no file.
+fn Shelf.put_away(mut n: Shelf) -> bool needs { std.sys.Fs } {
+    if n.closed.len() == 0 { return false }
+    let all = n.closed.clone()
+    n.closed = []
+    for one in all {
+        let sheet = one.clone()
+        if sheet.fresh && sheet.file.len() > 0 && !has_words(sheet.pad.text, 0, sheet.pad.text.len()) {
+            std.sys.Fs.remove(n.path(sheet.file)) catch { std.sys.IoError { .. } => {} }
+            n.list.retain(|x| x.id != sheet.id)
+            continue
+        }
+        let done = n.save(mut sheet)
+        n.tell(done, sheet)
+        // The text stays here, to be saved once the folder can be written again.
+        if done == Saved.Failed { n.closed.push(sheet) }
+    }
+    true
+}
+
+fn Shelf.tell(mut n: Shelf, done: Saved, sheet: Sheet) {
+    n.say = match done { .Fine => "", .Both => "kept both, yours is ${sheet.file}", .Failed => "could not write to the folder" }
+}
+
+/// A note that a search found: the letters of its title that matched, and whether the title has it all.
+struct FoundNote { id: u64, hits: Vec<u64>, by_title: bool }
+
+/// Where the words of `typed` are in `text`, as bytes of `text`.
+fn word_hits(text: str, words: Vec<str>) -> Vec<u64> {
+    let (flat, from) = plain_bytes(text)
+    let all = std.text.from_utf8_lossy(flat)
+    let out: Vec<u64> = []
+    for w in words {
+        let at = std.text.find(all, w) catch { _ => continue }
+        for i in at..at + w.len() { if !out.contains(from[i]) { out.push(from[i]) } }
+    }
+    out.sort()
+    out
+}
+
+/// The notes that hold every word of `query`, the ones with them in the title first.
+fn Shelf.find(n: Shelf, query: str) -> Vec<FoundNote> {
+    let words = std.text.split_whitespace(plain(query))
+    let first: Vec<FoundNote> = []
+    let rest: Vec<FoundNote> = []
+    for note in n.list {
+        let title = plain(note.title)
+        if words.any(|w| !std.text.contains(title, w) && !std.text.contains(note.flat, w)) { continue }
+        let by_title = words.all(|w| std.text.contains(title, w))
+        let found = FoundNote { id: note.id, hits: if words.len() > 0 { word_hits(note.title, words) } else { [] }, by_title }
+        if by_title { first.push(found) } else { rest.push(found) }
+    }
+    for f in rest { first.push(f.clone()) }
+    first
+}
+
+/// The line under a note's title, at most `cols` columns: the one a search found, else the next one.
+fn note_line(note: Note, words: Vec<str>, cols: u64) -> (str, Vec<u64>) {
+    let text = note.text
+    let next = ""
+    let titled = false
+    let at: u64 = 0
+    while at < text.len() && at < SEARCHED {
+        let end = line_to(text, at)
+        let line = if has_words(text, at, end) && !is_fence(text, at, end) { read_line(text, at, end) } else { "" }
+        at = end + 1
+        if line.len() == 0 { continue }
+        if !titled { titled = true; continue }
+        if next.len() == 0 { next = line.clone() }
+        if words.len() == 0 { break }
+        let hits = word_hits(line, words)
+        if hits.len() == 0 { continue }
+        let shown = around(line, hits[0], cols)
+        return (shown, word_hits(shown, words))
+    }
+    (cut(next, cols), [])
+}
+
+/// `line` in `cols` columns, from a few words before byte `at` on.
+fn around(line: str, at: u64, cols: u64) -> str {
+    if columns(line) <= cols || columns(line[0..at]) + 12 < cols { return cut(line, cols) }
+    let from = at
+    let back: u64 = 0
+    while from > 0 && back < cols / 3 { from = char_before(line, from); back += 1 }
+    while from < at && !is_blank(std.text.byte(line, from)) { from = char_after(line, from) }
+    cut("…${line[from..line.len()]}", cols)
+}
+
+fn test_shelf(name: str) -> Shelf needs { std.sys.Fs } {
+    let dir = "/tmp/muoi-test-notes-$name"
+    std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} }
+    Shelf { dir }
+}
+
+fn sheet_with(mut n: Shelf, text: str) -> Sheet {
+    let sheet = n.new_sheet()
+    sheet.pad.write(text)
+    sheet.due = 1
+    sheet
+}
+
+fn floats(s: State) -> bool { s.notes.float.id != 0 }
+
+test "a note is named after its title" {
+    assert slug_of("# Chợ cuối tuần!") == "cho-cuoi-tuan" && slug_of("日本語") == "note" && slug_of("  a / b  ") == "a-b"
+    assert note_title("\n\n## **Release** list\n- [ ] x") == "Release list" && note_title("") == ""
+    assert is_named("shop.md", "shop") && is_named("shop-12.md", "shop") && !is_named("shop-list.md", "shop")
+}
+
+test "a new note makes its file with its first words, and the file follows the title" {
+    provide { std.sys.Host } {
+        let n = test_shelf("new")
+        let sheet = sheet_with(mut n, "Sho")
+        assert n.save(mut sheet) == Saved.Fine && sheet.file == "sho.md"
+        sheet.pad.write("pping")
+        assert n.save(mut sheet) == Saved.Fine && sheet.file == "shopping.md"
+        assert !std.sys.Fs.exists(n.path("sho.md"))? && read_note(n.path("shopping.md")) == .Some("Shopping")
+        assert n.list.len() == 1 && !n.read() && n.list[0].id == sheet.id
+        let twin = sheet_with(mut n, "Shopping")
+        assert n.save(mut twin) == Saved.Fine && twin.file == "shopping-2.md"
+        let blank = sheet_with(mut n, "x")
+        assert n.save(mut blank) == Saved.Fine
+        blank.pad.select_all()
+        blank.pad.write(" ")
+        n.closed.push(blank)
+        assert n.put_away() && !std.sys.Fs.exists(n.path("x.md"))? && n.list.len() == 2
+    }
+}
+
+test "an edit from elsewhere is never written over" {
+    provide { std.sys.Host } {
+        let n = test_shelf("both")
+        let sheet = sheet_with(mut n, "Plan\none")
+        assert n.save(mut sheet) == Saved.Fine
+        std.sys.Fs.write(n.path("plan.md"), std.bytes.of_str("Plan\none\nfrom elsewhere"))?
+        // With nothing to save, the sheet takes the new text.
+        assert n.read() && n.catch_up(mut sheet) && sheet.pad.text == "Plan\none\nfrom elsewhere"
+        std.sys.Fs.write(n.path("plan.md"), std.bytes.of_str("Plan\ntheirs"))?
+        sheet.pad.write(" mine")
+        sheet.due = 1
+        assert n.save(mut sheet) == Saved.Both && sheet.file == "plan-2.md"
+        assert read_note(n.path("plan.md")) == .Some("Plan\ntheirs") && std.text.contains(read_note(n.path("plan-2.md")) ?? "", "mine")
+        assert n.read() && n.list.len() == 2 && n.at(sheet.id).is_some()
+        // One that is no longer text cannot be compared, so it stays too.
+        let strange: Vec<u8> = [0xffu8, 0xfeu8, 0x41u8]
+        std.sys.Fs.write(n.path("plan-2.md"), strange)?
+        sheet.pad.write(" more")
+        assert n.save(mut sheet) == Saved.Both && sheet.file == "plan-3.md" && std.sys.Fs.read(n.path("plan-2.md"))?.len() == 3
+    }
+}
+
+test "a note too long to read back stays in its one file" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-note")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let n = Shelf { dir: tmp.path() }
+        let sheet = n.new_sheet()
+        sheet.pad = new_pad("Plan\n", 5)
+        while sheet.pad.text.len() <= NOTE_LIMIT { sheet.pad.text.push("a line of a note that grew for years\n") }
+        for _ in 0..3 { assert n.save(mut sheet) is .Fine; sheet.pad.write("more") }
+        assert std.sys.Fs.list(tmp.path())?.len() == 1
+    }
+}
+
+test "a folder that cannot be written keeps the text" {
+    provide { std.sys.Host } {
+        let n = Shelf { dir: "/dev/null/notes" }
+        n.closed.push(sheet_with(mut n, "Kept"))
+        assert n.put_away() && n.closed.len() == 1 && n.closed[0].pad.text == "Kept" && n.say.len() > 0
+        assert n.sheet(n.closed[0].id) is .Some(back) && back.pad.text == "Kept" && n.closed.len() == 0
+    }
+}
+
+test "a search finds words in the title and in the text, without accents" {
+    let n = Shelf {}
+    n.list = [made_note(1, "a.md", "# Chợ cuối tuần\n- [ ] cà phê sữa đá\n- trứng", 3, 0), made_note(2, "b.md", "Cà phê\nquán ở góc đường", 2, 0), made_note(3, "c.md", "Release\nship it", 1, 0)]
+    let found = n.find("ca phe")
+    assert found.len() == 2 && found[0].id == 2 && found[1].id == 1 && found[0].hits.len() == 5
+    assert n.find("").len() == 3 && n.find("cho sua").len() == 1 && n.find("zzz").len() == 0
+    let (line, hits) = note_line(n.list[0], ["sua"], 40)
+    assert line == "cà phê sữa đá" && hits.len() == 3
+    assert note_line(n.list[1], [], 40).0 == "quán ở góc đường"
+    let long = made_note(4, "d.md", "T\none two three four five six seven eight nine ten needle", 0, 0)
+    let (part, marks) = note_line(long, ["needle"], 20)
+    assert std.text.contains(part, "needle") && columns(part) <= 20 && marks.len() == 6
+}

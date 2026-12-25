@@ -1,0 +1,458 @@
+/// Muỗi, a keyboard launcher on pkg/ui: one non-activating floating panel. The process stays running
+/// with the panel hidden; SIGUSR1 shows or hides it and SIGTERM quits.
+namespace muoi
+
+const ICON_PX: u64 = 36
+const ICONS_PER_TURN: u64 = 12
+/// pkg/ui holds 256 images per window, so only recently selected apps keep a colour icon.
+const COLOUR_ICONS: u64 = 16
+
+fn run_job(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Mac, Board, std.sys.Process } {
+    match s.job {
+        .None => return
+        .Reveal(path) => { reveal(path, s.home); s.done = true }
+        .CopyPath(path) => {
+            let copied = write_board(Board.general(Board.class()), std.bytes.of_str(whole_path(path, s.home)), false) is .Some(_)
+            tell(mut s, copied, "path copied", "could not copy it", Cue.Done)
+        }
+        .Run { app, action } => match action {
+            .Pin => toggle_pin(mut s, app)
+            .Quit => quit_app(mut s, app, false)
+            .ForceQuit => quit_app(mut s, app, true)
+            .Trash => trash_app(mut s, app)
+            _ => {}
+        }
+    }
+    s.job = Job.None
+    r.invalidate(Win.Panel)
+}
+
+/// Loads the colour icon of the selected app, or of the app a clip came from, and drops the oldest one past `COLOUR_ICONS`.
+fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>) needs { ui.WindowHost, Mac, std.Unsafe } {
+    let .Some(a) = shown_app(s) else { return }
+    if !s.apps[a].icon.is_none() || loaded.contains(a) { return }
+    if loaded.len() >= COLOUR_ICONS {
+        let old = loaded.remove(0) catch { std.NotFound { .. } => return }
+        release(mut r, s.apps[old].icon)
+        s.apps[old].icon = ui.ImageId.none()
+    }
+    loaded.push(a)
+    let rgba = icon_rgba(s.apps[a].path, ICON_PX)
+    if rgba.len() == 0 { return }
+    s.apps[a].icon = upload(mut r, rgba, ICON_PX)
+    r.invalidate(Win.Panel)
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
+    if std.sys.Env.arg(0) == .Some(ALONE_FLAG) { provide { Alone, std.sys.ProcSys } { return run_alone() } }
+    if std.sys.Env.arg(0) == .Some(TRADE_FLAG) { provide { Trade, std.sys.FsSys } { return trade_update() } }
+    provide { Speaker, Threads, Flags, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, std.Unsafe, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+        let home = std.sys.Env.var("HOME") ?? ""
+        scope {
+            let (wire, worker) = ai_wire("$home/Library/Application Support/dev.louishuyng.muoi-chatgpt.lock")
+            let job = fork { ai_worker(worker) }
+            let errands = std.sync.Channel.new<Errand>(64)
+            let listens = std.sync.Channel.new<bool>(8)
+            let answers = std.sync.Channel.new<Answer>(64)
+            let ask = errands.sink()
+            let listen = listens.sink()
+            let news = errands.sink()
+            let reply = answers.sink()
+            let keeper = fork { keep_files(home, errands, reply) }
+            let watcher = fork { watch_files(home, listens, news) }
+            let files = FileWire { ask: move ask, listen: move listen, answers: move answers }
+            let orders = std.sync.Channel.new<ExtAsk>(64)
+            let told = std.sync.Channel.new<ExtNews>(16)
+            let order = orders.sink()
+            let telling = told.sink()
+            let me = own_path()
+            let env = extension_env(home)
+            let runner = fork { run_programs(home, env, me, orders, telling) }
+            let programs = ExtWire { ask: move order, news: move told }
+            let looks = std.sync.Channel.new<UpdateAsk>(8)
+            let found = std.sync.Channel.new<UpdateNews>(64)
+            let look = looks.sink()
+            let finding = found.sink()
+            let app = app_of_program(me)
+            let version = version_of(app)
+            let updater = fork { run_updates(app, version, looks, finding) }
+            let updates = UpdateWire { ask: move look, news: move found }
+            let gets = std.sync.Channel.new<StoreAsk>(16)
+            let brought = std.sync.Channel.new<StoreNews>(64)
+            let get = gets.sink()
+            let bringing = brought.sink()
+            let store_dir = own_dir("store")
+            let keeper_of_store = fork { run_store(home, store_dir, gets, bringing) }
+            let store = StoreWire { ask: move get, news: move brought }
+            let current: Option<Task> = .Some(move wire)
+            let code = run(mut current, files, programs, updates, store)
+            close_store_wire(move store)
+            keeper_of_store.join_ok()
+            bringing.release()
+            gets.release()
+            close_update_wire(move updates)
+            updater.join_ok()
+            finding.release()
+            looks.release()
+            close_ext_wire(move programs)
+            runner.join_ok()
+            telling.release()
+            orders.release()
+            close_file_wire(move files)
+            watcher.join_ok()
+            keeper.join_ok()
+            news.release()
+            reply.release()
+            errands.release()
+            listens.release()
+            if move current is .Some(w) { close_ai_wire(move w) }
+            job.join_ok()
+            release_ai_worker(move worker)
+            code
+        }
+    }
+}
+
+/// Reads the signals that arrived; true when one of them asks the process to quit.
+fn take_signals(mut s: State, watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    if !s.signalled { return false }
+    s.signalled = false
+    let quit = false
+    while (std.sys.Signals.try_recv(watcher) catch { std.sys.IoError { .. } => .None }) is .Some(signal) {
+        if signal is .Term { quit = true } else if s.shown { s.done = true } else { s.wanted = true }
+    }
+    quit
+}
+
+/// Reads which apps are pinned or running.
+fn mark_apps(mut s: State) needs { Mac } {
+    let pins = read_list("pins")
+    let running = running_paths()
+    s.open_n = 0
+    for i in 0..s.apps.len() {
+        s.apps[i].running = running.contains(s.apps[i].path)
+        s.apps[i].pinned = is_pinned(pins, s.apps[i].path)
+        if s.apps[i].running && !s.apps[i].gone { s.open_n += 1 }
+    }
+}
+
+/// Clears what the last use left.
+fn refresh(mut s: State) needs { Mac, Board, std.sys.Clock } {
+    s.uses.now = std.sys.Clock.wall().ns / 1_000_000_000
+    s.uses.front = front_path()
+    mark_apps(mut s)
+    s.reduced = wants_reduced_motion()
+    open_view(mut s, View.Open)
+}
+
+/// Reads the app folders again and updates the list when an app came or went.
+fn rescan(mut s: State, home: str, mut icons: Vec<u64>) -> bool needs { std.sys.Fs, Mac } {
+    if !merge_apps(mut s.apps, scan_apps(home), mut icons) { return false }
+    mark_apps(mut s)
+    s.rows = list_rows(s)
+    s.sel = std.num.min<u64>(s.sel, std.num.max<u64>(s.rows.len(), 1) - 1)
+    count_to(mut s, counted(s), true)
+    true
+}
+
+/// Takes a reading when one is due, and loads the mosquito's picture for it.
+fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter) needs { Proc, std.sys.Clock, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    if now >= s.monitor.due {
+        if s.monitor.readings == 0 { meter = new_meter() }
+        let usage = read_usage(mut meter, s.apps)
+        let totals = read_totals(mut meter)
+        take_reading(mut s, move usage, totals)
+        s.monitor.due = now + (if s.monitor.readings == 1 { FIRST_GAP_NS } else { s.choices[EVERY] * 1_000_000_000 })
+        r.invalidate(Win.Panel)
+    }
+    let level = bug_level(s)
+    if s.bugs[level].is_none() {
+        s.bugs[level] = upload(mut r, bug_rgba(level, paint(s)), BUG_CELLS * BUG_CELL_PX)
+        r.invalidate(Win.Panel)
+    }
+}
+
+/// Puts on what the user picked, under the blood: the theme with its pictures, the window size around
+/// the same centre, and the list out or in.
+fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>, mut next_icon: u64) needs { ui.WindowHost } {
+    let was = (win_w(s), win_h(s))
+    let repaint = s.worn.theme != s.taste.theme
+    s.worn = Worn { theme: s.taste.theme, window: s.taste.window }
+    s.origin = ui.app.Point { x: s.origin.x + (was.0 - win_w(s)) / 2.0, y: s.origin.y + (was.1 - win_h(s)) / 2.0 }
+    s.rolled = !wants_list(s)
+    if !in_settings(s) { select(mut s, s.sel) }
+    if !repaint { return }
+    for i in 0..BUG_LEVELS {
+        release(mut r, s.bugs[i])
+        s.bugs[i] = ui.ImageId.none()
+    }
+    icons.clear()
+    for row in filter(s, "") { if app_of(row) is .Some(a) { icons.push(a) } }
+    next_icon = 0
+}
+
+fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: UpdateWire, store: StoreWire) -> u8 needs { Speaker, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.Unsafe, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+    // What Muỗi writes is for this user alone.
+    let _ = Mac.umask(0o077u16)
+    stay_out_of_dock()
+    let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Usr1]) catch { std.sys.IoError { .. } => return 1 }
+    defer { signals.close() catch { std.sys.IoError { .. } => {} } }
+    let signal_fd = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { -1 }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let icons: Vec<u64> = []
+    let s = State { odo: ui.kit.Odometer.new(0, 3, 0.45), apps: scan_apps(home), rows: [], features: features_from(read_list("features")), choices: choices_from(read_list("choices")), monitor: new_monitor(), keys: chords_from(read_list("keys")), leader: leader_from(read_list("keys")), signal_fd, wanted: true }
+    s.home = home.clone()
+    s.ext.allowed = read_list("extensions")
+    s.ext.owned = owned_from(read_list("owned"))
+    s.store.dir = own_dir("store")
+    read_store(mut s, read_list("store"))
+    // The shortcuts of extensions need their list before the panel shows.
+    if s.features.contains(Feature.Extensions) { s.ext.asks.push(ExtAsk.Look) }
+    s.update.app = app_of_program(own_path())
+    s.update.version = version_of(s.update.app)
+    read_updates(mut s.update, read_list("updates"))
+    read_start(mut s.update, std.sys.Env.arg(0) ?? "", std.sys.Env.arg(1) ?? "")
+    if std.sys.Env.arg(2) == .Some("hide") { s.wanted = false }
+    s.clip.keeps = read_list("clipboard").contains("keep=on")
+    s.clip.dir = clipboard_dir()
+    close_dir(s.clip.dir)
+    close_dir(improve_dir())
+    close_dir(suggestions_dir())
+    if s.clip.keeps { s.clip.clips = load(s.clip.dir) }
+    let uses_dir = suggestions_dir()
+    s.uses.list = load_uses(uses_dir, std.sys.Clock.wall().ns / 1_000_000_000)
+    let link_dir = links_dir()
+    close_dir(link_dir)
+    s.links.list = load_links(link_dir)
+    rechord(mut s)
+    let box_turns: u64 = 0
+    let link_keys: Vec<(u64, Chord)> = []
+    let ext_keys: Vec<(u64, Chord)> = []
+    s.caps.on = read_list("caps").contains("lead=on")
+    s.caps.ask = CapsAsk.Check
+    run_caps(mut s)
+    s.access.later = read_list("access").contains("later=on")
+    s.picks_apps = picks_apps()
+    s.improve.dir = improve_dir()
+    s.improve.last = read_last(s.improve.dir)
+    for saved in read_list("chatgpt") { s.improve.saved = saved.clone() }
+    s.improve.ai.defaults = read_ai_defaults(s.improve.saved)
+    read_chat(mut s.chat, read_list("ask"))
+    if s.features.contains(Feature.Improve) || s.features.contains(Feature.Ask) { load_ai_models(mut s.improve.ai) }
+    for _ in 0..BUG_LEVELS { s.bugs.push(ui.ImageId.none()) }
+    s.taste = taste_from(read_list("look"))
+    if !has_font(FONT_NAME) { s.usual_font = FONT_SPARE }
+    if !has_font(s.taste.font) { s.taste.font = s.usual_font.clone() }
+    s.worn = Worn { theme: s.taste.theme, window: s.taste.window }
+    refresh(mut s)
+    // The first icons to load are the ones the list opens with.
+    for r in s.rows { if app_of(r) is .Some(a) { icons.push(a) } }
+    read_notes(mut s, read_list("notes"))
+    let grip = NoteGrip {}
+    let folder_turns: u64 = 0
+    let input: Option<Obj> = .None
+    let latin = false
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    let _ = load_faces(mut s, mut r)
+    r.set_idle_wait_ms(4)
+    let ready = false
+    let coloured: Vec<u64> = []
+    let next_icon: u64 = 0
+    let hotkeys: Vec<Option<Chord>> = []
+    for _ in 0..ACTION_COUNT { hotkeys.push(.None) }
+    let meter = new_meter()
+    let vein_meter = new_meter()
+    let vein_round: Option<Round> = .None
+    let scan_due = false
+    let center = read_center()
+    s.origin = origin_at(s, center)
+    let start_mouse = ui.app.Point { x: 0.0, y: 0.0 }
+    let start_origin = s.origin
+    let sounds = load_sounds(sounds_dir())
+    while r.next(mut s, shell, draw, on) {
+        let pool = Mac.push_pool()
+        defer Mac.pop_pool(pool)
+        if take_signals(mut s, signals) { r.request_quit() }
+        if s.drag_begin {
+            s.drag_begin = false
+            start_mouse = mouse()
+            start_origin = s.origin
+        }
+        if s.dragging { drag_to(mut s, start_mouse, start_origin) }
+        if s.drag_end {
+            s.drag_end = false
+            if is_box(s) { s.improve.bite.moved = true } else { center = save_center(s) }
+        }
+        let clip_wait = run_clipboard(mut s, mut r)
+        let account_wait = run_account(mut s, mut wire, std.sys.Clock.now())
+        let improve_wait = std.num.min<u64>(account_wait, std.num.min<u64>(run_improve(mut s, mut r), run_chat(mut s, mut r)))
+        if s.chat.refocus {
+            s.chat.refocus = false
+            let _ = r.send(mut s, Win.Panel, .Boot, on)
+        }
+        let access_wait = run_access(mut s, mut r)
+        let drawing = false
+        let asked = s.files.since
+        let file_wait = run_files(mut s, files, std.sys.Clock.now())
+        if asked != s.files.since { r.invalidate(Win.Panel) }
+        if s.files.open && s.files.since.is_none() {
+            s.files.open = false
+            let _ = r.send(mut s, Win.Panel, .OpenNth(s.sel), on)
+        }
+        if s.shown && run_news(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel); drawing = true }
+        let ext_wait = run_extensions(mut s, mut r, programs, std.sys.Clock.now())
+        ext_wait = std.num.min<u64>(ext_wait, run_store_wire(mut s, mut r, store, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()))
+        if s.ext.shows_folder { s.ext.shows_folder = false; show_programs(mut s) }
+        if ready && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) { r.request_quit() }
+        sound(mut s, mut sounds)
+        if s.done && s.shown {
+            s.shown = false
+            leave_access(mut s)
+            s.had_focus = false
+            s.dragging = false
+            if s.worn != (Worn { theme: s.taste.theme, window: s.taste.window }) { change_look(mut s, mut r, mut icons, mut next_icon) }
+            s.flow = Flow {}
+            if s.launch.len() > 0 { open_app(s.launch, "", home) }
+            s.launch = ""
+            if s.caps.on { s.caps.ask = CapsAsk.Check }
+            forget_chat(mut s)
+            s.notes.stale = s.features.contains(Feature.Notes)
+            // Clears the last search now, so the next open does not start with a frame of it.
+            refresh(mut s)
+            r.invalidate(Win.Panel)
+        }
+        s.done = false
+        box_turns = run_file_box(mut s, box_turns)
+        folder_turns = run_folder_box(mut s, folder_turns)
+        let link_wait = run_links(mut s, mut r, link_dir, home)
+        if s.shown && is_box(s) && !s.dragging && !s.improve.bite.moved { s.origin = place(s, center) }
+        if s.wanted && r.is_open(Win.Panel) && (s.next != View.Improve || s.improve.back || lift_text(mut s, std.sys.Clock.now())) {
+            s.wanted = false
+            if ready { refresh(mut s) }
+            if s.next != View.Open { open_view(mut s, s.next) }
+            if s.notes.landing.id != 0 { let sheet = s.notes.landing.clone(); s.notes.landing = Sheet {}; show_page(mut s, sheet); s.notes.boot_page = AIMS }
+            if s.notes.chosen { s.notes.chosen = false; show_folder(mut s) }
+            if s.improve.back { s.note = s.improve.back_note.clone() }
+            s.improve.back = false
+            s.next = View.Open
+            s.clip.trusted = can_paste()
+            if s.clip.trusted && s.access.later { s.access.later = false; s.access.later_changed = true }
+            if s.view == View.Clipboard && s.access.clip is .Some(_) { relist_clips(mut s, s.access.clip) }
+            if s.access.step == AccessStep.Idle { s.access.clip = .None }
+            s.clip.target = board_frontmost()
+            s.clip.zone = zone_seconds()
+            s.clip.now = std.sys.Clock.wall().ns / 1_000_000_000
+            scan_due = ready
+            s.origin = place(s, center)
+            // No fade: macOS can hold a window's alpha changes back for half a second.
+            s.shown = true
+            if s.features.contains(Feature.Extensions) { s.ext.asks.push(ExtAsk.Look) }
+            s.cue = .Some(Cue.Show)
+            if ready { let _ = r.send(mut s, Win.Panel, .Boot, on) }
+            if take_landing(mut s) is .Some(k) { let _ = r.send(mut s, Win.Panel, .Ext(.Call(k)), on) }
+            if s.links.prefill.len() > 0 { let _ = r.send(mut s, Win.Panel, .Query(s.links.prefill.clone()), on) }
+            if s.links.say.len() > 0 { s.note = s.links.say.clone() }
+            s.links.prefill = ""
+            s.links.say = ""
+            greet(mut s, std.sys.Clock.now())
+            r.invalidate(Win.Panel)
+        } else if scan_due {
+            scan_due = false
+            if rescan(mut s, home, mut icons) { r.invalidate(Win.Panel) }
+        }
+        let note_wait = if ready { run_notes(mut s, mut r, mut grip, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        // Telex must reach a note and stay away from a search.
+        if latin != wants_latin(s) {
+            latin = !latin
+            if latin { input = use_latin_input() } else { restore_input(input); input = .None }
+        }
+        run_job(mut s, mut r)
+        sound(mut s, mut sounds)
+        if s.caps.ask != CapsAsk.None { run_caps(mut s); r.invalidate(Win.Panel) }
+        if ready { sync_hotkeys(mut s, mut r, mut hotkeys); sync_chords(mut s, mut r, LINK_HOTKEY, wanted_links(s), mut link_keys); sync_chords(mut s, mut r, EXT_HOTKEY, if s.settings.recording { [] } else { s.ext.chords.clone() }, mut ext_keys) }
+        if s.shown && flow_to(mut s, std.sys.Clock.now()) {
+            change_look(mut s, mut r, mut icons, mut next_icon)
+            // The work above took time that the blood should not skip.
+            if s.flow.kind != Pour.None { s.flow.began = std.sys.Clock.now() - (FALL_MS * 1_000_000.0).to_u64() }
+        }
+        if s.flow.kind != Pour.None { r.invalidate(Win.Panel) }
+        if run_gulp(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel) }
+        if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
+        if s.taste_changed {
+            s.taste_changed = false
+            write_list("look", taste_lines(s.taste))
+        }
+        if s.keys_changed {
+            s.keys_changed = false
+            write_list("keys", changed_lines(s.keys, s.leader))
+        }
+        if s.uses.changed && !s.shown {
+            s.uses.changed = false
+            let _ = save_uses(uses_dir, s.uses.list)
+        }
+        if s.prefs_changed {
+            s.prefs_changed = false
+            write_list("features", feature_lines(s.features))
+            write_list("choices", choice_lines(s.choices))
+        }
+        if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter) }
+        let vein_wait = if ready { run_veins(mut s, mut r, mut vein_meter, mut vein_round) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        if ready && s.flow.kind == Pour.None && !s.gulp.moves { run_icons(mut s, mut r) }
+        if ready && s.shown { load_colour(mut s, mut r, mut coloured) }
+        let picturing = ready && s.flow.kind == Pour.None && load_pic(mut s, mut r)
+        if !ready && r.is_open(Win.Panel) {
+            // Glass that shows nothing: with it on, the window has no background of its own to draw.
+            let k = ui.GlassKnobs.glass(ui.GlassStyle.Clear, 0.0)
+            k.glass_opacity = 0.0
+            k.frost_opacity = 0.0
+            k.tint_alpha = 0.0
+            let _ = ui.WindowHost.set_glass(r.window_handle(Win.Panel), [k])
+            clear_window()
+            answer_macos()
+            say_it_runs(s.update)
+            let _ = r.send(mut s, Win.Panel, .Boot, on)
+            ready = true
+        } else if ready && next_icon < icons.len() && (s.flow.kind == Pour.None && !is_pouring(s) || next_icon < ICONS_PER_TURN) {
+            // Under the blood only the icons in view, so that it keeps its pace.
+            {
+                let end = std.num.min<u64>(icons.len(), next_icon + ICONS_PER_TURN)
+                for k in next_icon..end {
+                    let a = icons[k]
+                    let rgba = icon_rgba(s.apps[a].path, ICON_PX)
+                    if rgba.len() == 0 { continue }
+                    release(mut r, s.apps[a].dither)
+                    s.apps[a].dither = upload(mut r, styled_icon(rgba, ICON_PX, paint(s)), ICON_PX)
+                }
+                next_icon = end
+            }
+            r.invalidate(Win.Panel)
+        }
+        let reading = ready && !fonts_read(s) && !s.shown && !s.notes.float.moves()
+        if reading { read_fonts(mut s) }
+        let looking = ready && look_at_used(mut s, std.sys.Clock.wall().ns / 1_000_000_000)
+        let busy = scan_due || !ready || next_icon < icons.len() || reading || looking || picturing || s.fonts.picking && !fonts_read(s)
+        let watching = s.shown && s.view == View.Monitor
+        if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
+        link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, note_wait), ext_wait)
+        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves { 4 } else if watching { until(s.monitor.due) } else if s.shown && s.gulp.next > 0 { until(s.gulp.next) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(clip_wait, improve_wait)))
+    }
+    restore_input(input)
+    keep_notes(mut s)
+    if s.caps.on { give_caps_back() }
+    0
+}
+
+test "a panel that resizes while hidden stays open the next time" {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords(HYPER), leader: HYPER }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Focus(true), mut cmds)
+    s.shown = true
+    on(mut s, .Focus(false), mut cmds)
+    assert !s.done
+    on(mut s, .Focus(true), mut cmds)
+    on(mut s, .Focus(false), mut cmds)
+    assert s.done
+}

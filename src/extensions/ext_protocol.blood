@@ -1,0 +1,102 @@
+/// What an extension and Muỗi say to each other: one JSON object a line, each way.
+/// docs/extensions.md describes it for people who write one.
+namespace muoi
+
+@derive(std.Json) pub struct ExtAction { id: str, title: str }
+@derive(std.Json) pub struct ExtItem { id: str, title: str, note: str = "", tag: str = "" }
+@derive(std.Json) pub struct ExtFact { name: str, value: str }
+/// With `options` it is a choice, else text.
+@derive(std.Json) pub struct ExtField { id: str, label: str, value: str = "", options: Vec<str> = [] }
+
+/// Muỗi draws it, so it follows the user's theme, font, size and keys.
+@derive(std.Json)
+@std.Json(tag: "show", rename_all: "lowercase")
+pub enum ExtScreen {
+    List { title: str, id: str = "", items: Vec<ExtItem> = [], actions: Vec<ExtAction> = [] }
+    Page { title: str, id: str = "", text: str = "", facts: Vec<ExtFact> = [], actions: Vec<ExtAction> = [] }
+    Form { title: str, id: str = "", fields: Vec<ExtField>, send: str = "send" }
+    /// `seconds`: 0 to type to the end of the text.
+    Type { title: str, id: str = "", text: str, seconds: u64 = 0, actions: Vec<ExtAction> = [] }
+}
+
+@derive(std.Json)
+@std.Json(tag: "do", rename_all: "lowercase")
+pub enum ExtWish { Copy { text: str }, Open { link: str }, Close, Say { text: str } }
+
+pub enum ExtLine { Show(ExtScreen), Wish(ExtWish), Refused(str), Noise }
+
+const MOST_ITEMS: u64 = 1000
+const MOST_EXT_ACTIONS: u64 = 9
+const MOST_FIELDS: u64 = 12
+const LONGEST_LINE: u64 = 1_048_576
+
+fn ext_title(x: ExtScreen) -> str { match x { .List { title, .. } | .Page { title, .. } | .Form { title, .. } | .Type { title, .. } => title.clone() } }
+
+fn ext_id(x: ExtScreen) -> str { match x { .List { id, .. } | .Page { id, .. } | .Form { id, .. } | .Type { id, .. } => id.clone() } }
+
+/// Why Muỗi will not show it.
+fn screen_refusal(x: ExtScreen) -> Option<str> {
+    match x {
+        .List { items, actions, .. } => if items.len() > MOST_ITEMS { .Some("it sent ${items.len()} rows, $MOST_ITEMS is the most") } else if actions.len() > MOST_EXT_ACTIONS { .Some("$MOST_EXT_ACTIONS actions is the most") } else { .None }
+        .Page { actions, .. } => if actions.len() > MOST_EXT_ACTIONS { .Some("$MOST_EXT_ACTIONS actions is the most") } else { .None }
+        .Form { fields, .. } => if fields.len() == 0 { .Some("it sent a form without fields") } else if fields.len() > MOST_FIELDS { .Some("$MOST_FIELDS fields is the most") } else { .None }
+        .Type { text, seconds, actions, .. } => if actions.len() > MOST_EXT_ACTIONS { .Some("$MOST_EXT_ACTIONS actions is the most") } else { type_refusal(text, seconds) }
+    }
+}
+
+/// A line that is not an object, such as a stray print, is noise.
+fn read_ext_line(line: str) -> ExtLine {
+    let text = std.text.trim(line)
+    if !text.starts_with("{") { return .Noise }
+    let v = json_value(text)
+    if json_text(v, "do").len() > 0 {
+        let wish = std.json.decode<ExtWish>(text) catch { std.json.Bad { .. } => return .Refused("it asked for “${cut(json_text(v, "do"), 16)}” in a way Muỗi cannot read") }
+        return .Wish(move wish)
+    }
+    let kind = json_text(v, "show")
+    if kind.len() == 0 { return .Refused("it sent a line without “show” or “do”") }
+    let screen = std.json.decode<ExtScreen>(text) catch { std.json.Bad { .. } => return .Refused("it sent a ${cut(kind, 16)} that Muỗi cannot read") }
+    if screen_refusal(screen) is .Some(why) { return .Refused(why) }
+    .Show(move screen)
+}
+
+fn json_line(pairs: Vec<(str, str)>) -> str {
+    let out = "{"
+    for i in 0..pairs.len() { out.push("${if i > 0 { "," } else { "" }}${json_quote(pairs[i].0)}:${json_quote(pairs[i].1)}") }
+    out.push("}\n")
+    out
+}
+
+fn json_quote(text: str) -> str { std.json.encode<str>(text) }
+
+fn send_line(screen: str, values: Vec<(str, str)>) -> str {
+    let inner = std.text.trim(json_line(values))
+    "{\"on\":\"send\",\"screen\":${json_quote(screen)},\"values\":$inner}\n"
+}
+
+test "a screen reads back, and the extra fields of a newer extension are skipped" {
+    let .Show(.List { title, items, .. }) = read_ext_line("{\"show\":\"list\",\"title\":\"a\",\"items\":[{\"id\":\"1\",\"title\":\"b\",\"glow\":3}],\"later\":true}") else { assert false; return }
+    assert title == "a" && items.len() == 1 && items[0].note == ""
+    let .Wish(.Copy { text }) = read_ext_line("{\"do\":\"copy\",\"text\":\"chào\"}") else { assert false; return }
+    assert text == "chào"
+    assert read_ext_line("{\"do\":\"close\"}") is .Wish(.Close)
+}
+
+test "a stray print is noise, and a screen that Muỗi cannot show says why" {
+    assert read_ext_line("Traceback (most recent call last):") is .Noise && read_ext_line("") is .Noise
+    assert read_ext_line("{\"show\":\"canvas\",\"title\":\"x\"}") is .Refused(_)
+    assert read_ext_line("{\"show\":\"list\",\"title\":7}") is .Refused(_)
+    assert read_ext_line("{\"do\":\"run\",\"text\":\"rm\"}") is .Refused(_)
+    assert read_ext_line("{\"show\":\"form\",\"title\":\"x\",\"fields\":[]}") is .Refused(_)
+    let many = "{\"show\":\"list\",\"title\":\"a\",\"items\":["
+    for i in 0..1001u64 { many.push("${if i > 0 { "," } else { "" }}{\"id\":\"$i\",\"title\":\"b\"}") }
+    many.push("]}")
+    assert read_ext_line(many) is .Refused(why) && why == "it sent 1001 rows, 1000 is the most"
+}
+
+test "what Muỗi says is one line, whatever the user typed" {
+    let line = send_line("new", [("text", "one\n\"two\" \\ ba"), ("kind", "b")])
+    assert std.text.split(line, "\n").len() == 2
+    let v = json_value(line)
+    assert json_text(json_get(v, "values"), "text") == "one\n\"two\" \\ ba" && json_text(v, "on") == "send"
+}

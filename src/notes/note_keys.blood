@@ -1,0 +1,101 @@
+/// What keys, clicks and drags do in a note that is open.
+namespace muoi
+
+/// The keys that write or move in a note; the rest go to the panel or the window.
+fn note_takes(c: Chord) -> bool {
+    let m = c.mods
+    if m.cmd && m.ctrl { return false }
+    match c.key {
+        .Space | .Backspace | .Delete | .Left | .Right | .Up | .Down | .Home | .End | .PageUp | .PageDown => !m.ctrl
+        .Tab => !m.cmd && !m.ctrl && !m.opt
+        .Enter => !m.ctrl && (!m.cmd || m.shift)
+        .Char { ch } => if m.ctrl { ch == 97u32 || ch == 101u32 } else if !m.cmd { false } else if m.opt { ch >= 49u32 && ch <= 51u32 } else if m.shift { ch == 122u32 || ch == 115u32 || ch >= 55u32 && ch <= 57u32 } else { std.text.contains("abceilvxz", std.text.from_scalar(ch)) }
+        _ => false
+    }
+}
+
+/// Does what `c` does in a note, all but the clipboard.
+fn note_key(mut sheet: Sheet, c: Chord) {
+    let m = c.mods
+    let unit = if m.cmd { Unit.Line } else if m.opt { Unit.Word } else { Unit.Char }
+    let text = sheet.pad.text.clone()
+    let at = sheet.pad.caret
+    let goal = sheet.view.goal
+    sheet.view.goal = .None
+    match c.key {
+        .Space => sheet.pad.write(" ")
+        .Backspace => sheet.pad.delete(unit, false)
+        .Delete => sheet.pad.delete(unit, true)
+        .Home => sheet.pad.go(sheet.view.sp.home(text, at), m.shift)
+        .End => sheet.pad.go(sheet.view.sp.end(text, at), m.shift)
+        .Left => if m.cmd { sheet.pad.go(sheet.view.sp.home(text, at), m.shift) } else { sheet.pad.step(unit, false, m.shift) }
+        .Right => if m.cmd { sheet.pad.go(sheet.view.sp.end(text, at), m.shift) } else { sheet.pad.step(unit, true, m.shift) }
+        .Up => if m.cmd { sheet.pad.go(0, m.shift) } else { walk(mut sheet, 1, false, m.shift, goal) }
+        .Down => if m.cmd { sheet.pad.go(text.len(), m.shift) } else { walk(mut sheet, 1, true, m.shift, goal) }
+        .PageUp => walk(mut sheet, 12, false, m.shift, goal)
+        .PageDown => walk(mut sheet, 12, true, m.shift, goal)
+        .Enter => if m.cmd { sheet.pad.check(at) } else { sheet.pad.new_line() }
+        .Tab => {
+            let (from, to) = sheet.pad.range()
+            let line = line_from(text, from)
+            let head = line_head(text, line, line_to(text, line))
+            if m.shift || std.text.contains(text[from..to], "\n") || head.body > head.sign && std.text.byte(text, head.sign) != 35u8 { sheet.pad.shift(!m.shift) } else { sheet.pad.write("  ") }
+        }
+        .Char { ch } => match ch {
+            97 => if m.ctrl { sheet.pad.go(sheet.view.sp.home(text, at), m.shift) } else { sheet.pad.select_all() }
+            101 => if m.ctrl { sheet.pad.go(sheet.view.sp.end(text, at), m.shift) } else { sheet.pad.wrap("`") }
+            98 => sheet.pad.wrap("**")
+            105 => sheet.pad.wrap("*")
+            108 => sheet.pad.link()
+            115 => sheet.pad.wrap("~~")
+            122 => if m.shift { sheet.pad.redo() } else { sheet.pad.undo() }
+            49 => sheet.pad.lead("# ")
+            50 => sheet.pad.lead("## ")
+            51 => sheet.pad.lead("### ")
+            55 => sheet.pad.lead("1. ")
+            56 => sheet.pad.lead("- ")
+            57 => sheet.pad.lead("- [ ] ")
+            _ => {}
+        }
+        _ => {}
+    }
+}
+
+/// ↑ and ↓, `rows` times.
+fn walk(mut sheet: Sheet, rows: u64, down: bool, extend: bool, goal: Option<f32>) {
+    let sp = sheet.view.sp.clone()
+    if sp.rows.len() == 0 { return }
+    let text = sheet.pad.text.clone()
+    let at = sheet.pad.caret
+    let r = sp.rows[sp.row_of(at)]
+    let col = goal ?? r.col_of(text, at).to_f32() * r.k
+    for _ in 0..rows { at = sp.beside(text, at, col, down) }
+    sheet.pad.go(at, extend)
+    sheet.view.goal = .Some(col)
+}
+
+/// A press at column `x` and `y` points down what shows. True when it lands on a link with ⌘.
+fn press_note(mut sheet: Sheet, x: f32, y: f32, clicks: u32, mods: ui.Mods) -> bool {
+    let sp = sheet.view.sp.clone()
+    if sp.rows.len() == 0 { return false }
+    sheet.view.goal = .None
+    let text = sheet.pad.text.clone()
+    let i = sp.row_under(y + sheet.view.at)
+    let r = sp.rows[i]
+    if r.first && r.shape is .Task(_) && r.indent > 0 && x < r.indent.to_f32() - 0.4 && clicks == 1u32 { sheet.pad.check(r.line); return false }
+    let at = sp.byte_in(text, i, x - (if r.shape is .Code { 1.2 } else { 0.0 }))
+    if mods.cmd && address_at(text, at) is .Some(_) { sheet.pad.go(at, false); return true }
+    match clicks {
+        2 => sheet.pad.pick_word(at)
+        3 => sheet.pad.pick_line(at)
+        _ => { sheet.pad.go(at, mods.shift); sheet.view.held = true }
+    }
+    false
+}
+
+fn pull_note(mut sheet: Sheet, x: f32, y: f32) {
+    let sp = sheet.view.sp.clone()
+    if !sheet.view.held || sp.rows.len() == 0 { return }
+    let at = sp.byte_in(sheet.pad.text, sp.row_under(y + sheet.view.at), x)
+    if at != sheet.pad.caret { sheet.pad.go(at, true) }
+}

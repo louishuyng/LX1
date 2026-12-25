@@ -1,0 +1,47 @@
+/// The maker's tool that signs a release. It is a program of its own and not part of the app.
+namespace muoi.sign
+
+/// `key`: a file with the secret seed, which `make update-key` writes. Prints the public key, or for a
+/// zip and its version the text of `update.txt`.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    let what = std.sys.Env.arg(0) ?? ""
+    let key = std.sys.Env.arg(1) ?? ""
+    if what == "key" { return make_key(key) }
+    if what == "check" { return check_ours(key, std.sys.Env.arg(2) ?? "", std.sys.Env.arg(3) ?? "") }
+    if what != "sign" { std.sys.Stdio.eprintln("key <file> | sign <file> <zip> <version> <oldest macOS> | check <app> <image> <version>"); return 64 }
+    let zip = std.sys.Env.arg(2) ?? ""
+    let bytes = std.sys.Fs.read(zip) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot read $zip"); return 1 } }
+    let .Some(seed) = read_seed(key) else { std.sys.Stdio.eprintln("cannot read the key in $key"); return 1 }
+    let r = muoi.Release { muoi: 1, version: std.sys.Env.arg(3) ?? "", macos: std.sys.Env.arg(4) ?? "", size: bytes.len(), sha256: std.enc.hex_str(std.crypto.sha256(bytes)) }
+    let text = muoi.sign_release(r, seed)
+    // Muỗi itself has to take it, so a key that the app does not know is refused here.
+    if muoi.read_release(text, muoi.RELEASE_KEYS) is .None { std.sys.Stdio.eprintln("Muỗi would refuse this: look at the version, and at RELEASE_KEYS in src/update/release.blood"); return 1 }
+    say(text)
+}
+
+/// The app as Muỗi checks an update, and the image that people download.
+fn check_ours(app: str, image: str, version: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    if !muoi.is_proven(app, version) { std.sys.Stdio.eprintln("$app is not Muỗi $version, signed by its maker and known to Apple"); return 1 }
+    let maker = std.text.split(muoi.OURS, " and identifier")[0].clone()
+    if muoi.run_tool(["/usr/bin/codesign", "--verify", "--strict", "-R", maker, image.clone()]) is .None { std.sys.Stdio.eprintln("$image is not signed by the maker of Muỗi"); return 1 }
+    say("$app and $image are ours\n")
+}
+
+fn read_seed(path: str) -> Option<[u8; 32]> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None }
+    let seed: [u8; 32] = [0u8; 32]
+    let n = std.enc.hex_decode(std.text.trim(text), mut seed) catch { std.Malformed { .. } => return .None }
+    if n == 32 { .Some(seed) } else { .None }
+}
+
+fn make_key(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random } {
+    if std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => true } { std.sys.Stdio.eprintln("$path is there already"); return 1 }
+    let seed = std.crypto.ed25519_keygen() catch { std.os.Errno { .. } => return 1 }
+    std.sys.Fs.write(path, std.bytes.of_str("${std.enc.hex_str(seed)}\n")) catch { std.sys.IoError { .. } => return 1 }
+    say("${std.enc.hex_str(std.crypto.ed25519_public(seed))}\n")
+}
+
+fn say(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 1 }
+    0
+}

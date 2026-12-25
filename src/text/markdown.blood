@@ -1,0 +1,324 @@
+/// An answer in Markdown as lines that fit the panel. Every piece is a place in the text itself, so a
+/// line can be drawn while the text still grows.
+namespace muoi
+
+@derive(Copy, Eq)
+pub enum Ink { Plain, Strong, Code, Quiet }
+
+@derive(Copy, Eq)
+pub enum LineKind { Text, Title, Code, Rule, Question, Trouble, Blank }
+
+/// Bytes `from` to `to` in one ink. `gap`: a space goes before it.
+@derive(Copy, Eq)
+pub struct Bit { from: u64, to: u64, ink: Ink, gap: bool = false }
+
+/// `indent`: columns before the text, where `mark`, a list's dot or number, ends. `apart`: a little
+/// room goes over it. `first` and `last`: of a block of code.
+pub struct Line { kind: LineKind, pieces: Vec<Bit>, turn: u64 = 0, indent: u64 = 0, mark: str = "", apart: bool = false, first: bool = false, last: bool = false }
+
+struct Filler { text: str, cols: u64, lines: Vec<Vec<Bit>> = [], line: Vec<Bit> = [], col: u64 = 0, word: Vec<Bit> = [], wide: u64 = 0, gap: bool = false }
+
+fn char_end(text: str, at: u64) -> u64 {
+    let end = at + 1
+    while splits_char(text, end) { end += 1 }
+    end
+}
+
+fn char_cols(text: str, at: u64) -> u64 { columns_of(std.text.byte(text, at), if at + 1 < text.len() { std.text.byte(text, at + 1) } else { 0u8 }) }
+
+/// Puts `p` after the pieces of `line`, in one with the last of them when the text runs on.
+fn join(mut line: Vec<Bit>, p: Bit) {
+    if line.len() > 0 {
+        let last = line[line.len() - 1]
+        if last.ink == p.ink && last.to + (if p.gap { 1 } else { 0 }) == p.from { line[line.len() - 1].to = p.to; return }
+    }
+    line.push(p)
+}
+
+fn Filler.end_line(mut f: Filler) {
+    f.lines.push(f.line.clone())
+    f.line = []
+    f.col = 0
+}
+
+fn Filler.end_word(mut f: Filler) {
+    if f.word.len() == 0 { return }
+    let gap = f.gap && f.col > 0
+    if f.col > 0 && f.col + f.wide + (if gap { 1 } else { 0 }) > f.cols { f.end_line(); gap = false }
+    for i in 0..f.word.len() {
+        let p = f.word[i]
+        p.gap = gap && i == 0
+        join(mut f.line, p)
+    }
+    f.col += f.wide + (if gap { 1 } else { 0 })
+    f.word = []
+    f.wide = 0
+    f.gap = false
+}
+
+/// Takes in `run`, a word or a character of a script without spaces at a time.
+fn Filler.add(mut f: Filler, run: Bit) {
+    if run.gap { f.end_word(); f.gap = true }
+    let at = run.from
+    while at < run.to {
+        let end = char_end(f.text, at)
+        if is_blank(std.text.byte(f.text, at)) { f.end_word(); f.gap = true; at = end; continue }
+        let cols = char_cols(f.text, at)
+        if cols > 1 || f.wide + cols > f.cols { f.end_word() }
+        join(mut f.word, Bit { from: at, to: end, ink: run.ink })
+        f.wide += cols
+        if cols > 1 { f.end_word() }
+        at = end
+    }
+}
+
+/// `runs` of `text` in lines of at most `cols` columns.
+fn bit_lines(text: str, runs: Vec<Bit>, cols: u64) -> Vec<Vec<Bit>> {
+    let f = Filler { text: text.clone(), cols: std.num.max<u64>(cols, 4) }
+    for run in runs { f.add(run) }
+    f.end_word()
+    if f.line.len() > 0 { f.end_line() }
+    f.lines.clone()
+}
+
+/// Where `mark` comes next in `text[from..to]`, else `to`.
+fn next_mark(text: str, mark: str, from: u64, to: u64) -> u64 { std.text.find_sub_in(text, from, to, mark) ?? to }
+
+/// The inks of `text[from..to]`, without the marks that asked for them. `live`: more text may follow,
+/// so a mark without its end counts already.
+fn inked(text: str, from: u64, to: u64, base: Ink, live: bool) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    let at = from
+    let start = from
+    while at < to {
+        let b = std.text.byte(text, at)
+        if b == 92u8 && at + 1 < to && std.text.byte(text, at + 1) < 65u8 {
+            if at > start { out.push(Bit { from: start, to: at, ink: base }) }
+            start = at + 1
+            at += 2
+            continue
+        }
+        let double = at + 1 < to && std.text.byte(text, at + 1) == b
+        let mark = if b == 96u8 { if double { "``" } else { "`" } } else if b == 42u8 { if double { "**" } else { "*" } } else { "" }
+        if mark.len() > 0 {
+            let inner = at + mark.len()
+            let end = next_mark(text, mark, inner, to)
+            let closed = end < to && end > inner
+            // A star between spaces is only a star.
+            let opens = inner < to && !is_blank(std.text.byte(text, inner)) && (mark != "*" || closed && !is_blank(std.text.byte(text, end - 1)))
+            if opens && (closed || live && end == to) || live && inner >= to {
+                if at > start { out.push(Bit { from: start, to: at, ink: base }) }
+                if b == 96u8 { if end > inner { out.push(Bit { from: inner, to: end, ink: Ink.Code }) } } else {
+                    for p in inked(text, inner, end, if double { Ink.Strong } else { base }, live) { out.push(p) }
+                }
+                at = std.num.min<u64>(to, end + (if closed { mark.len() } else { 0 }))
+                start = at
+                continue
+            }
+            at = inner
+            continue
+        }
+        if b == 91u8 {
+            let shut = next_mark(text, "](", at, to)
+            let end = next_mark(text, ")", shut, to)
+            if shut < to && end < to && shut > at + 1 {
+                if at > start { out.push(Bit { from: start, to: at, ink: base }) }
+                out.push(Bit { from: at + 1, to: shut, ink: base })
+                out.push(Bit { from: shut + 1, to: end + 1, ink: Ink.Quiet, gap: true })
+                at = end + 1
+                start = at
+                continue
+            }
+        }
+        at = char_end(text, at)
+    }
+    if to > start { out.push(Bit { from: start, to, ink: base }) }
+    out
+}
+
+/// The mark a list item starts with and where its text begins; none when the line is no item.
+fn item_mark(text: str, from: u64, to: u64) -> Option<(str, u64)> {
+    let at = from
+    while at < to && std.text.byte(text, at) >= 48u8 && std.text.byte(text, at) <= 57u8 { at += 1 }
+    if at + 1 >= to || std.text.byte(text, at + 1) != 32u8 { return .None }
+    let b = std.text.byte(text, at)
+    if at == from { return if b == 45u8 || b == 42u8 || b == 43u8 { .Some(("•", at + 2)) } else { .None } }
+    if at - from <= 3 && (b == 46u8 || b == 41u8) { .Some((text[from..at + 1].clone(), at + 2)) } else { .None }
+}
+
+fn is_rule(line: str) -> bool {
+    let n: u64 = 0
+    for b in std.bytes.of_str(line) {
+        if b == 32u8 { continue }
+        if b != 45u8 && b != 42u8 && b != 95u8 { return false }
+        n += 1
+    }
+    n >= 3
+}
+
+/// `text` in lines of at most `cols` columns. `live`: it is still being written.
+fn markdown(text: str, cols: u64, live: bool) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let at: u64 = 0
+    let coded = false
+    let fresh = false
+    let apart = false
+    let kept: u64 = 0
+    while at < text.len() {
+        let end = std.text.find_byte_in(text, at, text.len(), 10)
+        let raw = at
+        let from = at
+        at = end + 1
+        while from < end && std.text.byte(text, from) == 32u8 { from += 1 }
+        let left = from - raw
+        let line = text[from..end].clone()
+        let is_last = end >= text.len()
+        if line.starts_with("```") {
+            if coded && out.len() > 0 && !fresh { out[out.len() - 1].last = true }
+            coded = !coded
+            fresh = coded
+            apart = true
+            kept = 0
+            continue
+        }
+        // A fence that is not whole yet.
+        if live && is_last && (line == "`" || line == "``") { break }
+        if coded {
+            let rows = coded_rows(text, raw, end, cols)
+            for i in 0..rows.len() { out.push(Line { kind: LineKind.Code, pieces: rows[i].clone(), apart: fresh && i == 0, first: fresh && i == 0 }) }
+            fresh = false
+            continue
+        }
+        if std.text.trim(line).len() == 0 { apart = out.len() > 0; continue }
+        // A rule or an item that is not whole yet.
+        if live && is_last && (line == "-" || line == "--" || line == "*" || line == "**") { break }
+        if is_rule(line) { out.push(Line { kind: LineKind.Rule, pieces: [], apart }); apart = true; kept = 0; continue }
+        let hashes: u64 = 0
+        while hashes < line.len() && std.text.byte(line, hashes) == 35u8 { hashes += 1 }
+        if hashes > 0 && hashes <= 6 && (hashes < line.len() && std.text.byte(line, hashes) == 32u8 || live && is_last && hashes == line.len()) {
+            let rows = bit_lines(text, inked(text, from + hashes, end, Ink.Strong, live && is_last), cols)
+            for i in 0..rows.len() { out.push(Line { kind: LineKind.Title, pieces: rows[i].clone(), apart: i == 0 && out.len() > 0 }) }
+            apart = false
+            kept = 0
+            continue
+        }
+        if line.starts_with("|") {
+            for row in coded_rows(text, from, end, cols) { out.push(Line { kind: LineKind.Text, pieces: row.clone(), apart }); apart = false }
+            continue
+        }
+        let quoted = line.starts_with(">")
+        let mark = ""
+        let start = if quoted { from + 1 } else { from }
+        let indent = if quoted { 2u64 } else if left >= 2 { kept } else { 0 }
+        if item_mark(text, from, end) is .Some(item) {
+            mark = item.0.clone()
+            start = item.1
+            indent = std.num.min<u64>(left, 6) + (if mark == "•" { 2 } else { mark.len() + 1 })
+            kept = indent
+        } else if left < 2 { kept = 0 }
+        let rows = bit_lines(text, inked(text, start, end, if quoted { Ink.Quiet } else { Ink.Plain }, live && is_last), cols - std.num.min<u64>(indent, cols - 1))
+        for i in 0..rows.len() { out.push(Line { kind: LineKind.Text, pieces: rows[i].clone(), indent, mark: if i == 0 { mark.clone() } else { "" }, apart: apart && i == 0 }) }
+        apart = false
+    }
+    if coded && !fresh && out.len() > 0 { out[out.len() - 1].last = true }
+    out
+}
+
+/// A line of code as it is, cut where the panel ends.
+fn coded_rows(text: str, from: u64, to: u64, cols: u64) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    let start = from
+    let used: u64 = 0
+    let at = from
+    while at < to {
+        let wide = if std.text.byte(text, at) == 9u8 { 2u64 } else { char_cols(text, at) }
+        if used + wide > std.num.max<u64>(cols, 6) - 3 {
+            out.push([Bit { from: start, to: at, ink: Ink.Plain }])
+            start = at
+            used = 0
+        }
+        used += wide
+        at = char_end(text, at)
+    }
+    out.push(if to > start { [Bit { from: start, to, ink: Ink.Plain }] } else { [] })
+    out
+}
+
+fn said(text: str, line: Line) -> str {
+    let out = line.mark.clone()
+    for p in line.pieces { out = "$out${if p.gap { " " } else { "" }}${text[p.from..p.to]}" }
+    out
+}
+
+test "paragraphs wrap at a space, and a blank line sets them apart" {
+    let text = "one two three four\n\nfive"
+    let lines = markdown(text, 9, false)
+    assert lines.len() == 4
+    assert said(text, lines[0]) == "one two" && said(text, lines[1]) == "three" && said(text, lines[2]) == "four" && said(text, lines[3]) == "five"
+    assert !lines[0].apart && lines[3].apart && lines[0].pieces.len() == 1
+}
+
+test "marks become ink and are not shown" {
+    let text = "Use `git reset --soft` and **never** *that*, 2 * 3 \\* 4"
+    let lines = markdown(text, 80, false)
+    assert lines.len() == 1 && said(text, lines[0]) == "Use git reset --soft and never that, 2 * 3 * 4"
+    assert lines[0].pieces.any(|p| p.ink == Ink.Code && text[p.from..p.to] == "git reset --soft")
+    assert lines[0].pieces.any(|p| p.ink == Ink.Strong && text[p.from..p.to] == "never")
+}
+
+test "code keeps its spaces, and its block knows its ends" {
+    let text = "Run:\n```sh\ngit push\n\n  ls -la\n```\ndone"
+    let lines = markdown(text, 40, false)
+    assert lines.len() == 5
+    assert lines[1].kind == LineKind.Code && lines[1].first && !lines[1].last && said(text, lines[1]) == "git push"
+    assert said(text, lines[2]) == "" && lines[3].last && said(text, lines[3]) == "  ls -la"
+    assert lines[4].kind == LineKind.Text && lines[4].apart
+}
+
+test "a list keeps its marks, and its long items hang" {
+    let text = "- one two three\n- four\n  1. deep\n12. twelve"
+    let lines = markdown(text, 11, false)
+    assert lines[0].mark == "•" && lines[1].mark == "" && lines[1].indent == 2 && said(text, lines[1]) == "three"
+    assert lines[3].mark == "1." && lines[3].indent == 5
+    assert lines[4].mark == "12." && lines[4].indent == 4
+}
+
+test "titles, rules, links and quotes" {
+    let text = "## Two *big* words\n---\n> said\nsee [docs](https://a.vn)"
+    let lines = markdown(text, 60, false)
+    assert lines[0].kind == LineKind.Title && said(text, lines[0]) == "Two big words"
+    assert lines[1].kind == LineKind.Rule && lines[2].indent == 2 && said(text, lines[2]) == "said"
+    assert said(text, lines[3]) == "see docs (https://a.vn)"
+}
+
+test "an answer that is still being written never shows half a mark" {
+    let text = "Use **bold** and `code` here\n\n```sh\nls\n```\n- a [b](https://c.d)"
+    for n in 0..text.len() {
+        if splits_char(text, n) { continue }
+        let part = text[0..n].clone()
+        for line in markdown(part, 30, true) { let words = said(part, line); assert !std.text.contains(words, "`") && !std.text.contains(words, "**") }
+    }
+}
+
+test "marks beside letters with accents and emoji never cut a character" {
+    let text = "Vì **ánh sáng** *đỏ* và `ồ` [ở đây](https://a.vn) *ế 🦟** “*” `đ\n## Ở **đâu\n- ấy [ừ\n> ý *ớ"
+    for n in 0..text.len() + 1 {
+        if splits_char(text, n) { continue }
+        let part = text[0..n].clone()
+        for live in [true, false] {
+            for line in markdown(part, 9, live) { for p in line.pieces { assert !splits_char(part, p.from) && !splits_char(part, p.to) } }
+        }
+    }
+}
+
+test "text without spaces breaks between its characters, and never inside one" {
+    let text = "私は昨日新しいコーヒーを買いました"
+    let lines = markdown(text, 10, false)
+    assert lines.len() == 4
+    for line in lines { for p in line.pieces { assert !splits_char(text, p.from) && !splits_char(text, p.to) } }
+    let long = "https://example.com/a/very/long/path"
+    let cut = markdown(long, 10, false)
+    let whole = ""
+    for line in cut { whole = "$whole${said(long, line)}" }
+    assert whole == long && cut.len() == 4
+}

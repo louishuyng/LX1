@@ -1,0 +1,13 @@
+# Muỗi docs
+
+| I want to | Read |
+|---|---|
+| Install and use Muỗi | [README](../README.md) |
+| Know what it reads and stores | [Privacy](privacy.md) |
+| See what comes next | [Roadmap](roadmap.md) |
+| Understand the code | [Architecture](architecture.md) |
+| Know why it works this way | [Decisions](adr/) |
+| Write an extension | [Write an extension](extensions.md) |
+| Put it in the store | [Publish an extension](publish-an-extension.md) |
+| Add a feature | [Add a feature](adding-a-feature.md) |
+| Send a change | [Contribute](../CONTRIBUTING.md) |

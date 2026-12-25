@@ -1,0 +1,265 @@
+/// Runs one extension at a time on a thread of its own: starts its program, hears it, and ends it
+/// when the user leaves or it stops answering.
+namespace muoi
+
+/// `line` waits for an answer. `known`: the hash of the files the user said yes to.
+pub enum ExtAsk { Look, Open { serial: u64, ext: Extension, known: str, line: str }, Tell { serial: u64, line: str, waits: bool }, Leave }
+
+pub enum ExtNews { Found(Vec<Extension>), Unknown { serial: u64, hash: str }, Heard { serial: u64, line: ExtLine }, Failed { serial: u64, why: str, said: str } }
+
+const ANSWER_S: u64 = 5
+const HEAR_NS: u64 = 4_000_000
+const QUIET_NS: u64 = 60_000_000
+/// What a program writes to stderr is kept up to here, for its last line.
+const MOST_SAID: u64 = 4096
+const ALONE_FLAG: str = "--run-extension"
+
+/// `late`: a line sent while it ran and not yet answered, because it may have been ending just then.
+linear struct Program { child: std.sys.IoChild, tail: Vec<u8> = [], said: Vec<u8> = [], due: Option<u64> = .None, ended: bool = false, late: str = "" }
+
+extern service Alone {
+    fn disclaim(mut attrs: std.sys.SpawnAttrs, on: i32) -> i32 = "responsibility_spawnattrs_setdisclaim"
+}
+
+/// Muỗi started as the launcher of an extension: becomes its program, but one that answers to macOS
+/// for itself, so it has none of Muỗi's permissions.
+fn run_alone() -> u8 needs { Alone, std.sys.ProcSys, std.sys.Env } {
+    let argv: Vec<str> = []
+    let i: u64 = 1
+    while std.sys.Env.arg(i) is .Some(a) { argv.push(a); i += 1 }
+    if argv.len() == 0 { return 64 }
+    let envp: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { envp.push("$name=$value") }
+    let words: [u64; 48] = [0; 48]
+    let attrs = std.sys.SpawnAttrs { words }
+    if std.sys.ProcSys.attrs_init(mut attrs) != 0i32 || std.sys.ProcSys.attrs_flags(mut attrs, SPAWN_SETEXEC) != 0i32 || Alone.disclaim(mut attrs, 1i32) != 0i32 { return 71 }
+    let pid = std.sys.SpawnPid { value: 0i32 }
+    // Returns only when the program could not start.
+    let _ = std.sys.ProcSys.spawn_attrs(mut pid, argv[0], .None, .Some(attrs), argv, envp) catch { std.os.Errno { .. } => 0i32 }
+    127
+}
+
+const SPAWN_SETEXEC: i16 = 0x40i16
+
+fn extension_env(home: str) -> Vec<str> needs { std.sys.Env } {
+    let out = ["HOME=$home", "PATH=/opt/homebrew/bin:/usr/local/bin:$home/.local/bin:$home/.local/share/mise/shims:/usr/bin:/bin:/usr/sbin:/sbin", "PYTHONDONTWRITEBYTECODE=1", "PYTHONUNBUFFERED=1"]
+    out.push("LANG=${std.sys.Env.var_non_empty("LANG") ?? "en_US.UTF-8"}")
+    for name in ["USER", "LOGNAME", "TMPDIR"] { if std.sys.Env.var_non_empty(name) is .Some(value) { out.push("$name=$value") } }
+    out
+}
+
+fn has_folder(dir: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => return false }
+    info.kind is .Dir
+}
+
+/// `me`: Muỗi's own program, to launch with; "" starts the program itself.
+fn start_program(ext: Extension, env: Vec<str>, me: str) -> Option<Program> needs { std.sys.Process } {
+    let argv: Vec<str> = if me.len() > 0 { [me.clone(), ALONE_FLAG] } else { [] }
+    for a in ext.run { argv.push(a.clone()) }
+    let cmd = std.sys.argv_command(argv)
+    cmd.cwd = ext.dir.clone()
+    cmd.env = .Some(env.clone())
+    let how = std.sys.SpawnOptions.piped()
+    how.own_group = true
+    let child = std.sys.spawn_io(cmd, how) catch { std.sys.IoError { .. } => return .None }
+    .Some(Program { child: move child })
+}
+
+/// Ends the program and all it started.
+fn end_program(move p: Program) needs { std.sys.Process } {
+    let Program { child, .. } = move p
+    child.abort()
+}
+
+fn Program.tell(mut p: Program, line: str, waits: bool, now: u64) -> bool {
+    p.child.write_all(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => return false }
+    if waits { p.due = .Some(now + ANSWER_S * 1_000_000_000) }
+    true
+}
+
+/// The whole lines that came since the last call.
+fn Program.hear(mut p: Program) -> Vec<str> {
+    let lines: Vec<str> = []
+    let err = std.bytes.Bytes.new()
+    let _ = p.child.read_stderr_within(mut err, 0) catch { std.sys.IoError { .. } => 0u64 }
+    for b in err.view_of() { p.said.push(b) }
+    if p.said.len() > MOST_SAID { p.said = p.said[p.said.len() - MOST_SAID..p.said.len()].to_vec() }
+    let chunk = std.bytes.Bytes.new()
+    let n = p.child.read_stdout_within(mut chunk, 0) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .TimedOut) { p.ended = true }
+            return lines
+        }
+    }
+    for b in chunk.view_of() {
+        if b == 10u8 {
+            lines.push(std.text.from_utf8_lossy(p.tail))
+            p.tail.clear()
+        } else { p.tail.push(b) }
+    }
+    if n == 0 { p.ended = true }
+    lines
+}
+
+/// The last line of what the program complained about.
+fn last_said(said: [u8]) -> str {
+    let out = ""
+    for line in std.text.split(std.text.from_utf8_lossy(said), "\n") { if std.text.trim(line).len() > 0 { out = std.text.trim(line).clone() } }
+    cut(out, 120)
+}
+
+/// The hash is taken right before the program starts, so what runs is what the user said yes to.
+fn open_program(ext: Extension, known: str, serial: u64, home: str, env: Vec<str>, me: str, out: std.sync.Sink<ExtNews>) -> Option<Program> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(hash) = hash_extension(ext.dir) else {
+        let _ = out.send(.Failed { serial, why: "its folder has too much in it, or cannot be read", said: "" })
+        return .None
+    }
+    if hash != known { let _ = out.send(.Unknown { serial, hash }); return .None }
+    let data = data_dir(home, ext.id)
+    if !make_private_dir(data) && !has_folder(data) {
+        let _ = out.send(.Failed { serial, why: "Muỗi could not make a folder for its data", said: "" })
+        return .None
+    }
+    let all = env.clone()
+    all.push("MUOI_DATA=$data")
+    let program = start_program(ext, all, me)
+    if program is .None { let _ = out.send(.Failed { serial, why: "it could not start", said: "" }) }
+    program
+}
+
+pub fn run_programs(home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let at: Option<Opened> = .None
+    let next: Option<ExtAsk> = .None
+    while true {
+        let ask = if move next is .Some(ask) { ask } else { inbox.recv() catch { std.sync.ChannelClosed => return } }
+        next = .None
+        match move ask {
+            .Look => { let _ = out.send(.Found(scan_extensions(extensions_dir(home)))) }
+            .Leave => at = .None
+            .Open { serial, ext, known, line } => {
+                let opened = Opened { serial, ext, known }
+                at = .Some(opened.clone())
+                next = serve(opened, line, home, env, me, inbox, out)
+            }
+            // The program ended after its last screen, which it may.
+            .Tell { serial, line, waits } => if waits && at is .Some(opened) && opened.serial == serial { next = serve(opened, line, home, env, me, inbox, out) }
+        }
+    }
+}
+
+struct Opened { serial: u64, ext: Extension, known: str }
+
+/// Runs the program until it ends or something else is asked for, which it returns.
+fn serve(opened: Opened, line: str, home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) -> Option<ExtAsk> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let serial = opened.serial
+    let .Some(p) = open_program(opened.ext, opened.known, serial, home, env, me, out) else { return .None }
+    let _ = p.tell(line, true, std.sys.Clock.now())
+    let after: Option<ExtAsk> = .None
+    while !attend(mut p, serial, out, std.sys.Clock.now()) {
+        let next = inbox.recv_timeout(if p.due is .Some(_) { HEAR_NS } else { QUIET_NS })
+        match move next {
+            .Err(.Closed) => break
+            .Err(_) => {}
+            .Ok(.Look) => { let _ = out.send(.Found(scan_extensions(extensions_dir(home)))) }
+            .Ok(.Tell { serial: to, line: said, waits }) => if to == serial {
+                if waits { p.late = said.clone() }
+                if !p.tell(said, waits, std.sys.Clock.now()) { p.ended = true; break }
+            }
+            .Ok(ask) => { after = .Some(move ask); break }
+        }
+    }
+    if after is .None && p.ended && p.late.len() > 0 { after = .Some(ExtAsk.Tell { serial, line: p.late.clone(), waits: true }) }
+    end_program(move p)
+    after
+}
+
+/// Passes on what the program says. True when it is over.
+fn attend(mut p: Program, serial: u64, out: std.sync.Sink<ExtNews>, now: u64) -> bool {
+    for line in p.hear() {
+        let heard = read_ext_line(line)
+        if heard is .Noise { continue }
+        p.due = .None
+        p.late = ""
+        let _ = out.send(.Heard { serial, line: move heard })
+    }
+    if p.tail.len() > LONGEST_LINE { let _ = out.send(.Failed { serial, why: "it sent more than 1 MB at once", said: "" }); return true }
+    if p.ended {
+        if p.due is .Some(_) && p.late.len() == 0 { let _ = out.send(.Failed { serial, why: "it ended without an answer", said: last_said(p.said) }) }
+        return true
+    }
+    if p.due is .Some(due) && now >= due { let _ = out.send(.Failed { serial, why: "no answer in $ANSWER_S seconds, so Muỗi ended it", said: last_said(p.said) }); return true }
+    false
+}
+
+/// What a shell script says as an extension that the user allowed, `most` things of it.
+fn heard_from(script: str, asks: Vec<str>, most: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("muoi-run")?
+    defer std.test.TempDir.close_quiet(move tmp)
+    let home = tmp.path()
+    let dir = "$home/a"
+    std.sys.Fs.create_dir(dir)?
+    std.sys.Fs.write("$dir/run.sh", std.bytes.of_str(script))?
+    let ext = Extension { id: "a", title: "A", run: ["/bin/sh", "run.sh"], dir: dir.clone() }
+    let known = hash_extension(dir) ?? ""
+    let env = extension_env(home)
+    let out: Vec<str> = []
+    scope {
+        let inbox = std.sync.Channel.new<ExtAsk>(16)
+        let news = std.sync.Channel.new<ExtNews>(16)
+        let ask = inbox.sink()
+        let tell = news.sink()
+        let job = fork { run_programs(home, env, "", inbox, tell) }
+        let _ = ask.send(.Open { serial: 1, ext, known, line: "open\n" })
+        for i in 0..most {
+            let next = news.recv_timeout(9_000_000_000)
+            match move next {
+                .Ok(.Heard { line, .. }) => out.push(match line { .Show(x) => ext_title(x), .Wish(.Say { text }) => "say $text", .Refused(why) => why.clone(), _ => "?" })
+                .Ok(.Failed { why, said, .. }) => out.push("$why|$said")
+                .Ok(.Unknown { .. }) => out.push("unknown")
+                .Ok(.Found(_)) => out.push("found")
+                .Err(_) => out.push("nothing")
+            }
+            if i < asks.len() { let _ = ask.send(.Tell { serial: 1, line: "${asks[i]}\n", waits: true }) }
+        }
+        ask.close()
+        inbox.close()
+        job.join_ok()
+        ask.release()
+        tell.release()
+        inbox.release()
+        news.release()
+    }
+    out
+}
+
+const TEST_SCREEN: str = "echo '{\"show\":\"page\",\"title\":\"'$$1'\"}'"
+
+test "a program shows a screen for each line, and starts again after it ended" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let stays = "say() { $TEST_SCREEN; }\nwhile read line; do say $$line; done"
+        assert heard_from(stays, ["one", "two"], 3)? == ["open", "one", "two"]
+        let ends = "say() { $TEST_SCREEN; }\nread line; say $$line"
+        assert heard_from(ends, ["one", "two"], 3)? == ["open", "one", "two"]
+    }
+}
+
+test "a program has a folder of its own for what it keeps, and may write to it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let keeps = "say() { $TEST_SCREEN; }\nread line; echo $$line >> \"$$MUOI_DATA/kept\"; say \"$$(wc -l < \"$$MUOI_DATA/kept\" | tr -d ' ') $$(basename \"$$MUOI_DATA\") $$(stat -f %Lp \"$$MUOI_DATA\")\""
+        assert heard_from(keeps, ["one"], 2)? == ["1 a 700", "2 a 700"]
+    }
+}
+
+test "a program that fails says why, and one that hangs is ended with all it started" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert heard_from("read line; echo 'no such module' >&2; exit 1", [], 1)? == ["it ended without an answer|no such module"]
+        assert heard_from("echo hello; echo '{\"show\":7}'; read line", [], 1)?[0].starts_with("it sent a")
+        let mark = "4${std.sys.Clock.now() % 100_000_000}"
+        assert heard_from("sleep $mark & read line; sleep $mark", [], 1)?[0] == "no answer in 5 seconds, so Muỗi ended it|"
+        let cmd = std.sys.command("/usr/bin/pgrep")
+        cmd.args = ["-f", "sleep $mark"]
+        let out = std.sys.Process.run_status(cmd)?
+        assert out.status is .Code(1)
+    }
+}

@@ -1,0 +1,437 @@
+/// The thread that signs in, refreshes, asks and signs out, so that the panel never waits.
+namespace muoi
+
+const KEYCHAIN_AI: str = "dev.louishuyng.muoi.chatgpt"
+const FORM: str = "application/x-www-form-urlencoded"
+
+struct Routes { api: str = RESOURCE, issuer: str = ISSUER, claude: str = CLAUDE_API }
+struct Control { serial: u64 = 0, queued: Option<Work> = .None, routes: Routes = Routes {}, claude_model: str = CLAUDE_MODEL }
+
+@derive(std.Json)
+struct Credentials {
+    access: str
+    refresh: str
+    id: str
+    scopes: str
+    expires: u64
+    earliest: u64
+}
+
+struct Store { mock: bool = false, saved: Option<Credentials> = .None }
+
+fn peek_credential(store: Store, client: str) -> Result<Option<Credentials>, Trouble> needs { Keychain } {
+    if store.mock { return .Ok(store.saved.clone()) }
+    match keychain_read(KEYCHAIN_AI, client) {
+        .Ok(.None) => .Ok(.None)
+        .Ok(.Some(text)) => {
+            let t = std.json.decode<Credentials>(text) catch { std.json.Bad { .. } => return .Err(.Broken("Unreadable Keychain record")) }
+            .Ok(.Some(t))
+        }
+        .Err(_) => .Err(.Broken("Could not read Keychain"))
+    }
+}
+
+fn save_credential(mut store: Store, client: str, c: Credentials) -> bool needs { Keychain } {
+    if store.mock { store.saved = .Some(c.clone()); return true }
+    keychain_write(KEYCHAIN_AI, client, std.json.encode(c)) is .Ok(_)
+}
+
+fn clear_credential(mut store: Store, client: str) -> bool needs { Keychain } {
+    if store.mock { store.saved = .None; return true }
+    keychain_delete(KEYCHAIN_AI, client) is .Ok(_)
+}
+
+fn cancelled(mut ctl: Control, port: Worker) -> bool {
+    if ctl.queued.is_some() || port.input.is_closed() { return true }
+    if port.input.try_recv() is .Ok(work) { ctl.queued = .Some(work); return true }
+    false
+}
+
+fn emit(ctl: Control, port: Worker, event: Notice) {
+    let _ = port.output.send(Signal { serial: ctl.serial, event: event.clone() })
+}
+
+fn fetch(mut ctl: Control, port: Worker, url: str, bearer: str, kind: str, body: str, stream: bool, timeout: u64, interruptible: bool) -> Http
+    needs { std.sys.Process, std.sys.Clock } { fetch_with(mut ctl, port, curl_config(url, bearer, kind, body, timeout), stream, interruptible) }
+
+fn fetch_with(mut ctl: Control, port: Worker, config: str, stream: bool, interruptible: bool) -> Http needs { std.sys.Process, std.sys.Clock } {
+    let h = Http { streaming: stream }
+    let began = std.sys.Clock.now()
+    let .Some(t) = start_curl(config) else { return h }
+    while true {
+        if interruptible && cancelled(mut ctl, port) { break }
+        match hear_curl(mut t) {
+            .Nothing => std.sys.Clock.sleep(std.time.millis(4))
+            .Lines(lines) => {
+                for l in lines {
+                    let text = http_line(mut h, l)
+                    if text.len() > 0 && h.first_ms == 0 { h.first_ms = (std.sys.Clock.now() - began) / 1_000_000 }
+                    let at = 0u64
+                    while at < text.len() {
+                        if interruptible && cancelled(mut ctl, port) { break }
+                        let until = std.text.floor_char_boundary(text, std.num.min(at+4096, text.len()))
+                        emit(ctl, port, .Text(text[at..until].clone()))
+                        at = until
+                    }
+                }
+            }
+            .Oversize => { h.failed = true; break }
+            .Ended => { curl_report(mut t, mut h); break }
+        }
+    }
+    end_curl(move t)
+    h
+}
+
+fn now_seconds() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000_000).to_u64() }
+
+fn bearer_value(s: str) -> bool {
+    if s.len() == 0 || s.len() > 32768 { return false }
+    for b in std.bytes.of_str(s) {
+        if b < 33u8 || b > 126u8 { return false }
+    }
+    true
+}
+
+fn credentials_from(body: str, old_id: str, now: u64) -> Option<Credentials> {
+    let v = json_value(body)
+    let access = json_text(v, "access_token")
+    let refresh = json_text(v, "refresh_token")
+    let id = json_text(v, "id_token")
+    let scopes = json_text(v, "scope")
+    let .Some(lifetime) = json_get(v, "expires_in").as_u64() else { return .None }
+    let earliest = if json_get(v, "earliest_refresh_at").as_u64() is .Some(n) { n } else { now }
+    if !bearer_value(access) || refresh.len() > 32768 || lifetime == 0 || lifetime > 3600 ||
+        !std.text.eq_ignore_ascii_case(json_text(v, "token_type"), "Bearer") { return .None }
+    .Some(Credentials { access, refresh, id: if id.len() > 0 { id } else { old_id.clone() },
+        scopes, expires: now + lifetime, earliest })
+}
+
+fn plan_granted(c: Credentials) -> bool {
+    let s = " ${c.scopes} "
+    std.text.find(s, " $DIRECT ") catch { std.NotFound => return false }
+    true
+}
+
+fn token_endpoint(ctl: Control) -> str { "${ctl.routes.issuer}/api/accounts/oauth/token" }
+
+fn renew(mut ctl: Control, port: Worker, mut store: Store, profile: AiProfile, c: Credentials) -> Result<Credentials, Trouble>
+    needs { Keychain, std.sys.Clock, std.sys.Process } {
+    let now = now_seconds()
+    if c.refresh.len() == 0 { return .Err(.SignedOut) }
+    if c.earliest > now { return .Err(.Busy) }
+    let target = token_endpoint(ctl)
+    let form = pairs([("grant_type","refresh_token"), ("client_id", profile.client_id.clone()),
+        ("refresh_token", c.refresh.clone()), ("resource", RESOURCE)])
+    let h = fetch(mut ctl, port, target, "", FORM, form, false, 12, false)
+    if !http_ok(h) {
+        if h.exit_ok && h.code >= 400 && h.code < 500 && dead_refresh(oauth_error(h)) {
+            if !clear_credential(mut store, profile.client_id) { return .Err(.Broken("Could not clear Keychain")) }
+            return .Err(.SignedOut)
+        }
+        return .Err(http_trouble(h))
+    }
+    let .Some(new) = credentials_from(h.body, c.id, now_seconds()) else { return .Err(.Broken("Invalid refresh response")) }
+    if new.refresh.len() == 0 { return .Err(.Broken("Refresh omitted replacement credentials")) }
+    let saved = Credentials { access: new.access.clone(), refresh: new.refresh.clone(), id: c.id.clone(),
+        scopes: new.scopes.clone(), expires: new.expires, earliest: new.earliest }
+    if !save_credential(mut store, profile.client_id, saved) { return .Err(.Broken("Could not save renewed credentials")) }
+    .Ok(saved)
+}
+
+/// A rewrite needs little thought, and thinking is what delays its first word. Only a level that the
+/// server lists for the model is asked for.
+fn quick_effort(model: std.json.Value) -> str {
+    let levels = json_get(model, "supported_reasoning_levels")
+    for i in 0..std.num.min(levels.len(), 16u64) {
+        let level = levels.at(i) catch { std.NotFound => continue }
+        if json_text(level, "effort") == "low" { return "low" }
+    }
+    ""
+}
+
+fn model_choices(raw: str) -> Vec<AiModel> {
+    let models = json_get(json_value(raw), "models")
+    let out: Vec<AiModel> = []
+    for i in 0..std.num.min(models.len(), 128u64) {
+        let v = models.at(i) catch { std.NotFound => continue }
+        if json_text(v, "visibility") != "list" { continue }
+        let slug = json_text(v, "slug")
+        let name = json_text(v, "display_name")
+        if slug.len() > 0 && slug.len() <= 128 && name.len() > 0 && name.len() <= 150 {
+            out.push(AiModel { slug, effort: quick_effort(v) })
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+struct PromptItem { role: str, content: str }
+@derive(std.Json)
+struct Reasoning { effort: str }
+@derive(std.Json)
+struct Prompt { instructions: str, input: Vec<PromptItem>, model: str, store: bool, stream: bool, reasoning: Option<Reasoning> }
+
+fn prompt_items(a: Ask) -> Vec<PromptItem> {
+    let out: Vec<PromptItem> = []
+    for x in a.before { out.push(PromptItem { role: if x.mine { "user" } else { "assistant" }, content: x.text.clone() }) }
+    out.push(PromptItem { role: "user", content: a.text.clone() })
+    out
+}
+
+fn infer(mut ctl: Control, port: Worker, mut store: Store, profile: AiProfile, work: Work, a: Ask, initial: Credentials) -> Result<(), Trouble>
+    needs { std.sys.Stdio, Keychain, std.sys.Process, std.sys.Clock } {
+    if a.rules.len() > 20000 || a.text.len() > 80000 { return .Err(.Broken("Input is too long")) }
+    let c = initial.clone()
+    let refreshed = false
+    let now = now_seconds()
+    if c.expires <= now || c.expires - now < 300 && c.earliest <= now {
+        match renew(mut ctl, port, mut store, profile, c) {
+            .Err(e) => return .Err(e.clone())
+            .Ok(next) => { c = next.clone(); refreshed = true }
+        }
+    }
+    let retried = false
+    let model = work.model.clone()
+    let effort = work.effort.clone()
+    let need_models = work.kind is .Catalog || work.need_models || model.len() == 0
+    while !cancelled(mut ctl, port) {
+        if !plan_granted(c) { return .Err(.NoConsent) }
+        if need_models {
+            let url = "${ctl.routes.api}/models"
+            let models = fetch(mut ctl, port, url, c.access, "", "", false, 12, true)
+            if !http_ok(models) {
+                if models.code == 401 && !refreshed && c.earliest <= now_seconds() {
+                    match renew(mut ctl, port, mut store, profile, c) {
+                        .Err(e) => return .Err(e.clone())
+                        .Ok(next) => { c = next.clone(); refreshed = true; continue }
+                    }
+                }
+                return .Err(http_trouble(models))
+            }
+            let choices = model_choices(models.body)
+            if choices.len() == 0 { return .Err(.Broken("No eligible model in the account catalog")) }
+            let found = false
+            for choice in choices { if choice.slug == model { found = true } }
+            if !found { model = choices[0].slug.clone() }
+            effort = effort_of(choices, model)
+            emit(ctl, port, .Models(choices))
+            need_models = false
+        }
+        if work.kind is .Catalog { return .Ok(()) }
+        let body = std.json.encode(Prompt { instructions: a.rules.clone(),
+            input: prompt_items(a), model: model.clone(), store: false, stream: true,
+            reasoning: if effort.len() > 0 { .Some(Reasoning { effort: effort.clone() }) } else { .None } })
+        let url = "${ctl.routes.api}/responses"
+        let h = fetch(mut ctl, port, url, c.access, "application/json", body, true, 90, true)
+        std.sys.Stdio.eprintln("ai: model $model, effort ${if effort.len() > 0 { effort.clone() } else { "default" }}, first words after ${h.first_ms} ms")
+        if cancelled(mut ctl, port) { break }
+        if http_ok(h) && h.complete { return .Ok(()) }
+        if h.code == 401 && !h.wrote && !refreshed && c.earliest <= now_seconds() {
+            match renew(mut ctl, port, mut store, profile, c) {
+                .Err(e) => return .Err(e.clone())
+                .Ok(next) => { c = next.clone(); refreshed = true; continue }
+            }
+        }
+        // A connection that broke before the first word is worth one more try, as a busy server is.
+        if (h.code == 503 || !h.exit_ok) && !h.wrote && !h.failed && !retried {
+            retried = true
+            let turns: u64 = if h.code == 503 { 40 } else { 10 }
+            for _ in 0..turns {
+                if cancelled(mut ctl, port) { return .Ok(()) }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            continue
+        }
+        return .Err(http_trouble(h))
+    }
+    .Ok(())
+}
+
+fn revocation_url(base: str, h: Http) -> str {
+    if !http_ok(h) { return "" }
+    let url = json_text(json_value(h.body), "revocation_endpoint")
+    if !url.starts_with("$base/") { return "" }
+    let path = std.url.parse_view(url) catch { std.Malformed => return "" }
+    if path.userinfo.len() > 0 || path.query.is_some() || path.fragment.is_some() { return "" }
+    url
+}
+
+fn logout(mut ctl: Control, port: Worker, mut store: Store, profile: AiProfile, c: Credentials) -> Result<bool, Trouble>
+    needs { Keychain, std.sys.Clock, std.sys.Process } {
+    let base = ctl.routes.issuer.clone()
+    let url = "$base/.well-known/openid-configuration"
+    let discovery = if c.refresh.len() > 0 { fetch(mut ctl, port, url, "", "", "", false, 2, false) } else { Http {} }
+    let revoke = revocation_url(base, discovery)
+    let confirmed = c.refresh.len() == 0
+    if revoke.len() > 0 {
+        let body = pairs([("token", c.refresh.clone()), ("token_type_hint", "refresh_token"), ("client_id", profile.client_id.clone())])
+        let h = fetch(mut ctl, port, revoke, "", FORM, body, false, 3, false)
+        confirmed = http_ok(h)
+        if !confirmed && (!h.exit_ok || h.code >= 500) {
+            std.sys.Clock.sleep(std.time.millis(500))
+            let retry = fetch(mut ctl, port, revoke, "", FORM, body, false, 3, false)
+            confirmed = http_ok(retry)
+        }
+    }
+    if !clear_credential(mut store, profile.client_id) { return .Err(.Broken("Could not clear Keychain")) }
+    .Ok(confirmed)
+}
+
+
+fn await_code(mut ctl: Control, port: Worker, host: str, client: str, consent: bool, id_hint: str) -> Result<(OAuthPending, OAuthCode), Trouble>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Random } {
+    let .Some((listener, number)) = open_callback() else { return .Err(.Broken("Could not start loopback listener")) }
+    defer std.os.close_quiet(move listener)
+    let state = random_url_key() catch { std.os.Errno { .. } => return .Err(.Broken("Could not generate OAuth state")) }
+    let nonce = random_url_key() catch { std.os.Errno { .. } => return .Err(.Broken("Could not generate OAuth nonce")) }
+    let verifier = random_url_key() catch { std.os.Errno { .. } => return .Err(.Broken("Could not generate PKCE verifier")) }
+    let pending = OAuthPending { client: client.clone(), state, nonce, verifier, redirect: "http://127.0.0.1:$number/auth/callback" }
+    emit(ctl, port, .Authorize(auth_link(pending, host, consent, id_hint)))
+    let deadline = std.sys.Clock.now() + 300_000_000_000u64
+    while std.sys.Clock.now() < deadline {
+        if cancelled(mut ctl, port) { return .Err(.SignedOut) }
+        let fd = std.os.accept_nonblocking(listener) catch {
+            std.os.Errno { code } => {
+                if code != 35 && code != 4 { return .Err(.Broken("Loopback listener closed")) }
+                std.sys.Clock.sleep(std.time.millis(20))
+                continue
+            }
+        }
+        let result = callback_request(fd, pending, number)
+        callback_reply(fd, !(result is .Reject))
+        std.os.close_quiet(move fd)
+        match result {
+            .Reject => {}
+            .Denied => return .Err(.NoConsent)
+            .Code(code) => return .Ok((pending, code.clone()))
+        }
+    }
+    .Err(.Broken("Sign-in timed out"))
+}
+
+fn login(mut ctl: Control, port: Worker, mut store: Store, work: Work, consent: bool, hint: bool) -> Result<bool, Trouble>
+    needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Random, Keychain, IdentitySecurity } {
+    let client = if work.profile is .Some(p) { p.client_id.clone() } else { "" }
+    let id_hint = ""
+    if hint && client.len() > 0 {
+        if peek_credential(store, client) is .Ok(.Some(current)) { id_hint = current.id.clone() }
+    }
+    for attempt in 0..2 {
+        let (pending, granted) = match await_code(mut ctl, port, work.host, client, consent, id_hint) {
+            .Err(e) => return .Err(e.clone())
+            .Ok(v) => v.clone()
+        }
+        client = granted.client.clone()
+        let form = pairs([("grant_type", "authorization_code"), ("client_id", client.clone()),
+            ("code", granted.code.clone()), ("code_verifier", pending.verifier.clone()),
+            ("redirect_uri", pending.redirect.clone()), ("resource", RESOURCE)])
+        let target = token_endpoint(ctl)
+        let h = fetch(mut ctl, port, target, "", FORM, form, false, 12, true)
+        if cancelled(mut ctl, port) { return .Err(.SignedOut) }
+        if !http_ok(h) {
+            if attempt == 0 && h.code >= 400 && h.code < 500 && oauth_error(h) == "invalid_grant" { continue }
+            return .Err(http_trouble(h))
+        }
+        let .Some(c) = credentials_from(h.body, "", now_seconds()) else { return .Err(.Broken("Invalid token response")) }
+        let url = "${ctl.routes.issuer}/.well-known/jwks.json"
+        let keys = fetch(mut ctl, port, url, "", "", "", false, 10, true)
+        if cancelled(mut ctl, port) { return .Err(.SignedOut) }
+        if !http_ok(keys) { return .Err(http_trouble(keys)) }
+        let .Some(who) = verify_identity(c.id, keys.body, client, pending.nonce, now_seconds()) else {
+            return .Err(.Broken("Could not verify ChatGPT identity"))
+        }
+        if work.profile is .Some(expected) && expected.sub != who.sub {
+            return .Err(.Broken("The selected ChatGPT account did not match"))
+        }
+        if work.profile.is_none() {
+            match peek_credential(store, client) {
+                .Ok(.None) => {}
+                .Ok(.Some(_)) => return .Err(.Broken("Registration is already saved"))
+                .Err(e) => return .Err(e.clone())
+            }
+        }
+        if !save_credential(mut store, client, c) { return .Err(.Broken("Could not save credentials")) }
+        let email = if who.email is .Some(s) { s.clone() } else { "ChatGPT account" }
+        emit(ctl, port, .Registered(AiProfile { client_id: client.clone(), sub: who.sub.clone(), email }))
+        return .Ok(plan_granted(c))
+    }
+    .Err(.Broken("Authorization code was rejected"))
+}
+
+fn process_work(mut ctl: Control, port: Worker, mut store: Store, work: Work)
+    needs { std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Random, Keychain, IdentitySecurity } {
+    if work.kind is .Cancel { emit(ctl, port, .Done); return }
+    if work.kind is .Login(consent, hint) {
+        match login(mut ctl, port, mut store, work, consent, hint) {
+            .Ok(granted) => { emit(ctl, port, .Ready(granted)); emit(ctl, port, .Done) }
+            .Err(e) => emit(ctl, port, .Error(e.clone()))
+        }
+        return
+    }
+    if work.kind is .AskClaude(_) || work.kind is .SaveKey(_) || work.kind is .DropKey {
+        match claude_step(mut ctl, port, work.kind) {
+            .Ok(_) => emit(ctl, port, .Done)
+            .Err(e) => emit(ctl, port, .Error(e.clone()))
+        }
+        return
+    }
+    let .Some(profile) = work.profile else {
+        if work.kind is .Logout { emit(ctl, port, .SignedOut(true)) }
+        else { emit(ctl, port, .Error(.SignedOut)) }
+        return
+    }
+    match peek_credential(store, profile.client_id) {
+        .Err(e) => emit(ctl, port, .Error(e.clone()))
+        .Ok(.None) => {
+            if work.kind is .Logout { emit(ctl, port, .SignedOut(true)) }
+            else { emit(ctl, port, .Error(.SignedOut)) }
+        }
+        .Ok(.Some(c)) => match work.kind {
+            .Ask(_) | .Catalog => {
+                let a = if work.kind is .Ask(value) { value.clone() } else { Ask { rules: "", text: "" } }
+                emit(ctl, port, .Ready(plan_granted(c)))
+                match infer(mut ctl, port, mut store, profile, work, a, c) {
+                    .Ok(_) => emit(ctl, port, .Done)
+                    .Err(e) => emit(ctl, port, .Error(e.clone()))
+                }
+            }
+            .Logout => match logout(mut ctl, port, mut store, profile, c) {
+                .Ok(confirmed) => emit(ctl, port, .SignedOut(confirmed))
+                .Err(e) => emit(ctl, port, .Error(e.clone()))
+            }
+            _ => {}
+        }
+    }
+}
+
+fn locked_work(mut ctl: Control, port: Worker, mut store: Store, work: Work, lock_path: str)
+    needs { std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Random, Keychain, IdentitySecurity } {
+    if work.kind is .Cancel { emit(ctl, port, .Done); return }
+    let lock = std.os.lock_file(lock_path) catch { std.os.Errno { .. } => {
+        emit(ctl, port, .Error(.Busy))
+        return
+    } }
+    defer std.os.close_quiet(move lock)
+    process_work(mut ctl, port, mut store, work)
+}
+
+pub fn ai_worker(launch: std.sync.Channel<Worker>) needs { std.sys.Stdio, Keychain, IdentitySecurity, std.os.Libc, std.sys.Process, std.sys.Clock, std.sys.Random } {
+    let port = launch.recv() catch { std.sync.ChannelClosed => return }
+    let ctl = Control {}
+    let store = Store {}
+    while !port.input.is_closed() {
+        let work = if ctl.queued is .Some(w) { w.clone() }
+            else { port.input.recv() catch { std.sync.ChannelClosed => break } }
+        ctl.queued = .None
+        ctl.serial = work.serial
+        locked_work(mut ctl, port, mut store, work, port.lock_path)
+    }
+    close_worker(move port)
+}
+
+test "a model thinks briefly only when the server lists that level for it" {
+    let raw = "{\"models\":[{\"slug\":\"a\",\"display_name\":\"A\",\"visibility\":\"list\",\"supported_reasoning_levels\":[{\"effort\":\"medium\"},{\"effort\":\"low\"}]},{\"slug\":\"b\",\"display_name\":\"B\",\"visibility\":\"list\",\"supported_reasoning_levels\":[{\"effort\":\"high\"}]},{\"slug\":\"c\",\"display_name\":\"C\",\"visibility\":\"list\"}]}"
+    let models = model_choices(raw)
+    assert effort_of(models, "a") == "low" && effort_of(models, "b") == "" && effort_of(models, "c") == "" && effort_of(models, "gone") == ""
+}

@@ -1,0 +1,265 @@
+/// The small box beside the selected text: Muỗi drinks the words one by one, then writes the better
+/// ones in their place.
+namespace muoi
+
+const BOX_W: f32 = 460.0
+const BOX_LINES: u64 = 9
+/// Room over the first line, where the mosquito flies.
+const BOX_SKY: f32 = 8.0
+/// A sip is a word, or this many bytes of a script without spaces.
+const SIP: u64 = 12
+/// Words behind the mosquito that still show blood.
+const WAKE: u64 = 6
+const SOAK_MS: f32 = 420.0
+/// Quick enough to stay with the words, slow enough to be seen flying home.
+const FLIGHT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.13, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.13, bounce: 0.0 } }
+
+/// What the main loop, which has the clock, tells the box.
+@derive(Copy)
+pub struct Bite { began: u64 = 0, ms: f32 = 0.0, typed: u64 = 0, written: u64 = 0, soak: f32 = 0.0, moved: bool = false }
+
+/// The rest of improve text, such as signing in, uses the whole panel.
+fn is_box(s: State) -> bool { s.view == View.Improve && is_connected(s) && !s.improve.newcomer && s.access.step != AccessStep.Asking }
+
+/// There is a text to change.
+fn has_rewrite(s: State) -> bool { is_box(s) && s.improve.old.len() > 0 }
+
+fn box_line_h(s: State) -> f32 { text_pt(s) + 9.0 }
+
+fn box_w(s: State) -> f32 { std.f32.round(BOX_W * zoom(s)) }
+
+fn box_cols(s: State) -> u64 { std.num.max<f32>(4.0, (box_w(s) - 2.0 * PAD) / (text_pt(s) * 0.62)).to_u64() }
+
+fn is_writing(s: State) -> bool { s.improve.step == Step.Asking && s.improve.new.len() > 0 || s.improve.step == Step.Ready && s.improve.bite.typed < s.improve.new.len() }
+
+/// The text on show, and where the new part of it ends. While Muỗi writes, the old words wait behind.
+fn box_text(s: State) -> (str, u64) {
+    if s.improve.step == Step.Failed { return (s.improve.wrong.clone(), 0) }
+    if s.improve.new.len() == 0 { return (s.improve.old.clone(), 0) }
+    if !is_writing(s) { return (s.improve.new.clone(), s.improve.new.len()) }
+    let new = s.improve.new[0..std.num.min<u64>(s.improve.bite.typed, s.improve.new.len())].clone()
+    let old = words_of(s.improve.old)
+    let have = words_of(new).len()
+    if have >= old.len() { return (new.clone(), new.len()) }
+    let gap = if new.len() > 0 && !is_blank(std.text.byte(new, new.len() - 1)) { " " } else { "" }
+    ("$new$gap${s.improve.old[old[have].0..s.improve.old.len()]}", new.len())
+}
+
+/// Lines the box has room for. It never shrinks while the text is in it.
+fn box_lines(s: State) -> u64 {
+    if s.improve.old.len() == 0 { return 2 }
+    let cols = box_cols(s)
+    let (text, _) = box_text(s)
+    let most = std.num.max<u64>(text_lines(s.improve.old, cols).len(), text_lines(text, cols).len())
+    std.num.min<u64>(BOX_LINES, std.num.max<u64>(most, 1))
+}
+
+fn box_text_h(s: State) -> f32 { BOX_SKY + box_lines(s).to_f32() * box_line_h(s) + 8.0 }
+
+fn box_size(s: State) -> (f32, f32) { (box_w(s), std.f32.round(box_text_h(s) + head_h(s) + foot_h(s) + 22.0)) }
+
+/// Where a box of `w` by `h` goes for the text at `at`: under it, over it when there is no room, and
+/// always inside `vis`.
+fn beside(at: ui.Rect, vis: ui.Rect, w: f32, h: f32) -> ui.app.Point {
+    let gap: f32 = 8.0
+    let under = at.y - gap - h
+    let over = at.y + at.h + gap
+    let y = if under >= vis.y { under } else if over + h <= vis.y + vis.h { over } else { vis.y + gap }
+    ui.app.Point {
+        x: std.num.max<f32>(vis.x + gap, std.num.min<f32>(at.x - PAD, vis.x + vis.w - w - gap))
+        y: std.num.min<f32>(y, vis.y + vis.h - h)
+    }
+}
+
+/// Where the panel goes: the box beside its text, everything else at `center`.
+fn place(s: State, center: ui.app.Point) -> ui.app.Point needs { Mac } {
+    if !is_box(s) { return origin_at(s, center) }
+    let at = s.improve.spot.at
+    let (_, vis) = screen_at(at.x + at.w / 2.0, at.y + at.h / 2.0)
+    beside(at, vis, win_w(s), win_h(s))
+}
+
+/// Milliseconds for one sip: a short text takes its time, a long one is drunk faster.
+fn sip_ms(sips: u64) -> f32 { std.num.max<f32>(22.0, std.num.min<f32>(110.0, 1500.0 / std.num.max<u64>(sips, 1).to_f32())) }
+
+fn sips_of(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for (from, to) in words_of(text) {
+        let at = from
+        while to - at > SIP * 2 {
+            let end = at + SIP
+            while splits_char(text, end) { end += 1 }
+            out.push((at, end))
+            at = end
+        }
+        out.push((at, to))
+    }
+    out
+}
+
+/// Moves the bite to clock time `now`. True while the box changes by itself.
+fn bite(mut s: State, now: u64) -> bool {
+    if !has_rewrite(s) { return false }
+    if s.improve.step == Step.Asking && s.improve.bite.began == 0 { s.improve.bite.began = now }
+    s.improve.bite.ms = (now - s.improve.bite.began).to_f32() / 1_000_000.0
+    let all = s.improve.new.len()
+    if s.improve.bite.typed < all {
+        // ChatGPT answers in gulps; the writing evens them out.
+        let left = all - s.improve.bite.typed
+        let to = if s.reduced { all } else { std.num.min<u64>(all, s.improve.bite.typed + std.num.max<u64>(1, left / 14)) }
+        while splits_char(s.improve.new, to) { to += 1 }
+        s.improve.bite.typed = to
+        return true
+    }
+    if s.improve.step == Step.Asking { return !s.reduced }
+    if s.improve.step != Step.Ready || s.improve.bite.soak >= 1.0 { return false }
+    if s.improve.bite.written == 0 { s.improve.bite.written = now }
+    s.improve.bite.soak = if s.reduced { 1.0 } else { std.num.min<f32>(1.0, (now - s.improve.bite.written).to_f32() / 1_000_000.0 / SOAK_MS) }
+    true
+}
+
+/// How a word looks: 0 is full of ink, 1 is drunk dry, and above that it still has blood.
+fn blood_left(i: u64, head: u64, again: bool) -> u64 {
+    if i > head { return if again { 1 } else { 0 } }
+    let behind = head - i
+    if behind < WAKE { 1 + WAKE - behind } else { 1 }
+}
+
+fn draw_box(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.col("text", ui.Box { w: .Fill, h: .Fixed(box_text_h(s)), pad: ui.Insets { top: BOX_SKY } }) { mut v =>
+        if s.improve.old.len() == 0 { draw_nothing(s, lk, mut v) } else { draw_words(s, lk, mut v) }
+    }
+    hairline(lk, mut v, "h1")
+    header(s, lk, mut v)
+    footer(s, lk, mut v)
+}
+
+/// The first line on show: the end of what is written, or where the user scrolled.
+fn box_top(s: State, lines: Vec<(u64, u64)>, head: u64) -> u64 {
+    if s.improve.step == Step.Ready && !is_writing(s) { return s.improve.top }
+    for i in 0..lines.len() { if head <= lines[i].1 { return first_shown(i, BOX_LINES) } }
+    0
+}
+
+/// The sip the mosquito is at, and whether every word has been drunk before.
+fn sip_now(s: State, sips: u64) -> (u64, bool) { sip_at(s.improve.bite.ms, sips) }
+
+fn sip_at(ms: f32, sips: u64) -> (u64, bool) {
+    let turn = std.num.max<f32>(0.0, ms / sip_ms(sips)).to_u64()
+    let round = sips + WAKE
+    (turn % round, turn >= round)
+}
+
+/// The byte the mosquito is at, or nothing when it is home.
+fn bite_at(s: State, sips: Vec<(u64, u64)>, split: u64) -> Option<u64> {
+    if is_writing(s) { return .Some(split) }
+    if s.improve.step != Step.Asking || sips.len() == 0 || s.reduced { return .None }
+    let (head, _) = sip_now(s, sips.len())
+    .Some(sips[std.num.min<u64>(head, sips.len() - 1)].0)
+}
+
+fn draw_words(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let (text, split) = box_text(s)
+    let lines = text_lines(text, box_cols(s))
+    let sips = sips_of(text)
+    let top = box_top(s, lines, bite_at(s, sips, split) ?? 0)
+    let pieces: Vec<(u64, u64, ui.StyleId, ui.StyleId)> = []
+    let none = ui.StyleId.none()
+    if s.improve.step == Step.Failed { pieces.push((0, text.len(), lk.accent, none)) } else if is_writing(s) {
+        pieces.push((0, split, lk.text, none))
+        pieces.push((split, text.len(), lk.faint, none))
+    } else if s.improve.step == Step.Asking && !s.reduced {
+        let f = ui.Font.sized(text_pt(s), FONT)
+        let (head, again) = sip_now(s, sips.len())
+        for i in 0..sips.len() {
+            let left = blood_left(i, head, again)
+            let ink = if left == 0 { lk.text } else if left == 1 { lk.faint } else {
+                let k = (left - 1).to_f32() / WAKE.to_f32()
+                v.style(ui.Style { color: .Some(c(blend(mixed(lk.p, lk.p.ink, 0.33), lk.p.accent, k))), font: f })
+            }
+            pieces.push((sips[i].0, sips[i].1, ink, none))
+        }
+    } else {
+        let mark = v.style(ui.Style { bg: .Some(lk.tint(lk.p.accent, 0.32 * s.improve.bite.soak)), radius: 3.0 })
+        let at: u64 = 0
+        for (from, to) in s.improve.marks {
+            if from > at { pieces.push((at, from, lk.text, none)) }
+            pieces.push((from, to, lk.text, mark))
+            at = to
+        }
+        if at < text.len() { pieces.push((at, text.len(), if s.improve.new.len() > 0 { lk.text } else { lk.muted }, none)) }
+    }
+    for i in std.num.min<u64>(top, lines.len())..std.num.min<u64>(lines.len(), top + BOX_LINES) {
+        v.row("l$i", ui.Box { w: .Fill, h: .Fixed(box_line_h(s)), align: .Center }) { mut v => draw_pieces(text, lines[i], pieces, none, lk, mut v) }
+    }
+}
+
+fn draw_pieces(text: str, line: (u64, u64), pieces: Vec<(u64, u64, ui.StyleId, ui.StyleId)>, none: ui.StyleId, lk: Look, mut v: ui.View<Msg>) {
+    let at = line.0
+    for (from, to, ink, under) in pieces {
+        if to <= at || from >= line.1 { continue }
+        let left = std.num.max<u64>(from, at)
+        let right = std.num.min<u64>(to, line.1)
+        if left > at { v.text("g$at", shown_text(text, at, left), lk.text) }
+        if under == none { v.text("p$left", shown_text(text, left, right), ink) } else {
+            v.row("m$left", ui.Box { style: under, w: .Hug, h: .Hug }) { mut v => v.text("t", shown_text(text, left, right), ink) }
+        }
+        at = right
+    }
+}
+
+/// The mosquito lives in the bar and flies to the words while there is work. Its proboscis, the
+/// lower right corner of the drawing, is what touches the text.
+fn draw_biter(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let x: f32 = PAD
+    let y = 10.0 + box_text_h(s) + 1.0 + (head_h(s) - 12.0) / 2.0
+    if has_rewrite(s) {
+        let (text, split) = box_text(s)
+        if bite_at(s, sips_of(text), split) is .Some(at) {
+            let lines = text_lines(text, box_cols(s))
+            let top = box_top(s, lines, at)
+            for i in top..lines.len() {
+                if at > lines[i].1 && i + 1 < lines.len() { continue }
+                let f = ui.Font.sized(text_pt(s), FONT)
+                let to = std.num.max<u64>(lines[i].0, std.num.min<u64>(at, lines[i].1))
+                x = PAD + v.measure_text(shown_text(text, lines[i].0, to), f) - 10.0
+                y = 10.0 + BOX_SKY + (i - top).to_f32() * box_line_h(s) - 7.0
+                break
+            }
+        }
+    }
+    let left = v.spring("bx", x, FLIGHT)
+    let down = v.spring("by", y, FLIGHT)
+    v.col("biter", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max<f32>(0.0, left), top: std.num.max<f32>(0.0, down) } }) { mut v =>
+        v.decorative()
+        mark(lk, mut v)
+    }
+}
+
+test "the box stays beside the text and on the screen" {
+    let vis = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 860.0 }
+    let under = beside(ui.Rect { x: 200.0, y: 500.0, w: 300.0, h: 20.0 }, vis, 460.0, 160.0)
+    assert under.x == 184.0 && under.y == 332.0
+    let over = beside(ui.Rect { x: 200.0, y: 60.0, w: 300.0, h: 20.0 }, vis, 460.0, 160.0)
+    assert over.y == 88.0
+    let edge = beside(ui.Rect { x: 1400.0, y: 500.0, w: 30.0, h: 20.0 }, vis, 460.0, 160.0)
+    assert edge.x == 972.0
+    let whole = beside(ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 860.0 }, vis, 460.0, 160.0)
+    assert contains(vis, whole.x, whole.y) && whole.y + 160.0 <= 860.0
+}
+
+test "words lose their blood behind the mosquito" {
+    assert blood_left(5, 3, false) == 0
+    assert blood_left(3, 3, false) == 1 + WAKE
+    assert blood_left(2, 3, false) == WAKE
+    assert blood_left(0, 9, false) == 1
+    assert blood_left(5, 3, true) == 1
+}
+
+test "a script without spaces is drunk in sips" {
+    let text = "私は昨日新しいコーヒーを買いました ok"
+    let sips = sips_of(text)
+    assert sips.len() > 3
+    for (from, to) in sips { assert !splits_char(text, from) && !splits_char(text, to) }
+    assert text[sips[sips.len() - 1].0..text.len()] == "ok"
+}

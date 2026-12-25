@@ -1,0 +1,446 @@
+/// The search through the names in an `Index`.
+namespace muoi
+
+/// A found item; more points first.
+@derive(Copy)
+pub struct Found { item: u32, points: i64 }
+
+/// One word of a query. `need` are the letters a name must have, `first` its first letter as a word start.
+struct Term { bytes: Vec<u8>, need: u64, first: u64, steps: Vec<Hop> }
+
+/// From one letter of a term to the next: either both stand side by side in the name, or the second
+/// one starts a word.
+@derive(Copy)
+struct Hop { pair: u64, start: u64 }
+
+/// Points an item gets on top, because the user opened it before.
+@derive(Copy)
+struct Boost { item: u32, points: i64 }
+
+const MIN_FILE_QUERY: u64 = 2
+const MIN_TYPO: u64 = 4
+const MAX_TERMS: u64 = 8
+
+/// The bit for a word that starts with `b`; a digit has none, so it always may.
+fn start_bit(b: u8) -> u64 { if b >= 97u8 && b <= 122u8 { 1 << (START_BIT + (b - 97u8).to_u64()) } else { ALIVE } }
+
+fn terms_of(query: str) -> Vec<Term> {
+    let (bytes, _) = plain_bytes(query)
+    let out: Vec<Term> = []
+    let word: Vec<u8> = []
+    for i in 0..=bytes.len() {
+        if i < bytes.len() && bytes[i] != 32u8 && bytes[i] != 47u8 { word.push(bytes[i]); continue }
+        if word.len() > 0 && out.len() < MAX_TERMS {
+            let need: u64 = ALIVE
+            for b in word {
+                if b >= 97u8 && b <= 122u8 { need |= 1 << (b - 97u8).to_u64() } else if b >= 48u8 && b <= 57u8 { need |= 1 << (DIGIT_BIT + (b - 48u8).to_u64()) }
+            }
+            let steps: Vec<Hop> = []
+            for k in 1..word.len() { steps.push(Hop { pair: pair_bit(word[k - 1], word[k]), start: start_bit(word[k]) }) }
+            let first = if start_bit(word[0]) == ALIVE { 0 } else { start_bit(word[0]) }
+            out.push(Term { bytes: word.clone(), need, first, steps })
+        }
+        word.clear()
+    }
+    out
+}
+
+/// What `score` gives an app for the same letters: +1 each, +5 in a run, +8 at a word start.
+fn run_points(len: u64) -> i64 { 6 * len.to_i64() - 5 }
+
+const WORD_START: i64 = 8
+const PHRASE: i64 = 60
+
+fn begins(name: [u8], at: u64, term: [u8]) -> bool {
+    if name.len - at < term.len { return false }
+    for i in 0..term.len { if name[at + i] != term[i] { return false } }
+    true
+}
+
+/// How `term` sits in a name: 2 when a word starts with it, 1 when it is somewhere inside, 0 when it
+/// is not there. The name is `text[from..to]`; reading on into the names after it is harmless, and lets
+/// 16 places be tried at once.
+@overflow(wrap)
+fn sits(text: [u8], from: u64, to: u64, term: [u8]) -> u8 {
+    if from + term.len > to { return 0u8 }
+    let last = to - term.len
+    let found = 0u8
+    let second = if term.len > 1 { 1 } else { 0 }
+    let a = std.simd.u8x16.splat(term[0])
+    let b = std.simd.u8x16.splat(term[second])
+    let i = from
+    while i <= last {
+        let bits: u32 = 0u32
+        let width: u64 = 16
+        if i + 17 <= text.len {
+            bits = std.simd.boolx16.bitmask((std.simd.u8x16.load_slice(text, i) == a) & (std.simd.u8x16.load_slice(text, i + second) == b))
+        } else {
+            width = 1
+            if text[i] == term[0] && text[i + second] == term[second] { bits = 1u32 }
+        }
+        while bits != 0u32 {
+            let at = i + std.u32.trailing_zeros(bits).to_u64()
+            bits = bits & (bits - 1u32)
+            if at > last { break }
+            if !begins(text, at, term) { continue }
+            if at == from || starts_word(text, at) { return 2u8 }
+            found = 1u8
+        }
+        i += width
+    }
+    found
+}
+
+fn sits_in(ix: Index, i: u64, term: [u8]) -> u8 {
+    let start = ix.at[i].to_u64()
+    let end = ix.at[i + 1].to_u64()
+    let own = ix.own[i].to_u64()
+    sits(ix.text.view_of(), if end - start > own { start + own } else { start }, end, term)
+}
+
+/// Into how many pieces `term` falls when each starts a word of `name`: `qrep` is two in
+/// `quarterly report`. 0 when it does not fit.
+fn pieces(name: [u8], term: [u8]) -> u64 {
+    let used: u64 = 0
+    let count: u64 = 0
+    let i: u64 = 0
+    while i < name.len && used < term.len {
+        if name[i] == term[used] && starts_word(name, i) {
+            count += 1
+            while i < name.len && used < term.len && name[i] == term[used] { i += 1; used += 1 }
+        } else { i += 1 }
+    }
+    if used == term.len { count } else { 0 }
+}
+
+/// Whether a word of `name` starts with `term` but for one letter: wrong, missing, extra, or two
+/// letters the wrong way round. The first letter must be right: few people miss it, and it leaves far
+/// fewer names to look at.
+fn nearly(name: [u8], term: [u8]) -> bool {
+    for i in 0..name.len {
+        if name[i] != term[0] || !starts_word(name, i) { continue }
+        let word = name[i..name.len]
+        let k: u64 = 0
+        while k < term.len && k < word.len && term[k] == word[k] { k += 1 }
+        if k >= term.len { return true }
+        let rest = term[k + 1..term.len]
+        if k + 1 <= word.len && begins(word, k + 1, rest) { return true }
+        if begins(word, k, rest) { return true }
+        if k + 1 <= word.len && begins(word, k + 1, term[k..term.len]) { return true }
+        if k + 1 < term.len && k + 1 < word.len && term[k] == word[k + 1] && term[k + 1] == word[k] && begins(word, k + 2, term[k + 2..term.len]) { return true }
+    }
+    false
+}
+
+/// Points for how `term` sits in the name of item `i`, or 0.
+fn term_points(ix: Index, i: u64, term: Term) -> i64 {
+    let t = term.bytes.view_of()
+    let run = run_points(t.len)
+    match sits_in(ix, i, t) {
+        2 => return run + WORD_START
+        1 => return run
+        _ => {}
+    }
+    if ix.mask[i] & term.first == 0 || t.len < 2 { return 0 }
+    let n = pieces(plain_name(ix, i), t)
+    if n > 0 { std.num.max<i64>(1, run - 5 * n.to_i64() + 10) } else { 0 }
+}
+
+/// Points for a file near the top of its tree.
+fn place_points(depth: u64) -> i64 { std.num.max<i64>(0, 12 - depth.to_i64()) }
+
+/// Points for a file that changed lately, given to the few best only, because its date is on the disk.
+const FRESH: i64 = 24
+
+fn recent_points(changed: i64, now: i64) -> i64 {
+    let age = now - changed
+    if age < DAY { FRESH } else if age < 7 * DAY { 18 } else if age < 30 * DAY { 12 } else if age < 365 * DAY { 5 } else { 0 }
+}
+
+struct Best { list: Vec<Found>, limit: u64 }
+
+fn worst(b: Best) -> i64 { if b.list.len() < b.limit { -1_000_000 } else { b.list[b.list.len() - 1].points } }
+
+/// Keeps the best few in order. Between equals the one read first stays first.
+fn offer(mut b: Best, item: u64, points: i64) {
+    if points <= worst(b) { return }
+    b.list.truncate(b.limit - 1)
+    let at = b.list.len()
+    while at > 0 && b.list[at - 1].points < points { at -= 1 }
+    let _ = b.list.insert(at, Found { item: item.to_u32(), points }) catch { std.NotFound => {} }
+}
+
+fn extra_of(ix: Index, i: u64, known: Vec<Boost>) -> i64 {
+    let habit: i64 = 0
+    for k in known { if k.item.to_u64() == i { habit = k.points } }
+    std.num.min<i64>(place_points(depth_of(ix, i)) + habit, FILE_EXTRA - FRESH)
+}
+
+fn name_cost(ix: Index, i: u64) -> i64 { std.num.min<i64>(ix.own[i].to_i64(), LONG_NAME) }
+
+/// The best `limit` items for `query`, and whether they only come near it.
+pub fn find(ix: Index, query: str, known: Vec<Boost>, limit: u64) -> (Vec<Found>, bool) needs { std.tasks.Tasks } {
+    let found = find_as(ix, query, known, limit, false)
+    if found.len() > 0 { return (found, false) }
+    let unmarked = without_marks(query)
+    if unmarked != plain(query) { found = find_as(ix, unmarked, known, limit, false) }
+    if found.len() == 0 { found = find_as(ix, query, known, limit, true) }
+    (found, true)
+}
+
+fn find_as(ix: Index, query: str, known: Vec<Boost>, limit: u64, typos: bool) -> Vec<Found> needs { std.tasks.Tasks } {
+    let terms = terms_of(query)
+    let letters: u64 = 0
+    for t in terms { letters += t.bytes.len() }
+    if letters < MIN_FILE_QUERY { return [] }
+    let best = Best { list: [], limit }
+    let s = Search { terms, known: known.clone(), limit }
+    if typos {
+        if letters >= MIN_TYPO { look_all(ix, mut s, Pass.Typos, mut best) }
+        return best.list
+    }
+    if s.terms.len() == 1 {
+        // Names with a word that starts with it beat all others whatever their extra points, so when
+        // those fill the list, nothing else is looked at.
+        run_pass(ix, s, Pass.Starts, mut best)
+        if best.list.len() < limit { run_pass(ix, s, Pass.Inside, mut best) }
+    } else { look_all(ix, mut s, Pass.All, mut best) }
+    best.list
+}
+
+@derive(Copy, Eq)
+enum Pass { Starts, Inside, All, Typos }
+
+struct Search {
+    terms: Vec<Term>
+    known: Vec<Boost>
+    limit: u64
+    /// The words side by side, as typed.
+    phrase: Vec<u8> = []
+    /// For each folder, which words it or a folder above it has.
+    has: Vec<u8> = []
+    /// For each set of words the folders have: the letters a name needs for the rest.
+    needs: Vec<u64> = []
+}
+
+/// Items a thread looks through at least; fewer are not worth waking one for.
+const SHARE: u64 = 60_000
+const MOST_SHARES: u64 = 6
+
+/// Runs one pass over all items, several stretches at a time, and keeps the best of all.
+fn run_pass(ix: Index, s: Search, pass: Pass, mut best: Best) needs { std.tasks.Tasks } {
+    let n = size(ix)
+    let count = std.num.clamp<u64>(n / SHARE, 1, MOST_SHARES)
+    if count == 1 { pass_over(ix, s, pass, 1, n, mut best); return }
+    let shares: Vec<u64> = []
+    for i in 0..count { shares.push(i) }
+    let found = std.tasks.par_map(shares.view_of(), |i| {
+        let mine = Best { list: [], limit: s.limit }
+        pass_over(ix, s, pass, std.num.max<u64>(1, n * i / count), n * (i + 1) / count, mut mine)
+        mine.list
+    })
+    for list in found { for f in list { offer(mut best, f.item.to_u64(), f.points) } }
+}
+
+fn pass_over(ix: Index, s: Search, pass: Pass, from: u64, to: u64, mut best: Best) {
+    match pass {
+        .Starts => look_starts(ix, s, from, to, mut best)
+        .Inside => look_inside(ix, s, from, to, mut best)
+        .All => look_words(ix, s, false, from, to, mut best)
+        .Typos => look_words(ix, s, true, from, to, mut best)
+    }
+}
+
+/// The best few again, the ones that changed lately first among their like. What is no longer on the
+/// disk falls out.
+pub fn dated(ix: Index, found: Vec<Found>, now: i64, limit: u64) -> Vec<Found> needs { std.os.Libc } {
+    let best = Best { list: [], limit }
+    let path = std.bytes.Bytes.new()
+    for f in found {
+        put_path(ix, f.item.to_u64(), mut path)
+        let changed = changed_at(path.view_of())
+        if changed > 0 { offer(mut best, f.item.to_u64(), f.points + recent_points(changed / 1_000_000_000, now)) }
+    }
+    best.list
+}
+
+fn look_starts(ix: Index, s: Search, from: u64, to: u64, mut best: Best) {
+    let term = s.terms[0]
+    let t = term.bytes.view_of()
+    let masks = ix.mask.view_of()
+    let base = (run_points(t.len) + WORD_START) * 10
+    let need = term.need | term.first
+    for i in from..to {
+        if masks[i] & need != need { continue }
+        // What it would get, before its name is read.
+        let points = base - name_cost(ix, i) + extra_of(ix, i, s.known)
+        if points > worst(best) && sits_in(ix, i, t) == 2u8 { offer(mut best, i, points) }
+    }
+}
+
+fn look_inside(ix: Index, s: Search, from: u64, to: u64, mut best: Best) {
+    let term = s.terms[0]
+    let top = run_points(term.bytes.len()) * 10
+    for i in from..to {
+        if !may_have(ix, i, term, false) { continue }
+        let more = extra_of(ix, i, s.known) - name_cost(ix, i)
+        if top + more <= worst(best) { continue }
+        let p = term_points(ix, i, term)
+        if p > 0 && p * 10 <= top { offer(mut best, i, p * 10 + more) }
+    }
+}
+
+/// Several words: each is in the name or in the name of a folder above, and at least one is in the
+/// name. With `Pass.Typos`, each word may have one wrong letter.
+///
+/// Folders are few, so they are looked at first. Then each file knows which words its folders have
+/// already, and its mask must hold the letters of all the others at once.
+fn look_all(ix: Index, mut s: Search, pass: Pass, mut best: Best) needs { std.tasks.Tasks } {
+    let typos = pass == Pass.Typos
+    s.has = Vec.zeroed_u8(size(ix))
+    for f in ix.folders {
+        let i = f.item.to_u64()
+        let mine: u8 = 0u8
+        if ix.mask[i] != 0 {
+            for k in 0..s.terms.len() { if may_have(ix, i, s.terms[k], typos) && word_points(ix, i, s.terms[k], typos) > 0 { mine = mine | (1 << k).to_u8() } }
+        }
+        s.has[i] = mine | s.has[ix.parent[i].to_u64()]
+    }
+    s.needs = []
+    for above in 0..1 << s.terms.len() {
+        let need: u64 = ALIVE
+        for k in 0..s.terms.len() { if above & (1 << k) == 0 { need |= if typos && loose(s.terms[k]) { s.terms[k].first } else { s.terms[k].need } } }
+        s.needs.push(need)
+    }
+    s.phrase = []
+    for t in s.terms { if s.phrase.len() > 0 { s.phrase.push(32u8) }; for b in t.bytes { s.phrase.push(b) } }
+    run_pass(ix, s, pass, mut best)
+}
+
+fn look_words(ix: Index, s: Search, typos: bool, from: u64, to: u64, mut best: Best) {
+    let terms = s.terms.view_of()
+    let needs = s.needs.view_of()
+    let masks = ix.mask.view_of()
+    let parents = ix.parent.view_of()
+    let has = s.has.view_of()
+    for i in from..to {
+        let above = has[parents[i].to_u64()].to_u64()
+        let want = needs[above]
+        if masks[i] & want != want { continue }
+        // The most it could get, before its name is read.
+        let most: i64 = 0
+        let fits = true
+        for k in 0..terms.len {
+            if may_have(ix, i, terms[k], typos) { most += most_points(masks[i], terms[k], typos) } else if above & (1 << k) == 0 { fits = false; break }
+        }
+        if !fits { continue }
+        let more = extra_of(ix, i, s.known) - name_cost(ix, i)
+        if most * 10 + more + PHRASE <= worst(best) { continue }
+        let sum: i64 = 0
+        let ok = true
+        for k in 0..terms.len {
+            let p = if may_have(ix, i, terms[k], typos) { word_points(ix, i, terms[k], typos) } else { 0 }
+            sum += p
+            if p == 0 && above & (1 << k) == 0 { ok = false; break }
+        }
+        if !ok || sum == 0 { continue }
+        let points = sum * 10 + more
+        // The space between the words counts as one more letter in the run.
+        if points + PHRASE > worst(best) && sits_in(ix, i, s.phrase.view_of()) > 0u8 { points += PHRASE }
+        offer(mut best, i, points)
+    }
+}
+
+fn loose(t: Term) -> bool { t.bytes.len() >= MIN_TYPO }
+
+/// How many steps of `t` the name of item `i` cannot make.
+fn breaks(ix: Index, i: u64, t: Term) -> u64 {
+    let pairs = ix.pairs[i]
+    let mask = ix.mask[i]
+    let n: u64 = 0
+    for s in t.steps { if pairs & s.pair == 0 && mask & s.start == 0 { n += 1 } }
+    n
+}
+
+/// One wrong letter breaks two steps, and two letters the wrong way round break three.
+const TYPO_BREAKS: u64 = 3
+
+fn may_have(ix: Index, i: u64, t: Term, typos: bool) -> bool {
+    let missing = t.need & ~ix.mask[i]
+    if !typos || !loose(t) { return missing == 0 && breaks(ix, i, t) == 0 }
+    std.u64.popcount(missing) <= 1 && ix.mask[i] & t.first == t.first && breaks(ix, i, t) <= TYPO_BREAKS
+}
+
+/// No name with this mask gets more for `t`.
+fn most_points(mask: u64, t: Term, typos: bool) -> i64 {
+    if typos && loose(t) { return 1 }
+    run_points(t.bytes.len()) + (if mask & t.first == t.first { WORD_START } else { 0 })
+}
+
+fn word_points(ix: Index, i: u64, t: Term, typos: bool) -> i64 {
+    if !typos || !loose(t) { term_points(ix, i, t) } else if nearly(plain_name(ix, i), t.bytes.view_of()) { 1 } else { 0 }
+}
+
+/// The names found in a small index, best first.
+fn test_find(paths: Vec<str>, query: str) -> Vec<str> needs { std.tasks.Tasks } {
+    let ix = test_index(paths)
+    let out: Vec<str> = []
+    for f in find(ix, query, [], 10).0 { out.push(std.text.from_utf8_lossy(disk_name(ix, f.item.to_u64()))) }
+    out
+}
+
+test "a word's start beats its middle, and the shorter name comes first" {
+    provide { std.tasks.PoolTasks } {
+        let paths: Vec<str> = ["/home/my-reinvoice.txt", "/home/old invoice 2019.pdf", "/home/invoice.pdf", "/home/voice.m4a"]
+        assert test_find(paths, "invoice") == ["invoice.pdf", "old invoice 2019.pdf", "my-reinvoice.txt"]
+        assert test_find(paths, "i").len() == 0
+        assert test_find(["/home/quarterly-report-final.key", "/home/squirrel.png"], "qrf") == ["quarterly-report-final.key"]
+    }
+}
+
+test "words come in any order, and a folder's name counts" {
+    provide { std.tasks.PoolTasks } {
+        let paths: Vec<str> = ["/home/Acme/", "/home/Acme/March invoice.pdf", "/home/March invoice.pdf", "/home/Acme/notes.md"]
+        assert test_find(paths, "invoice march") == ["March invoice.pdf", "March invoice.pdf"]
+        assert test_find(paths, "acme invoice") == ["March invoice.pdf"]
+        assert test_find(paths, "acme/notes") == ["notes.md"]
+    }
+}
+
+test "accents and one wrong letter do not hide a file" {
+    provide { std.tasks.PoolTasks } {
+        let paths: Vec<str> = ["/home/Hợp đồng thuê nhà.docx", "/home/Passport scan.jpg", "/home/parser poster.ts", "/home/So\u{31b} ye\u{302}\u{301}u.pdf"]
+        for q in ["hop dong", "hợp đồng thuê", "hop dogn thue"] { assert test_find(paths, q) == ["Hợp đồng thuê nhà.docx"] }
+        for q in ["pasport", "passprot", "passpirt", "passsport"] { assert test_find(paths, q) == ["Passport scan.jpg"] }
+        assert test_find(paths, "sơ yếu") == ["So\u{31b} ye\u{302}\u{301}u.pdf"]
+        assert test_find(paths, "zzzz").len() == 0
+    }
+}
+
+test "a file opened before moves up among its like, never over a better match" {
+    let ix = test_index(["/home/plan a.txt", "/home/plan b.txt", "/home/explan.txt"])
+    provide { std.tasks.PoolTasks } {
+        assert find(ix, "plan", [], 3).0[0].item == 1u32
+        assert find(ix, "plan", [Boost { item: 2u32, points: 49 }], 3).0[0].item == 2u32
+        assert find(ix, "plan", [Boost { item: 3u32, points: 49 }], 3).0[2].item == 3u32
+    }
+}
+
+test "the shortcut through the masks finds what reading every name finds" {
+    let paths: Vec<str> = []
+    let words: Vec<str> = ["report", "Repo", "proper", "port", "Trip", "rope", "tax", "Thuế", "photo", "x-ray", "2024", "report2"]
+    for a in words { for b in words { paths.push("/home/$a $b.txt") } }
+    let ix = test_index(paths)
+    for q in ["re", "por", "rep", "op", "rt", "20", "ta", "xr"] {
+        let term = terms_of(q)[0]
+        let all = Best { list: [], limit: 12 }
+        for i in 1..size(ix) {
+            let p = term_points(ix, i, term)
+            if p > 0 { offer(mut all, i, p * 10 + extra_of(ix, i, []) - name_cost(ix, i)) }
+        }
+        let got = provide { std.tasks.PoolTasks } { find(ix, q, [], 12).0 }
+        if all.list.len() == 0 { continue }
+        assert got.len() == all.list.len()
+        for i in 0..got.len() { assert got[i].points == all.list[i].points }
+    }
+}
