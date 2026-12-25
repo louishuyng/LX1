@@ -13,9 +13,10 @@ const SAVE_NS: u64 = 700_000_000
 /// `flat`: the title, and all of the text as a search sees it.
 pub struct Note { id: u64, file: str, text: str, title: str, flat: str, stamp: i64, size: u64 }
 
-/// A note that is open. `base`: what its file held when it was last read or written. `fresh`: it was
-/// made here, so its file takes the name of the title. `due`: clock time to save at, 0 with nothing new.
-pub struct Sheet { id: u64 = 0, file: str = "", pad: Pad = Pad {}, base: str = "", fresh: bool = false, due: u64 = 0, view: SheetView = SheetView {} }
+/// A note that is open. `base`: what its file held when it was last read or written, and `seen`: the time
+/// and size it had then. `fresh`: it was made here, so its file takes the name of the title. `due`: clock
+/// time to save at, 0 with nothing new.
+pub struct Sheet { id: u64 = 0, file: str = "", pad: Pad = Pad {}, base: str = "", seen: Option<(i64, u64)> = .None, fresh: bool = false, due: u64 = 0, view: SheetView = SheetView {} }
 
 /// `all`: how many ids were given out. `closed`: sheets that wait to be saved and put away. `say`: what
 /// became of the last save.
@@ -117,8 +118,8 @@ fn is_named(file: str, slug: str) -> bool {
     true
 }
 
-/// Writes the sheet to its file. When the file holds an edit from elsewhere, or cannot be read, the sheet goes on in a file
-/// of its own, and both stay.
+/// Writes the sheet to its file. When the file holds an edit from elsewhere, or cannot be read, the sheet
+/// goes on in a file of its own, and both stay.
 fn Shelf.save(mut n: Shelf, mut sheet: Sheet) -> Saved needs { std.sys.Fs } {
     sheet.due = 0
     let text = sheet.pad.text.clone()
@@ -132,8 +133,8 @@ fn Shelf.save(mut n: Shelf, mut sheet: Sheet) -> Saved needs { std.sys.Fs } {
         let slug = slug_of(note_title(text))
         let changed = match read_note(n.path(sheet.file)) {
             .Some(now) => now != sheet.base && now != text
-            // A note that Muỗi itself wrote may be too long to read back.
-            .None => sheet.base.len() <= NOTE_LIMIT && (std.sys.Fs.exists(n.path(sheet.file)) catch { std.sys.IoError { .. } => false })
+            // Too long to read back, or no longer text. Unchanged is only what Muỗi itself left there.
+            .None => note_stamp(n.path(sheet.file)) != sheet.seen && (std.sys.Fs.exists(n.path(sheet.file)) catch { std.sys.IoError { .. } => false })
         }
         if changed {
             sheet.file = n.free_file(slug)
@@ -151,7 +152,8 @@ fn Shelf.save(mut n: Shelf, mut sheet: Sheet) -> Saved needs { std.sys.Fs } {
     let path = n.path(sheet.file)
     std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return .Failed }
     sheet.base = text.clone()
-    let (stamp, size) = note_stamp(path) ?? (0, 0)
+    sheet.seen = note_stamp(path)
+    let (stamp, size) = sheet.seen ?? (0, 0)
     let note = made_note(sheet.id, sheet.file, text, stamp, size)
     if n.at(sheet.id) is .Some(i) { n.list[i] = note } else {
         let all: Vec<Note> = [note]
@@ -181,7 +183,7 @@ fn Shelf.sheet(mut n: Shelf, id: u64) -> Option<Sheet> {
     for k in 0..n.closed.len() { if n.closed[k].id == id { return .Some(n.closed.remove(k) catch { std.NotFound { .. } => return .None }) } }
     let .Some(i) = n.at(id) else { return .None }
     let note = n.list[i]
-    .Some(Sheet { id, file: note.file.clone(), base: note.text.clone(), pad: new_pad(note.text, note.text.len()) })
+    .Some(Sheet { id, file: note.file.clone(), base: note.text.clone(), seen: .Some((note.stamp, note.size)), pad: new_pad(note.text, note.text.len()) })
 }
 
 /// Saves the sheets that were closed. A new note that was emptied again leaves no file.
@@ -345,6 +347,9 @@ test "a note too long to read back stays in its one file" {
         while sheet.pad.text.len() <= NOTE_LIMIT { sheet.pad.text.push("a line of a note that grew for years\n") }
         for _ in 0..3 { assert n.save(mut sheet) is .Fine; sheet.pad.write("more") }
         assert std.sys.Fs.list(tmp.path())?.len() == 1
+        std.sys.Fs.write(n.path(sheet.file), std.bytes.of_str("${sheet.pad.text}from elsewhere"))?
+        sheet.pad.write("mine")
+        assert n.save(mut sheet) == Saved.Both && sheet.file == "plan-2.md"
     }
 }
 
