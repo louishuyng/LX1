@@ -1,9 +1,9 @@
 /// The search through the names in an `Index`.
 namespace muoi
 
-/// A found item; more points first.
+/// A found item; more points first. `named`: a folder that is called what is typed.
 @derive(Copy)
-pub struct Found { item: u32, points: i64 }
+pub struct Found { item: u32, points: i64, named: bool = false }
 
 /// One word of a query. `need` are the letters a name must have, `first` its first letter as a word start.
 struct Term { bytes: Vec<u8>, need: u64, first: u64, steps: Vec<Hop> }
@@ -161,13 +161,28 @@ fn recent_points(changed: i64, now: i64) -> i64 {
 const FOLDER_LESS: i64 = 20
 const PROJECT_LESS: i64 = 50
 
-/// `like_any`: the files of a project count like all the rest.
-pub struct Ways { known: Vec<Boost> = [], like_any: bool = false }
+/// `like_any`: the files of a project count like all the rest. `typed`: each word of the query, and all of it.
+pub struct Ways { known: Vec<Boost> = [], like_any: bool = false, typed: Vec<Vec<u8>> = [] }
 
 fn less_of(ix: Index, i: u64, ways: Ways) -> i64 {
     if ix.kind[i] & (FOLDER | INSIDE) == 0u8 { return 0 }
     for k in ways.known { if k.item.to_u64() == i { return 0 } }
-    (if is_folder(ix, i) { FOLDER_LESS } else { 0 }) + (if is_inside(ix, i) && !ways.like_any { PROJECT_LESS } else { 0 })
+    (if is_folder(ix, i) { if is_called(ix, i, ways.typed) { 0 } else { FOLDER_LESS } } else { 0 }) + (if is_inside(ix, i) && !ways.like_any { PROJECT_LESS } else { 0 })
+}
+
+/// Whether the folder is called what is typed. A word further on in its name says little, and in a project
+/// the same names come back in every folder, so those do not count.
+fn is_called(ix: Index, i: u64, typed: Vec<Vec<u8>>) -> bool {
+    if !is_folder(ix, i) || is_inside(ix, i) { return false }
+    let name = plain_name(ix, i)
+    typed.any(|t| leads(name, t.view_of()) && (t.len() == name.len || starts_word(name, t.len() + 1)))
+}
+
+/// Whether `name` starts with `typed`. A space stands for any sign between two words.
+fn leads(name: [u8], typed: [u8]) -> bool {
+    if typed.len > name.len { return false }
+    for i in 0..typed.len { if name[i] != typed[i] && !(typed[i] == 32u8 && starts_word(name, i + 1)) { return false } }
+    true
 }
 
 struct Best { list: Vec<Found>, limit: u64 }
@@ -212,6 +227,9 @@ fn find_as(ix: Index, query: str, ways: Ways, limit: u64, typos: bool) -> Vec<Fo
     if letters < MIN_FILE_QUERY { return [] }
     let best = Best { list: [], limit }
     let s = Search { terms, ways: ways.clone(), limit }
+    let all: Vec<u8> = []
+    for t in s.terms { if all.len() > 0 { all.push(32u8) }; for b in t.bytes { all.push(b) }; s.ways.typed.push(t.bytes.clone()) }
+    if s.terms.len() > 1 { s.ways.typed.push(all) }
     if typos {
         if letters >= MIN_TYPO { look_all(ix, mut s, Pass.Typos, mut best) }
         return best.list
@@ -222,6 +240,7 @@ fn find_as(ix: Index, query: str, ways: Ways, limit: u64, typos: bool) -> Vec<Fo
         run_pass(ix, s, Pass.Starts, mut best)
         if worst(best) < run_points(letters) * 10 + FILE_EXTRA - FRESH { run_pass(ix, s, Pass.Inside, mut best) }
     } else { look_all(ix, mut s, Pass.All, mut best) }
+    for k in 0..best.list.len() { best.list[k].named = is_called(ix, best.list[k].item.to_u64(), s.ways.typed) }
     best.list
 }
 
@@ -281,7 +300,18 @@ pub fn dated(ix: Index, found: Vec<Found>, ways: Ways, now: i64, limit: u64) -> 
     let gone = ahead + rest.len() - list.len()
     let out = in_order_of(mut list)
     out.truncate(limit)
+    lead_with_file(mut out, found)
     (out, gone)
+}
+
+/// A folder that is called what is typed is in sight among the files, but people open more files than folders. So
+/// it takes the first row only when it wins it by what every folder gets less.
+fn lead_with_file(mut best: Vec<Found>, found: Vec<Found>) {
+    let at: u64 = 0
+    while at < best.len() && found.any(|f| f.named && f.item == best[at].item) { at += 1 }
+    if at == 0 || at == best.len() || best[0].points - FOLDER_LESS >= best[at].points { return }
+    let file = best.remove(at) catch { std.NotFound => return }
+    let _ = best.insert(0, file) catch { std.NotFound => {} }
 }
 
 /// Dates a thread reads at least.
@@ -506,7 +536,7 @@ test "a file opened before moves up among its like, never over a better match" {
 }
 
 test "a folder and a project file stand lower, unless new or opened before" {
-    let ix = test_index(["/home/plan/", "/home/app/", "/home/app/plan.txt", "/home/old plan.txt"])
+    let ix = test_index(["/home/my plan/", "/home/app/", "/home/app/plan.txt", "/home/old plan.txt"])
     mark_project(mut ix, 2, true)
     assert is_inside(ix, 3) && !is_inside(ix, 2) && !is_inside(ix, 4)
     provide { std.tasks.PoolTasks } {
@@ -517,6 +547,27 @@ test "a folder and a project file stand lower, unless new or opened before" {
     assert late_points(ix, 3, Ways {}, 100, 200) == FRESH + PROJECT_LESS && late_points(ix, 4, Ways {}, 100, 200) == FRESH
     mark_project(mut ix, 2, false)
     assert !is_inside(ix, 3)
+}
+
+test "a folder that is called what is typed counts in full, but for the first row" {
+    let ix = test_index(["/home/Vault-photos/", "/home/vault codes of the bank.txt", "/home/my vault/", "/home/app/", "/home/app/vault/", "/home/Vaults/"])
+    mark_project(mut ix, 4, true)
+    for (q, named) in [("vault", 1u64), ("vault photos", 1), ("photos vault", 1), ("vaul", 0), ("photos", 0), ("my", 3), ("vaults", 6)] {
+        let (found, _) = provide { std.tasks.PoolTasks } { find(ix, q, Ways {}, 9) }
+        for f in found { assert "$q ${f.item} ${f.named}" == "$q ${f.item} ${f.item.to_u64() == named}" }
+        assert found.count(|f| f.named) == std.num.min<u64>(named, 1)
+    }
+    let found: Vec<Found> = [Found { item: 1u32, points: 90, named: true }, Found { item: 3u32, points: 89, named: true }, Found { item: 2u32, points: 71 }, Found { item: 6u32, points: 60 }]
+    let best = found.clone()
+    lead_with_file(mut best, found)
+    assert order_of(best) == [2, 1, 3, 6]
+    best = found.clone()
+    best[2].points = 90 - FOLDER_LESS
+    lead_with_file(mut best, found)
+    assert order_of(best) == [1, 3, 2, 6]
+    let folders = found[0..2].to_vec()
+    lead_with_file(mut folders, found)
+    assert order_of(folders) == [1, 3]
 }
 
 fn order_of(found: Vec<Found>) -> Vec<u64> {
