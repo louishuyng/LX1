@@ -45,6 +45,8 @@ flowchart TD
 | `wheel.blood` | Which list the wheel turns, and which row the keys are on |
 | `features.blood` | The list of features, their names, shortcuts and options |
 | `keys.blood`, `hotkeys.blood` | Shortcuts: defaults, how they are shown and saved, and which ones work now |
+| `import.blood`, `import_page.blood` | The import page, its shortcuts and what came over on this visit |
+| `import_files.blood`, `import_work.blood` | The shared Raycast reader, preview, save and undo. The functions thread reads the chosen files and folder |
 | `menu.blood` | The ⌘K menu: the actions of the selected row, their shortcuts and the filter |
 | `apps.blood` | Finding apps, and the pinned ones |
 | `search.blood`, `rank.blood`, `search_words.blood` | The search of the main list, how it ranks, and the words people type for a thing with another name |
