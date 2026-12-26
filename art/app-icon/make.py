@@ -1,10 +1,9 @@
-"""The app icon of Muỗi. Usage: make.py OUT  (writes AppIcon.icns and icon.png into the folder OUT; needs Chrome, rsvg-convert and iconutil)
+"""The app icon of Muỗi. Usage: make.py OUT  (writes AppIcon.icns and icon.png into the folder OUT; needs what ../film/draw.sh needs, rsvg-convert and iconutil)
 
-From 128 pixels up it is the engraved mosquito of the README hero, drawn by icon.js. At 16, 32 and 64 pixels the same pose is drawn
+From 128 pixels up it is the engraved mosquito of the README hero, the show "icon" of ../film. At 16, 32 and 64 pixels the same pose is drawn
 again with fewer and thicker parts, because the engraving turns grey there. The tile is the one of macOS: 824 of 1024, with round corners.
 """
 import io
-import os
 import subprocess
 import sys
 import tempfile
@@ -26,8 +25,7 @@ def large():
     """1024 pixels: the engraving in the tile, a hairline of light round it and the shadow macOS expects."""
     with tempfile.TemporaryDirectory() as d:
         shot = Path(d) / "icon.png"
-        subprocess.run(["node", str(HERE.parent / "film/render.mjs"), "still", str(shot), "1648", "1648", "48", "0"], check=True, stdout=subprocess.DEVNULL,
-                       env=os.environ | {"STAGE": "../app-icon/stage.html#icon"})
+        subprocess.run([HERE.parent / "film/draw.sh", d, "icon"], check=True, stdout=subprocess.DEVNULL)
         art = Image.open(shot).convert("RGB").resize((824, 824), Image.LANCZOS)
     tile = '<rect x="100" y="100" width="824" height="824" rx="185.4" {}/>'
     mask = svg(tile.format('fill="#fff"'), 1024, 1024).getchannel("A")
