@@ -27,7 +27,7 @@ flowchart TD
 
 1. **`look`, `text` and `system` know no feature.** They may use `State`, `Msg` and `Win`, and nothing else of the panel. Nobody uses what is in `main.blood`.
 2. **Only the main loop and the threads it starts call macOS to change something.** Handlers set a flag. A function without `needs {…}` cannot call macOS, so the compiler holds this one.
-3. **A feature asks another feature at its door,** the file named after its folder. `ai` holds two features and the account that both use, so it has four doors: `ai.blood`, `chat.blood`, `improve.blood` and `account.blood`. `extensions` has four more, for the settings: `store.blood`, `owned.blood`, `ext_settings.blood` and `ext_pics.blood`.
+3. **A feature asks another feature at its door,** the file named after its folder. `ai` holds two features and the account that both use, so it has four doors: `ai.blood`, `chat.blood`, `improve.blood` and `account.blood`. `extensions` has four more, for the settings: `store.blood`, `owned.blood`, `ext_settings.blood` and `ext_pics.blood`. `files` has one more, `where.blood`: the settings show and change where to look.
 
 `blood run tools/layers.blood -- src` checks the first and the third. When it stops you, the function usually lives in the wrong folder: move it instead of adding one that passes the call on.
 
