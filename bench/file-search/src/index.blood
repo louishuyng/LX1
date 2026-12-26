@@ -129,8 +129,16 @@ fn is_folder(ix: Index, i: u64) -> bool { ix.kind[i] & FOLDER != 0u8 }
 fn is_gone(ix: Index, i: u64) -> bool { ix.kind[i] & GONE != 0u8 }
 /// Among the files of a project, whose names repeat from one project to the next.
 fn is_inside(ix: Index, i: u64) -> bool { ix.kind[i] & INSIDE != 0u8 }
-/// Home itself, where some names stay out. An index without a home has one root, and that is it.
-fn is_home(ix: Index, i: u64) -> bool { depth_of(ix, i) == 0 && (ix.home.len() == 0 || std.bytes.eq(disk_name(ix, i), std.bytes.of_str(ix.home))) }
+/// Home itself, where some names stay out. It can be below a root. An index without a home has one root, and that is it.
+fn is_home(ix: Index, i: u64) -> bool {
+    if ix.home.len() == 0 { return depth_of(ix, i) == 0 }
+    let name = disk_name(ix, i)
+    let home: [u8] = std.bytes.of_str(ix.home)
+    name.len <= home.len && begins(home, home.len - name.len, name) && path_of(ix, i) == ix.home
+}
+
+/// Whether macOS tells what changes in the folder at `path`: it is home, or in it.
+fn is_heard(home: str, path: str) -> bool { path == home || path.starts_with("$home/") }
 fn depth_of(ix: Index, i: u64) -> u64 { (ix.kind[i] >> DEPTH).to_u64() }
 
 /// Remembers a top folder that macOS keeps closed. Deeper ones are the user's own to close.
@@ -198,11 +206,12 @@ fn add_item(mut ix: Index, folder: Folder, name: [u8], is_dir: bool) {
 /// `INSIDE` for what is in a folder of kind `up`.
 fn inside_of(up: u8) -> u8 { if up & (PROJECT | INSIDE) != 0u8 { INSIDE } else { 0u8 } }
 
-/// Takes in whether folder item `up` names a project, for all that is in it already. A stray file in
-/// home or in Downloads makes no project of everything there.
+/// A stray file in home, in Downloads or in a folder the user chose makes no project of everything there.
+fn may_be_project(ix: Index, i: u64) -> bool { depth_of(ix, i) > 0 && !is_home(ix, i) && !(is_one_of(disk_name(ix, i), GUARDED) && is_home(ix, ix.parent[i].to_u64())) }
+
+/// Takes in whether folder item `up` names a project, for all that is in it already.
 fn mark_project(mut ix: Index, up: u64, project: bool) {
-    let depth = depth_of(ix, up)
-    if (ix.kind[up] & PROJECT != 0u8) == project || depth == 0 || depth == 1 && is_one_of(disk_name(ix, up), GUARDED) { return }
+    if (ix.kind[up] & PROJECT != 0u8) == project || !may_be_project(ix, up) { return }
     ix.kind[up] = ix.kind[up] ^ PROJECT
     if ix.folders[ix.folders.len() - 1].item.to_u64() < up { return }
     for i in up + 1..size(ix) { ix.kind[i] = ix.kind[i] & ~INSIDE | inside_of(ix.kind[ix.parent[i].to_u64()]) }
@@ -339,7 +348,8 @@ fn read_more(mut ix: Index, skip: Vec<str>, count: u64) -> bool needs { std.os.L
         let l = parts[i % READERS][i / READERS]
         ix.folders[next[i]].time = l.time
         let folder = ix.folders[next[i]]
-        if l.project { mark_project(mut ix, folder.item.to_u64(), true) }
+        // Nothing is in it yet, so there is nothing to mark but the folder.
+        if l.project && may_be_project(ix, folder.item.to_u64()) { ix.kind[folder.item.to_u64()] |= PROJECT }
         note_refused(mut ix, folder.item.to_u64(), l.refused)
         for s in l.list { add_seen(mut ix, folder, l, s) }
     }
@@ -505,6 +515,23 @@ test "a scan leaves out what nobody looks for, and takes over changes" {
         std.sys.Fs.remove("$root/notes/plan.txt") catch { std.sys.IoError { .. } => {} }
         assert refresh_folder(mut ix, k, mut l, mut chunk, [])
         assert item_at(ix, std.bytes.of_str("$root/notes/new.txt")).is_some() && item_at(ix, std.bytes.of_str("$root/notes/plan.txt")).is_none()
+        std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+test "home keeps its own rules when the folder around it is read" {
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-around-${std.sys.Clock.now()}"
+        for d in ["", "/me", "/me/Library", "/me/Downloads", "/me/shop", "/me/shop/Library", "/you", "/you/Library"] { std.sys.Fs.create_dir("$root$d") catch { std.sys.IoError { .. } => {} } }
+        for f in ["me/Library/mail.txt", "me/package.json", "me/a.txt", "me/Downloads/package.json", "me/Downloads/b.txt", "me/shop/package.json", "me/shop/c.txt", "me/shop/Library/d.txt", "you/Library/e.txt"] { put_empty(root, f) }
+        let ix = Index { home: "$root/me", ..new_index() }
+        add_root(mut ix, root)
+        while read_more(mut ix, ["Library"], 4) {}
+        assert item_at(ix, std.bytes.of_str("$root/me/Library")).is_none() && item_at(ix, std.bytes.of_str("$root/me/Library/mail.txt")).is_none()
+        for (path, inside) in [("me/a.txt", false), ("me/Downloads/b.txt", false), ("me/shop", false), ("me/shop/c.txt", true), ("me/shop/Library/d.txt", true), ("you/Library/e.txt", false)] {
+            let .Some(i) = item_at(ix, std.bytes.of_str("$root/$path")) else { assert false; return }
+            assert is_inside(ix, i.to_u64()) == inside
+        }
         std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
     }
 }

@@ -101,7 +101,7 @@ flowchart TD
 | `files/where.blood` | The question where Muỗi may look, the folders the user chose, and the *files* page in settings |
 | `files/all_files.blood`, `sift.blood` | The page with every file that fits and its filters, and what each filter stands for |
 | `files/index.blood`, `find.blood` | The names of the files on this Mac, packed in memory, and finding and ranking them on several cores |
-| `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed |
+| `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed in home. Folders outside home are compared with the disk when the panel opens |
 | `links/links.blood`, `blanks.blood` | Quick links: what one holds, finding and opening it, and its `{…}` parts |
 | `links/links_page.blood`, `link_files.blood` | The links view and its form, and links from and to a file that Raycast reads too |
 | `notes/notes.blood`, `pad.blood` | Notes as files, and a text with a caret that knows nothing of files or drawing |

@@ -13,6 +13,8 @@ pub enum Errand {
     Changed(Vec<str>)
     /// macOS dropped events, so every folder is compared with the disk.
     Lost
+    /// The panel opens. macOS is silent about folders outside home, so those are compared with the disk.
+    Opened
 }
 
 /// Something opened before, with the points it gets for it.
@@ -29,6 +31,8 @@ const LOOKED: u64 = 200
 const FULL_LIST: u64 = 200
 /// Folders read or compared before the thread looks for a new question.
 const STEP: u64 = 256
+/// The same for a comparison, which waits for one folder after the other, perhaps on a slow disk.
+const COMPARED: u64 = 32
 shareable extern service Threads {
     fn quality(class: u32, less: i32) -> i32 = "pthread_set_qos_class_self_np"
 }
@@ -44,6 +48,7 @@ pub fn keep_files(home: str, inbox: std.sync.Channel<Errand>, answers: std.sync.
     let skip: Vec<str> = []
     let reading = false
     let checked: Option<u64> = .None
+    let every = false
     let l = new_listing()
     let chunk = std.bytes.Bytes.zeroed(CHUNK)
     while true {
@@ -69,9 +74,6 @@ pub fn keep_files(home: str, inbox: std.sync.Channel<Errand>, answers: std.sync.
             }
             .Some(.Look { serial, query, used, like_any, sieve }) => {
                 if query.len() == 0 {
-                    // The panel just opened. A chosen folder can be back, or gone, without a word from macOS.
-                    if !reading { for k in 0..roots_of(ix) { if is_stale(ix, k) { let _ = refresh_folder(mut ix, k, mut l, mut chunk, skip) } } }
-                    if ix.read < ix.folders.len() { reading = true }
                     let _ = answers.send(Answer { serial, files: still_there(ix, used), shut: shut_folders(ix) })
                     continue
                 }
@@ -96,11 +98,21 @@ pub fn keep_files(home: str, inbox: std.sync.Channel<Errand>, answers: std.sync.
                 }
                 if ix.read < ix.folders.len() { reading = true }
             }
-            .Some(.Lost) => checked = .Some(0)
+            .Some(.Lost) => { checked = .Some(0); every = true }
+            .Some(.Opened) => {
+                // First the chosen folders themselves: one can be back, or gone.
+                let far = false
+                for k in 0..std.num.min<u64>(roots_of(ix), ix.read) {
+                    if !is_heard(home, path_of(ix, ix.folders[k].item.to_u64())) { far = true }
+                    if is_stale(ix, k) { let _ = refresh_folder(mut ix, k, mut l, mut chunk, skip) }
+                }
+                if ix.read < ix.folders.len() { reading = true }
+                if far && checked.is_none() { checked = .Some(0); every = false }
+            }
             .None => {
                 if reading { reading = read_more(mut ix, skip, STEP) } else if checked is .Some(from) {
-                    let to = std.num.min<u64>(from + STEP, ix.read)
-                    for k in from..to { if is_stale(ix, k) { let _ = refresh_folder(mut ix, k, mut l, mut chunk, skip) } }
+                    let to = std.num.min<u64>(from + COMPARED, ix.read)
+                    for k in from..to { if (every || !is_heard(home, path_of(ix, ix.folders[k].item.to_u64()))) && is_stale(ix, k) { let _ = refresh_folder(mut ix, k, mut l, mut chunk, skip) } }
                     checked = if to < ix.read { .Some(to) } else { .None }
                     if ix.read < ix.folders.len() { reading = true }
                 }
@@ -155,7 +167,7 @@ fn listen(home: str, roots: Vec<str>, on: std.sync.Channel<Vec<str>>, out: std.s
             while std.sys.pal_watch_darwin_next(stream, mut raw) is .Some(r) {
                 if r.flags & std.sys.PAL_WATCH_DARWIN_LOST != 0u32 { lost = true; continue }
                 if r.flags & NAMES_CHANGED == 0u32 { continue }
-                for r in roots { if folder_of_change(r, r == home, raw.view_of()) is .Some(f) && !folders.contains(f) { folders.push(f) } }
+                for r in roots { if folder_of_change(r, home, raw.view_of()) is .Some(f) && !folders.contains(f) { folders.push(f) } }
             }
             if lost { let _ = out.send(.Lost) } else if folders.len() > 0 { let _ = out.send(.Changed(move folders)) }
         }
@@ -170,29 +182,32 @@ fn listen(home: str, roots: Vec<str>, on: std.sync.Channel<Vec<str>>, out: std.s
 const NAMES_CHANGED: u32 = std.sys.PAL_WATCH_DARWIN_ITEM_CREATED | std.sys.PAL_WATCH_DARWIN_ITEM_REMOVED | std.sys.PAL_WATCH_DARWIN_ITEM_RENAMED
 
 /// The folder that `path` is in, unless it is not below `root` or one the index leaves out.
-fn folder_of_change(root: str, is_home: bool, path: [u8]) -> Option<str> {
+fn folder_of_change(root: str, home: str, path: [u8]) -> Option<str> {
+    let library = home.len() + 1
     if path.len <= root.len() + 1 || path[root.len()] != 47u8 || !begins(path, 0, std.bytes.of_str(root)) { return .None }
     let last: u64 = 0
     let from = root.len() + 1
     for i in from..=path.len {
         if i < path.len && path[i] != 47u8 { continue }
         let part = path[from..i]
-        if part.len == 0 || part[0] == 46u8 || is_one_of(part, FILLED) || is_home && from == root.len() + 1 && std.bytes.eq(part, std.bytes.of_str("Library")) { return .None }
+        if part.len == 0 || part[0] == 46u8 || is_one_of(part, FILLED) || from == library && std.bytes.eq(part, std.bytes.of_str("Library")) && begins(path, 0, std.bytes.of_str(home)) { return .None }
         last = from - 1
         from = i + 1
     }
     .Some(std.text.from_utf8_lossy(path[0..last]))
 }
 
-fn test_change(path: str) -> str { folder_of_change("/Users/a", true, std.bytes.of_str(path)) ?? "-" }
+fn test_change(path: str) -> str { folder_of_change("/Users/a", "/Users/a", std.bytes.of_str(path)) ?? "-" }
 
 test "a change is looked for in its folder, and what the index leaves out is not" {
     assert test_change("/Users/a/work/b.txt") == "/Users/a/work" && test_change("/Users/a/b.txt") == "/Users/a"
     for p in ["/Users/a", "/Users/a/Library/x", "/Users/a/work/.git/index", "/Users/a/w/node_modules/a.js", "/Users/a/.DS_Store"] { assert test_change(p) == "-" }
     assert test_change("/Users/a/work/Library/x") == "/Users/a/work/Library"
     let chosen: [u8] = std.bytes.of_str("/Users/a/Library/Notes/b.txt")
-    assert folder_of_change("/Users/a/Library/Notes", false, chosen) == .Some("/Users/a/Library/Notes")
-    assert folder_of_change("/Users/a/Library/Note", false, chosen) is .None
+    assert folder_of_change("/Users/a/Library/Notes", "/Users/a", chosen) == .Some("/Users/a/Library/Notes")
+    assert folder_of_change("/Users/a/Library/Note", "/Users/a", chosen) is .None
+    assert folder_of_change("/Users", "/Users/a", chosen) is .None
+    assert folder_of_change("/Users", "/Users/a", std.bytes.of_str("/Users/b/Library/x")) == .Some("/Users/b/Library")
 }
 
 test "a new file is found while the threads run, and nothing after they stop" {
@@ -237,6 +252,56 @@ test "a new file is found while the threads run, and nothing after they stop" {
         answers.release()
         errands.release()
         listens.release()
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+/// Asks until `name` is found, for two seconds at most.
+fn test_seek(ask: std.sync.Sink<Errand>, answers: std.sync.Channel<Answer>, mut serial: u64, name: str) -> bool needs { std.sys.Clock } {
+    for _ in 0..200u64 {
+        serial += 1
+        let _ = ask.send(.Look { serial, query: name.clone(), used: [] })
+        let a = answers.recv() catch { std.sync.ChannelClosed => return false }
+        if a.files.len() == 1 && !a.guess { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "the panel opens, and a folder outside home is as it is on the disk" {
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
+        let made = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-far-${std.sys.Clock.now()}"
+        for d in ["", "/me", "/far", "/far/deep", "/far/deep/er"] { std.sys.Fs.create_dir("$made$d") catch { std.sys.IoError { .. } => {} } }
+        put_empty(made, "far/deep/er/vault.txt")
+        let errands = std.sync.Channel.new<Errand>(8)
+        let answers = std.sync.Channel.new<Answer>(8)
+        let ask = errands.sink()
+        let reply = answers.sink()
+        let serial: u64 = 0
+        let seen: Vec<bool> = []
+        scope {
+            let keeper = fork { keep_files("$made/me", errands, reply) }
+            let _ = ask.send(.Start { roots: ["$made/far"], leave: ["Library"] })
+            seen.push(test_seek(ask, answers, mut serial, "vault"))
+            put_empty(made, "far/deep/er/fresh.txt")
+            let _ = ask.send(.Opened)
+            seen.push(test_seek(ask, answers, mut serial, "fresh"))
+            std.sys.Fs.rename("$made/far", "$made/away") catch { std.sys.IoError { .. } => {} }
+            let _ = ask.send(.Opened)
+            let _ = ask.send(.Look { serial: 999, query: "vault", used: [] })
+            let a = answers.recv() catch { std.sync.ChannelClosed => Answer { serial: 0, files: [] } }
+            seen.push(a.files.len() == 0 && a.shut.len() == 1)
+            std.sys.Fs.rename("$made/away", "$made/far") catch { std.sys.IoError { .. } => {} }
+            let _ = ask.send(.Opened)
+            seen.push(test_seek(ask, answers, mut serial, "vault"))
+            errands.close()
+            keeper.join_ok()
+        }
+        assert seen == [true, true, true, true]
+        ask.release()
+        reply.release()
+        answers.release()
+        errands.release()
         std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
     }
 }
