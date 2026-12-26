@@ -43,6 +43,8 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | To replace this version with a newer one | update |
 | What a version brought | what's new |
 | A file or folder found by its name | file; both stand under the title *files* |
+| What takes files out of the list on the *files* page | filter; you *tick* it |
+| A folder that holds a `package.json`, a `go.mod` or the like | project |
 | More than the limit in settings | high cpu, high memory |
 
 ## Rows

@@ -6,37 +6,63 @@ pub struct FileSearch {
     list: Vec<FoundFile> = []
     /// None of `list` fits, they only come near.
     guess: bool = false
+    /// How many fit, up to `LOOKED`.
+    all: u64 = 0
     asked: str = ""
     serial: u64 = 0
     /// When the question went out, until its answer is here.
     since: Option<u64> = .None
     /// ↵ came before the answer, and acts on it.
     open: bool = false
-    /// What the threads were last told: off, or on with or without the folders macOS asks about.
+    /// What the threads were last told.
     told: Told = Told.Off
+    /// The folders that the user chose, for *only folders you choose*.
+    roots: Vec<str> = []
+    /// Set to save `roots`.
+    roots_changed: bool = false
+    /// Set to ask for one more.
+    pick_folder: bool = false
+    /// The folder window closed, and settings show what came of it.
+    picked: bool = false
+    /// The folders that cannot be read now.
+    shut: Vec<Shut> = []
 }
 
-@derive(Copy, Eq)
-enum Told { Off, Open, All }
+/// Off, home without these folders, or only these.
+@derive(Eq)
+enum Told { Off, Home(Vec<str>), Only(Vec<str>) }
 
 /// The panel's end of the channels.
 pub linear struct FileWire {
     ask: std.sync.Sink<Errand>
-    listen: std.sync.Sink<bool>
+    /// The folders to listen to; none turns it off.
+    listen: std.sync.Sink<Vec<str>>
     answers: std.sync.Channel<Answer>
 }
 
 /// Files opened before that a question carries.
 const MOST_USED: u64 = 8
+/// Letters of a name that show before the folder beside it does.
+const NAME_ROOM: u64 = 22
 /// ↵ waits this long for an answer.
 const PATIENCE_MS: u64 = 200
 
-fn told_of(s: State) -> Told { if !s.features.contains(Feature.Files) { Told.Off } else if s.choices[FOLDERS] == 1 { Told.All } else { Told.Open } }
-
-fn left_out(told: Told) -> Vec<str> {
+fn told_of(s: State) -> Told {
+    if !reads_files(s) { return Told.Off }
+    let roots = read_roots(s)
+    if s.choices[FOLDERS] == CHOSEN && !roots.contains(s.home) { return if roots.len() > 0 { Told.Only(roots) } else { Told.Off } }
     let out: Vec<str> = ["Library"]
-    if told != Told.All { for f in GUARDED { out.push(f.clone()) } }
-    out
+    if s.choices[FOLDERS] == 0 { for f in GUARDED { out.push(f.clone()) } }
+    if roots.len() > 1 { Told.Only(roots) } else { Told.Home(out) }
+}
+
+/// What the threads are to do for `told`: the folders to read, and what to leave out right below home.
+fn start_of(told: Told, home: str) -> Errand {
+    match told {
+        .Off => Errand.Stop
+        .Home(leave) => Errand.Start { roots: [home.clone()], leave: leave.clone() }
+        .Only(roots) => Errand.Start { roots: roots.clone(), leave: ["Library"] }
+    }
 }
 
 /// Asks for the files of a new query and takes in the answer. Gives the milliseconds until it wants
@@ -44,25 +70,33 @@ fn left_out(told: Told) -> Vec<str> {
 fn run_files(mut s: State, wire: FileWire, now: u64) -> u64 {
     let told = told_of(s)
     if told != s.files.told {
-        if wire.ask.try_send(if told == Told.Off { Errand.Stop } else { Errand.Start(left_out(told)) }) is .Err(_) { return 4 }
-        let _ = wire.listen.try_send(told != Told.Off)
+        let errand = start_of(told, s.home)
+        let listens: Vec<str> = if errand is .Start { roots, .. } { roots.clone() } else { [] }
+        if wire.ask.try_send(move errand) is .Err(_) { return 4 }
+        let _ = wire.listen.try_send(move listens)
         place_files(mut s, [])
-        // No query has this, so the next look asks at once.
-        s.files = FileSearch { told, serial: s.files.serial, asked: "\u{0}" }
+        s.files.told = told.clone()
+        s.files.since = .None
+        s.files.all = 0
+        s.files.shut = []
+        seek_again(mut s)
     }
     if told == Told.Off { return ui.app.DEFAULT_IDLE_WAIT_MS }
     while true {
         let next = wire.answers.try_recv()
         let answer = move next.ok()
         let .Some(a) = answer else { break }
+        s.files.shut = a.shut.clone()
         if a.serial != s.files.serial { continue }
         s.files.since = .None
         s.files.guess = a.guess
+        s.files.all = a.all
+        if a.counts is .Some(n) { s.sift.counts = n.clone(); s.sift.sel = std.num.min<u64>(s.sift.sel, std.num.max<u64>(tick_boxes(s).len(), 1) - 1) }
         place_files(mut s, a.files.clone())
     }
-    if s.view == View.Open && !is_slash(s.query) && s.files.asked != s.query {
+    if (s.view == View.Open || shows_files(s)) && !is_slash(s.query) && s.files.asked != s.query {
         let serial = s.files.serial + 1
-        if wire.ask.try_send(.Look { serial, query: s.query.clone(), used: used_files(s) }) is .Ok(_) {
+        if wire.ask.try_send(.Look { serial, query: s.query.clone(), used: used_files(s), like_any: s.choices[PROJECTS] == 1, sieve: if shows_files(s) { .Some(s.sift.sieve.clone()) } else { .None } }) is .Ok(_) {
             s.files.serial = serial
             s.files.asked = s.query.clone()
             s.files.since = .Some(now)
@@ -90,7 +124,7 @@ fn used_files(s: State) -> Vec<UsedFile> {
 
 /// Takes in `list` and shows it; what was selected stays selected.
 fn place_files(mut s: State, move list: Vec<FoundFile>) {
-    if s.view != View.Open || is_slash(s.query) { s.files.list = move list; return }
+    if s.view != View.Open && !shows_files(s) || is_slash(s.query) { s.files.list = move list; return }
     let kept = if s.sel > 0 && s.sel < s.rows.len() { target_id(s, s.rows[s.sel].target) } else { Option.None<str> }
     s.files.list = move list
     s.rows = list_rows(s)
@@ -101,18 +135,24 @@ fn place_files(mut s: State, move list: Vec<FoundFile>) {
 }
 
 /// Puts the files below everything else that fits. Those rows are there first, so none of them moves when
-/// the files arrive. Only rows that are guesses make room for files that fit.
+/// the files arrive. Only rows that are guesses make room for files that fit. A file opened often with these
+/// letters is above already, and does not count.
 fn join_files(s: State, mut rows: Vec<Row>) {
     if !s.features.contains(Feature.Files) { return }
     let guesses: Vec<Row> = []
     if rows.len() > 0 && rows[0].guess && !s.files.guess { guesses = rows.clone(); rows.clear() }
     let head = if s.files.guess { "similar files" } else { "files" }
+    let left = if rows.any(|r| r.starts && !r.guess && !(r.target is .File(_))) { std.num.min<u64>(s.choices[FILES_MOST], s.choices[FILES_BESIDE]) } else { s.choices[FILES_MOST] }
     for i in 0..s.files.list.len() {
+        if left == 0 || i >= FILE_ROWS { break }
         if rows.any(|r| r.target == Target.File(i)) { continue }
+        left -= 1
         let hits = name_hits(file_name(s.files.list[i].path), s.query)
         rows.push(Row { target: Target.File(i), hits, head })
         head = ""
     }
+    let shown = rows.count(|r| r.target is .File(_))
+    if shown > 0 && s.files.all > shown { rows.push(Row { target: Target.AllFiles, hits: [], under: true }) }
     for r in guesses { rows.push(r.clone()) }
 }
 
@@ -149,22 +189,32 @@ fn name_hits(name: str, query: str) -> Vec<u64> {
 /// How wide the name and the folder of a file are in its row.
 fn file_words_w(s: State, f: u64, lk: Look) -> f32 {
     let path = s.files.list[f].path.clone()
-    std.num.min<f32>(win_w(s) - 2.0 * PAD, (columns(file_name(path)) + 2 + columns(folder_name(path, s.home))).to_f32() * lk.em)
+    std.num.min<f32>(rows_w(s), (columns(file_name(path)) + 2 + columns(folder_name(path, s.home))).to_f32() * lk.em)
 }
 
 fn file_row(s: State, i: u64, f: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
     let file = s.files.list[f]
     let name = file_name(file.path)
-    let room = std.num.max<f32>(4.0, (win_w(s) - 2.0 * PAD - 56.0 - 40.0 * lk.k) / lk.em).to_u64()
+    let room = std.num.max<f32>(4.0, (rows_w(s) - 56.0 - 40.0 * lk.k) / lk.em).to_u64()
+    let dir = folder_name(file.path, s.home)
     let fits = std.num.min<u64>(name.len(), room * 2 / 3)
+    if shows_files(s) {
+        // Beside the boxes there is room for the last folder at most, and the name comes first.
+        dir = file_name(dir)
+        fits = std.num.min<u64>(name.len(), std.num.max<u64>(std.num.min<u64>(room, NAME_ROOM), room - std.num.min<u64>(room, columns(dir) + 2)))
+        dir = if room < fits + 7 { "" } else { cut(dir, room - fits - 2) }
+    }
     v.row("f${file.path}", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
         v.on_click(.OpenNth(i))
         v.spacer("gut", .Fixed(18.0), .Fixed(1.0))
         v.text_box("ix", two_digits(i + 1), .Fixed(26.0 * lk.k), .Hug, lk.muted)
         v.row("mark", ui.Box { w: .Fixed(28.0), h: .Hug, align: .Center }) { mut v => sheet(file.folder, lk, mut v) }
-        if name.len() <= fits { name_stamps(name, s.rows[i].hits, lk, mut v) } else { v.text("name", cut(name, fits), lk.text) }
+        let shown = cut(name, fits)
+        let hits = s.rows[i].hits.clone()
+        if shown != name { hits.retain(|h| h + 3 < shown.len()) }
+        name_stamps(shown, hits, lk, mut v)
         v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
-        v.text("dir", tail(folder_name(file.path, s.home), room - std.num.min<u64>(room - 4, fits + 2)), lk.muted)
+        v.text("dir", tail(dir, room - std.num.min<u64>(room - 4, fits + 2)), lk.muted)
         v.spacer("fill", .Fill, .Fixed(1.0))
     }
 }
@@ -191,6 +241,7 @@ pub fn close_file_wire(move wire: FileWire) {
 fn with_files(mut s: State, query: str, paths: Vec<str>) {
     s.query = query.clone()
     s.files.list = []
+    s.files.all = 0
     for p in paths { s.files.list.push(FoundFile { path: p.clone() }) }
     s.rows = list_rows(s)
 }

@@ -157,53 +157,70 @@ fn recent_points(changed: i64, now: i64) -> i64 {
     if age < DAY { FRESH } else if age < 7 * DAY { 18 } else if age < 30 * DAY { 12 } else if age < 365 * DAY { 5 } else { 0 }
 }
 
+/// What a folder, and what a file of a project, gets less. A project file that changed this week gets it back.
+const FOLDER_LESS: i64 = 20
+const PROJECT_LESS: i64 = 50
+
+/// `like_any`: the files of a project count like all the rest.
+pub struct Ways { known: Vec<Boost> = [], like_any: bool = false }
+
+fn less_of(ix: Index, i: u64, ways: Ways) -> i64 {
+    if ix.kind[i] & (FOLDER | INSIDE) == 0u8 { return 0 }
+    for k in ways.known { if k.item.to_u64() == i { return 0 } }
+    (if is_folder(ix, i) { FOLDER_LESS } else { 0 }) + (if is_inside(ix, i) && !ways.like_any { PROJECT_LESS } else { 0 })
+}
+
 struct Best { list: Vec<Found>, limit: u64 }
+
+/// As a limit: keep all, in no order.
+const NO_LIMIT: u64 = 1 << 32
 
 fn worst(b: Best) -> i64 { if b.list.len() < b.limit { -1_000_000 } else { b.list[b.list.len() - 1].points } }
 
 /// Keeps the best few in order. Between equals the one read first stays first.
 fn offer(mut b: Best, item: u64, points: i64) {
     if points <= worst(b) { return }
+    if b.limit == NO_LIMIT { b.list.push(Found { item: item.to_u32(), points }); return }
     b.list.truncate(b.limit - 1)
     let at = b.list.len()
     while at > 0 && b.list[at - 1].points < points { at -= 1 }
     let _ = b.list.insert(at, Found { item: item.to_u32(), points }) catch { std.NotFound => {} }
 }
 
-fn extra_of(ix: Index, i: u64, known: Vec<Boost>) -> i64 {
+fn extra_of(ix: Index, i: u64, ways: Ways) -> i64 {
     let habit: i64 = 0
-    for k in known { if k.item.to_u64() == i { habit = k.points } }
-    std.num.min<i64>(place_points(depth_of(ix, i)) + habit, FILE_EXTRA - FRESH)
+    for k in ways.known { if k.item.to_u64() == i { habit = k.points } }
+    std.num.min<i64>(place_points(depth_of(ix, i)) + habit, FILE_EXTRA - FRESH) - less_of(ix, i, ways)
 }
 
 fn name_cost(ix: Index, i: u64) -> i64 { std.num.min<i64>(ix.own[i].to_i64(), LONG_NAME) }
 
 /// The best `limit` items for `query`, and whether they only come near it.
-pub fn find(ix: Index, query: str, known: Vec<Boost>, limit: u64) -> (Vec<Found>, bool) needs { std.tasks.Tasks } {
-    let found = find_as(ix, query, known, limit, false)
+pub fn find(ix: Index, query: str, ways: Ways, limit: u64) -> (Vec<Found>, bool) needs { std.tasks.Tasks } {
+    let found = find_as(ix, query, ways, limit, false)
     if found.len() > 0 { return (found, false) }
     let unmarked = without_marks(query)
-    if unmarked != plain(query) { found = find_as(ix, unmarked, known, limit, false) }
-    if found.len() == 0 { found = find_as(ix, query, known, limit, true) }
+    if unmarked != plain(query) { found = find_as(ix, unmarked, ways, limit, false) }
+    if found.len() == 0 { found = find_as(ix, query, ways, limit, true) }
     (found, true)
 }
 
-fn find_as(ix: Index, query: str, known: Vec<Boost>, limit: u64, typos: bool) -> Vec<Found> needs { std.tasks.Tasks } {
+fn find_as(ix: Index, query: str, ways: Ways, limit: u64, typos: bool) -> Vec<Found> needs { std.tasks.Tasks } {
     let terms = terms_of(query)
     let letters: u64 = 0
     for t in terms { letters += t.bytes.len() }
     if letters < MIN_FILE_QUERY { return [] }
     let best = Best { list: [], limit }
-    let s = Search { terms, known: known.clone(), limit }
+    let s = Search { terms, ways: ways.clone(), limit }
     if typos {
         if letters >= MIN_TYPO { look_all(ix, mut s, Pass.Typos, mut best) }
         return best.list
     }
     if s.terms.len() == 1 {
-        // Names with a word that starts with it beat all others whatever their extra points, so when
-        // those fill the list, nothing else is looked at.
+        // When names with a word that starts with it fill the list with more points than any other name can
+        // get, nothing else is looked at.
         run_pass(ix, s, Pass.Starts, mut best)
-        if best.list.len() < limit { run_pass(ix, s, Pass.Inside, mut best) }
+        if worst(best) < run_points(letters) * 10 + FILE_EXTRA - FRESH { run_pass(ix, s, Pass.Inside, mut best) }
     } else { look_all(ix, mut s, Pass.All, mut best) }
     best.list
 }
@@ -213,7 +230,7 @@ enum Pass { Starts, Inside, All, Typos }
 
 struct Search {
     terms: Vec<Term>
-    known: Vec<Boost>
+    ways: Ways
     limit: u64
     /// The words side by side, as typed.
     phrase: Vec<u8> = []
@@ -251,17 +268,58 @@ fn pass_over(ix: Index, s: Search, pass: Pass, from: u64, to: u64, mut best: Bes
     }
 }
 
-/// The best few again, the ones that changed lately first among their like. What is no longer on the
-/// disk falls out.
-pub fn dated(ix: Index, found: Vec<Found>, now: i64, limit: u64) -> Vec<Found> needs { std.os.Libc } {
-    let best = Best { list: [], limit }
+/// The first `limit` of `found` once their dates count, and how many are no longer on the disk. A date is
+/// read only when it could bring its file into the list.
+pub fn dated(ix: Index, found: Vec<Found>, ways: Ways, now: i64, limit: u64) -> (Vec<Found>, u64) needs { std.os.Libc, std.tasks.Tasks } {
+    let ahead = std.num.min<u64>(limit, found.len())
+    let list = dates_of(ix, found, ways, now, 0, ahead)
+    list.sort()
+    let floor = if list.len() < limit { -1_000_000 } else { 0 - list[limit - 1].0 }
+    let rest: Vec<Found> = []
+    for k in ahead..found.len() { if found[k].points + most_late(ix, found[k].item.to_u64(), ways) >= floor { rest.push(found[k]) } }
+    for part in std.tasks.par_map(shares_of(rest.len(), DATE_SHARE).view_of(), |r| dates_of(ix, rest, ways, now, r.0, r.1)) { for x in part { list.push(x) } }
+    let gone = ahead + rest.len() - list.len()
+    let out = in_order_of(mut list)
+    out.truncate(limit)
+    (out, gone)
+}
+
+/// Dates a thread reads at least.
+const DATE_SHARE: u64 = 30
+
+/// `0..n` as stretches for several threads, each with `least` or more.
+fn shares_of(n: u64, least: u64) -> Vec<(u64, u64)> {
+    let count = std.num.clamp<u64>(n / least, 1, MOST_SHARES)
+    let out: Vec<(u64, u64)> = []
+    for i in 0..count { out.push((n * i / count, n * (i + 1) / count)) }
+    out
+}
+
+fn dates_of(ix: Index, found: Vec<Found>, ways: Ways, now: i64, from: u64, to: u64) -> Vec<(i64, i64, u32)> needs { std.os.Libc } {
     let path = std.bytes.Bytes.new()
-    for f in found {
+    let out: Vec<(i64, i64, u32)> = []
+    for k in from..to {
+        let f = found[k]
         put_path(ix, f.item.to_u64(), mut path)
-        let changed = changed_at(path.view_of())
-        if changed > 0 { offer(mut best, f.item.to_u64(), f.points + recent_points(changed / 1_000_000_000, now)) }
+        let changed = changed_at(path.view_of()) / 1_000_000_000
+        if changed > 0 { out.push((0 - f.points - late_points(ix, f.item.to_u64(), ways, changed, now), 0 - changed, f.item)) }
     }
-    best.list
+    out
+}
+
+/// What the date of item `i` adds to its points, and the most that any date could.
+fn late_points(ix: Index, i: u64, ways: Ways, changed: i64, now: i64) -> i64 { recent_points(changed, now) + if now - changed < 7 * DAY { won_back(ix, i, ways) } else { 0 } }
+
+fn most_late(ix: Index, i: u64, ways: Ways) -> i64 { FRESH + won_back(ix, i, ways) }
+
+fn won_back(ix: Index, i: u64, ways: Ways) -> i64 { if is_inside(ix, i) && !ways.like_any && !ways.known.any(|k| k.item.to_u64() == i) { PROJECT_LESS } else { 0 } }
+
+/// Most points first, then the newest.
+fn in_order_of(mut list: Vec<(i64, i64, u32)>) -> Vec<Found> {
+    list.sort()
+    let out: Vec<Found> = Vec.with_capacity<Found>(list.len())
+    for (points, _, item) in list { out.push(Found { item, points: 0 - points }) }
+    out
 }
 
 fn look_starts(ix: Index, s: Search, from: u64, to: u64, mut best: Best) {
@@ -273,7 +331,7 @@ fn look_starts(ix: Index, s: Search, from: u64, to: u64, mut best: Best) {
     for i in from..to {
         if masks[i] & need != need { continue }
         // What it would get, before its name is read.
-        let points = base - name_cost(ix, i) + extra_of(ix, i, s.known)
+        let points = base - name_cost(ix, i) + extra_of(ix, i, s.ways)
         if points > worst(best) && sits_in(ix, i, t) == 2u8 { offer(mut best, i, points) }
     }
 }
@@ -283,7 +341,7 @@ fn look_inside(ix: Index, s: Search, from: u64, to: u64, mut best: Best) {
     let top = run_points(term.bytes.len()) * 10
     for i in from..to {
         if !may_have(ix, i, term, false) { continue }
-        let more = extra_of(ix, i, s.known) - name_cost(ix, i)
+        let more = extra_of(ix, i, s.ways) - name_cost(ix, i)
         if top + more <= worst(best) { continue }
         let p = term_points(ix, i, term)
         if p > 0 && p * 10 <= top { offer(mut best, i, p * 10 + more) }
@@ -334,7 +392,7 @@ fn look_words(ix: Index, s: Search, typos: bool, from: u64, to: u64, mut best: B
             if may_have(ix, i, terms[k], typos) { most += most_points(masks[i], terms[k], typos) } else if above & (1 << k) == 0 { fits = false; break }
         }
         if !fits { continue }
-        let more = extra_of(ix, i, s.known) - name_cost(ix, i)
+        let more = extra_of(ix, i, s.ways) - name_cost(ix, i)
         if most * 10 + more + PHRASE <= worst(best) { continue }
         let sum: i64 = 0
         let ok = true
@@ -385,8 +443,29 @@ fn word_points(ix: Index, i: u64, t: Term, typos: bool) -> i64 {
 fn test_find(paths: Vec<str>, query: str) -> Vec<str> needs { std.tasks.Tasks } {
     let ix = test_index(paths)
     let out: Vec<str> = []
-    for f in find(ix, query, [], 10).0 { out.push(std.text.from_utf8_lossy(disk_name(ix, f.item.to_u64()))) }
+    for f in find(ix, query, Ways {}, 10).0 { out.push(std.text.from_utf8_lossy(disk_name(ix, f.item.to_u64()))) }
     out
+}
+
+test "reading fewer dates gives the same list as reading them all" {
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-dates-${std.sys.Clock.now()}"
+        for d in ["", "/a", "/a/deep", "/a/deep/er"] { std.sys.Fs.create_dir("$root$d") catch { std.sys.IoError { .. } => {} } }
+        let dirs: Vec<str> = ["", "a/", "a/deep/", "a/deep/er/"]
+        for i in 0..160 { put_empty(root, "${dirs[i % 4]}plan ${"xxxxxxxxxxxxxxxxxxxxxxx"[0..i % 23]}$i.txt") }
+        let ix = new_index()
+        add_root(mut ix, root)
+        while read_more(mut ix, [], 8) {}
+        let now = std.sys.Clock.wall().ns / 1_000_000_000
+        let (found, _) = find(ix, "plan", Ways {}, 200)
+        std.sys.Fs.remove(path_of(ix, found[3].item.to_u64())) catch { std.sys.IoError { .. } => {} }
+        let every = dates_of(ix, found, Ways {}, now, 0, found.len())
+        let want = in_order_of(mut every)
+        let (list, gone) = dated(ix, found, Ways {}, now, 20)
+        assert found.len() == 160 && gone == 1 && list.len() == 20
+        for k in 0..20 { assert list[k].item == want[k].item && list[k].points == want[k].points }
+        std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
+    }
 }
 
 test "a word's start beats its middle, and the shorter name comes first" {
@@ -420,10 +499,30 @@ test "accents and one wrong letter do not hide a file" {
 test "a file opened before moves up among its like, never over a better match" {
     let ix = test_index(["/home/plan a.txt", "/home/plan b.txt", "/home/explan.txt"])
     provide { std.tasks.PoolTasks } {
-        assert find(ix, "plan", [], 3).0[0].item == 1u32
-        assert find(ix, "plan", [Boost { item: 2u32, points: 49 }], 3).0[0].item == 2u32
-        assert find(ix, "plan", [Boost { item: 3u32, points: 49 }], 3).0[2].item == 3u32
+        assert find(ix, "plan", Ways {}, 3).0[0].item == 1u32
+        assert find(ix, "plan", Ways { known: [Boost { item: 2u32, points: 49 }] }, 3).0[0].item == 2u32
+        assert find(ix, "plan", Ways { known: [Boost { item: 3u32, points: 49 }] }, 3).0[2].item == 3u32
     }
+}
+
+test "a folder and a project file stand lower, unless new or opened before" {
+    let ix = test_index(["/home/plan/", "/home/app/", "/home/app/plan.txt", "/home/old plan.txt"])
+    mark_project(mut ix, 2, true)
+    assert is_inside(ix, 3) && !is_inside(ix, 2) && !is_inside(ix, 4)
+    provide { std.tasks.PoolTasks } {
+        assert order_of(find(ix, "plan", Ways {}, 4).0) == [4, 1, 3]
+        assert order_of(find(ix, "plan", Ways { like_any: true }, 4).0) == [3, 4, 1]
+        assert order_of(find(ix, "plan", Ways { known: [Boost { item: 3u32, points: 9 }] }, 4).0) == [3, 4, 1]
+    }
+    assert late_points(ix, 3, Ways {}, 100, 200) == FRESH + PROJECT_LESS && late_points(ix, 4, Ways {}, 100, 200) == FRESH
+    mark_project(mut ix, 2, false)
+    assert !is_inside(ix, 3)
+}
+
+fn order_of(found: Vec<Found>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for f in found { out.push(f.item.to_u64()) }
+    out
 }
 
 test "the shortcut through the masks finds what reading every name finds" {
@@ -436,9 +535,9 @@ test "the shortcut through the masks finds what reading every name finds" {
         let all = Best { list: [], limit: 12 }
         for i in 1..size(ix) {
             let p = term_points(ix, i, term)
-            if p > 0 { offer(mut all, i, p * 10 + extra_of(ix, i, []) - name_cost(ix, i)) }
+            if p > 0 { offer(mut all, i, p * 10 + extra_of(ix, i, Ways {}) - name_cost(ix, i)) }
         }
-        let got = provide { std.tasks.PoolTasks } { find(ix, q, [], 12).0 }
+        let got = provide { std.tasks.PoolTasks } { find(ix, q, Ways {}, 12).0 }
         if all.list.len() == 0 { continue }
         assert got.len() == all.list.len()
         for i in 0..got.len() { assert got[i].points == all.list[i].points }

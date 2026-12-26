@@ -20,7 +20,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 |---|---|
 | The apps in your Applications folders, and which ones run | To list, open and quit them |
 | The names of the fonts on your Mac | To list them on the appearance page |
-| The names of files and folders in your home folder, and when the ones it shows were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library`, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
+| The names of files and folders where you let it look, and when the ones that fit your search were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library`, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
 | CPU, memory and disk use of running processes | For the monitor while it is open, and twice for the veins each time the app list appears. Never saved |
 | The text you selected, and the field it is in | For *improve*, only when you press its key. Password fields are refused |
 | What you open from the panel, and what you typed for it, when that is 12 letters or fewer | For *suggestions*. Shortcuts, the Dock and Google searches are not counted |
@@ -58,7 +58,7 @@ The clipboard history is not encrypted. Muỗi skips what an app marks as secret
 
 Muỗi needs the Accessibility permission to read the text you selected and to press <kbd>⌘V</kbd> for you. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip or improve a text. *Not now* is remembered for clips, and *improve* asks again. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work.
 
-*Files* leaves out Desktop, Documents and Downloads until you turn them on in settings. Then macOS asks once for each. Muỗi never needs Full Disk Access. Turning *files* off drops every name from memory.
+*Files* asks once where it may look: in your home folder without Desktop, Documents and Downloads, in all of it, only in folders you choose, or nowhere. A new Muỗi reads no names before you answer. If you had 1.0.0, it goes on as before until you do. For Desktop, Documents and Downloads, macOS asks you too. Muỗi reads the names and when files changed, keeps them in memory, and sends them nowhere. A folder you chose is named in macOS defaults, `dev.louishuyng.muoi`. You can change the answer in settings. Muỗi never needs Full Disk Access. Turning *files* off drops every name from memory.
 
 Turning *use Caps Lock as ⌥* on in settings changes one key for the whole Mac until Muỗi quits. If another app already changes keys, Muỗi leaves them alone.
 

@@ -138,7 +138,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | | What it does | How |
 |---|---|---|
 | **Search** | One list for apps, features, settings, actions, quick links, extensions, note names and files. Pick something once, and the same letters bring it to the top. Forgives a wrong letter, and finds Vietnamese with accents, without them, or typed with the input method off: `howpj ddoongf` finds *hợp đồng* | Type, press <kbd>↵</kbd> |
-| **Files** | Finds files and folders in your home folder by name, without accents and with a wrong letter. Desktop, Documents and Downloads only after you turn them on | Type a name, press <kbd>↵</kbd> |
+| **Files** | Finds files and folders by name, without accents and with a wrong letter. The list shows the best few, <kbd>⌘F</kbd> shows all of them with filters for date, type and folder. Looks only where you let it | Type a name, press <kbd>↵</kbd> or <kbd>⌘F</kbd> |
 | **Favorites** | Keeps the apps you choose at the top | <kbd>⌘P</kbd> |
 | **Monitor** | CPU, memory and disk by app, with filters | <kbd>⌥M</kbd> from any app, or type `/monitor` |
 | **Force quit** | Ends an app that hangs, after asking twice | <kbd>⌃⇧Q</kbd>, twice |
@@ -258,7 +258,7 @@ Raycast does more, and most of it is free. Muỗi is for you if you want somethi
 | **Price** | Free | [Free, or Pro at $10 a month or $96 a year](https://www.raycast.com/pricing) |
 | **Source code** | Open, MIT | [Extensions are open](https://github.com/raycast/extensions) |
 | **Extensions** | Three in the store on day one, or your own in any language | [More than 3,000](https://www.raycast.com/pricing), in the free plan |
-| **File search** | By name, in your home folder | [By name or by content](https://manual.raycast.com/file-search) |
+| **File search** | By name, in your home folder or only in folders you choose | [By name or by content](https://manual.raycast.com/file-search) |
 | **Snippets, calculator, window management** | No | [In the free plan](https://www.raycast.com/pricing) |
 | **Quick links** | Built in, with import from Raycast | [Built in](https://manual.raycast.com/quicklinks) |
 | **Notes** | Markdown files in your own folder | [Free, with no limit on how many](https://manual.raycast.com/notes). Sync needs Pro |

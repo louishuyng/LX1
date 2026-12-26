@@ -1,0 +1,230 @@
+/// The page with every file that fits, and the boxes beside it that narrow the list. The boxes count for
+/// this search only.
+namespace muoi
+
+/// `side`: the keys are in the boxes. `stepped`: ↑ or ↓ was the last key there, so space ticks and does not type.
+pub struct Sift { sieve: Sieve = Sieve {}, counts: Tally = Tally {}, side: bool = false, stepped: bool = false, sel: u64 = 0, slide: Slide = Slide {}, asking: bool = false }
+
+@derive(Copy, Eq)
+pub enum FilesMsg { Key, Tick(u64) }
+
+/// What a box is about.
+@derive(Copy, Eq)
+enum Tick { Age(u64), Type(u64), Place(u64), Starts, Clear }
+
+struct TickBox { tick: Tick, head: str = "", name: str, state: u8 = ANY, count: Count = Count {} }
+
+fn shows_files(s: State) -> bool { s.view == View.Files && !is_slash(s.query) && !s.sift.asking }
+
+/// How many files the last row of the search stands for.
+fn all_files_text(s: State) -> str { if s.files.all >= LOOKED { "more than $LOOKED files" } else { "all ${s.files.all} files" } }
+
+/// Shows every file for what is typed. The rows there are stay until the answer comes.
+fn open_all_files(mut s: State) {
+    if s.view != View.Open || !s.features.contains(Feature.Files) || s.files.asked != s.query || s.files.all == 0 { return }
+    s.view = View.Files
+    s.sift = Sift { counts: Tally { all: s.files.all, left: s.files.all } }
+    s.menu = Menu {}
+    s.note = ""
+    s.rows = list_rows(s)
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    seek_again(mut s)
+    count_to(mut s, counted(s), true)
+    drip(mut s)
+}
+
+/// No query has this, so the next look asks at once.
+fn seek_again(mut s: State) { s.files.asked = "\u{0}" }
+
+/// esc takes back one thing at a time: the keys to the list, then the boxes, then the page.
+fn leave_all_files(mut s: State) {
+    if s.sift.side { s.sift.side = false; return }
+    if is_sifting(s.sift.sieve) { s.sift.sieve = Sieve {}; seek_again(mut s); return }
+    s.view = View.Open
+    s.files.list.truncate(FILE_ROWS)
+    seek_again(mut s)
+    s.rows = list_rows(s)
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    count_to(mut s, counted(s), true)
+    drip(mut s)
+}
+
+fn all_file_rows(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in 0..s.files.list.len() { rows.push(Row { target: Target.File(i), hits: name_hits(file_name(s.files.list[i].path), s.query), head: if i == 0 && s.files.guess { "similar files" } else { "" } }) }
+    rows
+}
+
+/// Why the page has no row.
+fn no_file(s: State) -> str {
+    if s.files.since is .Some(_) { return "" }
+    if letters_typed(s.query) < MIN_FILE_QUERY { "type one more letter" } else if s.sift.counts.all > 0 { "no file passes these filters" } else { "no file has this name" }
+}
+
+fn letters_typed(query: str) -> u64 { query_key(query).len() }
+
+fn tick_boxes(s: State) -> Vec<TickBox> {
+    let v = s.sift.sieve
+    let n = s.sift.counts
+    let out: Vec<TickBox> = []
+    if n.ages.len() < AGES.len() || n.types.len() < TYPES.len() { return out }
+    for k in 0..AGES.len() { out.push(TickBox { tick: .Age(k), head: "changed", name: AGES[k].clone(), state: if v.age == k + 1 { ONLY } else { ANY }, count: n.ages[k] }) }
+    for k in 0..TYPES.len() { if n.types[k].all > 0 || type_state(v, k) != ANY { out.push(TickBox { tick: .Type(k), head: "type", name: TYPES[k].clone(), state: type_state(v, k), count: n.types[k] }) } }
+    for k in 0..n.places.len() { out.push(TickBox { tick: .Place(k), head: "folder", name: n.places[k].0.clone(), state: place_state(v, n.places[k].0), count: n.places[k].1 }) }
+    out.push(TickBox { tick: .Starts, head: "match", name: "starts a word", state: if v.starts { ONLY } else { ANY }, count: n.starts })
+    if is_sifting(v) { out.push(TickBox { tick: .Clear, head: "filters", name: "clear all" }) }
+    out
+}
+
+fn tick_lay(s: State) -> Lay {
+    let heads: Vec<str> = []
+    for b in tick_boxes(s) { heads.push(b.head.clone()) }
+    lay_out(first_titles(heads), row_h(s), SECTION_H * zoom(s), 0.0, room(s))
+}
+
+/// Ticks box `i`. A type and a folder go on to being left out, then to nothing.
+fn tick(mut s: State, i: u64) {
+    let all = tick_boxes(s)
+    if i >= all.len() { return }
+    s.sift.sel = i
+    match all[i].tick {
+        .Age(k) => s.sift.sieve.age = if s.sift.sieve.age == k + 1 { 0 } else { k + 1 }
+        .Type(k) => {
+            while s.sift.sieve.types.len() < TYPES.len() { s.sift.sieve.types.push(ANY) }
+            s.sift.sieve.types[k] = (all[i].state + 1u8) % 3u8
+        }
+        .Place(_) => {
+            let name = all[i].name.clone()
+            s.sift.sieve.places.retain(|p| p.0 != name)
+            let next = (all[i].state + 1u8) % 3u8
+            if next != ANY { s.sift.sieve.places.push((name, next)) }
+        }
+        .Starts => s.sift.sieve.starts = !s.sift.sieve.starts
+        .Clear => { s.sift.sieve = Sieve {}; s.sift.sel = 0; s.sift.slide.at = 0.0 }
+    }
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    s.cue = .Some(Cue.Turn)
+    seek_again(mut s)
+}
+
+fn on_all_files(mut s: State, m: FilesMsg) {
+    match m {
+        .Key => if shows_files(s) { s.sift.side = !s.sift.side && tick_boxes(s).len() > 0; s.sift.stepped = false } else { open_all_files(mut s) }
+        .Tick(i) => { s.sift.side = true; tick(mut s, i) }
+    }
+}
+
+fn move_tick(mut s: State, down: bool) {
+    s.sift.sel = step(s.sift.sel, down, tick_boxes(s).len())
+    s.sift.stepped = true
+    reveal_row(mut s.sift.slide, tick_lay(s), s.sift.sel)
+}
+
+/// Whether typing `q` was a space that is meant for the box.
+fn is_tick(s: State, q: str) -> bool { shows_files(s) && s.sift.side && s.sift.stepped && q == "${s.query} " }
+
+/// The boxes stand beside the list when both have room for their words.
+fn has_side(s: State) -> bool { is_split(s) }
+
+fn sift_w(s: State) -> f32 { if has_side(s) { std.f32.round(inner_w(s) * 0.36) } else { inner_w(s) } }
+
+/// How wide the rows of the main list are.
+fn rows_w(s: State) -> f32 { if shows_files(s) && has_side(s) { inner_w(s) - sift_w(s) - 2.0 * SPLIT_GAP - 1.0 } else { inner_w(s) } }
+
+fn draw_all_files(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.row("all", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        if has_side(s) || !s.sift.side { v.col("left", ui.Box { w: .Fixed(rows_w(s)), h: .Fill }) { mut v => list(s, lk, mut v) } }
+        if has_side(s) { split_line(lk, mut v) }
+        if has_side(s) || s.sift.side { draw_ticks(s, lk, mut v) }
+    }
+}
+
+fn draw_ticks(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let h = room(s)
+    let all = tick_boxes(s)
+    let shown = window("ticks", tick_lay(s), s.sift.slide, mut v)
+    v.stack("ticks", ui.Box { w: .Fixed(sift_w(s)), h: .Fill }) { mut v =>
+        v.list("over", strip(h), slid(shown)) { mut v =>
+            v.stack("in", strip(h + shown.shift)) { mut v =>
+                if s.sift.side { selection("tick", shown, s.sift.sel, ui.Size { w: sift_w(s), h: h + shown.shift }, false, lk, mut v) }
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        if seat.head.len() > 0 { section("s_${seat.head}", seat.head, lk, mut v) }
+                        tick_row(s, seat.i, all[seat.i], lk, mut v)
+                    }
+                }
+            }
+        }
+        soft_edges(shown, h, lk, mut v)
+    }
+}
+
+fn tick_row(s: State, i: u64, b: TickBox, lk: Look, mut v: ui.View<Msg>) {
+    let edge = if b.state == WITHOUT { "left out" } else { "${b.count.now}" }
+    let cols = std.num.max<f32>(4.0, (sift_w(s) - 60.0) / lk.em).to_u64()
+    v.row("t_${b.head}_${b.name}", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0, right: 10.0 } }) { mut v =>
+        v.on_click(.Files(.Tick(i)))
+        if b.tick == Tick.Clear { v.text("name", b.name, lk.text); return }
+        tick_mark("box_${b.head}_${b.name}", b.state == ONLY, b.state == WITHOUT, b.tick is .Age(_), lk, mut v)
+        v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
+        v.text("name", cut(b.name, std.num.max<u64>(cols, edge.len() + 5) - edge.len() - 1), if b.count.now == 0 && b.state == ANY { lk.muted } else { lk.text })
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        v.text("n", edge, lk.muted)
+    }
+}
+
+fn files_label(s: State) -> str {
+    let out = s.sift.counts.all - std.num.min<u64>(s.sift.counts.left, s.sift.counts.all)
+    let what = if s.sift.counts.left == 1 { " file" } else if s.sift.counts.more { " best files" } else { " files" }
+    if out > 0 { "$what, $out filtered out" } else { what }
+}
+
+fn files_hints(s: State) -> str { if s.sift.side { "↵ tick · esc list" } else { "${hint(s, ACTIONS, "actions")}${hint(s, ALL_FILES, "filters")}↵ open · esc back" } }
+
+fn sift_state() -> State {
+    let s = test_state([])
+    with_files(mut s, "invoice", ["/Users/a/invoice.pdf", "/Users/a/Downloads/invoice b.go"])
+    s.files.asked = "invoice"
+    s.files.all = 2
+    open_all_files(mut s)
+    s.sift.counts = Tally { all: 2, left: 2, starts: Count { all: 2, now: 2 }, places: [("~", Count { all: 1, now: 1 }), ("~/Downloads", Count { all: 1, now: 1 })] }
+    for k in 0..AGES.len() { s.sift.counts.ages.push(Count { all: k, now: k }) }
+    for k in 0..TYPES.len() { s.sift.counts.types.push(Count { all: if k == 0 || k == 2 { 1 } else { 0 }, now: 0 }) }
+    s
+}
+
+test "a space types until an arrow went to a box, and a letter ends that" {
+    let s = sift_state()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.view == View.Files && s.rows.len() == 2
+    act(mut s, .Files(.Key), mut cmds)
+    act(mut s, .Query("invoice "), mut cmds)
+    assert s.query == "invoice " && !is_sifting(s.sift.sieve)
+    act(mut s, .Query("invoice h"), mut cmds)
+    act(mut s, .Down, mut cmds)
+    act(mut s, .Query("invoice h "), mut cmds)
+    assert s.query == "invoice h" && s.sift.sieve.age == 2
+    act(mut s, .Query("invoice ha"), mut cmds)
+    act(mut s, .Query("invoice ha "), mut cmds)
+    assert s.query == "invoice ha " && s.sift.sieve.age == 2
+}
+
+test "a box goes from only these to without these to nothing, and esc takes back one step" {
+    let s = sift_state()
+    let cmds = ui.Cmds.new<Msg>()
+    act(mut s, .Files(.Tick(4)), mut cmds)
+    assert s.sift.side && type_state(s.sift.sieve, 0) == ONLY && s.files.asked != s.query
+    act(mut s, .Open, mut cmds)
+    assert type_state(s.sift.sieve, 0) == WITHOUT
+    act(mut s, .Files(.Tick(7)), mut cmds)
+    assert place_state(s.sift.sieve, "~/Downloads") == ONLY
+    act(mut s, .Escape, mut cmds)
+    assert !s.sift.side && is_sifting(s.sift.sieve)
+    act(mut s, .Escape, mut cmds)
+    assert !is_sifting(s.sift.sieve) && s.view == View.Files
+    act(mut s, .Escape, mut cmds)
+    assert s.view == View.Open && s.query == "invoice"
+}
