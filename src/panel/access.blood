@@ -11,7 +11,7 @@ pub enum AccessMsg { Pull, Stop }
 
 /// `view` and `clip`: what to go back to, in the app at `app`. `later`: the user said not now, so ↵
 /// on a clip copies without asking again; `later_changed` asks to save it.
-pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, began: u64 = 0, due: u64 = 0, at: f32 = 0.0 }
+pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, began: u64 = 0, due: u64 = 0, at: f32 = 0.0, lock: bool = false }
 
 const CARD_W: f32 = 520.0
 const CARD_H: f32 = 92.0
@@ -90,6 +90,14 @@ fn need_access(mut s: State, view: View, clip: Option<u64>) {
     s.access.step = AccessStep.Asking
     s.access.view = view
     s.access.clip = clip
+    s.access.lock = false
+}
+
+fn lock_or_ask(mut s: State, trusted: bool) -> bool {
+    if trusted { return true }
+    need_access(mut s, View.Open, .None)
+    s.access.lock = true
+    false
 }
 
 /// ↵ on a clip: pastes, or asks once for the permission to, or copies.
@@ -100,6 +108,7 @@ fn use_clip(mut s: State, clip: u64) {
 
 fn not_now(mut s: State) {
     s.access.step = AccessStep.Idle
+    if s.access.lock { s.access.lock = false; return }
     // Without the permission there is no text to show, so the panel leaves.
     if s.access.view == View.Improve { s.done = true }
     if s.access.view != View.Clipboard { return }
@@ -110,13 +119,13 @@ fn not_now(mut s: State) {
 }
 
 /// The panel went away without an answer, so the next ↵ on a clip may ask again.
-fn leave_access(mut s: State) { if s.access.step == AccessStep.Asking { s.access.step = AccessStep.Idle } }
+fn leave_access(mut s: State) { if s.access.step == AccessStep.Asking { s.access.step = AccessStep.Idle; s.access.lock = false } }
 
 /// Takes the keys of the page that asks. True when `msg` was for it.
 fn on_access(mut s: State, msg: Msg) -> bool {
     match msg {
         .Access(.Pull) => { s.access.pull = true; true }
-        .Access(.Stop) => { s.access.step = AccessStep.Idle; true }
+        .Access(.Stop) => { s.access.step = AccessStep.Idle; s.access.lock = false; true }
         .Open => {
             if s.access.step != AccessStep.Asking { return false }
             s.access.app = s.uses.front.clone()
@@ -125,7 +134,7 @@ fn on_access(mut s: State, msg: Msg) -> bool {
         }
         .Escape => if s.access.step == AccessStep.Asking { not_now(mut s); true } else { false }
         .Query(_) | .Go(_) | .Summon(_) => {
-            if s.access.step == AccessStep.Asking { s.access.step = AccessStep.Idle }
+            leave_access(mut s)
             false
         }
         .Up | .Down | .Erase | .OpenNth(_) | .Menu | .Force | .Google | .Clip(_) | .Improve(_) | .Link(_) => s.access.step == AccessStep.Asking
@@ -211,15 +220,21 @@ fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, 
         }
         .Back => {
             if s.access.app.len() > 0 && front_path() != s.access.app && now < s.access.began + BACK_NS { return 30 }
-            s.access.step = AccessStep.Idle
-            s.next = s.access.view
-            s.wanted = true
+            return_from_access(mut s)
             1
         }
     }
 }
 
-fn draw_access(s: State, lk: Look, mut v: ui.View<Msg>) {
+fn return_from_access(mut s: State) {
+    s.access.step = AccessStep.Idle
+    s.access.lock = false
+    s.next = s.access.view
+    s.wanted = true
+}
+
+fn access_words(s: State) -> Vec<str> {
+    if s.access.lock { return ["Muỗi presses ⌃⌘Q when you ask to lock the screen.", "macOS wants your yes for that, once."] }
     let lines: Vec<str> = match s.access.view {
         .Clipboard => ["↵ can paste into the app you came from.", "macOS wants your yes for that, once."]
         .Improve => ["Muỗi can read the text you selected.", "macOS wants your yes for that, once."]
@@ -228,7 +243,11 @@ fn draw_access(s: State, lk: Look, mut v: ui.View<Msg>) {
     lines.push("")
     lines.push("It presses ⌘C and ⌘V only when you ask, and reads")
     lines.push("only the field you are in. The rest works without it.")
-    invite(s, lines, "↵ open System Settings", lk, mut v)
+    lines
+}
+
+fn draw_access(s: State, lk: Look, mut v: ui.View<Msg>) {
+    invite(s, access_words(s), "↵ open System Settings", lk, mut v)
 }
 
 /// The card beside System Settings: Muỗi's icon to drag, and what to do with it.
@@ -308,4 +327,41 @@ test "with the permission on, a clip pastes without a question" {
     s.clip.trusted = true
     use_clip(mut s, 7)
     assert s.access.step == AccessStep.Idle && s.clip.ask == ClipAsk.Run { clip: 7, action: Action.Paste }
+}
+
+test "lock asks only without Accessibility and Escape saves nothing" {
+    let s = test_state([])
+    s.shown = true
+    assert lock_or_ask(mut s, true) && s.access.step == AccessStep.Idle
+    assert !lock_or_ask(mut s, false) && s.access.step == AccessStep.Asking
+    assert access_words(s)[0] == "Muỗi presses ⌃⌘Q when you ask to lock the screen."
+    assert on_access(mut s, .Escape)
+    assert s.shown && !s.done && s.access.step == AccessStep.Idle && !s.access.lock
+    assert !s.access.later && !s.access.later_changed && s.system_request.is_none()
+    s.access.later = true
+    s.access.later_changed = true
+    assert !lock_or_ask(mut s, false) && on_access(mut s, .Escape)
+    assert s.access.later && s.access.later_changed
+}
+
+test "lock permission does not return by itself or change the next clip prompt" {
+    let s = test_state([])
+    s.shown = true
+    assert !lock_or_ask(mut s, false) && on_access(mut s, .Escape)
+    leave_access(mut s)
+    s.shown = false
+    open_view(mut s, .Open)
+    s.shown = true
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("lock"), mut cmds)
+    on(mut s, .Tick, mut cmds)
+    assert s.access.step == AccessStep.Idle && s.system_request.is_none()
+    assert !lock_or_ask(mut s, false) && on_access(mut s, .Open)
+    s.access.step = AccessStep.Back
+    return_from_access(mut s)
+    assert s.wanted && s.next == View.Open && s.access.step == AccessStep.Idle
+    assert !s.access.lock && s.system_request.is_none() && !s.done
+    use_clip(mut s, 7)
+    assert s.access.step == AccessStep.Asking && s.access.view == View.Clipboard
+    assert access_words(s)[0] == "↵ can paste into the app you came from."
 }
