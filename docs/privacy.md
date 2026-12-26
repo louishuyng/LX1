@@ -40,7 +40,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | The last list of the extension store, with its icons | `store` in the same folder as the clipboard history |
 | The extensions, and what each one saves for itself | `~/.config/muoi/extensions` and `~/.config/muoi/extension-data` |
 | Your quick links, how often and when each was opened | `links/index.json` in the same folder. Not what you filled in |
-| Your snippets, how often and when each was used | `snippets/index.json` in the same folder. Not what you filled in |
+| Your snippets, how often and when each was used. Not what you filled in | `snippets/index.json` in the same folder |
 | What it learned for suggestions: at most 200 apps, features, settings, actions, extensions, quick links, snippets, notes and files you opened from the panel. A note goes by the name of its file. A single use fades within a month | `suggestions` in the same folder |
 | The last text you replaced, before and after, and the app it was in, until Muỗi sees that the new one arrived | `improve/last.json` in the same folder |
 | Your ChatGPT sign-in | macOS Keychain, `dev.louishuyng.muoi.chatgpt` |
