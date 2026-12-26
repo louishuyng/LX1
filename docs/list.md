@@ -4,10 +4,10 @@ Type a few letters to find an app, file, note or command. Move with the arrow ke
 
 ## Find and use a row
 
-- Search by name, or type a quick link’s alias to find it first. Try without accents if you do not have the right keyboard. A typo can still match some items.
+- Search by name, or type a quick link’s alias or a [snippet’s](snippets.md) keyword to find it first. Try without accents if you do not have the right keyboard. A typo can still match some items.
 - Type a sum or a unit conversion, such as `12*7`, to see its result in the list. See [Calculator](calculator.md).
 - Type `/` to look for features rather than files or apps. For example, type `/monitor` and press <kbd>↵</kbd>.
-- An app, file, note or quick link opens. A feature or settings result takes you to its page. An extension opens its own screen. A function may ask for input before it runs.
+- An app, file, note or quick link opens. A snippet is pasted where you were working. A feature or settings result takes you to its page. An extension opens its own screen. A function may ask for input before it runs.
 - *Lock screen* and *sleep* act at once. *Trash* opens in Finder. See [System commands](system-commands.md).
 - The *google* and *ask* tabs take the text already in the search bar. Google sends it to your browser. Ask opens a conversation in Muỗi.
 

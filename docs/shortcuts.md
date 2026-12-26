@@ -45,6 +45,8 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | Quick links | <kbd>⌘P</kbd>, <kbd>⌘D</kbd>, <kbd>⇧⌘C</kbd> | Add or remove a favorite, duplicate, copy link |
 | Quick links | <kbd>⇧⌘H</kbd>, <kbd>⇧⌘U</kbd> | Toggle search visibility, toggle showing under every search |
 | Quick links | <kbd>⇧⌘I</kbd>, <kbd>⇧⌘E</kbd>, <kbd>⌘⌫</kbd> | Import, export, delete link |
+| [Snippets](snippets.md) | <kbd>⌘N</kbd>, <kbd>⌘E</kbd>, <kbd>⌘P</kbd> | New snippet, edit, add or remove a favorite |
+| Snippets | <kbd>⌘D</kbd>, <kbd>⇧⌘I</kbd>, <kbd>⇧⌘E</kbd>, <kbd>⌘⌫</kbd> | Duplicate, import, export, delete |
 | [Notes](notes.md) | <kbd>⌘N</kbd>, <kbd>⌘↵</kbd> | New note, choose page or floating |
 | Notes | <kbd>⌘P</kbd>, <kbd>⌘⌫</kbd> | Find a note, move note to Trash |
 | [Improve text](improve.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd> | Next kind of edit, copy |
@@ -52,8 +54,9 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | [Functions](functions.md) | <kbd>⌘N</kbd>, <kbd>⌘E</kbd>, <kbd>⇧⌘H</kbd> | New function, edit, toggle search visibility |
 | Functions | <kbd>⌘⌫</kbd>, <kbd>⌘.</kbd> | Move function to Trash, stop running function |
 | Quick link form | <kbd>⌘↵</kbd> | Save the link |
+| Snippet form | <kbd>⌘↵</kbd> | Save the snippet |
 | Function form or newly created function | <kbd>⌘↵</kbd> | Submit the form or run the new function |
 | Extension form | <kbd>⌘↵</kbd> | Submit the form |
 | Extension with actions | <kbd>⌘↵</kbd>, <kbd>⌥⌘3</kbd> to <kbd>⌥⌘9</kbd> | Run the second action or the numbered action after it |
 
-With words in the search field, <kbd>⌘⌫</kbd> can clear the text instead of acting on the row. Use <kbd>⌘K</kbd> to find the action. Emoji, Quick links, the Ask view, Extensions and Functions have no default shortcuts for opening their views directly.
+With words in the search field, <kbd>⌘⌫</kbd> can clear the text instead of acting on the row. Use <kbd>⌘K</kbd> to find the action. Emoji, Quick links, Snippets, the Ask view, Extensions and Functions have no default shortcuts for opening their views directly.
