@@ -6,6 +6,10 @@
   </picture>
 </p>
 
+https://github.com/user-attachments/assets/83de4dc1-f3ac-42cf-8327-7f8953a931c4
+
+<p align="center"><sub>The film, 18 seconds. It has sound and starts muted. No player here? <a href="docs/media/muoi-film.mp4">Open the file</a>.</sub></p>
+
 <h1 align="center">Muỗi: a keyboard launcher for macOS</h1>
 
 <p align="center"><b>A mosquito for your Mac. It opens your apps, and kills the one eating your CPU.</b></p>
@@ -22,8 +26,7 @@ brew install --cask louishuyng/muoi/muoi
   <a href="docs/media/muoi-film.mp4"><picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/muoi-teaser-still.webp">
     <img src="docs/media/muoi-teaser.webp" alt="From the Muỗi film: a fist comes down, misses, and the mosquito drinks from the hand" width="800">
-  </picture></a><br>
-  <sub><a href="docs/media/muoi-film.mp4">Watch the film with sound, 18 seconds</a></sub>
+  </picture></a>
 </p>
 
 Press a key, type a few letters, and open an app, a file, a note or a link. Muỗi draws its own interface on the GPU, and has no server and no analytics.
