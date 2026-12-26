@@ -66,7 +66,7 @@ app:
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	rm -rf $(APP)/Contents/Resources/sounds
 	cp -R app/sounds $(APP)/Contents/Resources/sounds
-	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)
+	codesign --force --options runtime --entitlements app/Entitlements.plist $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)
 
 install: app
 	-pkill -x Muoi
