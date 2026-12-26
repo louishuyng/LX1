@@ -82,6 +82,7 @@ flowchart TD
 | `markdown.blood` | The Markdown of an answer as lines of a page, also while half of it is still to come |
 | `paths.blood` | Paths with `~` for the home folder |
 | `blanks.blood` | The `{…}` parts of a quick link or a snippet: reading them, what they ask for, and filling them in |
+| `pad.blood` | A text with a caret, a selection and undo, and the keys that need nothing else. It knows nothing of files, the clipboard or drawing |
 
 ### `system/`: what macOS gives
 
@@ -109,7 +110,7 @@ flowchart TD
 | `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding, saving and pasting it, and why a name, a keyword or a text cannot stay |
 | `snippets/snippet_page.blood`, `snippet_form.blood` | The snippets view, and the form with its text box and preview |
 | `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, snippets from and to a file, and what they need from the main loop. The thread of functions does the reading and writing |
-| `notes/notes.blood`, `pad.blood` | Notes as files, and a text with a caret that knows nothing of files or drawing |
+| `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes |
 | `notes/note_window.blood`, `notes_run.blood` | The window that floats, the lists of notes, and what notes need from the main loop |
