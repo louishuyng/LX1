@@ -804,13 +804,19 @@ void main() {
   const tree = $('.tree'),
     svg = $('.blood', tree),
     LI = $$('li', tree),
-    NS = 'http://www.w3.org/2000/svg';
+    NS = 'http://www.w3.org/2000/svg',
+    // A drawing of its own: WebKit paints a whole drawing again when a part of it moves.
+    pulse = document.createElementNS(NS, 'svg'),
+    drop = document.createElementNS(NS, 'circle');
+  pulse.setAttribute('class', 'pulse');
+  pulse.setAttribute('viewBox', '-7 -7 14 14');
+  pulse.append(drop);
+  svg.after(pulse);
   let UP = 70,
     trunk,
     twigs = [],
     grown = false,
-    veinT = 0,
-    pulse;
+    veinT = 0;
   function veins() {
     const W = tree.clientWidth,
       H = tree.clientHeight,
@@ -843,11 +849,8 @@ void main() {
       const p = path(`M${cx} ${y0}C${cx + s * 4} ${y0 + (y - y0) * 0.75} ${cx + (x - cx) * 0.4} ${y + 6} ${x - s * r * 0.6} ${y}`, wide ? 8 : 6);
       return { p, li, y0, on: li.classList.contains('on') };
     });
-    pulse = document.createElementNS(NS, 'circle');
-    pulse.setAttribute('r', wide ? 6 : 4.5);
-    pulse.setAttribute('fill', '#f2efe8');
+    drop.setAttribute('r', wide ? 6 : 4.5);
     pulse.style.opacity = 0;
-    svg.append(pulse);
     if (!live()) LI.forEach(l => l.classList.add('on'));
     else
       twigs.forEach(t => {
@@ -895,8 +898,7 @@ void main() {
     if (k < 1) {
       const a = Math.max(0, (beat.w.y0 + UP) / H - 0.1),
         at = k < 0.5 ? trunk.getPointAtLength(trunk.len * (a + ((beat.w.y0 + UP) / H - a) * k * 2)) : beat.w.p.getPointAtLength(beat.w.p.len * (k - 0.5) * 2);
-      pulse.setAttribute('cx', at.x);
-      pulse.setAttribute('cy', at.y);
+      pulse.style.transform = `translate(${at.x}px, ${at.y}px)`;
       pulse.style.opacity = 1;
     } else {
       pulse.style.opacity = 0;
