@@ -15,7 +15,7 @@ fn knobs() -> Vec<Knob> {
     out.push(Knob { id: "ai-account", page: Page.Account, item: .None })
     out.push(Knob { id: "usage", page: Page.Account, item: .Some(Item.Usage) })
     out.push(Knob { id: "api-key", page: Page.Account, item: .Some(Item.ApiKey) })
-    for f in [Feature.Suggestions, Feature.Files, Feature.Google, Feature.ForceQuit] { out.push(Knob { id: feature_id(f), page: Page.Of(f), item: .None }) }
+    for f in [Feature.Suggestions, Feature.Files, Feature.Google, Feature.ForceQuit, Feature.Calculator] { out.push(Knob { id: feature_id(f), page: Page.Of(f), item: .None }) }
     let own: Vec<(str, Feature, Item)> = [("folders", Feature.Files, Item.Where(0)), ("files-level", Feature.Files, Item.Level), ("hot", Feature.Monitor, Item.Choice(HOT)), ("heavy", Feature.Monitor, Item.Choice(HEAVY)), ("every", Feature.Monitor, Item.Choice(EVERY)), ("keep", Feature.Clipboard, Item.Choice(KEEP)), ("pass", Feature.Links, Item.Choice(PASS)), ("notes-as", Feature.Notes, Item.Choice(NOTES_AS)), ("notes-fit", Feature.Notes, Item.Choice(NOTE_FITS)), ("notes-folder", Feature.Notes, Item.Folder), ("ext-folder", Feature.Extensions, Item.Programs), ("fn-folder", Feature.Functions, Item.FnFolder)]
     for (id, f, item) in move own { out.push(Knob { id, page: Page.Of(f), item: .Some(item) }) }
     out
@@ -137,8 +137,21 @@ fn search_all(s: State, query: str) -> Vec<Row> {
     let all = everything(s, query, known)
     let (ranked, guess) = best_of(all.things, query, known.chosen)
     let rows: Vec<Row> = []
-    for r in ranked { rows.push(Row { target: all.targets[r.at], hits: r.hits.clone(), guess, starts: starts_so(all.things[r.at].key, key.view_of()) }) }
-    if guess && rows.len() > 0 { rows[0].head = "similar" }
+    let sum: Option<Calculation> = if s.features.contains(Feature.Calculator) { calculate(query, s.decimal_comma) } else { .None }
+    let below: Vec<Row> = []
+    for r in ranked {
+        let t = all.things[r.at]
+        let starts = starts_so(t.key, key.view_of())
+        let row = Row { target: all.targets[r.at], hits: r.hits.clone(), guess, starts }
+        if sum.is_some() && (guess || !(t.kind == Kind.App || t.kind == Kind.Link || t.kind == Kind.Feature) || !(starts || alias_points(t, query, key.view_of()) == FIT_ALIAS)) {
+            below.push(move row)
+        } else { rows.push(move row) }
+    }
+    if sum is .Some(answer) { rows.push(Row { target: Target.Sum, hits: [], sum: .Some(answer.clone()) }) }
+    for r in move below { rows.push(move r) }
+    for i in 0..rows.len() {
+        if rows[i].guess { rows[i].head = "similar"; break }
+    }
     rows
 }
 
@@ -176,6 +189,7 @@ fn row_name(s: State, i: u64) -> str {
         .AllFiles => all_files_text(s)
         .AskWhere => "choose where Muỗi looks for files…"
         .Where(k) => WHERE[k].clone()
+        .Sum => if s.rows[i].sum is .Some(result) { result.answer.clone() } else { "" }
         _ => ""
     }
 }
@@ -220,4 +234,27 @@ test "files that fit go above rows that are only near, and return waits for them
     s.files.guess = true
     s.rows = list_rows(s)
     assert s.rows[0].target == Target.App(0) && s.rows[1].head == "similar files"
+}
+
+test "calculator goes below a strong name and above files without waiting for them" {
+    let s = test_state(["24/7 Tracker", "1Password", "8x8", "2026-1"])
+    let cmds = ui.Cmds.new<Msg>()
+    set_query(mut s, "24/7", mut cmds)
+    assert s.rows[0].target == Target.App(0)
+    assert s.rows[1].target == Target.Sum
+    s.links.list.push(QuickLink { id: 1, name: "Coverage", alias: "24/7", link: "https://example.com" })
+    s.rows = list_rows(s)
+    assert s.rows[0].target == Target.Link(1)
+    assert s.rows[2].target == Target.Sum
+    with_files(mut s, "12*7", ["/Users/a/12x7.txt"])
+    assert s.rows[0].target == Target.Sum && s.rows[1].target == Target.File(0)
+    assert stands_still(s.rows[0])
+    for name in ["1password", "8x8", "2026-1"] {
+        set_query(mut s, name.clone(), mut cmds)
+        assert s.rows[0].target is .App(_)
+        assert !s.rows.any(|r| r.target == Target.Sum)
+    }
+    s.features.retain(|f| f != Feature.Calculator)
+    set_query(mut s, "12*7", mut cmds)
+    assert !s.rows.any(|r| r.target == Target.Sum)
 }

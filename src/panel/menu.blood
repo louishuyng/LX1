@@ -12,10 +12,10 @@ const PRESS_MS: i64 = 110
 pub struct Menu { open: bool = false, sel: u64 = 0, armed: bool = false, typed: str = "", held: ui.Mods = NO_KEYS, fired: Option<Action> = .None, slide: Slide = Slide {} }
 
 /// Work for the main loop: message handlers cannot call AppKit or start processes.
-pub enum Job { None, Run { app: u64, action: Action }, Reveal(str), CopyPath(str) }
+pub enum Job { None, Run { app: u64, action: Action }, Reveal(str), CopyPath(str), CopyResult(str) }
 
 @derive(Copy, Eq)
-pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64) }
+pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult }
 
 /// `live`: the app has a process. Menu bar apps have one without being marked as running.
 fn actions_for(app: App, live: bool, on: Vec<Feature>) -> Vec<Action> {
@@ -41,6 +41,7 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Trash | .DropNote | .DropFn => if armed { "again to move it" } else { "move to Trash…" }
         .Paste => "paste"
         .Copy | .CopyOutput => "copy"
+        .CopyResult => "copy result"
         .PinClip => if selected_clip(s) is .Some(id) && clip_at(s, id) is .Some(i) && s.clip.clips.list[i].pinned { "remove from favorites" } else { "add to favorites" }
         .Forget => "delete"
         .ForgetAll => if armed { "again, favorites too" } else { "delete everything…" }
@@ -70,7 +71,7 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
 fn action_key(a: Action) -> Option<u64> {
     match a {
         .Finder => .Some(FINDER)
-        .CopyPath | .Copy | .CopyLink | .CopyOutput => .Some(COPY_ITEM)
+        .CopyPath | .Copy | .CopyLink | .CopyOutput | .CopyResult => .Some(COPY_ITEM)
         .EditFn => .Some(EDIT_FUNCTION)
         .FnKey => .Some(SETTINGS)
         .HideFn => .Some(HIDE_FUNCTION)
@@ -128,6 +129,7 @@ fn selected_actions(s: State) -> Vec<Action> {
     if shown_run(s) is .Some(k) && !is_slash(s.query) { return if s.fns.runs[k].over is .None { [Action.StopFn] } else { [Action.OpenIt, Action.CopyOutput, Action.EditFn] } }
     if shows_snippets(s) && s.snips.form is .None && s.rows.len() == 0 && !s.rolled && s.access.step != AccessStep.Asking { return [Action.NewSnippet, Action.ImportSnippets, Action.ExportSnippets] }
     if !can_act(s) { return [] }
+    if s.rows[s.sel].target == Target.Sum { return [Action.CopyResult] }
     let out: Vec<Action> = if selected_clip(s) is .Some(_) { clip_actions(s.clip.trusted) } else { [Action.OpenIt] }
     let note = s.view == View.Notes && selected_note(s) is .Some(_)
     if note { out.push(Action.FloatNote) }
@@ -248,6 +250,7 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
         .DropFn => { on_fn(mut s, .Drop, mut cmds); return }
         .StopFn => { on_fn(mut s, .Stop, mut cmds); return }
         .CopyOutput => { on_fn(mut s, .Copy, mut cmds); return }
+        .CopyResult => { copy_result(mut s, s.sel); return }
         .Deed(i) => { do_action(mut s, i); return }
         .Unlearn | .UnlearnAll => { unlearn(mut s, action == Action.UnlearnAll); return }
         .Finder => { if row_path(s) is .Some(path) { s.job = Job.Reveal(path) }; return }
@@ -416,7 +419,12 @@ fn menu_title(s: State) -> str {
         .AllFiles | .AskWhere | .Where(_) => row_name(s, s.sel)
         .Knob(_) | .Deed(_) => row_name(s, s.sel)
         .Ask => std.text.trim(s.query).clone()
+        .Sum => row_name(s, s.sel)
     }
+}
+
+fn copy_result(mut s: State, i: u64) {
+    if i < s.rows.len() && s.rows[i].sum is .Some(result) { s.job = Job.CopyResult(result.answer.clone()) }
 }
 
 /// The modifier keys that a shortcut may start with; ⇧ alone only types.
@@ -806,5 +814,30 @@ test "a held return gives no permission to run an extension or save the clipboar
         assert c.clip.ask is .None
         let _ = press_keys(mut c, 13, 0u32, 0)
         assert c.clip.ask is .Keep
+    }
+}
+
+test "calculator return and the action menu queue the displayed result once" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.decimal_comma = true
+        let cmds = ui.Cmds.new<Msg>()
+        set_query(mut s, "5 km in miles", mut cmds)
+        assert row_name(s, 0) == "3,106856 miles"
+        assert footer_hint(s).ends_with("↵ copy")
+        let _ = press_keys(mut s, 13, ui.engine.MOD_REPEAT, 4)
+        assert s.job is .None
+        let _ = press_keys(mut s, 13, 0u32, 4)
+        assert s.job is .CopyResult(answer) && answer == row_name(s, 0)
+        s.job = Job.None
+        on(mut s, .Menu, mut cmds)
+        assert selected_actions(s) == [Action.CopyResult]
+        assert chord_of(s, Action.CopyResult) == s.keys[COPY_ITEM]
+        on(mut s, .Open, mut cmds)
+        assert s.job is .CopyResult(answer) && answer == "3,106856 miles"
+        s.job = Job.None
+        s.keys[COPY_ITEM] = .Some(Chord { key: .Char { ch: 121u32 }, mods: ui.Mods { cmd: true } })
+        let _ = press_keys(mut s, 121, 1u32, 0)
+        assert s.job is .CopyResult(answer) && answer == "3,106856 miles"
     }
 }
