@@ -200,7 +200,7 @@ test "import tells a wrong file, a backup, one it cannot read and one with nothi
         let w = ImportWork { batch: Batch { path: "$home/twice" }, dir: "$home/links" }
         preview_import(mut w, home)
         // The second one was never in Muỗi.
-        assert coming(w.batch) == 1 && !w.batch.items[1].known && w.batch.items[1].sub == "the name is taken"
+        assert coming(w.batch) == 1 && !w.batch.items[1].known && w.batch.items[1].sub == "the name is taken" && w.batch.items[1].why == "The file has this name twice."
         change_import(mut w, home, false)
         let again = ImportWork { batch: Batch { path: "$home/twice" }, links: w.links.clone() }
         preview_import(mut again, home)
@@ -219,10 +219,11 @@ test "import of scripts goes into a linked functions folder, and names folders u
         std.sys.Fs.symlink("$home/dotfiles", functions_dir(home))?
         std.sys.Fs.write("$home/scripts/tea", std.bytes.of_str("#!/bin/sh\n# @raycast.title Tea\n# @raycast.icon 🍵\n"))?
         std.sys.Fs.write("$home/scripts/wait", std.bytes.of_str(new_script("Wait", [], "compact")))?
+        std.sys.Fs.symlink("$home/dotfiles", "$home/scripts/zip")?
         assert make_runnable("$home/scripts/tea", false) == ""
         let w = ImportWork { batch: Batch { kind: Bring.Scripts, path: "$home/scripts" } }
         preview_import(mut w, home)
-        assert w.batch.items.len() == 2 && w.batch.folders == 1 && w.batch.items[0].why == "Muỗi uses the function icon."
+        assert w.batch.items.len() == 3 && w.batch.items[2].sub == "it is a link" && w.batch.folders == 1 && w.batch.items[0].why == "Muỗi uses the function icon."
         assert shell_path("$home/scripts/wait", home) == "~/scripts/wait" && shell_path("/a b/it's", home) == "'/a b/it'\\''s'"
         let s = test_state([])
         s.view = View.Import
@@ -234,5 +235,40 @@ test "import of scripts goes into a linked functions folder, and names folders u
         assert w.batch.error == "" && std.sys.Fs.read_link("$home/dotfiles/tea")? == "$home/scripts/tea"
         change_import(mut w, home, true)
         assert !file_taken("$home/dotfiles/tea") && std.sys.Fs.exists("$home/scripts/tea")?
+    }
+}
+
+// Left out by the builds that watch memory, as the one for snippets is. TURN_NS says why the limit is 40 ms here.
+@tag("tape") test "an import of a thousand snippets of 8 MB leaves every turn short" {
+    provide { ui.WindowHost, std.sys.Host, std.sys.HostTelemetry.Live } {
+        let s = test_state([])
+        let cmds = ui.Cmds.new<Msg>()
+        let body = std.text.repeat("lamp ", 1600)
+        let batch = Batch { kind: Bring.Snippets, path: "/lamps/list.json" }
+        for i in 0..1000u64 { batch.items.push(Incoming { name: "lamp $i", body: cut(body, 1000), snippet: .Some(Snippet { id: i + 1, name: "lamp $i", text: body.clone() }) }) }
+        open_import(mut s, mut cmds)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+        let names = ["the preview comes", "a key and its frame", "⌘A and its frame", "the work goes to the thread"]
+        let least: Vec<u64> = []
+        for _ in names { least.push(std.u64.MAX) }
+        for _ in 0..5u64 {
+            let work = ImportWork { batch: batch.clone() }
+            for t in 0..names.len() {
+                let start = cpu_now()
+                match t {
+                    0 => hear_import(mut s, std.mem.replace<ImportWork>(mut work, ImportWork { batch: Batch {} }), 1)
+                    1 => on(mut s, .Down, mut cmds)
+                    2 => on(mut s, .Act(.Bring(.All)), mut cmds)
+                    _ => { let job = ImportWork { batch: s.bring.batch.clone(), snips: s.snips.list.clone() }; assert job.batch.items.len() == 1000 }
+                }
+                if t < 3 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) }
+                least[t] = std.num.min<u64>(least[t], cpu_now() - start)
+            }
+        }
+        for t in 0..names.len() {
+            std.sys.Stdio.eprintln("${names[t]}: ${least[t] / 1000} us of CPU")
+            assert least[t] < TURN_NS
+        }
     }
 }
