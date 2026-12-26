@@ -1,0 +1,71 @@
+namespace muoi
+
+
+struct EmojiTurnTrial { clock: u64 = 0 }
+
+fn trial_turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<Option<EmojiQuery>>, replies: std.sync.Channel<EmojiReply>, move event: Msg, mut result: EmojiTurnTrial)
+    needs { ui.WindowHost, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    if r.is_open(Win.Panel) { let _ = r.send(mut s, Win.Panel, move event, on) }
+    r.wake_now()
+    let _ = r.next(mut s, { _s, mut sh => sh.window(Win.Panel, "Emoji trial", 720.0, 520.0) }, draw, on)
+    let _ = run_emoji(mut s, mut r, ask, replies)
+    result.clock = std.num.max<u64>(result.clock, std.sys.Clock.now() - began)
+}
+
+test "emoji headless launcher turns" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.reduced = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let tmp = std.test.TempDir.with_prefix("muoi-emoji-trial")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let app = tmp.path()
+        let path = "$app/Contents/Resources"
+        std.sys.Fs.make_dir_all(path)?
+        let row = "🦟\tanimals\t\tmosquito\tinsect\tcon muỗi\t\t11.0\n"
+        let data = ""
+        for _ in 0..192 { data = "$data$row" }
+        std.sys.write_text("$path/emoji.tsv", data)?
+        let asks = std.sync.Channel.new<Option<EmojiQuery>>(1)
+        let replies = std.sync.Channel.new<EmojiReply>(1)
+        let ask = asks.sink()
+        let sender = replies.sink()
+        scope {
+            let worker = fork { load_emoji(app, asks, sender) }
+            let opening = EmojiTurnTrial {}
+            trial_turn(mut s, mut r, ask, replies, .Boot, mut opening)
+            assert r.is_open(Win.Panel)
+            opening.clock = 0
+            trial_turn(mut s, mut r, ask, replies, .Go(View.Emoji), mut opening)
+            for _ in 0..300 {
+                trial_turn(mut s, mut r, ask, replies, .Tick, mut opening)
+                if s.emoji.loaded && s.emoji.applied == s.emoji.serial { break }
+            }
+            assert s.emoji.entries.len() == 192 && s.emoji.lines.len() > 1
+            let typing = EmojiTurnTrial {}
+            for q in ["m", "mu", "muỗ", "muỗi", "muỗ", "mu", "m", ""] {
+                trial_turn(mut s, mut r, ask, replies, .Query(q.clone()), mut typing)
+            }
+            for _ in 0..300 {
+                trial_turn(mut s, mut r, ask, replies, .Tick, mut typing)
+                if s.emoji.applied == s.emoji.serial { break }
+            }
+            assert s.emoji.applied == s.emoji.serial && s.emoji.lines.len() > 1
+            let scrolling = EmojiTurnTrial {}
+            for _ in 0..s.emoji.lines.len() + 1 {
+                trial_turn(mut s, mut r, ask, replies, .Wheel(0.0, 42.0, true), mut scrolling)
+            }
+            assert s.emoji.slide.at == emoji_lay(s).last_stop() && s.emoji.slide.at > 0.0
+            std.sys.Stdio.eprintln("slowest wall ns: opening ${opening.clock}, typing and deleting ${typing.clock}, scrolling ${scrolling.clock}")
+            ask.close()
+            worker.join_ok()
+        }
+        sender.release()
+        ask.release()
+        asks.release()
+        replies.release()
+    }
+}

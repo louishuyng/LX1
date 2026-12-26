@@ -1,0 +1,277 @@
+/// The wide grid shares the launcher's scroll window and selection springs.
+namespace muoi
+
+const EMOJI_GROUPS: [str; 11] = ["", "smileys", "people", "animals", "food", "travel", "activities", "objects", "signs", "flags", "symbols"]
+const EMOJI_STRIP_H: f32 = 58.0
+// Two new glyphs add about 2 ms after the headless renderer's first color glyph.
+const EMOJI_GLYPHS_PER_TURN: u64 = 2
+
+struct EmojiLine { head: str, entries: Vec<u64> }
+struct EmojiPage {
+    entries: Vec<EmojiEntry> = [],
+    recent: Vec<u64> = [],
+    lines: Vec<EmojiLine> = [],
+    drawn: Set<u64> = Set.new<u64>(),
+    lay: Option<Lay> = .None,
+    asked: bool = false,
+    loaded: bool = false,
+    serial: u64 = 1,
+    applied: u64 = 0,
+    pending: bool = false,
+    group: u64 = 0,
+    row: u64 = 0,
+    col: u64 = 0,
+    slide: Slide = Slide {},
+}
+
+fn emoji_lines(entries: Vec<EmojiEntry>, query: str, group: str, recent: Vec<u64>, wide: u64) -> Vec<EmojiLine> {
+    let hits = find_emoji(entries, query, group, recent)
+    let lines: Vec<EmojiLine> = []
+    if query.trim().len() == 0 && group == "" {
+        for i in recent {
+            if i >= entries.len() { continue }
+            if lines.len() == 0 || lines[lines.len() - 1].entries.len() == wide {
+                lines.push(EmojiLine { head: if lines.len() == 0 { "last used" } else { "" }, entries: [] })
+            }
+            lines[lines.len() - 1].entries.push(i)
+        }
+    }
+    let with_heads = query.trim().len() == 0
+    let group_before = ""
+    for i in hits {
+        let title = if with_heads && entries[i].group != group_before { entries[i].group.clone() } else { "" }
+        if title.len() > 0 || lines.len() == 0 || lines[lines.len() - 1].entries.len() == wide {
+            lines.push(EmojiLine { head: title.clone(), entries: [] })
+        }
+        if title.len() > 0 { group_before = move title }
+        lines[lines.len() - 1].entries.push(i)
+    }
+    lines
+}
+
+fn emoji_step(mut page: EmojiPage, x: i64, y: i64) {
+    if page.lines.len() == 0 { return }
+    if y != 0 {
+        let row = std.num.max<i64>(0, std.num.min<i64>(page.lines.len().to_i64() - 1, page.row.to_i64() + y)).to_u64()
+        page.row = row
+        page.col = std.num.min<u64>(page.col, page.lines[row].entries.len() - 1)
+    } else if x > 0 {
+        if page.col + 1 < page.lines[page.row].entries.len() { page.col += 1 }
+        else if page.row + 1 < page.lines.len() { page.row += 1; page.col = 0 }
+    } else if x < 0 {
+        if page.col > 0 { page.col -= 1 }
+        else if page.row > 0 { page.row -= 1; page.col = page.lines[page.row].entries.len() - 1 }
+    }
+}
+
+@derive(Copy, Eq)
+enum EmojiMsg { Group, Pick(u64, u64) }
+
+fn shows_emoji(s: State) -> bool { s.view == View.Emoji && !is_slash(s.query) }
+fn emoji_columns(s: State) -> u64 { if inner_w(s) < 480.0 { 8 } else { 16 } }
+fn emoji_row_h(s: State) -> f32 { (if emoji_columns(s) == 8 { 44.0f32 } else { 34.0f32 }) * zoom(s) }
+fn emoji_grid_h(s: State) -> f32 { std.num.max<f32>(emoji_row_h(s), room(s) - EMOJI_STRIP_H * zoom(s)) }
+fn emoji_group(s: State) -> str { EMOJI_GROUPS[s.emoji.group].clone() }
+
+fn emoji_lay(s: State) -> Lay {
+    let row = emoji_row_h(s)
+    let caption = 26.0 * zoom(s)
+    let h = emoji_grid_h(s)
+    if s.emoji.lay is .Some(l) && l.row == row && l.caption == caption && l.h == h { return l.clone() }
+    let heads: Vec<str> = []
+    for line in s.emoji.lines { heads.push(line.head.clone()) }
+    lay_out(heads, row, caption, 0.0, h)
+}
+
+fn reset_emoji(mut s: State) {
+    s.emoji.serial += 1
+    s.emoji.lines = []
+    s.emoji.lay = .None
+    s.emoji.row = 0
+    s.emoji.col = 0
+    s.emoji.slide = new_slide(s.emoji.slide)
+}
+
+fn move_emoji(mut s: State, x: i64, y: i64) {
+    emoji_step(mut s.emoji, x, y)
+    reveal_row(mut s.emoji.slide, emoji_lay(s), s.emoji.row)
+}
+
+fn on_emoji(mut s: State, msg: EmojiMsg) {
+    if !shows_emoji(s) { return }
+    match msg {
+        .Group => {
+            s.emoji.group = (s.emoji.group + 1) % EMOJI_GROUPS.len()
+            reset_emoji(mut s)
+        }
+        .Pick(row, col) => if row < s.emoji.lines.len() && col < s.emoji.lines[row].entries.len() {
+            s.emoji.row = row
+            s.emoji.col = col
+            reveal_row(mut s.emoji.slide, emoji_lay(s), row)
+        }
+    }
+}
+
+fn picked_emoji(page: EmojiPage) -> Option<u64> {
+    if page.row >= page.lines.len() { return .None }
+    let line = page.lines[page.row]
+    if page.col < line.entries.len() { .Some(line.entries[page.col]) } else { .None }
+}
+
+fn next_emoji_glyph(s: State) -> Option<u64> {
+    if picked_emoji(s.emoji) is .Some(i) && !s.emoji.drawn.contains(i) { return .Some(i) }
+    let shown = window_at(emoji_lay(s), s.emoji.slide.at, 0.0)
+    let next: Option<u64> = .None
+    let distance: u64 = 0
+    for seat in shown.seats {
+        let row = seat.i
+        let dy = if row < s.emoji.row { s.emoji.row - row } else { row - s.emoji.row }
+        let ids = s.emoji.lines[row].entries
+        for col in 0..ids.len() {
+            if s.emoji.drawn.contains(ids[col]) { continue }
+            let dx = if col < s.emoji.col { s.emoji.col - col } else { col - s.emoji.col }
+            if next is .None || dx + dy < distance {
+                next = .Some(ids[col])
+                distance = dx + dy
+            }
+        }
+    }
+    next
+}
+
+fn run_emoji(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<Option<EmojiQuery>>, replies: std.sync.Channel<EmojiReply>) -> u64
+    needs { ui.WindowHost } {
+    if !s.shown || !shows_emoji(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if !s.emoji.asked { s.emoji.asked = ask.try_send(.None) is .Ok(_) }
+    if !s.emoji.loaded {
+        let got = replies.try_recv()
+        if move got is .Ok(.Loaded(entries)) {
+            s.emoji.entries = move entries
+            s.emoji.loaded = true
+            r.invalidate(Win.Panel)
+        } else { return 4 }
+    }
+    if s.emoji.pending {
+        let got = replies.try_recv()
+        if move got is .Ok(.Hits(serial, lines)) {
+            s.emoji.pending = false
+            if serial == s.emoji.serial {
+                let old = picked_emoji(s.emoji)
+                s.emoji.lines = move lines
+                s.emoji.lay = .None
+                let lay = emoji_lay(s)
+                s.emoji.applied = serial
+                s.emoji.row = 0
+                s.emoji.col = 0
+                if old is .Some(i) {
+                    for row in 0..s.emoji.lines.len() {
+                        let ids = s.emoji.lines[row].entries
+                        if ids.contains(i) {
+                            for col in 0..ids.len() { if ids[col] == i { s.emoji.row = row; s.emoji.col = col; break } }
+                            break
+                        }
+                    }
+                    reveal_row(mut s.emoji.slide, lay, s.emoji.row)
+                }
+                s.emoji.lay = .Some(move lay)
+                r.invalidate(Win.Panel)
+                // Stand up the hit targets before scheduling the renderer's one cold-start glyph.
+                if s.emoji.drawn.len() == 0 && s.emoji.lines.len() > 0 { return 4 }
+            }
+        }
+    }
+    if !s.emoji.pending && s.emoji.applied != s.emoji.serial {
+        let q = EmojiQuery { serial: s.emoji.serial, text: s.query.clone(), group: emoji_group(s), recent: s.emoji.recent.clone(), wide: emoji_columns(s) }
+        s.emoji.pending = ask.try_send(.Some(move q)) is .Ok(_)
+        return 4
+    }
+    let admitted = false
+    let quota = if s.emoji.drawn.len() == 0 { 1 } else { EMOJI_GLYPHS_PER_TURN }
+    for _ in 0..quota {
+        let .Some(i) = next_emoji_glyph(s) else { break }
+        s.emoji.drawn.insert(i)
+        admitted = true
+    }
+    if admitted {
+        r.invalidate(Win.Panel)
+        return 4
+    }
+    if s.emoji.pending { return 4 }
+    ui.app.DEFAULT_IDLE_WAIT_MS
+}
+
+fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(selected) = picked_emoji(s.emoji) else {
+        section("emoji-status", if !s.emoji.loaded || s.emoji.applied != s.emoji.serial { "loading emoji…" } else if s.emoji.entries.len() == 0 { "emoji list unavailable" } else { "no match" }, lk, mut v)
+        return
+    }
+    let h = emoji_grid_h(s)
+    let w = inner_w(s) / emoji_columns(s).to_f32()
+    let row_h = emoji_row_h(s)
+    let lay = emoji_lay(s)
+    let shown = if s.reduced { window_at(lay, s.emoji.slide.at, 0.0) } else { window("emoji", lay, s.emoji.slide, mut v) }
+    let face = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized((if w > 36.0 { 27.0f32 } else { 22.0f32 }) * lk.k, 0u8) })
+    let selected_bg = v.style(ui.Style { bg: .Some(blood_ink(lk.p, s.menu.open)), radius: ROW_CORNER })
+    v.list("emoji-grid", strip(h), slid(shown)) { mut v =>
+        v.stack("emoji-cells", strip(h + shown.shift)) { mut v =>
+            for seat in shown.seats {
+                let row = seat.i
+                if seat.head.len() > 0 {
+                    v.col("head$row", ui.Box { pad: ui.Insets { top: seat.y - lay.caption } }) { mut v => section("title", seat.head, lk, mut v) }
+                }
+                v.col("at$row", ui.Box { pad: ui.Insets { top: seat.y } }) { mut v =>
+                    v.row("emoji-row", ui.Box { w: .Fill, h: .Fixed(row_h) }) { mut v =>
+                        let line = s.emoji.lines[row]
+                        for col in 0..line.entries.len() {
+                            let e = s.emoji.entries[line.entries[col]]
+                            v.row("cell$col", ui.Box { w: .Fixed(w), h: .Fixed(row_h), align: .Center, justify: .Center, style: if row == s.emoji.row && col == s.emoji.col { selected_bg } else { ui.StyleId.none() } }) { mut v =>
+                                v.on_click(.Emoji(.Pick(row, col)))
+                                if s.emoji.drawn.contains(line.entries[col]) { v.text("glyph", e.glyph, face) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    hairline(lk, mut v, "emoji-detail-separator")
+    let entry = s.emoji.entries[selected]
+    let cols = std.num.max<f32>(1.0, (inner_w(s) - 65.0) / lk.em).to_u64()
+    v.row("emoji-detail", ui.Box { w: .Fill, h: .Fixed(EMOJI_STRIP_H * lk.k - 1.0), gap: 12.0, align: .Center }) { mut v =>
+        v.row("preview", ui.Box { w: .Fixed(48.0 * lk.k), justify: .Center }) { mut v =>
+            if s.emoji.drawn.contains(selected) { v.text("glyph", entry.glyph, face) }
+        }
+        v.col("names", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text("en", cut(entry.words[0].raw, cols), lk.text)
+            v.text("vi", cut(entry.words[1].raw, cols), lk.muted)
+        }
+    }
+}
+
+test "emoji grid makes separate lines for groups and walks between them" {
+    let entries = parse_emoji("🐈\tanimals\t\tcat\t\tmèo\t\t0.7\n🐕\tanimals\t\tdog\t\tchó\t\t0.7\n😀\tsmileys\t\tgrinning face\t\tmặt cười\t\t1.0", 15)
+    let lines = emoji_lines(entries, "", "", [2], 8)
+    assert lines.len() == 3 && lines[0].head == "last used" && lines[1].entries == [0, 1] && lines[2].head == "smileys"
+    let page = EmojiPage { lines: move lines }
+    emoji_step(mut page, 1, 0)
+    assert page.row == 1 && page.col == 0
+    emoji_step(mut page, 1, 0)
+    assert page.row == 1 && page.col == 1
+    emoji_step(mut page, 0, 1)
+    assert page.row == 2 && page.col == 0
+    emoji_step(mut page, -1, 0)
+    assert page.row == 1 && page.col == 1
+}
+
+test "emoji glyph admission starts at selection and skips ready glyphs" {
+    let s = test_state([])
+    s.emoji.lines = [EmojiLine { head: "", entries: [0, 1, 2] }]
+    s.emoji.col = 1
+    assert next_emoji_glyph(s) == .Some(1)
+    s.emoji.drawn.insert(1)
+    assert next_emoji_glyph(s) == .Some(0)
+    s.emoji.drawn.insert(0)
+    assert next_emoji_glyph(s) == .Some(2)
+    s.emoji.drawn.insert(2)
+    assert next_emoji_glyph(s) is .None
+}
