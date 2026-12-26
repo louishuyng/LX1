@@ -6,7 +6,7 @@
     byId = name => document.getElementById(name);
   const home = $('.home'),
     calm = matchMedia('(prefers-reduced-motion: reduce)'),
-    media = document.documentElement.dataset.base + 'home/media/',
+    here = document.documentElement.dataset.base + 'home/',
     clamp = (x, a, b) => Math.min(b, Math.max(a, x)),
     wait = ms => new Promise(r => setTimeout(r, ms));
   home.classList.add('js');
@@ -371,9 +371,12 @@ void main() {
     BELLIES = ['sit', 'fly-1', 'fly-3', 'duck-1', 'duck-2', 'duck-3'];
   const loadPics = () =>
     Promise.all(
-      ['mosquito', 'belly'].map(name => {
+      [
+        ['mosquito', 'media/mosquito.webp'],
+        ['belly', 'media/belly.webp'],
+      ].map(([name, file]) => {
         const i = new Image();
-        i.src = `${media}${name}.webp`;
+        i.src = here + file;
         return i.decode().then(() => {
           pics[name] = i;
         });
@@ -396,8 +399,12 @@ void main() {
       ox = bug.dir > 0 ? TIP[0] : 1 - TIP[0];
     FLY.style.transform = `translate3d(${(bug.x - ox * s).toFixed(1)}px, ${(bug.y - TIP[1] * h).toFixed(1)}px, 0) rotate(${bug.tilt.toFixed(1)}deg) scaleX(${bug.dir})`;
   }
-  // Text to read and buttons, as boxes on the page. The mosquito may land on a heading, never on these. BODY is the drawing around its beak, in its own widths.
-  const BODY = [-0.72, -0.62, 0.07, 0.09];
+  // Everything with words but the headings it bites, as boxes on the page. The mosquito rests on none of them. BODY is three boxes around the drawing in any pose it rests in, from the tip of its beak, in its own widths: wings, then head and back legs, then belly and beak. One box would hold so much air that it finds no room on Chess.
+  const BODY = [
+    [-0.53, -0.69, -0.1, -0.52],
+    [-0.67, -0.52, 0.09, -0.27],
+    [-0.4, -0.27, 0.1, 0.07],
+  ];
   let words_ = [];
   function readable() {
     const o = home.getBoundingClientRect(),
@@ -407,23 +414,29 @@ void main() {
       R = document.createRange();
     while (w.nextNode()) {
       const e = w.currentNode.parentElement;
-      if (!w.currentNode.data.trim() || e.closest('h2, .sr, [aria-hidden="true"]')) continue;
+      if (!w.currentNode.data.trim() || e.closest('h2')?.querySelector('.bit') || (!e.matches('.found') && e.closest('.sr, [aria-hidden="true"]'))) continue;
       R.selectNodeContents(w.currentNode);
       [...R.getClientRects()].forEach(add);
     }
     $$('a, .code, button:not(.app, .play)', home).forEach(e => add(e.getBoundingClientRect()));
   }
-  const cover = (x, y, dir) => {
-    const s = bug.size,
-      l = x + (dir > 0 ? BODY[0] : -BODY[2]) * s,
-      r = x + (dir > 0 ? BODY[2] : -BODY[0]) * s,
-      t = y + BODY[1] * s,
-      b = y + BODY[3] * s;
+  const say = (e, text) => {
+    e.textContent = text;
+    readable();
+  };
+  const cover = (x, y, dir, room = 0) => {
+    const s = bug.size;
     let n = 0;
-    for (const q of words_) {
-      const w = Math.min(r, q[2]) - Math.max(l, q[0]),
-        h = Math.min(b, q[3]) - Math.max(t, q[1]);
-      if (w > 0 && h > 0) n += w * h;
+    for (const B of BODY) {
+      const l = x + (dir > 0 ? B[0] : -B[2]) * s - room,
+        r = x + (dir > 0 ? B[2] : -B[0]) * s + room,
+        t = y + B[1] * s - room,
+        b = y + B[3] * s + room;
+      for (const q of words_) {
+        const w = Math.min(r, q[2]) - Math.max(l, q[0]),
+          h = Math.min(b, q[3]) - Math.max(t, q[1]);
+        if (w > 0 && h > 0) n += w * h;
+      }
     }
     return n;
   };
@@ -432,7 +445,9 @@ void main() {
       o = d > 0 ? x + bug.size * 0.72 : x - bug.size * 0.72;
     return cover(x, y, d) && o > 0 && o < home.clientWidth && !cover(x, y, -d) ? -d : d;
   };
-  // The clear place nearest to where it wants to go.
+  // It rises and sinks a little while it hovers.
+  const HOVER = 12;
+  // The clear place nearest to where it wants to go, or none.
   function clear(x, y) {
     const w = home.clientWidth,
       t = topOf(),
@@ -444,28 +459,40 @@ void main() {
         const X = clamp(x + dx * w, s * 0.2, w - 20),
           Y = clamp(y + dy, t + s * 0.95, t + innerHeight * 0.9),
           D = Math.abs(X - bug.x) > 30 ? Math.sign(X - bug.x) : bug.dir,
-          c = cover(X, Y, D) * 50 + Math.hypot(X - x, Y - y);
-        if (c < low) {
+          c = Math.hypot(X - x, Y - y);
+        if (c < low && !cover(X, Y, D, HOVER)) {
           low = c;
           best = { x: X, y: Y };
         }
       }
     return best;
   }
+  // On an app it sits where the rim is clear of names, as near as it can to the place in the page.
+  function rim(app, x, y) {
+    const [X, Y] = off(app),
+      r = Math.hypot(x - X, y - Y),
+      a = Math.atan2(y - Y, x - X);
+    for (let i = 0; i <= 40; i++) {
+      const k = a + (i % 2 ? -1 : 1) * Math.ceil(i / 2) * 0.08,
+        p = { x: X + r * Math.cos(k), y: Y + r * Math.sin(k) };
+      if (!cover(p.x, p.y, facing(p.x, p.y))) return p;
+    }
+    return { x, y };
+  }
   let perches = [];
   function measure() {
     bug.size = clamp(home.clientWidth * 0.43, 150, 285);
     FLY.style.setProperty('--fly', bug.size + 'px');
+    readable();
     perches = $$('[data-perch]').map(e => {
       const [x, y] = off(e),
-        b = e.matches('.bit');
-      const o = e.parentElement.matches('.app') ? e.parentElement.offsetWidth / 2 : 0;
-      return Object.assign(perches.find(p => p.e === e) || { e, name: e.dataset.perch, done: false }, {
-        x: x + e.offsetWidth / 2 - o,
-        y: y + (b ? e.offsetHeight * 0.2 : 0) - o,
-      });
+        b = e.matches('.bit'),
+        app = e.closest('.app'),
+        o = app ? app.offsetWidth / 2 : 0;
+      let at = { x: x + e.offsetWidth / 2 - o, y: y + (b ? e.offsetHeight * 0.2 : 0) - o };
+      if (app) at = rim(app, at.x, at.y);
+      return Object.assign(perches.find(p => p.e === e) || { e, name: e.dataset.perch, done: false }, at, { free: !cover(at.x, at.y, facing(at.x, at.y)) });
     });
-    readable();
     for (const s of skins) {
       const w = $('.relief', s.el);
       if (w) s.word = [w.offsetLeft, w.offsetTop, w.offsetWidth, w.offsetHeight];
@@ -485,7 +512,7 @@ void main() {
         hi = t + 110,
         lo = t + innerHeight * 0.86;
       return perches
-        .filter(p => p.y > hi + 20 && p.y < lo && !(p.name === 'chess' && chess.n === 2) && (p.name !== 'name' || skins[0]))
+        .filter(p => p.free && p.y > hi + 20 && p.y < lo && !(p.name === 'chess' && chess.n === 2) && (p.name !== 'name' || skins[0]))
         .sort((a, b) => Math.abs(a.y - t - innerHeight * 0.42) - Math.abs(b.y - t - innerHeight * 0.42))[0];
     };
   function flyTo(to, { quick = false, then } = {}) {
@@ -540,6 +567,7 @@ void main() {
     bug.next = now() + 2.2;
     if (!p || p.done) return;
     p.done = true;
+    bug.since = now(); // else it leaves for the next letter before it bites this one
     await wait(260);
     if (bug.perch === p && bug.mode === 'sit') await bite(p);
     else p.done = false;
@@ -568,6 +596,22 @@ void main() {
     bug.since = now();
     bug.next = now() + 2.4;
   }
+  function leave() {
+    bug.perch = null;
+    bug.act = null;
+    flyTo({ x: home.clientWidth + bug.size * 1.3, y: topOf() + innerHeight * 0.3 }, { then: () => (bug.mode = 'away') });
+  }
+  function hoverNear(x, y, since = 0) {
+    const p = clear(x, y);
+    if (!p) return leave();
+    flyTo(p, {
+      quick: true,
+      then: () => {
+        bug.mode = 'hover';
+        bug.at = now() - since;
+      },
+    });
+  }
   const goPerch = p => {
     bug.perch = p;
     flyTo(() => ({ x: p.x, y: p.y, keep: true }), { then: () => land(p) });
@@ -583,18 +627,9 @@ void main() {
       t = topOf(),
       side = bug.x > x ? 1 : -1;
     const nx = clamp(x + side * (w * 0.28 + Math.random() * w * 0.18), bug.size * 0.7, w - 30);
-    flyTo(
-      clear(
-        Math.abs(nx - x) < 90 ? (x > w / 2 ? bug.size * 0.8 : w - 40) : nx,
-        clamp(y - 60 + Math.random() * 120, t + bug.size * 0.95, t + innerHeight * 0.85),
-      ),
-      {
-        quick: true,
-        then: () => {
-          bug.mode = 'hover';
-          bug.at = now();
-        },
-      },
+    hoverNear(
+      Math.abs(nx - x) < 90 ? (x > w / 2 ? bug.size * 0.8 : w - 40) : nx,
+      clamp(y - 60 + Math.random() * 120, t + bug.size * 0.95, t + innerHeight * 0.85),
     );
   }
   bug.since = 0;
@@ -655,13 +690,9 @@ void main() {
         const p = spot();
         if (p && p !== bug.perch) goPerch(p);
         else if (p) goPerch(p);
-        else if (bug.mode !== 'away') {
-          bug.perch = null;
-          bug.act = null;
-          flyTo({ x: home.clientWidth + bug.size * 1.3, y: T + innerHeight * 0.3 }, { then: () => (bug.mode = 'away') });
-        }
+        else if (bug.mode !== 'away') leave();
       } else if (t - bug.since > 1.5) {
-        const p = perches.find(p => !p.done && (p.name !== 'name' || skins[0]) && p.y > T + innerHeight * 0.24 && p.y < T + innerHeight * 0.8);
+        const p = perches.find(p => p.free && !p.done && (p.name !== 'name' || skins[0]) && p.y > T + innerHeight * 0.24 && p.y < T + innerHeight * 0.8);
         if (p) goPerch(p);
       }
     }
@@ -713,7 +744,7 @@ void main() {
     clearTimeout(chess.t);
     chess.n++;
     if (chess.n === 1) {
-      chess.said.textContent = chess.said.dataset.one;
+      say(chess.said, chess.said.dataset.one);
       tone('thud');
       if (b) {
         s.bite(ox + b.r * 0.3, oy - b.r * 0.3, 0.8);
@@ -725,7 +756,7 @@ void main() {
       return;
     }
     if (chess.n === 2) {
-      chess.said.textContent = chess.said.dataset.two;
+      say(chess.said, chess.said.dataset.two);
       tone('thud');
       chess.e.classList.add('flat');
       if (b) {
@@ -746,19 +777,13 @@ void main() {
           y = bug.y;
         bug.perch = null;
         bug.fill = 5;
-        flyTo(clear(clamp(bug.x + 90, 120, w - 20), y - 110), {
-          quick: true,
-          then: () => {
-            bug.mode = 'hover';
-            bug.at = now() - 1;
-          },
-        });
+        hoverNear(clamp(bug.x + 90, 120, w - 20), y - 110, 1);
       }
       chess.t = setTimeout(hit, 6000);
       return;
     }
     chess.n = 0;
-    chess.said.textContent = chess.said.dataset.zero;
+    say(chess.said, chess.said.dataset.zero);
     chess.e.classList.remove('flat');
     if (b)
       tween(
@@ -978,8 +1003,9 @@ void main() {
     for (let y = g; y < h - 6; y += g)
       for (let x = g / 2; x < w; x += g)
         if (x < O[0] || x > O[2] || y < O[1] || y > O[3]) field.push({ x, y, n: Math.floor(-Math.log(1 - rnd() * 0.9995) / 1.05), a: 1 });
+    // On a phone the name found stands above the mosquito on the heading.
     const bx = w < 700 ? w * 0.4 : w * 0.66,
-      by = $('.over').offsetTop - (w < 700 ? 120 : 40);
+      by = $('.over').offsetTop - (w < 700 ? bug.size * 0.7 + 40 : 40);
     let best = field[0];
     for (const d of field) if (Math.hypot(d.x - bx, d.y - by) < Math.hypot(best.x - bx, best.y - by)) best = d;
     const F = $('.found');
@@ -1091,7 +1117,7 @@ void main() {
       s.bite(x, y, 1.5);
       tone('thud');
       misses++;
-      count.textContent = misses === 1 ? count.dataset.one : count.dataset.many.replace('{n}', misses);
+      say(count, misses === 1 ? count.dataset.one : count.dataset.many.replace('{n}', misses));
       bug.act = null;
       dodge(x + s.el.offsetLeft, y + s.el.offsetTop);
       return;
@@ -1099,7 +1125,7 @@ void main() {
     if (['sit', 'hover', 'lost', 'away'].includes(bug.mode) || bug.act) {
       const X = x + s.el.offsetLeft,
         Y = y + s.el.offsetTop;
-      if (cover(X, Y, facing(X, Y))) {
+      if (cover(X, Y, facing(X, Y), HOVER)) {
         s.bite(x, y, 1.05);
         tone('tick');
         return;
@@ -1244,7 +1270,10 @@ void main() {
     veins();
     sow();
     if (!live()) still();
-    else if (!bug.act && bug.perch) {
+    else if (!bug.act && bug.perch && !bug.perch.free) {
+      bug.perch = null;
+      bug.mode = 'lost';
+    } else if (!bug.act && bug.perch) {
       bug.x = bug.perch.x;
       bug.y = bug.perch.y;
       bug.dir = facing(bug.x, bug.y);
