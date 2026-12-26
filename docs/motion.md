@@ -26,7 +26,7 @@ One spring, `behind`, says how far the blood hangs back towards the row before. 
 | `ROW_RIM`, `ROW_BAND` on glass | 1.6 and 4 points from the edge | The page behind may be as dark as the row, so a line says which row it is. Both keep their width while the blood is pulled |
 
 - `behind` is measured down the whole list, so scrolling alone pulls nothing.
-- When something else has the keyboard, such as the ⌘K menu, the row behind it has half the tint, no drop and no motion.
+- When something else has the keyboard, such as the ⌘K menu, the row behind it has half the tint, no drop and no motion. On glass it also has a thin line in ink.
 - pkg/ui draws at most 256 strokes in one canvas. A test counts the columns, the edge and the drop for five widths.
 
 ## The tab in the search bar

@@ -90,6 +90,6 @@ On glass the page behind Muỗi glows through, so a colour that reads well on th
 | The choices of a form that are not taken, faint | A line under the one that is |
 
 4. **No faint words.** What is faint on the solid look is muted on glass. Text that needs both, such as the box of *improve text*, stands on an opaque strip with the solid colours.
-5. **A selected row has only ink**, a line in the accent around it, and a lighter band inside that line. Give its words `lk.on_row(true)`.
+5. **A selected row has only ink**, a line in the accent around it, and a lighter band inside that line. Give its words `lk.on_row(true)`. While something else has the keyboard, the row has only a thin line in ink.
 6. **Menus, dialogs, code and charts stay solid.** Draw a menu or a dialog with `look`, and give code and charts `lk.flat()`.
 7. **Muỗi is solid when macOS asks for it**, with Reduce Transparency or Increase Contrast. The saved choice stays, and settings say why under the row.
