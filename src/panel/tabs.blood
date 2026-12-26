@@ -1,0 +1,248 @@
+/// The tabs at the end of the search bar: one press sends what is typed to google or ask.
+namespace muoi
+
+/// How often the shortcut of each tab was used, up to `KNOWN`. `held`: the modifier keys that are down.
+pub struct Tabs { google: u64 = 0, ask: u64 = 0, held: ui.Mods = ui.Mods {}, changed: bool = false }
+
+/// Uses of a shortcut after which its tab is only an icon.
+const KNOWN: u64 = 5
+const TAB_GAP: f32 = 14.0
+const WORD_GAP: f32 = 6.0
+const KEYS_GAP: f32 = 8.0
+/// What stays free between the typed text and the tabs.
+const TAB_AIR: f32 = 14.0
+const FOLD: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
+/// The edge that goes first is fast, and the blood is pulled after it.
+const LEFT_EDGE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.36, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
+const RIGHT_EDGE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.36, bounce: 0.0 } }
+const LINE_STEPS: u64 = 48
+
+/// `x` and `w` are where it is in the panel; `word` and `keys` how wide its parts are, 0 when folded.
+@derive(Copy)
+struct Tab { feature: Feature, x: f32, w: f32, word: f32, keys: f32 }
+
+fn tab_features(s: State) -> Vec<Feature> {
+    let out: Vec<Feature> = []
+    if offers_google(s) { out.push(Feature.Google) }
+    if offers_ask(s) { out.push(Feature.Ask) }
+    out
+}
+
+fn tab_key(f: Feature) -> u64 { if f == Feature.Google { GOOGLE } else { ASK_THIS } }
+
+fn is_known(t: Tabs, f: Feature) -> bool { (if f == Feature.Google { t.google } else { t.ask }) >= KNOWN }
+
+/// Every modifier key of `mods` is among the `held` ones.
+fn holds_all(held: ui.Mods, mods: ui.Mods) -> bool { mods != NO_KEYS && (held.ctrl || !mods.ctrl) && (held.opt || !mods.opt) && (held.shift || !mods.shift) && (held.cmd || !mods.cmd) }
+
+/// Whether the word and the keys of a tab show. `step` goes up as the typed text needs the room.
+fn tab_parts(known: bool, held: bool, step: u64) -> (bool, bool) { (!known && step == 0, (!known || held) && step < 2) }
+
+/// The tab whose row ↵ would open.
+fn bleeding_tab(s: State) -> Option<Feature> {
+    if s.view != View.Open || s.sel >= s.rows.len() { return .None }
+    match s.rows[s.sel].target {
+        .Ask => .Some(Feature.Ask)
+        .Link(id) => if id == GOOGLE_ID { .Some(Feature.Google) } else { .None }
+        _ => .None
+    }
+}
+
+/// The tabs for what is typed, with as much of each as fits beside it.
+fn tabs_beside(s: State, lk: Look, mut v: ui.View<Msg>) -> Vec<Tab> {
+    let shown = tab_features(s)
+    if shown.len() == 0 { return [] }
+    let room = inner_w(s) - 35.0 - TAB_AIR - v.measure_text(s.query, ui.Font.sized(text_pt(s) + 2.0, FONT))
+    let tabs: Vec<Tab> = []
+    for step in 0..3u64 {
+        tabs = []
+        let all: f32 = -TAB_GAP
+        for f in shown {
+            let held = s.keys[tab_key(f)] is .Some(chord) && holds_all(s.tabs.held, chord.mods)
+            let (has_word, has_keys) = tab_parts(is_known(s.tabs, f), held, step)
+            let caps = caps_w(key_of(s, tab_key(f)), lk)
+            let word = if has_word { WORD_GAP + columns(feature_name(f)).to_f32() * lk.em } else { 0.0 }
+            let keys = if has_keys && caps > 0.0 { KEYS_GAP + caps } else { 0.0 }
+            let w = icon_side(feature_icon(f), false, lk.k) + word + keys
+            tabs.push(Tab { feature: f, x: 0.0, w, word, keys })
+            all += TAB_GAP + w
+        }
+        if all <= room { break }
+    }
+    let x = win_w(s) - PAD
+    for i in 0..tabs.len() {
+        let at = tabs.len() - 1 - i
+        x -= tabs[at].w
+        tabs[at].x = x
+        x -= TAB_GAP
+    }
+    tabs
+}
+
+fn draw_tabs(s: State, tabs: Vec<Tab>, lk: Look, mut v: ui.View<Msg>) {
+    if tabs.len() == 0 { return }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.row("tabs", ui.Box { style: v.style(ui.Style { fade_enter: true, enter_dy: 8.0 }), w: .Hug, h: .Fill, align: .Center, gap: TAB_GAP }) { mut v =>
+        for t in tabs {
+            let name = feature_name(t.feature)
+            let ink = c(if bleeding_tab(s) == .Some(t.feature) { lk.p.ink } else { lk.p.muted })
+            v.row(feature_id(t.feature), ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                v.on_click(.Send(t.feature))
+                draw_icon(s, feature_icon(t.feature), false, false, lk, mut v)
+                let word = v.spring("word_w", t.word, FOLD)
+                if word > 0.5 {
+                    v.row("word", ui.Box { style: clip, w: .Fixed(word), h: .Hug, align: .Center }) { mut v =>
+                        v.spacer("gap", .Fixed(WORD_GAP), .Fixed(1.0))
+                        v.text_box("t", name, .Fixed(columns(name).to_f32() * lk.em + 1.0), .Hug, v.style(ui.Style { color: .Some(ink), hover_color: .Some(c(lk.p.ink)), inherit_hover: true, font: ui.Font.sized(text_pt(s), FONT) }))
+                    }
+                }
+                let keys = v.spring("keys_w", t.keys, FOLD)
+                if keys > 0.5 {
+                    v.row("keys", ui.Box { style: clip, w: .Fixed(keys), h: .Hug, align: .Center }) { mut v =>
+                        v.spacer("gap", .Fixed(KEYS_GAP), .Fixed(1.0))
+                        key_caps("k", key_of(s, tab_key(t.feature)), s.tabs.held, false, lk, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How far the blood under a tab hangs at `t`, from 0 at its left end to 1. `drop`: where the drop is,
+/// `rush`: 1 while it is pulled far.
+fn hangs(t: f32, wide: f32, drop: f32, rush: f32) -> f32 {
+    let end = ui.clamp01(std.num.min<f32>(t, 1.0 - t) * 14.0)
+    let d = (t - drop) * wide / (3.2 + 4.0 * rush)
+    end * (1.6 + (5.0 + 4.0 * rush) / std.f32.pow(1.0 + d * d, 1.6))
+}
+
+/// The blood on the line under the search bar, below the tab whose row is selected.
+fn draw_tab_blood(s: State, lk: Look, mut v: ui.View<Msg>) {
+    if s.rolled || is_box(s) { return }
+    let tabs = tabs_beside(s, lk, mut v)
+    if tabs.len() == 0 { return }
+    let now: Option<Feature> = if s.menu.open { .None } else { bleeding_tab(s) }
+    let at = tabs[0]
+    for t in tabs { if now == .Some(t.feature) { at = t } }
+    let full = v.spring("tab_full", if now is .Some(_) { 1.0 } else { 0.0 }, FOLD)
+    let left = v.spring("tab_left", at.x - 3.0, LEFT_EDGE)
+    let right = v.spring("tab_right", at.x + at.w + 3.0, RIGHT_EDGE)
+    let wide = right - left
+    if full < 0.02 || wide < 1.0 { return }
+    let behind = (left + right) / 2.0 - at.x - at.w / 2.0
+    let rush = ui.clamp01(behind.abs() / 40.0)
+    let drop = 0.5 + (if behind < 0.0 { -0.3 } else { 0.3 }) * rush
+    let xs: Vec<f32> = []
+    let top: Vec<f32> = []
+    let low: Vec<f32> = []
+    for i in 0..LINE_STEPS + 1 {
+        let t = i.to_f32() / LINE_STEPS.to_f32()
+        xs.push(left + wide * t)
+        top.push(0.0)
+        low.push(full * hangs(t, wide, drop, rush))
+    }
+    let mesh = Mesh {}
+    mesh.band(xs, top, low, 10.0 + head_h(s), c(lk.p.accent), c(lk.p.accent), (false, false))
+    v.col("tab_blood", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.decorative()
+        v.tris(mesh.tris)
+    }
+}
+
+/// Counts a use of a tab's shortcut, not a click on the tab.
+fn learn_tab(mut s: State, f: Feature) {
+    if is_known(s.tabs, f) { return }
+    if f == Feature.Google { s.tabs.google += 1 } else { s.tabs.ask += 1 }
+    s.tabs.changed = true
+}
+
+/// The tab whose shortcut `msg` is, when that shortcut does something now.
+fn tab_of(s: State, msg: Msg) -> Option<Feature> { if msg is .Google && offers_google(s) { .Some(Feature.Google) } else if msg is .Chat(.This) && offers_ask(s) { .Some(Feature.Ask) } else { .None } }
+
+fn tab_lines(t: Tabs) -> Vec<str> { ["google=${t.google}", "ask=${t.ask}"] }
+
+/// The saved counts; a broken line starts again from 0.
+fn tabs_from(saved: Vec<str>) -> Tabs {
+    let t = Tabs {}
+    for line in saved {
+        for n in 1..KNOWN + 1 {
+            if line == "google=$n" { t.google = n }
+            if line == "ask=$n" { t.ask = n }
+        }
+    }
+    t
+}
+
+fn tab_state(query: str) -> State {
+    let s = chat_state()
+    open_view(mut s, View.Open)
+    s.query = query.clone()
+    s.rows = links_under(s, [])
+    s
+}
+
+test "a tab stands for each feature that is on and takes what is typed" {
+    assert tab_features(tab_state("muỗi")) == [Feature.Google, Feature.Ask]
+    assert tab_features(tab_state("  ")).len() == 0 && tab_features(tab_state("/mon")).len() == 0
+    let s = tab_state("muỗi")
+    s.features = [Feature.Ask]
+    assert tab_features(s) == [Feature.Ask]
+    s.view = View.Clipboard
+    assert tab_features(s).len() == 0
+}
+
+test "the word goes before the keys, and a known tab shows its keys while they are held" {
+    assert tab_parts(false, false, 0) == (true, true) && tab_parts(false, false, 1) == (false, true) && tab_parts(false, true, 2) == (false, false)
+    assert tab_parts(true, false, 0) == (false, false) && tab_parts(true, true, 0) == (false, true)
+    let cmd = ui.Mods { cmd: true }
+    assert holds_all(cmd, cmd) && holds_all(ui.Mods { cmd: true, shift: true }, cmd)
+    assert !holds_all(cmd, ui.Mods { cmd: true, shift: true }) && !holds_all(cmd, NO_KEYS)
+}
+
+test "the tab of the selected row bleeds" {
+    let s = tab_state("muỗi")
+    assert bleeding_tab(s) == .Some(Feature.Google)
+    s.sel = 1
+    assert bleeding_tab(s) == .Some(Feature.Ask)
+    s.rows = place_rows(all_features(), "/")
+    assert bleeding_tab(s) is .None
+}
+
+test "a shortcut is learned and a click is not, and both send" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = tab_state("muỗi")
+    on(mut s, .Send(Feature.Google), mut cmds)
+    assert s.done && s.launch == google_url("muỗi") && s.tabs.google == 0 && !s.tabs.changed
+    s = tab_state("muỗi")
+    on(mut s, .Google, mut cmds)
+    assert s.done && s.tabs.google == 1 && s.tabs.changed
+    s = tab_state("muỗi")
+    on(mut s, .Send(Feature.Ask), mut cmds)
+    assert s.view == View.Ask && s.chat.pending == "muỗi" && s.tabs.ask == 0
+    s = tab_state("")
+    on(mut s, .Chat(.This), mut cmds)
+    assert s.tabs.ask == 0
+    s = tab_state("muỗi")
+    for _ in 0..KNOWN + 3 { learn_tab(mut s, Feature.Ask) }
+    assert s.tabs.ask == KNOWN && is_known(s.tabs, Feature.Ask) && !is_known(s.tabs, Feature.Google)
+}
+
+test "a key held when the panel closed is not held when it opens" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = tab_state("muỗi")
+    on(mut s, .Hold(ui.Mods { cmd: true }), mut cmds)
+    assert s.tabs.held.cmd
+    on(mut s, .Boot, mut cmds)
+    assert !s.tabs.held.cmd
+}
+
+test "the counts come back, and a broken one starts again" {
+    let t = tabs_from(tab_lines(Tabs { google: 3, ask: KNOWN }))
+    assert t.google == 3 && t.ask == KNOWN
+    assert tabs_from(["google=99", "ask=", "nonsense"]).google == 0
+}
+
+test "the blood under a tab is thin at its ends and hangs at its drop" {
+    assert hangs(0.0, 60.0, 0.5, 0.0) == 0.0 && hangs(1.0, 60.0, 0.5, 0.0) == 0.0
+    assert hangs(0.5, 60.0, 0.5, 0.0) > 6.0 && hangs(0.15, 60.0, 0.5, 0.0) < 2.5
+}

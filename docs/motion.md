@@ -28,6 +28,15 @@ One spring, `behind`, says how far the blood hangs back towards the row before. 
 - When something else has the keyboard, such as the ⌘K menu, the row behind it has half the tint, no drop and no motion.
 - pkg/ui draws at most 256 strokes in one canvas. A test counts the columns, the edge and the drop for five widths.
 
+## The tab in the search bar
+
+[`tabs.blood`](../src/panel/tabs.blood). When the row of *google* or *ask* is selected, blood hangs from the line under its tab. It flows from one tab to the next.
+
+| Number | Value | Why |
+|---|---|---|
+| `LEFT_EDGE`, `RIGHT_EDGE` | 0.2 s for the edge that goes first, 0.36 s for the edge that follows | The blood is pulled along, not moved as one piece |
+| `FOLD` | 0.2 s, no bounce | A tab gives its room to the typed text before the two can touch |
+
 ## The compact bar
 
 [`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). The list leaves the bar as one mouthful of blood, and the bar swallows it again.

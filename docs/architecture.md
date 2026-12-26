@@ -51,6 +51,7 @@ flowchart TD
 | `search_cases.blood` | The maker's tool that measures that search, which is a program of its own |
 | `suggestions.blood` | What you open most: learning it, ranking by it, forgetting it |
 | `google.blood` | The Google search and its address |
+| `tabs.blood` | The *google* and *ask* tabs in the search bar: how they fold, the blood under them, and how often their shortcuts were used |
 | `window.blood` | Placing and dragging the window |
 | `access.blood` | Asking for the Accessibility permission when something needs it, and going back after |
 | `caps.blood` | Making Caps Lock a second ⌥ |
