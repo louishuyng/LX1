@@ -14,6 +14,7 @@ struct EmojiPage {
     pasting: str = "",
     lines: Vec<Vec<u64>> = [],
     recent_lines: u64 = 0,
+    count: u64 = 0,
     drawn: Vec<u64> = [],
     lay: Option<Lay> = .None,
     asked: bool = false,
@@ -78,9 +79,17 @@ fn emoji_step(mut page: EmojiPage, x: i64, y: i64) {
 }
 
 @derive(Copy, Eq)
-enum EmojiMsg { Group, Pick(u64, u64) }
+enum EmojiMsg { Group, Pick(u64, u64), Tone(u64) }
 
 fn shows_emoji(s: State) -> bool { s.view == View.Emoji && !is_slash(s.query) }
+fn emoji_count_ready(s: State) -> bool { shows_emoji(s) && s.emoji.loaded && s.emoji.applied == s.emoji.serial }
+
+fn count_emoji(mut s: State) {
+    let n: u64 = 0
+    for i in s.emoji.recent_lines..s.emoji.lines.len() { n += s.emoji.lines[i].len() }
+    s.emoji.count = n
+    count_to(mut s, n, s.reduced)
+}
 fn emoji_columns(s: State) -> u64 { if inner_w(s) < 480.0 { 8 } else { 16 } }
 fn emoji_row_h(s: State) -> f32 { (if emoji_columns(s) == 8 { 44.0f32 } else { 34.0f32 }) * zoom(s) }
 fn emoji_grid_h(s: State) -> f32 { std.num.max<f32>(emoji_row_h(s), room(s) - EMOJI_STRIP_H * zoom(s)) }
@@ -110,6 +119,13 @@ fn move_emoji(mut s: State, x: i64, y: i64) {
 }
 
 fn on_emoji(mut s: State, msg: EmojiMsg) {
+    if msg is .Tone(i) {
+        if i < EMOJI_TONES.len() && in_settings(s) && open_page(s) == .Some(Page.Of(Feature.Emoji)) {
+            s.choices[EMOJI_TONE] = i
+            s.prefs_changed = true
+        }
+        return
+    }
     if !shows_emoji(s) { return }
     match msg {
         .Group => {
@@ -121,6 +137,7 @@ fn on_emoji(mut s: State, msg: EmojiMsg) {
             s.emoji.col = col
             reveal_row(mut s.emoji.slide, emoji_lay(s), row)
         }
+        .Tone(_) => {}
     }
 }
 
@@ -242,6 +259,7 @@ fn run_emoji(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<Ve
                 s.emoji.lay = .None
                 let lay = emoji_lay(s)
                 s.emoji.applied = s.emoji.serial
+                count_emoji(mut s)
                 s.emoji.row = 0
                 s.emoji.col = 0
                 if old is .Some(i) {
@@ -277,6 +295,25 @@ fn run_emoji(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<Ve
     ui.app.DEFAULT_IDLE_WAIT_MS
 }
 
+fn emoji_label(name: str, query: str, cols: u64, lk: Look, mut v: ui.View<Msg>) {
+    let shown = cut(name, cols)
+    let q = plain(query.trim())
+    let hits: Vec<u64> = []
+    if q.len() > 0 && shown == name {
+        let (folded, offsets) = plain_bytes(name)
+        let text = " ${std.text.from_utf8_lossy(folded)}"
+        let at = std.text.find(text, " $q") ?? offsets.len()
+        if at < offsets.len() {
+            for i in at..std.num.min<u64>(at + q.len(), offsets.len()) { hits.push(offsets[i]) }
+        }
+    }
+    if hits.len() == 0 { v.text("label", shown, lk.text) } else { name_stamps(shown, hits, lk, mut v) }
+}
+
+fn emoji_cell_pt(w: f32, h: f32, scale: f32, glyph: f32) -> f32 {
+    std.num.min<f32>(glyph * scale, std.num.min<f32>(w - 4.0, h - 4.0))
+}
+
 fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
     let .Some(selected) = picked_emoji(s.emoji) else {
         section("emoji-status", if !s.emoji.loaded || s.emoji.applied != s.emoji.serial { "loading emoji…" } else if s.emoji.entries.len() == 0 { "emoji list unavailable" } else { "no match" }, lk, mut v)
@@ -287,7 +324,8 @@ fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
     let row_h = emoji_row_h(s)
     let lay = emoji_lay(s)
     let shown = if s.reduced { window_at(lay, s.emoji.slide.at, 0.0) } else { window("emoji", lay, s.emoji.slide, mut v) }
-    let face = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized((if w > 36.0 { 27.0f32 } else { 22.0f32 }) * lk.k, 0u8) })
+    let face = v.style(ui.Style { color: .Some(c(lk.p.ink)), text_trim: .Cap, font: ui.Font.sized(emoji_cell_pt(w, row_h, lk.k, if w > 36.0 { 27.0 } else { 22.0 }), 0u8) })
+    let glyph_symbol = v.style(ui.Style { color: .Some(c(lk.p.ink)), text_trim: .Cap, font: ui.Font.sized(emoji_cell_pt(w, row_h, lk.k, 19.0), 0u8) })
     let list = v.open_list("emoji-grid", strip(h), slid(shown))
     let cells = v.open_stack("emoji-cells", strip(h + shown.shift))
     emoji_selection(s, shown, w, h + shown.shift, row_h, lk, mut v)
@@ -305,7 +343,10 @@ fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
             let cell = v.open_row_at("cell", col, ui.Box { w: .Fixed(w), h: .Fixed(row_h), align: .Center, justify: .Center })
             v.on_click(.Emoji(.Pick(row, col)))
             let id = ids[col]
-            if emoji_glyph_ready(s.emoji, id) { v.text("glyph", emoji_glyph(s.emoji.entries[id], s.choices[EMOJI_TONE]), face) }
+            if emoji_glyph_ready(s.emoji, id) {
+                let entry = s.emoji.entries[id]
+                v.text("glyph", emoji_glyph(entry, s.choices[EMOJI_TONE]), if entry.ends_with("\t0.0") { glyph_symbol } else { face })
+            }
             v.end(move cell)
         }
         v.end(move line)
@@ -318,11 +359,14 @@ fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
     let cols = std.num.max<f32>(1.0, (inner_w(s) - 65.0) / lk.em).to_u64()
     v.row("emoji-detail", ui.Box { w: .Fill, h: .Fixed(EMOJI_STRIP_H * lk.k - 1.0), gap: 12.0, align: .Center }) { mut v =>
         v.row("preview", ui.Box { w: .Fixed(48.0 * lk.k), justify: .Center }) { mut v =>
-            if emoji_glyph_ready(s.emoji, selected) { v.text("glyph", emoji_glyph(entry, s.choices[EMOJI_TONE]), face) }
+            if emoji_glyph_ready(s.emoji, selected) { v.text("glyph", emoji_glyph(entry, s.choices[EMOJI_TONE]), v.style(ui.Style { color: .Some(c(lk.p.ink)), text_trim: .Cap, font: ui.Font.sized(34.0 * lk.k, 0u8) })) }
         }
         v.col("names", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            v.text("en", cut(emoji_field(entry, 3), cols), lk.text)
-            v.text("vi", cut(emoji_field(entry, 5), cols), lk.muted)
+            let label_look = lk
+            label_look.row = 22.0 * lk.k
+            v.col("en", ui.Box {}) { mut v => emoji_label(emoji_field(entry, 3), s.query, cols, label_look, mut v) }
+            label_look.text = lk.muted
+            v.col("vi", ui.Box {}) { mut v => emoji_label(emoji_field(entry, 5), s.query, cols, label_look, mut v) }
         }
     }
 }
