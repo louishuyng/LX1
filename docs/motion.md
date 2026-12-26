@@ -23,9 +23,10 @@ One spring, `behind`, says how far the blood hangs back towards the row before. 
 | `REACH` | 1.7 rows | With ↓ held, the blood stays short enough to read past |
 | Rest | below 0.3 | From here the row is one plain rounded rectangle |
 | Tint | 24% accent, 16% on a light theme | Muted words must stay readable on it |
+| `ROW_RIM`, `ROW_BAND` on glass | 1.6 and 4 points from the edge | The page behind may be as dark as the row, so a line says which row it is. Both keep their width while the blood is pulled |
 
 - `behind` is measured down the whole list, so scrolling alone pulls nothing.
-- When something else has the keyboard, such as the ⌘K menu, the row behind it has half the tint, no drop and no motion.
+- When something else has the keyboard, such as the ⌘K menu, the row behind it has half the tint, no drop and no motion. On glass it also has a thin line in ink.
 - pkg/ui draws at most 256 strokes in one canvas. A test counts the columns, the edge and the drop for five widths.
 
 ## The tab in the search bar
@@ -67,6 +68,15 @@ With Reduce Motion the line is red while the function runs, and nothing moves.
 - The blood never leaves the panel: near the lower edge it spreads (`within`).
 - A change of size puts everything where it belongs at once (`land`).
 
+### Glass and the bar
+
+The window keeps its height while the list is away, so its glass goes and comes with the list.
+
+| Number | Value | Why |
+|---|---|---|
+| `GLASS_IN_NS` | 0.2 s | The background grows thin once the list is out. In one frame it would flash |
+| Going | at once | The bar starts to swallow a solid list, so no empty glass is left under it |
+
 ## A new theme or window size
 
 [`pour.blood`](../src/panel/pour.blood). Blood falls over the panel, the look changes under it, and the blood runs off.
@@ -81,6 +91,7 @@ With Reduce Motion the line is red while the function runs, and nothing moves.
 - The main loop then sets the clock of the blood again, so slow work under it skips no frames of the way out.
 - Until the blood is gone, Muỗi loads only the first 12 app icons.
 - A new choice while the blood still falls joins the same bath. After that, it starts a new one.
+- The turn that ends it draws one more frame, or the last drops would stay on screen.
 - A new view gets short drips instead: 460 ms out and back, and nothing waits for them.
 
 ## After a change
