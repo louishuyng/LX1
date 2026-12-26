@@ -1,0 +1,164 @@
+/// MUỖI. The film of the app, the clips of its README and the still pictures, all drawn by one program.
+/// MUOI_SHOW names what to draw, MUOI_ART is this folder, and MUOI_TAKES is the folder with the recordings of the app.
+namespace bloodshot.muoi
+
+const RATE: f64 = 1920.0 // rows of the pose a second: four for each part of an open shutter at 60 frames
+const PARTS: u8 = 8u8 // of an open shutter
+const CUT_SLOT: u32 = 1u32
+const REEL_SLOT: u32 = 6u32
+
+pub struct Stretch { shot: Shot, ink: bloodshot.gpu.FieldId, rows: f32 }
+
+pub struct Film {
+    show: Show
+    size: (f64, f64)
+    stretches: Vec<Stretch>
+    backdrop: bloodshot.gpu.ShaderId
+    reel: Reel
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(f: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = sample.t_ns.to_f64() / 1000000000.0
+        let fps = f.show.fps().to_f64()
+        // Cuts belong to a whole frame, never to a part of its open shutter.
+        let still = sample.frame.to_f64() / fps
+        let c = still + 1.0 / 120.0
+        let window_ = window(f.show, t, still)
+        let root = v.style(ui.Style { bg: .Some(if window_ is .Some(_) { ui.Color.srgb(7u8, 7u8, 7u8, 1.0) } else { ui.Color.srgb(0u8, 0u8, 0u8, 1.0) }) })
+        v.stack("root", ui.Box { style: root, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            for i in 0..f.stretches.len() {
+                let s = f.stretches[i]
+                if c < s.shot.from || c >= s.shot.to { continue }
+                let w = s.shot.world
+                if w == World.Block || w == World.Photo || w == World.Hand { front(f.show, t, CUT_SLOT, f.size.0, mut stage, mut v) }
+                let parts = PARTS.to_f64()
+                let part = std.f64.clamp(std.f64.floor((t - still) * 2.0 * fps * parts + parts / 2.0), 0.0, parts - 1.0)
+                // The close look is far more blurred, so it takes more samples.
+                let near = f.show == Show.Film && c >= NEAR && c < BACK
+                let p = bloodshot.gpu.CustomParams.zero().set(0, if near { 9.0 } else { 6.0 }).set(1, RATE.to_f32()).set(2, s.rows).set(3, part.to_f32()).set(4, PARTS.to_f32()).set(5, (0.5 / fps / parts).to_f32())
+                stage.full_frame(s.ink.stamp(p), (t - s.shot.from + LEAD).to_f32())
+            }
+            let shown: Option<(Window, (f64, f64))> = .None
+            if window_ is .Some(w) {
+                let size = f.reel.size(w)
+                let y = w.y + (if w.cut { 60.0 } else { 70.0 }) * (1.0 - w.up)
+                if w.up > 0.0 && !w.cut { f.reel.draw(w, mut stage) }
+                let round = if w.cut { 0.0 } else { 46.0 * w.k }
+                let p = bloodshot.gpu.CustomParams.zero().set(0, w.ring.0.to_f32()).set(1, w.ring.1.to_f32()).set(2, w.x.to_f32()).set(3, y.to_f32()).set(4, size.0.to_f32()).set(5, size.1.to_f32()).set(6, round.to_f32()).set(7, w.up.to_f32()).set(8, w.foot.to_f32()).set(9, w.dark.to_f32())
+                stage.full_frame(f.backdrop.stamp(p), 0.0)
+                if w.up > 0.0 && w.cut {
+                    stage.layer_begin(v, bloodshot.gpu.LayerTransform { opacity: w.up.to_f32() })
+                    f.reel.draw(w, mut stage)
+                    stage.layer_end(v)
+                }
+                shown = .Some((w, size))
+            }
+            over(f.show, t, still, f.size, shown, mut stage, mut v)
+        }
+    }
+}
+/// The pose begins this long before its shot, because the shutter opens before the frame's time.
+const LEAD: f64 = 0.02
+
+pub fn art() -> str needs { std.sys.Env } { std.sys.Env.var("MUOI_ART") ?? "." }
+
+priv fn source(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { bloodshot.Error } {
+    let path = "${art()}/$name"
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail bloodshot.err(bloodshot.ErrorKind.Io, "cannot read $path")
+        std.Malformed { .. } => fail bloodshot.err(bloodshot.ErrorKind.Io, "$path is not text")
+    }
+}
+
+const SEED: str = "kernel void field_seed(texture2d<half,access::write> sheet [[texture(0)]],device const float *data [[buffer(3)]],uint2 p [[thread_position_in_grid]]) { sheet.write(half4(half3(data[p.y*sheet.get_width()+p.x]),1.h),p); }\n"
+
+pub fn stage_for(show: Show) -> bloodshot.Scene<Film> needs { std.sys.Fs, std.sys.Env, bloodshot.Host, bloodshot.TextHost } fails { bloodshot.Error } {
+    let ms = show.ms()
+    let name = show.name()
+    let (w, h) = show.size()
+
+    let fields = bloodshot.gpu.FieldTable {}
+    let stretches: Vec<Stretch> = []
+    let engraving = source("ink.metal")?
+    let shots = show.shots()
+    let seq = bloodshot.Seq.new()
+    let cuts: Vec<u64> = []
+    for i in 0..shots.len() {
+        let shot = shots[i]
+        let poses: Vec<f32> = []
+        let rows = ((shot.to - shot.from + 2.0 * LEAD) * RATE).to_u64()
+        for k in 0..rows { pose(show, std.f64.max(0.0, shot.from - LEAD + k.to_f64() / RATE)).row(mut poses) }
+        let text = shot.world == World.Name
+        let ink = fields.add(bloodshot.gpu.FieldSpec {
+            width: if text { LETTERS_W.to_u32() } else { 16u32 }, height: if text { LETTERS_H.to_u32() } else { 16u32 }
+            input: if text { letters("${art()}/letters.png")? } else { Vec.filled(256, 0.0) }
+            view_input: poses, bake: SEED, view: "${shot.world.define()}$engraving", entry: "muoi_ink"
+        })?
+        stretches.push(Stretch { shot, ink, rows: rows.to_f32() })
+        if shot.from > 0.0 { cuts.push((shot.from * 1000.0 + 0.5).to_u64()) }
+        let after = if i + 1 < shots.len() { shots[i + 1].from } else { show.len() }
+        if after - shot.to > 0.001 { cuts.push((shot.to * 1000.0 + 0.5).to_u64()) }
+    }
+    let _ = seq.beat("0")
+    for i in 0..cuts.len() {
+        seq.seek(bloodshot.ms(cuts[i]))
+        let _ = seq.beat("${i + 1}")
+        cuts[i] = bloodshot.ms(cuts[i])
+    }
+    seq.seek(bloodshot.ms(ms))
+    let shaders = bloodshot.gpu.ShaderTable {}
+    let backdrop = shaders.add(bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "muoi_backdrop", entry: "muoi_backdrop", msl: source("backdrop.metal")? })?
+
+    let images: Vec<bloodshot.ImageSpec> = []
+    let slot = CUT_SLOT
+    for i in 0..CUTS.len + 1 {
+        let cut = if i < CUTS.len { CUTS[i] } else { RIGHT_WORD }
+        if cut.show != show { continue }
+        let path = "target/muoi-$name-cut-$slot.png"
+        cut.save(path)?
+        images.push(bloodshot.ImageSpec { slot, path })
+        slot += 1u32
+    }
+    let reel = Reel.load(show, REEL_SLOT, mut images)?
+
+    let fonts: Vec<bloodshot.FontSpec> = []
+    let home = std.sys.Env.var("HOME") ?? ""
+    for (face, style) in [(BOLD, "Bold"), (MEDIUM, "Medium")] {
+        let font = "$home/Library/Fonts/JetBrainsMono-$style.ttf"
+        if !bloodshot.register_font_file(font, face) { fail bloodshot.err(bloodshot.ErrorKind.Io, "JetBrains Mono is not installed: cannot read $font") }
+        fonts.push(bloodshot.FontSpec { slot: face, spec: font })
+    }
+
+    let audio: Vec<bloodshot.AudioClip> = []
+    if show == Show.Film || show.is_clip() {
+        let wav = "target/muoi-$name.wav"
+        bloodshot.write_wav_i16(wav, soundtrack(show)?)?
+        audio.push(bloodshot.AudioClip.single(wav))
+    }
+    bloodshot.Scene<Film> {
+        title: "Muỗi $name", duration_ns: bloodshot.ms(ms), tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(PARTS), fps: bloodshot.Fps(show.fps()), ..bloodshot.CanvasSpec.hd1080p60().with_size_px(bloodshot.EvenPx(w), bloodshot.EvenPx(h)) }
+        rig: Film { show, size: (w.to_f64(), h.to_f64()), stretches, backdrop, reel }
+        fields, shaders, images, cuts, fonts, audio
+    }
+}
+
+priv fn chosen() -> Option<Show> needs { std.sys.Env } {
+    let want = std.sys.Env.var("MUOI_SHOW") ?? "film"
+    for i in 0..SHOWS.len { if SHOWS[i].name() == want { return .Some(SHOWS[i]) } }
+    .None
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        if chosen() is .Some(show) {
+            try { bloodshot.run_cli(stage_for(show)?) } catch {
+                e => { std.sys.Stdio.eprintln("muoi: ${e.detail}"); 1u8 }
+            }
+        } else {
+            std.sys.Stdio.eprintln("muoi: MUOI_SHOW is not the name of a show. shows.blood lists them.")
+            2u8
+        }
+    }
+}
