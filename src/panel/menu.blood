@@ -270,10 +270,10 @@ fn arm_menu(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) -> bool {
     false
 }
 
-/// Whether `msg` deletes something or ends an app, at once or after a second press.
+/// Whether `msg` deletes something or stops an app or function, at once or after a second press.
 fn loses(msg: Msg) -> bool {
     match msg {
-        .Act(a) => needs_confirm(a) || a == Action.Forget
+        .Act(a) => needs_confirm(a) || a == Action.Forget || a == Action.StopFn
         .Clip(m) => m == ClipMsg.Forget
         .Link(m) => m is .Delete
         .Force => true
@@ -288,13 +288,15 @@ fn needs_press(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
         .Enter => true
         .Char { ch } => if mods.cmd && ch >= 49u32 && ch <= 57u32 {
             let row = (ch - 49u32).to_u64()
-            s.links.armed is .Some(_) || s.store.sure.len() > 0 || row < s.rows.len() && s.rows[row].target is .Function(_)
+            if mods.opt && holds_ext(s) { deed_chord(row) == .Some(Chord { key, mods }) } else {
+                s.links.armed is .Some(_) || s.store.sure.len() > 0 || row < s.rows.len() && s.rows[row].target is .Function(_)
+            }
         } else { false }
         .Backspace => s.settings.armed
         .Escape => s.fns.sure || s.links.form is .Some(form) && form.sure || ext_form(s) is .Some(pane) && pane.sure
         _ => false
     }
-    counts_once || bindings(s).any(|b| s.keys[b.0] == .Some(Chord { key, mods }) && loses(b.1))
+    counts_once || bindings(s).any(|b| s.keys[b.0] == .Some(Chord { key, mods }) && (loses(b.1) || b.1 is .Complete && ext_type(s) is .Some(_)))
 }
 
 /// Shows a file or an app in its folder.
@@ -599,7 +601,7 @@ fn press_keys(mut s: State, key: i32, mods: u32, repeats: u64) -> Vec<str> needs
     let sh = ui.Window.headless(.Dark)
     let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-    w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+    w.input_with(mut s, .Focus { id: if takes_keys(s) { type_id() } else { field_id() } }, draw_panel, sent_on)
     let lost: Vec<str> = []
     for i in 0..=repeats {
         // The menu has a field of its own.
@@ -733,4 +735,51 @@ test "a held key answers no second question" {
     assert needs_press(s, char_key(50u32), cmd) && !needs_press(s, ui.KeyIn.Escape, NO_KEYS)
     s.links.form = .Some(Form { link: QuickLink {}, changed: true, sure: true })
     assert needs_press(s, ui.KeyIn.Escape, NO_KEYS)
+}
+
+test "a held key sends one pick even when the extension answers before the repeat" {
+    provide { ui.WindowHost } {
+        let ports = "{\"show\":\"list\",\"id\":\"ports\",\"title\":\"ports\",\"items\":[{\"id\":\"80\",\"title\":\"web\"}],\"actions\":[{\"id\":\"open\",\"title\":\"open\"},{\"id\":\"copy\",\"title\":\"copy\"},{\"id\":\"stop\",\"title\":\"stop…\"}]}"
+        for (line, key, mods, action) in [(ports, 51i32, 5u32, "stop"), (TYPE_LINE, 9i32, 0u32, "again")] {
+            let s = typing_state(line)
+            let _ = press_keys(mut s, key, mods, 0)
+            let first = told_ext(mut s)
+            assert first.contains("\"action\":\"$action\"")
+            hear_lines(mut s, [line.clone()])
+            let _ = press_keys(mut s, key, mods | ui.engine.MOD_REPEAT, 4)
+            assert told_ext(mut s) == ""
+            let _ = press_keys(mut s, key, mods, 0)
+            assert told_ext(mut s) == first
+        }
+    }
+}
+
+test "a held key stops a function once" {
+    provide { ui.WindowHost } {
+        let s = fn_state()
+        s.fns.list[1].mode = FnMode.Page
+        open_function(mut s, 1)
+        let _ = asked_run(mut s)
+        let _ = press_keys(mut s, 46, 1u32, 5)
+        assert s.fns.asks.len() == 1 && s.fns.asks[0] is .Stop(n) && n == s.fns.serial
+    }
+}
+
+test "a held return gives no permission to run an extension or save the clipboard" {
+    provide { ui.WindowHost } {
+        let s = ext_state()
+        open_extension(mut s, 0, mut ui.Cmds.new<Msg>())
+        hear_extension(mut s, .Unknown { serial: s.ext.serial, hash: "ab" })
+        let _ = press_keys(mut s, 13, ui.engine.MOD_REPEAT, 4)
+        assert s.ext.allowed.len() == 0
+        let _ = press_keys(mut s, 13, 0u32, 0)
+        assert s.ext.allowed == ["pulls=ab"]
+
+        let c = test_state([])
+        open_view(mut c, View.Clipboard)
+        let _ = press_keys(mut c, 13, ui.engine.MOD_REPEAT, 4)
+        assert c.clip.ask is .None
+        let _ = press_keys(mut c, 13, 0u32, 0)
+        assert c.clip.ask is .Keep
+    }
 }
