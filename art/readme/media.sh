@@ -1,7 +1,7 @@
 #!/bin/bash
 # media.sh WORK OUT   Turns what ../film/draw.sh drew into WORK into the files of docs/media. It makes only the files whose show is there.
 # The corners of the pictures are round and see-through, so they sit on a white page and on a dark one.
-set -e; here=$(cd "$(dirname "$0")" && pwd); work=${1:?the folder of draw.sh is needed}; out=${2:?an output folder is needed}; mkdir -p "$out"; t=$(mktemp -d); trap 'rm -r "$t"' EXIT
+set -e; work=${1:?the folder of draw.sh is needed}; out=${2:?an output folder is needed}; mkdir -p "$out"; t=$(mktemp -d); trap 'rm -r "$t"' EXIT
 
 mask() { magick -size "$1x$2" xc:black -fill white -draw "roundrectangle 0,0 $(($1-1)),$(($2-1)) $3,$3" "$t/mask.png"; }
 round() { magick "$1" "$t/mask.png" -alpha off -compose CopyOpacity -composite "$2"; }

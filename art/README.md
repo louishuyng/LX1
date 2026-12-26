@@ -18,6 +18,8 @@ Run a command from the root of the repository. `OUT` is a folder that you make f
 
 The other icons in `icon_art.blood` are written there by hand, so that file is their source.
 
+GitHub shows a player only for a video that was uploaded to it, not for a file of the repository. So the player at the top of the README shows a copy of `docs/media/muoi-film.mp4`. After a new film, drop the file into the description of the pull request, and put the address that GitHub writes there into the README.
+
 ## What to Install
 
 - **Icons, sounds, dividers and chart:** Node 22 or newer, Python 3.12 or newer, and `brew install librsvg`. Then, in a Python environment, `pip install numpy contourpy pillow fonttools`.
