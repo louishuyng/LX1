@@ -64,6 +64,7 @@ app:
 	$(BLOOD) build muoi.main -o $(APP)/Contents/MacOS/Muoi
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
+	cp app/emoji.tsv app/Unicode-LICENSE.txt $(APP)/Contents/Resources/
 	rm -rf $(APP)/Contents/Resources/sounds
 	cp -R app/sounds $(APP)/Contents/Resources/sounds
 	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)
