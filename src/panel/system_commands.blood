@@ -15,6 +15,80 @@ fn system_row_name(row: SystemRow) -> str {
 @derive(Copy, Eq)
 enum TrashAnswer { Ignore, Cancel, Empty }
 
+pub struct TrashQuestion {
+    count: Option<u64> = .None
+    request_count: bool = false
+    request_empty: bool = false
+    ready: bool = false
+    round: u64 = 0
+}
+
+fn trash_selected(s: State) -> bool {
+    s.view == View.Open && s.features.contains(Feature.System) && s.sel < s.rows.len() && s.rows[s.sel].target == Target.Deed(7)
+}
+
+fn trash_shortcut(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    key == ui.KeyIn.Backspace && mods == ui.Mods { cmd: true, shift: true }
+}
+
+fn ask_trash(mut s: State, count: u64, mut cmds: ui.Cmds<Msg>) {
+    if !s.trash.request_count { return }
+    s.trash.request_count = false
+    if !trash_selected(s) || !s.shown { return }
+    if count == 0 { refuse(mut s, "the Trash is empty"); return }
+    s.trash.count = .Some(count)
+    s.trash.ready = false
+    s.trash.round += 1
+    cmds.after(std.time.millis(400), .TrashReady(s.trash.round))
+    cmds.focus(ui.key("trash-question"))
+}
+
+fn act_trash(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.trash.count.is_none() {
+        if msg == Msg.EmptyTrash && trash_selected(s) && s.shown {
+            s.trash.request_count = true
+            return true
+        }
+        return msg is .TrashReady(_)
+    }
+    match msg {
+        .TrashReady(round) => if round == s.trash.round { s.trash.ready = true }
+        .Escape | .Focus(false) | .Toggle => {
+            s.trash.count = .None
+            focus_view(s, mut cmds)
+            if msg != Msg.Escape { return false }
+        }
+        .EmptyTrash => if s.trash.ready && s.shown {
+            s.trash.count = .None
+            s.trash.request_empty = true
+            s.done = true
+        }
+        _ => {}
+    }
+    true
+}
+
+fn draw_trash_question(s: State, mut v: ui.View<Msg>) {
+    let .Some(count) = s.trash.count else { return }
+    let lk = glass_look(s, s.glass, pane_of(s.liquid).list, mut v)
+    v.col("trash-question", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0,
+        style: v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER }) }) { mut v =>
+        v.on_input { move ev =>
+            match ev.kind {
+                .Key { key, repeat } => if trash_shortcut(key, ev.mods) {
+                    if repeat { .Take } else { .Send(Msg.EmptyTrash) }
+                } else if key == ui.KeyIn.Escape { .Send(Msg.Escape) } else { .Take }
+                _ => .Pass
+            }
+        }
+        v.spacer("above", .Fill, .Fill)
+        v.text("title", "delete $count ${if count == 1 { "item" } else { "items" }} for good?", lk.text)
+        v.text("warning", "You can’t undo this.", lk.muted)
+        v.text("keys", "⇧⌘⌫ empty Trash · esc cancel", lk.muted)
+        v.spacer("below", .Fill, .Fill)
+    }
+}
+
 fn trash_answer(asked_at_ms: u64, now_ms: u64, shortcut: bool, repeated: bool, escape: bool) -> TrashAnswer {
     if escape { return .Cancel }
     if !shortcut || repeated || now_ms < asked_at_ms || now_ms - asked_at_ms < 400 { return .Ignore }
@@ -35,4 +109,37 @@ test "emptying Trash needs a fresh shortcut after the guard" {
     assert trash_answer(1000, 2000, false, false, false) == TrashAnswer.Ignore
     assert trash_answer(1000, 1001, false, false, true) == TrashAnswer.Cancel
     assert trash_answer(1000, 999, true, false, false) == TrashAnswer.Ignore
+}
+
+test "system command search opens rows but never learns them or lists deletion" {
+    let s = test_state([])
+    s.features = [Feature.System, Feature.Suggestions]
+    let cmds = ui.Cmds.new<Msg>()
+    for (query, row) in [("lock screen", SystemRow.LockScreen), ("sleep", SystemRow.Sleep), ("empty trash", SystemRow.Trash)] {
+        set_query(mut s, query.clone(), mut cmds)
+        assert row_name(s, 0) == system_row_name(row)
+        open_nth(mut s, 0, mut cmds)
+        assert s.system_request == .Some(row)
+        assert s.uses.list.len() == 0 && !s.trash.request_empty
+    }
+}
+
+test "system command Trash confirmation stops at the request" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    let cmds = ui.Cmds.new<Msg>()
+    set_query(mut s, "empty trash", mut cmds)
+    act(mut s, .EmptyTrash, mut cmds)
+    assert s.trash.request_count
+    ask_trash(mut s, 12, mut cmds)
+    assert s.trash.count == .Some(12)
+    act(mut s, .Open, mut cmds)
+    act(mut s, .EmptyTrash, mut cmds)
+    assert !s.trash.request_empty && !s.done
+    act(mut s, .TrashReady(s.trash.round), mut cmds)
+    act(mut s, .Open, mut cmds)
+    assert !s.trash.request_empty && !s.done
+    act(mut s, .EmptyTrash, mut cmds)
+    assert s.trash.request_empty && s.done
 }
