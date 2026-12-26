@@ -18,6 +18,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 
 | It reads | Why |
 |---|---|
+| The files of quick links and snippets, and the folder of scripts, that you choose under *import from Raycast* | To show what can come over, before anything is taken. Muỗi reads no other file or folder of Raycast, and changes none |
 | The apps in your Applications folders, and which ones run | To list, open and quit them |
 | The names of the fonts on your Mac | To list them on the appearance page |
 | The names of files and folders where you let it look, and when the ones that fit your search were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library` unless you choose a folder inside it, the libraries of Photos, Music and TV, hidden files, code packages and build folders |

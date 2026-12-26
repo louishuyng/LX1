@@ -43,7 +43,7 @@ echo "You typed $1."
 | `description` | One line about it |
 | `argument1`, `argument2`, `argument3` | What it asks for. See [Answers](#answers) |
 | `needsConfirmation` | `true` asks before every run |
-| `currentDirectoryPath` | The folder it runs in. The functions folder when missing |
+| `currentDirectoryPath` | The folder it runs in. The folder of the script when missing. For a link, that is where the real file is |
 | `schemaVersion` | `1`. With any later number, Muỗi says that the function needs a newer Muỗi |
 
 Muỗi skips every key that is not in this table, `icon` and `refreshTime` among them. It reads the first 200 lines of a file of up to 1 MB, and up to 200 functions. It does not look into folders inside the functions folder.
