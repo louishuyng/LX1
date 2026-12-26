@@ -7,7 +7,12 @@ const EMOJI_STRIP_H: f32 = 58.0
 struct EmojiLine { head: str, entries: Vec<u64> }
 struct EmojiPage {
     entries: Vec<EmojiEntry> = [],
-    recent: Vec<u64> = [],
+    output: Option<(u64, bool)> = .None,
+    recent: Vec<str> = [],
+    read_recent: bool = false,
+    paste_due: u64 = 0,
+    paste_change: i64 = 0,
+    pasting: str = "",
     lines: Vec<EmojiLine> = [],
     drawn: Set<u64> = Set.new<u64>(),
     lay: Option<Lay> = .None,
@@ -137,6 +142,63 @@ fn next_emoji_glyph(s: State) -> Option<u64> {
     next
 }
 
+fn ask_emoji_output(mut s: State, paste: bool) {
+    if !shows_emoji(s) || s.done || s.emoji.paste_due > 0 || s.emoji.output is .Some(_) { return }
+    if picked_emoji(s.emoji) is .Some(i) { s.emoji.output = .Some((i, paste)) }
+}
+
+fn write_emoji(board: Obj, glyph: str) -> Option<i64> needs { Board } {
+    write_board(board, std.bytes.of_str(glyph), false)
+}
+
+fn emoji_recents(glyph: str, previous: Vec<str>) -> Vec<str> {
+    let recent = [glyph.clone()]
+    for old in previous {
+        if recent.len() >= 16 { break }
+        if old != glyph && !recent.contains(old) { recent.push(old.clone()) }
+    }
+    recent
+}
+
+fn run_emoji_output(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, std.sys.Clock, ui.WindowHost } {
+    if shows_emoji(s) && !s.emoji.read_recent {
+        s.emoji.read_recent = true
+        for glyph in read_list("emoji-recent") {
+            if s.emoji.recent.len() >= 16 { break }
+            if glyph.len() > 0 && glyph.len() <= 128 { s.emoji.recent.push(glyph.clone()) }
+        }
+    }
+    let now = std.sys.Clock.now()
+    let idle = ui.app.DEFAULT_IDLE_WAIT_MS
+    if s.emoji.paste_due > 0 {
+        if s.shown || now < s.emoji.paste_due { return 10 }
+        s.emoji.paste_due = 0
+        if can_paste() && Board.change(Board.general(Board.class())) == s.emoji.paste_change {
+            press_paste()
+            s.emoji.recent = emoji_recents(s.emoji.pasting, s.emoji.recent)
+            write_list("emoji-recent", s.emoji.recent)
+        }
+        s.emoji.pasting = ""
+        return idle
+    }
+    let .Some((i, paste)) = s.emoji.output else { return idle }
+    s.emoji.output = .None
+    if !shows_emoji(s) || i >= s.emoji.entries.len() { return idle }
+    if paste && !can_paste() { need_access(mut s, View.Emoji, .None); r.invalidate(Win.Panel); return idle }
+    let glyph = emoji_glyph(s.emoji.entries[i], s.choices[EMOJI_TONE])
+    let change = write_emoji(Board.general(Board.class()), glyph)
+    if change is .Some(n) {
+        s.clip.clips.last_change = .Some(n)
+        if paste { s.emoji.pasting = glyph.clone(); s.emoji.paste_change = n; s.emoji.paste_due = now + PASTE_NS }
+        s.cue = .Some(Cue.Done)
+        s.done = true
+    } else {
+        refuse(mut s, "could not copy emoji")
+        r.invalidate(Win.Panel)
+    }
+    if paste && s.emoji.paste_due > 0 { 10 } else { idle }
+}
+
 fn run_emoji(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<Option<EmojiQuery>>, replies: std.sync.Channel<EmojiReply>) -> u64
     needs { ui.WindowHost } {
     if !s.shown || !shows_emoji(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
@@ -219,7 +281,7 @@ fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
                             let e = s.emoji.entries[line.entries[col]]
                             v.row("cell$col", ui.Box { w: .Fixed(w), h: .Fixed(row_h), align: .Center, justify: .Center, style: if row == s.emoji.row && col == s.emoji.col { selected_bg } else { ui.StyleId.none() } }) { mut v =>
                                 v.on_click(.Emoji(.Pick(row, col)))
-                                if s.emoji.drawn.contains(line.entries[col]) { v.text("glyph", e.glyph, face) }
+                                if s.emoji.drawn.contains(line.entries[col]) { v.text("glyph", emoji_glyph(e, s.choices[EMOJI_TONE]), face) }
                             }
                         }
                     }
@@ -232,7 +294,7 @@ fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
     let cols = std.num.max<f32>(1.0, (inner_w(s) - 65.0) / lk.em).to_u64()
     v.row("emoji-detail", ui.Box { w: .Fill, h: .Fixed(EMOJI_STRIP_H * lk.k - 1.0), gap: 12.0, align: .Center }) { mut v =>
         v.row("preview", ui.Box { w: .Fixed(48.0 * lk.k), justify: .Center }) { mut v =>
-            if s.emoji.drawn.contains(selected) { v.text("glyph", entry.glyph, face) }
+            if s.emoji.drawn.contains(selected) { v.text("glyph", emoji_glyph(entry, s.choices[EMOJI_TONE]), face) }
         }
         v.col("names", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
             v.text("en", cut(entry.words[0].raw, cols), lk.text)
@@ -267,4 +329,20 @@ test "emoji glyph admission starts at selection and skips ready glyphs" {
     assert next_emoji_glyph(s) == .Some(2)
     s.emoji.drawn.insert(2)
     assert next_emoji_glyph(s) is .None
+}
+
+test "emoji recents keep the latest sixteen without duplicates" {
+    let recent: Vec<str> = []
+    for i in 0..20 { recent.push("emoji $i") }
+    let used = emoji_recents("emoji 3", recent)
+    assert used.len() == 16 && used[0] == "emoji 3" && used[1] == "emoji 0" && used[15] == "emoji 15"
+}
+
+test "emoji output writes the exact glyph to a private pasteboard" {
+    provide { Board } {
+        let board = Board.private_board(Board.class())
+        defer Board.release_board(board)
+        assert write_emoji(board, "🧑🏽‍💻") is .Some(_)
+        assert board_words(board) == "🧑🏽‍💻"
+    }
 }
