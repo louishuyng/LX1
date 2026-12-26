@@ -44,7 +44,7 @@ Make `~/.config/muoi/functions/<name>.sh`, or another ending for another languag
 - An answer that names a file or folder stays in one folder: refuse an empty name, `.`, `..`, any `/`, and a link.
 - Check each answer before you use it. On a wrong one, print one line that says what to type, and end with an exit code that is not 0.
 - **Deletes, sends, stops or approves:** set `needsConfirmation` to `true`. Take one exact name or number, never "the newest" or "all", and print what was done to which thing. The script starts after the yes, so what it prints warns nobody.
-- **Passwords and tokens:** never in the file. Use a tool that is signed in already, such as `gh`, or the Keychain with `security find-generic-password -w`. The user puts it there: `security add-generic-password -a "$USER" -s my-tool -w` asks for it. Hand it to another program on standard input, because arguments can be read with `ps`, and never print it. An argument of type `password` can be read with `ps` by every account on this Mac while the script runs. Use it only when nothing else works, and tell the user this first.
+- **Passwords and tokens:** never in the file. Use a tool that is signed in already, such as `gh`, or the Keychain with `security find-generic-password -a "$USER" -s my-tool -w`. The user puts it there: `security add-generic-password -a "$USER" -s my-tool -w` asks for it. Hand it to another program on standard input, because arguments can be read with `ps`, and never print it. An argument of type `password` can be read with `ps` by every account on this Mac while the script runs. Use it only when nothing else works, and tell the user this first.
 - Do not download code and run it, and send no usage data.
 
 **A script that the user has already:** read all of it first. Say what it changes and what is unsafe in it, such as an answer without quotes or a delete without `needsConfirmation`. Ask before you change it or run `chmod +x` on it, because both change their own file. Then make a link to it, and do not copy it. Make no link to an unsafe script before the user decided.
@@ -53,17 +53,18 @@ Make `~/.config/muoi/functions/<name>.sh`, or another ending for another languag
 
 Muỗi gives the script few variables and nothing to read. Do the same, with an awkward answer. Do this only when you read in the script that it changes nothing, or that it stops at `DRY_RUN` before it does. Otherwise do not run it, and only check its syntax, with `bash -n` for a Bash script.
 
-Start in the folder that Muỗi uses: the functions folder, or the one in `currentDirectoryPath`.
+Start in the folder that Muỗi uses. That is the one in `currentDirectoryPath`, or the functions folder as here:
 
 ```sh
-cd ~/.config/muoi/functions
+cd ~/.config/muoi/functions &&
 env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" TMPDIR="$TMPDIR" LANG=en_US.UTF-8 DRY_RUN=1 \
+  PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
   PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.local/share/mise/shims:/usr/bin:/bin:/usr/sbin:/sbin" \
-  ./my-tool.sh "it's a \"test\"; \$HOME *" < /dev/null
+  ~/.config/muoi/functions/my-tool.sh "it's a \"test\"; \$HOME *" < /dev/null
 echo "exit code $?"
 ```
 
-Do not try a real delete, message, stop or approval, not even once. Let a script that you write only say what it would do, without secrets, when `DRY_RUN` is set. Muỗi never sets it, so there the script does the real thing. Tell the user that this part was not tried.
+Do not try a real delete, message, stop or approval, not even once. Let a script that you write only say what it would do, without secrets, when `DRY_RUN` is set. It has one such stop, right before the one command that changes something. Read that line again before the first trial, because a stop in the wrong place does the real thing. Muỗi never sets it, so there the script does the real thing. Tell the user that this part was not tried.
 
 Try an empty and a wrong answer too, and never a real password or token. Check that each argument is valid JSON.
 
