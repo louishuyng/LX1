@@ -161,26 +161,27 @@ fn recent_points(changed: i64, now: i64) -> i64 {
 const FOLDER_LESS: i64 = 20
 const PROJECT_LESS: i64 = 50
 
-/// `like_any`: the files of a project count like all the rest. `typed`: each word of the query, and all of it.
-pub struct Ways { known: Vec<Boost> = [], like_any: bool = false, typed: Vec<Vec<u8>> = [] }
+/// `like_any`: the files of a project count like all the rest.
+pub struct Ways { known: Vec<Boost> = [], like_any: bool = false }
 
 fn less_of(ix: Index, i: u64, ways: Ways) -> i64 {
     if ix.kind[i] & (FOLDER | INSIDE) == 0u8 { return 0 }
     for k in ways.known { if k.item.to_u64() == i { return 0 } }
-    (if is_folder(ix, i) { if is_called(ix, i, ways.typed) { 0 } else { FOLDER_LESS } } else { 0 }) + (if is_inside(ix, i) && !ways.like_any { PROJECT_LESS } else { 0 })
+    (if is_folder(ix, i) { FOLDER_LESS } else { 0 }) + (if is_inside(ix, i) && !ways.like_any { PROJECT_LESS } else { 0 })
 }
 
 /// Whether the folder is called what is typed. A word further on in its name says little, and in a project
 /// the same names come back in every folder, so those do not count.
-fn is_called(ix: Index, i: u64, typed: Vec<Vec<u8>>) -> bool {
+fn is_called(ix: Index, i: u64, s: Search) -> bool {
     if !is_folder(ix, i) || is_inside(ix, i) { return false }
     let name = plain_name(ix, i)
-    typed.any(|t| leads(name, t.view_of()) && (t.len() == name.len || starts_word(name, t.len() + 1)))
+    for t in s.terms { if leads(name, t.bytes.view_of()) { return true } }
+    s.phrase.len() > 0 && leads(name, s.phrase.view_of())
 }
 
-/// Whether `name` starts with `typed`. A space stands for any sign between two words.
+/// Whether `name` starts with `typed`, up to the end of a word. A space stands for any sign between two words.
 fn leads(name: [u8], typed: [u8]) -> bool {
-    if typed.len > name.len { return false }
+    if typed.len > name.len || typed.len < name.len && !starts_word(name, typed.len + 1) { return false }
     for i in 0..typed.len { if name[i] != typed[i] && !(typed[i] == 32u8 && starts_word(name, i + 1)) { return false } }
     true
 }
@@ -208,6 +209,11 @@ fn extra_of(ix: Index, i: u64, ways: Ways) -> i64 {
     std.num.min<i64>(place_points(depth_of(ix, i)) + habit, FILE_EXTRA - FRESH) - less_of(ix, i, ways)
 }
 
+/// The same for this search, in which a folder that is called what is typed gets nothing less.
+fn extra_for(ix: Index, i: u64, s: Search) -> i64 {
+    extra_of(ix, i, s.ways) + if is_called(ix, i, s) && less_of(ix, i, s.ways) > 0 { FOLDER_LESS } else { 0 }
+}
+
 fn name_cost(ix: Index, i: u64) -> i64 { std.num.min<i64>(ix.own[i].to_i64(), LONG_NAME) }
 
 /// The best `limit` items for `query`, and whether they only come near it.
@@ -227,9 +233,6 @@ fn find_as(ix: Index, query: str, ways: Ways, limit: u64, typos: bool) -> Vec<Fo
     if letters < MIN_FILE_QUERY { return [] }
     let best = Best { list: [], limit }
     let s = Search { terms, ways: ways.clone(), limit }
-    let all: Vec<u8> = []
-    for t in s.terms { if all.len() > 0 { all.push(32u8) }; for b in t.bytes { all.push(b) }; s.ways.typed.push(t.bytes.clone()) }
-    if s.terms.len() > 1 { s.ways.typed.push(all) }
     if typos {
         if letters >= MIN_TYPO { look_all(ix, mut s, Pass.Typos, mut best) }
         return best.list
@@ -240,7 +243,7 @@ fn find_as(ix: Index, query: str, ways: Ways, limit: u64, typos: bool) -> Vec<Fo
         run_pass(ix, s, Pass.Starts, mut best)
         if worst(best) < run_points(letters) * 10 + FILE_EXTRA - FRESH { run_pass(ix, s, Pass.Inside, mut best) }
     } else { look_all(ix, mut s, Pass.All, mut best) }
-    for k in 0..best.list.len() { best.list[k].named = is_called(ix, best.list[k].item.to_u64(), s.ways.typed) }
+    for k in 0..best.list.len() { best.list[k].named = is_called(ix, best.list[k].item.to_u64(), s) }
     best.list
 }
 
@@ -361,7 +364,7 @@ fn look_starts(ix: Index, s: Search, from: u64, to: u64, mut best: Best) {
     for i in from..to {
         if masks[i] & need != need { continue }
         // What it would get, before its name is read.
-        let points = base - name_cost(ix, i) + extra_of(ix, i, s.ways)
+        let points = base - name_cost(ix, i) + extra_for(ix, i, s)
         if points > worst(best) && sits_in(ix, i, t) == 2u8 { offer(mut best, i, points) }
     }
 }
@@ -371,7 +374,7 @@ fn look_inside(ix: Index, s: Search, from: u64, to: u64, mut best: Best) {
     let top = run_points(term.bytes.len()) * 10
     for i in from..to {
         if !may_have(ix, i, term, false) { continue }
-        let more = extra_of(ix, i, s.ways) - name_cost(ix, i)
+        let more = extra_for(ix, i, s) - name_cost(ix, i)
         if top + more <= worst(best) { continue }
         let p = term_points(ix, i, term)
         if p > 0 && p * 10 <= top { offer(mut best, i, p * 10 + more) }
@@ -422,7 +425,7 @@ fn look_words(ix: Index, s: Search, typos: bool, from: u64, to: u64, mut best: B
             if may_have(ix, i, terms[k], typos) { most += most_points(masks[i], terms[k], typos) } else if above & (1 << k) == 0 { fits = false; break }
         }
         if !fits { continue }
-        let more = extra_of(ix, i, s.ways) - name_cost(ix, i)
+        let more = extra_for(ix, i, s) - name_cost(ix, i)
         if most * 10 + more + PHRASE <= worst(best) { continue }
         let sum: i64 = 0
         let ok = true
