@@ -47,7 +47,7 @@ GitHub's numbers differ from those of your Mac, because the compiler links anoth
 
 ## Who may let what through
 
-[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the files that need a yes from the maintainer: what GitHub runs, what builds and signs the app, the checks, updates, accounts, the parts that call macOS, and the promises about privacy. An extension in a folder of its own is not in the list.
+[`.github/CODEOWNERS`](../.github/CODEOWNERS) lists the files that need a yes from the maintainer: what GitHub runs, what agents load and follow, what builds and signs the app, the checks, updates, accounts, the parts that call macOS, and the promises about privacy. An extension in a folder of its own is not in the list.
 
 The file alone stops nobody. GitHub asks the owner for a review, and blocks the merge only when a ruleset says so ([About code owners](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners)). Today only the maintainer can merge at all. The ruleset matters against a slip, and from the day a second person can write.
 

@@ -82,6 +82,16 @@ fn needs_muoi_up(s: State, now: u64) -> bool {
     s.fns.strip is .Some(_)
 }
 
+/// Before each turn of the update: Muỗi goes on looking for new versions, but restarts for none while that
+/// would take something from the user. Who asks for the restart hears which function still runs.
+fn hold_update(mut s: State, now: u64) {
+    if !needs_muoi_up(s, now) { return }
+    // To the update, a function at work is as good as the user at work.
+    s.update.idle_since = now
+    if !s.update.now { return }
+    for r in s.fns.runs { if r.over is .None { s.update.now = false; refuse(mut s, still_runs(r)); return } }
+}
+
 fn is_allowed(s: State, f: Function) -> bool { f.hash.len() > 0 && s.fns.allowed.contains("${f.hash} ${f.id}") }
 
 fn allow(mut s: State, id: str, hash: str) {
@@ -189,7 +199,12 @@ fn first_values(fields: Vec<FnField>, kept: Vec<str>) -> Vec<str> {
     out
 }
 
+/// The only place that asks for a run. The file may have changed since its yes, on whatever page this is.
 fn start_run(mut s: State, f: Function) {
+    if !is_allowed(s, f) {
+        if fn_named(s, f.id) is .Some(i) { open_function(mut s, i) }
+        return
+    }
     let n: u64 = 0
     for r in s.fns.runs { if r.over is .None { n += 1 } }
     if n >= MOST_RUNS { refuse(mut s, "eight functions run already"); return }
@@ -740,6 +755,33 @@ test "a function runs only after a yes to the file as it is now" {
     assert asked_run(mut s).len() == 0 && s.done && s.fns.allowed.contains("d2 d.sh")
 }
 
+test "a file that changed after its yes is asked about again, on every way to a run" {
+    let cmds = ui.Cmds.new<Msg>()
+    // The question that comes every time, the same after a form, the form, a run again, and a shortcut.
+    for way in ["sure", "form and sure", "form", "again", "shortcut"] {
+        let s = fn_state()
+        let id = if way == "sure" || way == "form and sure" { "s.sh" } else if way == "form" { "a.sh" } else { "d.sh" }
+        let .Some(i) = fn_named(s, id) else { assert false; return }
+        if way == "sure" { s.fns.list[i].fields = [] }
+        if way == "again" {
+            open_function(mut s, i)
+            assert asked_run(mut s).len() == 0
+            end_run(mut s, 0, .Code(0u8), 5)
+            s.fns.runs[0].fresh = false
+            s.done = false
+        } else if way != "shortcut" { open_function(mut s, i) }
+        if way == "form and sure" { s.fns.values[0] = "a.txt"; send_answers(mut s) }
+        if way == "form" { s.fns.values[0] = "a.txt" }
+        assert s.fns.step == (match way { "sure" | "form and sure" => FnStep.Sure, "form" => FnStep.Fill, _ => FnStep.List })
+        let found = s.fns.list.clone()
+        found[i].hash = "new"
+        hear_function(mut s, .Found(found), 9)
+        if way == "again" { open_function(mut s, i) } else if way == "shortcut" { s.shown = false; call_function(mut s, id); assert s.wanted; s.shown = true; hear_function(mut s, .Found(s.fns.list.clone()), 9) } else if way != "form" { on(mut s, .Open, mut cmds) }
+        assert "$way: ${asked_run(mut s)}" == "$way: [none]" && !s.fns.allowed.contains("new $id")
+        assert s.fns.step == FnStep.Allow && s.fns.hash == "new"
+    }
+}
+
 test "a form gives each answer its place, and keeps no password" {
     let s = fn_state()
     let cmds = ui.Cmds.new<Msg>()
@@ -794,6 +836,35 @@ test "a run goes on when the user leaves, and its row says so until they look" {
     on(mut s, .Open, mut cmds)
     on(mut s, .Fn(.Stop), mut cmds)
     assert s.fns.asks[s.fns.asks.len() - 1] is .Stop(n) && n == s.fns.serial
+}
+
+test "an update waits for a function that runs, and says so to who asks for it" {
+    let s = fn_state()
+    let .Some(i) = fn_named(s, "d.sh") else { assert false; return }
+    open_function(mut s, i)
+    s.shown = false
+    s.update.stage = .Ready("1.1")
+    s.update.own = true
+    s.update.idle_since = 5
+    let late = 5 + QUIET_FOR_NS
+    assert is_quiet(s, late)
+    hold_update(mut s, late)
+    assert !is_quiet(s, late)
+    s.shown = true
+    press_update(mut s)
+    assert s.update.now
+    hold_update(mut s, late)
+    assert !s.update.now && s.note == "Toggle Dock still runs" && s.update.stage is .Ready(_)
+    // After its end the time without the user starts anew, and who asks gets the restart at once.
+    end_run(mut s, 0, .Code(0u8), late)
+    s.shown = false
+    s.fns.strip = .None
+    s.note = ""
+    hold_update(mut s, late + 1)
+    assert !is_quiet(s, late + 1) && is_quiet(s, late + QUIET_FOR_NS)
+    press_update(mut s)
+    hold_update(mut s, late + 1)
+    assert s.update.now && s.note == ""
 }
 
 test "a shortcut starts a silent function without the panel, and a file that changed brings it back" {

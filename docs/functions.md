@@ -1,6 +1,6 @@
 # Write a function
 
-A function is one script of your own that you run from Muỗi. You type its name, fill in what it asks for, press <kbd>↵</kbd> and read the result. It needs no JSON and no folder of its own. A program that shows lists or forms of its own is an [extension](extensions.md).
+A function is one script of your own that you run from Muỗi. You type its name, fill in what it asks for, press <kbd>↵</kbd> and read the result. It needs no JSON and no folder of its own. A program that shows lists or forms of its own is an [extension](extensions.md). To let Claude Code or Codex write it with you, add the [skills](skills.md).
 
 A script made for Raycast's Script Commands works as it is, because Muỗi reads the same header.
 
@@ -96,7 +96,7 @@ A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Mu�
 
 A function runs as you. It can read your files and go online, as any program.
 
-- Before the first run Muỗi shows the file and asks. It asks again when the file changed, or when a link leads to a different file. It does not notice a change in a program that the script calls.
+- Before the first run Muỗi says which file it is and asks. It asks again when the file changed, or when a link leads to a different file. It does not notice a change in a program that the script calls.
 - It gets none of Muỗi's permissions or tokens.
 - It gets only these variables: `HOME`, `PATH`, `LANG`, `USER`, `LOGNAME`, `TMPDIR`, `PYTHONUNBUFFERED` and `PYTHONDONTWRITEBYTECODE`. `PATH` holds Homebrew, `/usr/local/bin`, `~/.local/bin` and mise. For the rest of your own setup, start the script with `#!/bin/zsh -l`.
 - It gets nothing to read on standard input, so a script that waits for typing goes on with an empty line or ends.

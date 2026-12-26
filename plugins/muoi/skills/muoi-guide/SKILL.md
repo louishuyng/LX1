@@ -1,6 +1,6 @@
 ---
 name: muoi-guide
-description: Answer questions about using Muỗi (Muoi), the keyboard launcher for macOS, from the docs of the version that is installed. Use when someone asks how to do something in Muỗi, which key or setting to use, why something does not show or work, what Muỗi reads, stores or sends, or what a version brought. Not for writing an extension.
+description: Answer questions about using Muỗi (Muoi), the keyboard launcher for macOS, from the docs of the version that is installed. Use when someone asks how to do something in Muỗi, which key or setting to use, why something does not show or work, what Muỗi reads, stores or sends, or what a version brought. Not for writing a function or an extension.
 license: MIT
 ---
 
@@ -36,6 +36,7 @@ If your sandbox has no network, ask the user to allow this one `curl`. If you st
 | What it reads, stores or sends, which files it finds, permissions, how to delete everything | `docs/privacy.md` |
 | What a version brought | `CHANGELOG.md` |
 | What an extension may do, its limits, why Muỗi asks again | `docs/extensions.md` |
+| What a function is, its results and keys, why one does not run | `docs/functions.md`. A version without this page has no functions |
 | What is planned | `docs/roadmap.md` on `main` |
 | Which other pages there are | `docs/README.md` |
 

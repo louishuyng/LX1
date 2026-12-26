@@ -8,6 +8,8 @@ license: MIT
 
 An extension is a folder with a `muoi.json` and a small program in any language. The program prints JSON, one object a line, and Muỗi draws it.
 
+For a script that asks for three answers at most and prints text, a function is less work: use the skill `muoi-function`.
+
 ## 1. Read the contract of the installed version
 
 ```sh
