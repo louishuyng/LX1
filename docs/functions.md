@@ -2,7 +2,7 @@
 
 A function is one script of your own that you run from Muỗi. You type its name, fill in what it asks for, press <kbd>↵</kbd> and read the result. It needs no JSON and no folder of its own. A program that shows lists or forms of its own is an [extension](extensions.md). To let Claude Code or Codex write it with you, add the [skills](skills.md).
 
-A script made for Raycast's Script Commands works as it is, because Muỗi reads the same header.
+Muỗi also runs a script made for Raycast's Script Commands, because it reads the same header. The first line must say what runs the file, and Muỗi skips `icon` and `refreshTime`.
 
 ## Start with one file
 
