@@ -23,7 +23,7 @@ One spring, `behind`, says how far the blood hangs back towards the row before. 
 | `REACH` | 1.7 rows | With ↓ held, the blood stays short enough to read past |
 | Rest | below 0.3 | From here the row is one plain rounded rectangle |
 | Tint | 24% accent, 16% on a light theme | Muted words must stay readable on it |
-| `ROW_RIM`, `ROW_BAND` on glass | 1.6 and 4 points | The page behind may be as dark as the row, so a line says which row it is. Both keep their width while the blood is pulled |
+| `ROW_RIM`, `ROW_BAND` on glass | 1.6 and 4 points from the edge | The page behind may be as dark as the row, so a line says which row it is. Both keep their width while the blood is pulled |
 
 - `behind` is measured down the whole list, so scrolling alone pulls nothing.
 - When something else has the keyboard, such as the ⌘K menu, the row behind it has half the tint, no drop and no motion.
