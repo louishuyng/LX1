@@ -3,9 +3,9 @@ namespace muoi
 
 /// The rows of the list on screen.
 fn list_rows(s: State) -> Vec<Row> {
-    if is_slash(s.query) { place_rows(s.features, s.query) } else if s.view == View.Monitor { monitor_rows(s) } else if s.view == View.Clipboard { clip_rows(s) } else if s.view == View.Improve || s.view == View.Ask { [] } else if s.view == View.Notes { note_list(s) } else if s.view == View.Links { link_rows(s) } else if s.view == View.Functions { fn_rows(s) } else if s.view == View.Extensions { ext_rows(s) } else if s.view == View.Store { store_rows(s) } else if s.view == View.News { news_rows() } else {
+    if is_slash(s.query) { place_rows(s.features, s.query) } else if s.view == View.Monitor { monitor_rows(s) } else if s.view == View.Clipboard { clip_rows(s) } else if s.view == View.Improve || s.view == View.Ask { [] } else if s.view == View.Notes { note_list(s) } else if s.view == View.Links { link_rows(s) } else if s.view == View.Functions { fn_rows(s) } else if s.view == View.Extensions { ext_rows(s) } else if s.view == View.Store { store_rows(s) } else if s.view == View.News { news_rows() } else if s.view == View.Files { if s.sift.asking { where_rows() } else { all_file_rows(s) } } else {
         let rows = filter(s, s.query)
-        if s.query.len() > 0 { join_files(s, mut rows) } else { rows = lead_with_news(s, move rows) }
+        if s.query.len() > 0 { join_files(s, mut rows) } else { rows = lead_with_news(s, lead_with_where(s, move rows)) }
         for r in links_under(s, rows) { rows.push(r.clone()) }
         rows
     }
@@ -18,7 +18,7 @@ fn counted(s: State) -> u64 {
         for r in s.rows { if app_of(r) is .Some(_) { n += 1 } }
         return n
     }
-    if shows_improve(s) { s.improve.marks.len() } else if shows_links(s) { count_links(s) } else { s.rows.count(|r| !r.under) }
+    if shows_improve(s) { s.improve.marks.len() } else if shows_links(s) { count_links(s) } else if shows_files(s) { s.sift.counts.left } else { s.rows.count(|r| !r.under) }
 }
 
 /// Rolls the counter to `n`. It gets a fourth wheel only when it needs one.
@@ -37,6 +37,8 @@ fn visible_rows(s: State) -> u64 {
 }
 
 fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
+    if is_tick(s, q) { tick(mut s, s.sift.sel); return }
+    s.sift.stepped = false
     // In the box there is nothing to go to, only a wish to type.
     if is_box(s) && is_slash(q) { q = "" }
     if s.fonts.picking { search_font(mut s, move q); return }
@@ -45,6 +47,8 @@ fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
     s.query = move q
     // There is nothing to look for in the news, so typing is a search of everything.
     if s.view == View.News && s.query.len() > 0 && !is_slash(s.query) { s.view = View.Open }
+    // The page of all files is about what is typed, and the question about files about nothing typed.
+    if s.view == View.Files && s.sift.asking == (s.query.len() > 0) { s.view = View.Open; s.sift = Sift {}; seek_again(mut s) }
     s.menu = Menu {}
     s.links.armed = .None
     s.note = ""
@@ -53,6 +57,18 @@ fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
     s.slide = new_slide(s.slide)
     count_to(mut s, counted(s), s.reduced)
     cmds.after(std.time.millis(16), .Tick)
+}
+
+/// A ↵ this soon was meant for the page before.
+const EARLY_NS: u64 = 500_000_000
+
+/// Begins and ends the time in which a question takes no yes. `early`: its end, or 0 when the clock has not begun.
+/// Gives the milliseconds until then.
+fn time_early(mut early: Option<u64>, now: u64) -> u64 {
+    let .Some(end) = early else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let until = if end == 0 { now + EARLY_NS } else { end }
+    early = if now < until { .Some(until) } else { .None }
+    if now < until { (until - now) / 1_000_000 + 1 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
 }
 
 /// Shows `view` with nothing typed.
@@ -71,6 +87,7 @@ fn open_view(mut s: State, view: View) {
     if view == View.Notes { s.notes.looked = 0 }
     if view == View.Store { s.store.wants = true }
     s.store.sure = ""
+    s.sift = Sift {}
     s.menu = Menu {}
     s.settings = Settings {}
     s.fonts.picking = false
@@ -116,7 +133,7 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
     if i >= s.rows.len() { return }
     // A few milliseconds until the files are in, so that ↵ acts on the list the user will see. They
     // never move an app or a link, so those open at once.
-    if s.view == View.Open && s.query.len() > 0 && s.files.since.is_some() && !stands_still(s.rows[i]) {
+    if (s.view == View.Open || shows_files(s)) && s.query.len() > 0 && s.files.since.is_some() && !stands_still(s.rows[i]) {
         s.files.open = true
         select(mut s, i)
         return
@@ -156,6 +173,9 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
             do_action(mut s, 0)
             focus_view(s, mut cmds)
         }
+        .AllFiles => open_all_files(mut s)
+        .AskWhere => ask_where(mut s)
+        .Where(k) => answer_where(mut s, k, mut cmds)
         .Ask => {
             ask_typed(mut s)
             cmds.focus(field_id())
@@ -241,14 +261,14 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(field_id())
             change_setting(mut s, mut cmds)
         }
-        .Down => if s.fonts.picking { select_font(mut s, s.fonts.sel + 1) } else if in_settings(s) { move_setting(mut s, true) } else if s.menu.open { move_menu(mut s, true) } else if shows_improve(s) { scroll_improve(mut s, true) } else if shows_chat(s) { turn_chat(mut s, prose_line_h(s), true) } else { select(mut s, s.sel + 1) }
-        .Up => if s.fonts.picking { select_font(mut s, if s.fonts.sel > 0 { s.fonts.sel - 1 } else { 0 }) } else if in_settings(s) { move_setting(mut s, false) } else if s.menu.open { move_menu(mut s, false) } else if shows_improve(s) { scroll_improve(mut s, false) } else if shows_chat(s) { turn_chat(mut s, 0.0 - prose_line_h(s), true) } else if s.sel > 0 { select(mut s, s.sel - 1) }
+        .Down => if s.fonts.picking { select_font(mut s, s.fonts.sel + 1) } else if in_settings(s) { move_setting(mut s, true) } else if s.menu.open { move_menu(mut s, true) } else if shows_improve(s) { scroll_improve(mut s, true) } else if shows_chat(s) { turn_chat(mut s, prose_line_h(s), true) } else if shows_files(s) && s.sift.side { move_tick(mut s, true) } else { select(mut s, s.sel + 1) }
+        .Up => if s.fonts.picking { select_font(mut s, if s.fonts.sel > 0 { s.fonts.sel - 1 } else { 0 }) } else if in_settings(s) { move_setting(mut s, false) } else if s.menu.open { move_menu(mut s, false) } else if shows_improve(s) { scroll_improve(mut s, false) } else if shows_chat(s) { turn_chat(mut s, 0.0 - prose_line_h(s), true) } else if shows_files(s) && s.sift.side { move_tick(mut s, false) } else if s.sel > 0 { select(mut s, s.sel - 1) }
         .Select(i) => {
             s.menu = Menu {}
             select(mut s, i)
             cmds.focus(field_id())
         }
-        .Open => if s.fonts.picking { close_fonts(mut s, true) } else if in_settings(s) { change_setting(mut s, mut cmds) } else if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else { open_nth(mut s, s.sel, mut cmds) }
+        .Open => if s.fonts.picking { close_fonts(mut s, true) } else if in_settings(s) { change_setting(mut s, mut cmds) } else if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else if shows_files(s) && s.sift.side { tick(mut s, s.sift.sel) } else { open_nth(mut s, s.sel, mut cmds) }
         .OpenNth(n) => if in_settings(s) { () } else if s.menu.open { s.menu = Menu {} } else { open_nth(mut s, n, mut cmds) }
         .Menu => if !in_settings(s) && !is_box(s) { toggle_menu(mut s) }
         .Access(_) => {}
@@ -289,6 +309,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Flip(k) => if k < s.ext.list.len() { s.settings.recording = false; flip_ext(mut s, s.ext.list[k].id); cmds.focus(field_id()) }
             .Field(_) | .Send | .Write(_) | .Rub(_) => {}
         }
+        .Files(m) => { on_all_files(mut s, m); cmds.focus(field_id()) }
         .Filter => {
             s.monitor.filter = (s.monitor.filter + 1) % FILTERS.len()
             resort(mut s)
@@ -306,7 +327,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             let rest = ghost(s)
             if rest.len() > 0 { set_query(mut s, "${s.query}$rest", mut cmds) }
         }
-        .Escape => if s.fonts.picking { close_fonts(mut s, false) } else if in_settings(s) { leave_settings(mut s, mut cmds) } else if s.menu.open { leave_menu(mut s) } else if shows_chat(s) && escape_chat(mut s) { focus_view(s, mut cmds) } else if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else if s.unrolled { s.unrolled = false } else if is_box(s) {
+        .Escape => if s.fonts.picking { close_fonts(mut s, false) } else if in_settings(s) { leave_settings(mut s, mut cmds) } else if s.menu.open { leave_menu(mut s) } else if shows_chat(s) && escape_chat(mut s) { focus_view(s, mut cmds) } else if shows_files(s) { leave_all_files(mut s) } else if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else if s.unrolled { s.unrolled = false } else if is_box(s) {
             if s.improve.step == Step.Asking { cancel(mut s.improve.ai) }
             s.done = true
         } else if s.view == View.Store { go(mut s, View.Extensions, mut cmds) } else if s.view != View.Open && s.view != View.Ask { go(mut s, View.Open, mut cmds) } else { s.done = true }

@@ -27,7 +27,7 @@ flowchart TD
 
 1. **`look`, `text` and `system` know no feature.** They may use `State`, `Msg` and `Win`, and nothing else of the panel. Nobody uses what is in `main.blood`.
 2. **Only the main loop and the threads it starts call macOS to change something.** Handlers set a flag. A function without `needs {…}` cannot call macOS, so the compiler holds this one.
-3. **A feature asks another feature at its door,** the file named after its folder. `ai` holds two features and the account that both use, so it has four doors: `ai.blood`, `chat.blood`, `improve.blood` and `account.blood`. `extensions` has four more, for the settings: `store.blood`, `owned.blood`, `ext_settings.blood` and `ext_pics.blood`.
+3. **A feature asks another feature at its door,** the file named after its folder. `ai` holds two features and the account that both use, so it has four doors: `ai.blood`, `chat.blood`, `improve.blood` and `account.blood`. `extensions` has four more, for the settings: `store.blood`, `owned.blood`, `ext_settings.blood` and `ext_pics.blood`. `files` has one more, `where.blood`: the settings show and change where to look.
 
 `blood run tools/layers.blood -- src` checks the first and the third. When it stops you, the function usually lives in the wrong folder: move it instead of adding one that passes the call on.
 
@@ -98,9 +98,11 @@ flowchart TD
 |---|---|
 | `clipboard/clipboard.blood`, `clips.blood` | The clipboard view, and its history on disk |
 | `monitor/monitor.blood`, `usage.blood` | The activity monitor, and reading CPU, memory and disk |
-| `files/files.blood` | File results in the main list: asking for them, where they go, what a row says |
+| `files/files.blood` | File results in the main list: asking for them, how many stay, where they go, what a row says |
+| `files/where.blood` | The question where Muỗi may look, the folders the user chose, and the *files* page in settings |
+| `files/all_files.blood`, `sift.blood` | The page with every file that fits and its filters, and what each filter stands for |
 | `files/index.blood`, `find.blood` | The names of the files on this Mac, packed in memory, and finding and ranking them on several cores |
-| `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed |
+| `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed in home. Folders outside home are compared with the disk when the panel opens |
 | `links/links.blood`, `blanks.blood` | Quick links: what one holds, finding and opening it, and its `{…}` parts |
 | `links/links_page.blood`, `link_files.blood` | The links view and its form, and links from and to a file that Raycast reads too |
 | `notes/notes.blood`, `pad.blood` | Notes as files, and a text with a caret that knows nothing of files or drawing |
@@ -146,7 +148,9 @@ flowchart TD
 - **The old version stays until the new one runs.** Muỗi starts itself with `--trade-update`, and that process trades the two apps in one step. It puts the old one back when the new one does not say within 15 seconds that it runs.
 - **A quit from macOS is a SIGTERM.** `answer_macos` sees to it, because the answer of pkg/ui would stop a log out.
 - **A link never runs code.** `link_refusal` refuses `javascript:` and its like, and what opens the link is always written out, never filled in. A link from a file that leaves the web asks twice the first time.
-- **File results may arrive after the row you see.** The panel never waits for them while you type. They always go below the apps and links, so none of those rows moves and <kbd>↵</kbd> opens one at once. When they arrive the selected row stays selected. On any other row <kbd>↵</kbd> waits up to 200 ms for the answer to the last letter.
+- **File results may arrive after the row you see.** The panel never waits for them while you type. They always go below the apps and links, so none of those rows moves and <kbd>↵</kbd> opens one at once. When they arrive the selected row stays selected. On any other row <kbd>↵</kbd> waits up to 200 ms for the answer to the last letter. A question asked while folders are still being read is answered once more when they are, because its first answer can miss files.
+- **No file name is read before the user says where.** `reads_files` is false on a new Mac until the question is answered. A Mac that had 1.0.0 goes on as it was.
+- **A date is read only when it can change the list.** `dated` skips a file that no date could bring in. Only the *files* page reads them all, on the thread of the index.
 - **The index of file names is never written to disk.** It is read again at each start and dropped when *files* is off.
 - **A note belongs to the user.** `Shelf.save` compares the file with what it last read, and never writes over an edit made elsewhere. A text that could not be saved stays in memory and is tried again.
 - **A picture belongs to one window.** The floating note has its own copies of the key signs, uploaded with `upload_to`.

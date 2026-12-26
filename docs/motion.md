@@ -49,6 +49,10 @@ One spring, `behind`, says how far the blood hangs back towards the row before. 
 
 With Reduce Motion the line is red while the function runs, and nothing moves.
 
+## A filter on the files page
+
+`tick_mark` in [`controls.blood`](../src/look/controls.blood). A box fills with blood from below when it is ticked, and empties the same way, with the spring of the switches in settings. A round box means that only one of its group can be ticked. The list has changed before the box is full.
+
 ## The compact bar
 
 [`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). The list leaves the bar as one mouthful of blood, and the bar swallows it again.

@@ -21,7 +21,7 @@ pub enum Page { General, Look, Keys, Account, Of(Feature), Store, Ext(u64) }
 pub struct Group { name: str, items: Vec<Item> }
 
 @derive(Copy, Eq)
-pub enum Item { Leader, Caps, Key(u64), Choice(u64), Taste(u64), Account, Usage, ApiKey, Access, Folder, Programs, Version, News, StoreOpen, StoreLook, ExtKey, ExtVersion, ExtAuto, ExtFolder, ExtRemove, FnFolder, FnNew, FnKey(u64) }
+pub enum Item { Leader, Caps, Key(u64), Choice(u64), Where(u64), Root(u64), AddRoot, Level, Taste(u64), Account, Usage, ApiKey, Access, Folder, Programs, Version, News, StoreOpen, StoreLook, ExtKey, ExtVersion, ExtAuto, ExtFolder, ExtRemove, FnFolder, FnNew, FnKey(u64) }
 
 fn settings_id() -> ui.Id { ui.key("root").child("main").child("in").child("set") }
 
@@ -77,6 +77,7 @@ fn page_groups(s: State, page: Page) -> Vec<Group> {
         .Store => store_groups()
         .Ext(k) => ext_groups(s, k)
         .Account => [Group { name: "ChatGPT", items: [Item.Account, Item.Usage] }, Group { name: "Claude", items: [Item.ApiKey] }]
+        .Of(.Files) => files_groups(s)
         .Of(f) => {
             let out: Vec<Group> = []
             let keys = feature_keys(f)
@@ -86,7 +87,7 @@ fn page_groups(s: State, page: Page) -> Vec<Group> {
             for i in feature_choices(f) { choices.push(Item.Choice(i)) }
             if f == Feature.Notes { choices.push(Item.Folder) }
             if f == Feature.Extensions { choices.push(Item.Programs) }
-            if choices.len() > 0 { out.push(Group { name: if f == Feature.Monitor { "limits" } else if f == Feature.Links { "a link's own shortcut" } else if f == Feature.Files { "also look in" } else if f == Feature.Notes { "a note" } else if f == Feature.Extensions { "where they are" } else { "history" }, items: choices }) }
+            if choices.len() > 0 { out.push(Group { name: if f == Feature.Monitor { "limits" } else if f == Feature.Links { "a link's own shortcut" } else if f == Feature.Notes { "a note" } else if f == Feature.Extensions { "where they are" } else { "history" }, items: choices }) }
             if f == Feature.Functions { for g in fn_groups(s) { out.push(Group { name: g.name.clone(), items: g.items.clone() }) } }
             if keys.len() > 1 { out.push(Group { name: if f == Feature.Improve { "in the box" } else if f == Feature.Ask { "inside Muỗi" } else if f == Feature.Notes { "in notes" } else { "in the list" }, items: key_items(keys[1..keys.len()].to_vec()) }) }
             out
@@ -107,6 +108,10 @@ fn item_label(s: State, page: Page, item: Item) -> str {
         .Caps => "use Caps Lock as ⌥"
         .Key(i) => if key_feature(i) is .Some(f) && feature_keys(f)[0] == i { if page == Page.Keys { feature_name(f) } else { "shortcut" } } else { action_label(i) }
         .Choice(i) => choice_label(i)
+        .Where(i) => WHERE[i].clone()
+        .Root(_) => "folder"
+        .AddRoot => "add a folder…"
+        .Level => "files in the list"
         .Taste(i) => taste_label(i)
         .Account => "account"
         .Usage => "usage"
@@ -137,9 +142,13 @@ fn item_about(s: State, page: Page, item: Item) -> str {
             if page == Page.Keys || feature_keys(f)[0] != i { return "" }
             if f == Feature.Improve { return "with text selected in any app" }
             if feature_view(f) is .Some(view) { return "any app, or type /${view_word(view)}" }
-            if f == Feature.Google { "with words typed" } else { "on an open app, asks twice" }
+            if f == Feature.Google { "with words typed" } else if f == Feature.Files { "all that fit, with filters" } else { "on an open app, asks twice" }
         }
-        .Choice(i) => if i == KEEP { "the oldest go first" } else if i == PASS { "as the text a link asks for" } else if i == FOLDERS { "macOS asks you once for each" } else if i == NOTES_AS { "↵ uses this, ⌘↵ the one beside it" } else if i == NOTE_FITS { "until you resize it" } else if i == UPDATES { "while nobody uses Muỗi" } else if i == SOUND { "moving, opening, saving, deleting" } else { "" }
+        .Choice(i) => if i == KEEP { "the oldest go first" } else if i == PASS { "as the text a link asks for" } else if i == FILES_MOST { "the rest are one key away" } else if i == FILES_BESIDE { "when an app fits too" } else if i == PROJECTS { "unless changed this week" } else if i == NOTES_AS { "↵ uses this, ⌘↵ the one beside it" } else if i == NOTE_FITS { "until you resize it" } else if i == UPDATES { "while nobody uses Muỗi" } else if i == SOUND { "moving, opening, saving, deleting" } else { "" }
+        .Where(i) => where_about(s, i)
+        .Root(k) => root_about(s, k)
+        .AddRoot => "in a window of macOS"
+        .Level => "few, usual or all"
         .Taste(i) => if i == TYPEFACE || i == BACKGROUND { "" } else { taste_text(s.taste, i) }
         .Account => if is_connected(s) { account_text(s) } else { "uses your own plan" }
         .Usage => "opens in your browser"
@@ -163,7 +172,11 @@ fn solid_reason(why: SolidFor) -> str {
     }
 }
 
-/// The pages whose name, or a row of theirs, holds `query`.
+/// The title a page stands under.
+fn page_part(p: Page) -> str { if p is .Of(_) { "features" } else if p is .Store || p is .Ext(_) { "extensions" } else { "Muỗi" } }
+
+/// The pages whose name, or a row of theirs, holds `query`. A name says more than a row, so under each title
+/// those pages come first, and so does a title that has one.
 fn pages(s: State, query: str) -> Vec<Page> {
     let all: Vec<Page> = [Page.General, Page.Look, Page.Keys, Page.Account]
     for f in all_features() { all.push(Page.Of(f)) }
@@ -172,12 +185,33 @@ fn pages(s: State, query: str) -> Vec<Page> {
         for k in 0..s.ext.list.len() { all.push(Page.Ext(k)) }
     }
     let typed = plain(query)
-    all.retain(|p| {
-        if std.text.contains(plain(page_name(s, p)), typed) { return true }
-        for item in page_items(s, p) { if std.text.contains(plain(item_label(s, p, item)), typed) { return true } }
-        false
-    })
-    all
+    let named: Vec<Page> = []
+    let holding: Vec<Page> = []
+    for p in all {
+        if std.text.contains(plain(page_name(s, p)), typed) { named.push(p) } else if page_items(s, p).any(|item| std.text.contains(plain(item_label(s, p, item)), typed)) { holding.push(p) }
+    }
+    let out: Vec<Page> = []
+    for first in [true, false] {
+        for title in ["Muỗi", "features", "extensions"] {
+            if named.any(|p| page_part(p) == title) != first { continue }
+            for p in named { if page_part(p) == title { out.push(p) } }
+            for p in holding { if page_part(p) == title { out.push(p) } }
+        }
+    }
+    out
+}
+
+test "the page with the typed name comes before the one that only lists it" {
+    let s = test_state([])
+    for (typed, f) in [("files", Feature.Files), ("notes", Feature.Notes), ("monitor", Feature.Monitor)] {
+        let found = pages(s, typed)
+        assert found[0] == Page.Of(f) && found.contains(Page.Keys)
+        let titles: Vec<str> = []
+        for p in found { titles.push(page_part(p)) }
+        let heads = first_titles(titles)
+        for t in titles { assert heads.count(|h| h == t) == 1 }
+    }
+    assert pages(s, "")[0] == Page.General
 }
 
 /// While the font list is open, the search bar looks through fonts.
@@ -249,6 +283,10 @@ fn change_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
             s.choices[i] = next_choice(i, s.choices[i])
             s.prefs_changed = true
         }
+        .Where(i) => { choose_where(mut s, i); if i == CHOSEN && s.files.roots.len() == 0 { s.files.pick_folder = true } }
+        .Root(k) => { let path = s.files.roots[k].clone(); s.files.roots.retain(|r| r != path); s.files.roots_changed = true }
+        .AddRoot => s.files.pick_folder = true
+        .Level => step_level(mut s, true, true)
         .Taste(i) => if i == TYPEFACE { pick_font(mut s) } else { step_taste(mut s, i, true, true) }
         .Account => change_account(mut s)
         .Usage => s.improve.account = AccountAsk.Usage
@@ -308,6 +346,7 @@ fn sideways(mut s: State, right: bool) {
         }
         return
     }
+    if open_item(s) is .Some(.Level) { clear_note(mut s); step_level(mut s, right, false); return }
     if open_item(s) is .Some(.Taste(i)) {
         clear_note(mut s)
         step_taste(mut s, i, right, false)
@@ -319,6 +358,7 @@ fn sideways(mut s: State, right: bool) {
 fn toggle_feature(mut s: State, f: Feature) {
     let on = s.features.contains(f)
     if on { s.features.retain(|x| x != f) } else { s.features.push(f) }
+    if f == Feature.Files { s.choices[FILES_ASKED] = ANSWERED }
     s.settings.sel = 0
     s.settings.pane = false
     s.prefs_changed = true
@@ -453,7 +493,10 @@ fn settings_hint(s: State) -> str {
     }
     if open_item(s) is .Some(item) && ext_item_hint(s, item) is .Some(words) { return words }
     if open_item(s) is .Some(item) && fn_item_hint(item) is .Some(words) { return words }
-    if open_item(s) is .Some(.Choice(_)) { return "←→ change · esc back" }
+    if open_item(s) is .Some(.Choice(_)) || open_item(s) is .Some(.Level) { return "←→ change · esc back" }
+    if open_item(s) is .Some(.Where(_)) { return "↵ choose · ← back" }
+    if open_item(s) is .Some(.Root(_)) { return "↵ stop looking here · ← back" }
+    if open_item(s) is .Some(.AddRoot) { return "↵ add · ← back" }
     if open_item(s) is .Some(.Account) { return if is_connected(s) { "↵ sign out · ← back" } else { "↵ Continue with ChatGPT · ← back" } }
     if open_item(s) is .Some(.Usage) || open_item(s) is .Some(.News) { return "↵ open · ← back" }
     if open_item(s) is .Some(.Version) { return if !s.update.own || is_working(s.update.stage) { "← back" } else if s.update.stage is .Ready(_) { "↵ update now · ← back" } else { "↵ check now · ← back" } }
@@ -461,12 +504,12 @@ fn settings_hint(s: State) -> str {
     if open_item(s) is .Some(.Key(_)) || open_item(s) is .Some(.Leader) { "↵ change · ⌫ default · ← back" } else { "↵ change · ← back" }
 }
 
-/// Goes back to the row the folder was picked from.
-fn show_folder(mut s: State) {
+/// Opens `page` on the row `item`, after the folder window of macOS closed.
+fn show_folder(mut s: State, page: Page, item: Item) {
     let all = pages(s, "")
-    for i in 0..all.len() { if all[i] == Page.Of(Feature.Notes) { s.settings.page = i } }
+    for i in 0..all.len() { if all[i] == page { s.settings.page = i } }
     let items = open_items(s)
-    for i in 0..items.len() { if items[i] == Item.Folder { s.settings.pane = true; s.settings.sel = i } }
+    for i in 0..items.len() { if items[i] == item { s.settings.pane = true; s.settings.sel = i } }
     reveal_row(mut s.settings.pages, page_lay(s), s.settings.page)
     reveal_row(mut s.settings.items, item_lay(s), s.settings.sel)
 }
@@ -542,7 +585,7 @@ test "the shortcuts page lists only features that are on" {
 }
 
 test "settings find a page by its name or by a row on it" {
-    assert pages(with_features(all_features()), "force") == [Page.Keys, Page.Of(Feature.ForceQuit)]
+    assert pages(with_features(all_features()), "force") == [Page.Of(Feature.ForceQuit), Page.Keys]
     assert pages(with_features(all_features()), "move") == [Page.Keys, Page.Of(Feature.Notes), Page.Of(Feature.Functions)]
     assert pages(with_features([]), "heavy").len() == 0
 }
