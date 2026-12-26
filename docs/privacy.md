@@ -20,7 +20,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 |---|---|
 | The apps in your Applications folders, and which ones run | To list, open and quit them |
 | The names of the fonts on your Mac | To list them on the appearance page |
-| The names of files and folders where you let it look, and when the ones that fit your search were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library`, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
+| The names of files and folders where you let it look, and when the ones that fit your search were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library` unless you choose a folder inside it, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
 | CPU, memory and disk use of running processes | For the monitor while it is open, and twice for the veins each time the app list appears. Never saved |
 | The text you selected, and the field it is in | For *improve*, only when you press its key. Password fields are refused |
 | What you open from the panel, and what you typed for it, when that is 12 letters or fewer | For *suggestions*. Shortcuts, the Dock and Google searches are not counted |

@@ -4,6 +4,7 @@ namespace muoi
 
 /// The first three are the values of `FOLDERS`; the last turns the feature off.
 const WHERE: Vec<str> = ["home, without three folders", "all of home", "only folders you choose", "nowhere"]
+const NOT_THREE: u64 = 0
 const ALL_OF_HOME: u64 = 1
 const CHOSEN: u64 = 2
 const NOWHERE: u64 = 3
@@ -46,16 +47,28 @@ fn choose_where(mut s: State, i: u64) {
     s.choices[FOLDERS] = i
 }
 
-/// Opens the page with the question.
+/// An answer this soon was meant for the list before.
+const UNREAD_NS: u64 = 500_000_000
+
+/// Opens the page with the question, on the answer that reads least of home.
 fn ask_where(mut s: State) {
     open_view(mut s, View.Files)
-    s.sift = Sift { asking: true }
+    s.sift = Sift { asking: true, early: .Some(0) }
     s.rows = list_rows(s)
-    s.sel = ALL_OF_HOME
+    s.sel = NOT_THREE
     drip(mut s)
 }
 
+/// Begins and ends the time in which the question takes no answer. Gives the milliseconds until its end.
+fn time_where(mut s: State, now: u64) -> u64 {
+    let .Some(end) = s.sift.early else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let until = if end == 0 { now + UNREAD_NS } else { end }
+    s.sift.early = if now < until { .Some(until) } else { .None }
+    if now < until { (until - now) / 1_000_000 + 1 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
 fn answer_where(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.sift.early is .Some(_) { return }
     choose_where(mut s, i)
     if i == CHOSEN { show_where(mut s, mut cmds); if s.files.roots.len() == 0 { s.files.pick_folder = true }; return }
     go(mut s, View.Open, mut cmds)
@@ -85,9 +98,21 @@ fn lead_with_where(s: State, move rows: Vec<Row>) -> Vec<Row> {
     out
 }
 
-const SAYS: Vec<str> = ["Where may Muỗi look for files?", "It reads their names and when they changed, keeps", "that in memory, and sends it nowhere."]
+const SAYS: Vec<str> = ["Where may Muỗi look for files?", "It reads their names and when they changed, keeps that in memory, and sends it nowhere."]
+/// Letters in a line at most.
+const SAYS_COLS: f32 = 50.0
+/// A letter is never wider than this part of the text size. The list needs the height before a font can be measured.
+const WIDEST: f32 = 0.66
 
-fn says_h(s: State) -> f32 { SAYS.len().to_f32() * line_h(s) + 22.0 }
+/// The question and what it means, whole at every text size.
+fn says_lines(s: State) -> Vec<(str, bool)> {
+    let cols = std.num.min<f32>(SAYS_COLS, (inner_w(s) - 28.0) / (WIDEST * text_pt(s))).to_u64()
+    let out: Vec<(str, bool)> = []
+    for i in 0..SAYS.len() { for line in wrapped(SAYS[i], cols, 9) { out.push((line.clone(), i == 0)) } }
+    out
+}
+
+fn says_h(s: State) -> f32 { says_lines(s).len().to_f32() * line_h(s) + 22.0 }
 
 /// Two lines each.
 const WHERE_ROW: f32 = 40.0
@@ -102,7 +127,10 @@ fn draw_where(s: State, lk: Look, mut v: ui.View<Msg>) {
     let h = room(s) - says_h(s)
     let shown = window("where", list_lay(s), s.slide, mut v)
     v.col("where", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
-        v.col("says", ui.Box { w: .Fill, h: .Fixed(says_h(s)), pad: ui.Insets { left: 18.0, top: 8.0 } }) { mut v => for i in 0..SAYS.len() { v.text_box("t$i", SAYS[i], .Fill, .Fixed(line_h(s)), if i == 0 { lk.text } else { lk.muted }) } }
+        v.col("says", ui.Box { w: .Fill, h: .Fixed(says_h(s)), pad: ui.Insets { left: 18.0, top: 8.0 } }) { mut v =>
+            let lines = says_lines(s)
+            for i in 0..lines.len() { v.text_box("t$i", lines[i].0, .Fill, .Fixed(line_h(s)), if lines[i].1 { lk.text } else { lk.muted }) }
+        }
         v.stack("list", strip(h)) { mut v =>
             v.list("over", strip(h), slid(shown)) { mut v =>
                 v.stack("in", strip(h + shown.shift)) { mut v =>
@@ -128,8 +156,9 @@ fn where_row(s: State, i: u64, lk: Look, mut v: ui.View<Msg>) {
 /// Whether a search of `root` reaches `path`, which is below it.
 fn reaches(root: str, path: str, home: str) -> bool {
     if !path.starts_with("$root/") { return false }
-    let parts = std.text.split(path[root.len() + 1..path.len()].clone(), "/")
-    for i in 0..parts.len() { if parts[i].starts_with(".") || FILLED.contains(parts[i]) || i == 0 && root == home && parts[i] == "Library" { return false } }
+    let library = "$home/Library"
+    if is_heard(library, path) && !is_heard(library, root) { return false }
+    for part in std.text.split(path[root.len() + 1..path.len()].clone(), "/") { if part.starts_with(".") || FILLED.contains(part) { return false } }
     true
 }
 
@@ -148,7 +177,7 @@ fn read_roots(s: State) -> Vec<str> {
 }
 
 fn add_root_folder(mut s: State, path: str) {
-    if s.files.roots.contains(path) { s.note = "${short_path(path, s.home)} is chosen already"; return }
+    if s.files.roots.contains(path) { s.links.say = "${spot_name(path, s.home)} is chosen already"; return }
     s.files.roots.push(path.clone())
     s.files.roots.sort()
     s.files.roots_changed = true
@@ -209,6 +238,52 @@ test "a new Mac reads nothing before the answer, and an older one goes on" {
     assert files_groups(s).len() == 1
 }
 
+test "a second return right after the first answers nothing, and later it does" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[FILES_ASKED] = UNASKED_NEW
+    s.rows = list_rows(s)
+    assert s.rows[0].target == Target.AskWhere
+    on(mut s, .Open, mut cmds)
+    assert asks_files(s) && s.sel == NOT_THREE
+    on(mut s, .Open, mut cmds)
+    assert time_where(mut s, 9) <= UNREAD_NS / 1_000_000 + 1
+    on(mut s, .Open, mut cmds)
+    on(mut s, .OpenNth(1), mut cmds)
+    let _ = time_where(mut s, 8 + UNREAD_NS)
+    on(mut s, .Open, mut cmds)
+    assert asks_files(s) && asks_where(s) && !reads_files(s)
+    let left = s.clone()
+    on(mut left, .Escape, mut cmds)
+    assert left.view == View.Open && left.sift.early is .None && asks_where(left)
+    let _ = time_where(mut s, 9 + UNREAD_NS)
+    on(mut s, .Open, mut cmds)
+    assert !asks_where(s) && s.choices[FOLDERS] == NOT_THREE && s.view == View.Open
+}
+
+test "a held return never answers where to look, and a new press does" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.choices[FILES_ASKED] = UNASKED_NEW
+        ask_where(mut s)
+        s.sift.early = .None
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(2048, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: field_id() }, draw_panel, told_on)
+        for mods in [ui.engine.MOD_REPEAT, 0u32] {
+            assert asks_where(s)
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: 13, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, told_on)
+        }
+        assert !asks_where(s)
+    }
+}
+
+fn told_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
+}
+
 test "a folder in a chosen one is read once, unless the outer one leaves it out" {
     let s = test_state([])
     s.home = "/Users/a"
@@ -220,6 +295,33 @@ test "a folder in a chosen one is read once, unless the outer one leaves it out"
     assert read_roots(s) == ["/Users/a", "/Users/a/Library/Notes"]
     s.files.shut = [Shut { path: "/Users/a/Documents", gone: true }]
     assert root_about(s, 2) == "not there now"
+    s.files.roots = ["/Users", "/Users/a/Library/Notes", "/Users/a/code"]
+    assert read_roots(s) == ["/Users", "/Users/a/Library/Notes"]
+}
+
+test "a folder chosen twice is there once, and the panel says so when it is back" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    for _ in 0..2 { add_root_folder(mut s, "/Users/a/code") }
+    assert s.files.roots == ["/Users/a/code"] && s.links.say == "~/code is chosen already"
+}
+
+test "what Muỗi reads is said in full at every size" {
+    let s = test_state([])
+    for window in 0..4 {
+        for size in 11..=18 {
+            s.taste.window = window
+            s.worn.window = window
+            s.taste.size = size
+            let all: Vec<str> = []
+            for (line, _) in says_lines(s) {
+                assert columns(line).to_f32() * WIDEST * text_pt(s) <= inner_w(s) - 28.0
+                all.push(line.clone())
+            }
+            assert std.text.join(all, " ") == std.text.join(SAYS, " ")
+            assert room(s) - says_h(s) >= where_h(s)
+        }
+    }
 }
 
 test "a level sets two numbers, and a mix of them has its own word" {
