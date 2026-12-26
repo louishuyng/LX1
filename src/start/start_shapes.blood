@@ -1,0 +1,378 @@
+/// What the cells of the first start become: the word, key caps, folders, blocks and the panel, each as a list
+/// of lit cells. Words that stand on them are text over the picture, so their places are worked out here too.
+namespace muoi
+
+/// Points on each side of a cell, on a display that is not wide, and the most cells in a row.
+const CELL_PT: f32 = 4.0
+const MOST_CELLS: f32 = 400.0
+
+/// A place in cells, with its light and its blood.
+@derive(Copy)
+struct Spark { x: f32 = 0.0, y: f32 = 0.0, v: f32 = 0.0, q: f32 = 0.0 }
+
+/// The display in cells. `free`: the rows above the words, where the shapes stand.
+@derive(Copy, Eq)
+pub struct Lattice { w: u64, h: u64, free: u64, side: f32 }
+
+fn lattice_of(f: ui.Rect, talk: f32) -> Lattice {
+    let side = std.num.max<f32>(CELL_PT, std.f32.ceil(f.w / MOST_CELLS))
+    Lattice { w: std.f32.ceil(f.w / side).to_u64(), h: std.f32.ceil(f.h / side).to_u64(), free: std.num.max<f32>(0.0, (f.h - talk) / side - 4.0).to_u64(), side }
+}
+
+/// All that decides which cells are lit. The list is made again only when this changes.
+@derive(Copy, Eq)
+pub struct Pose { step: StartStep = StartStep.Raycast, flow: Way = Way.On, chord: Chord = Chord { key: ui.KeyIn.Space, mods: ui.Mods {} }, held: ui.Mods = ui.Mods {}, row: u64 = 0, g: Lattice = Lattice { w: 0, h: 0, free: 0, side: CELL_PT } }
+
+fn has_caps(step: StartStep) -> bool { step == StartStep.Key || step == StartStep.Works || step == StartStep.Lost }
+
+/// The lit cells of a screen. In the dark they are thrown off it.
+fn pose_cells(s: State, p: Pose) -> Vec<Spark> {
+    let out: Vec<Spark> = []
+    if p.step == StartStep.Intro { word_cells(p.g, mut out) } else if has_caps(p.step) { cap_cells(p, mut out) } else if p.step == StartStep.Files { folder_cells(p.g, p.row, mut out) } else if p.step == StartStep.Raycast { kind_cells(p.g, p.row == 0, mut out) } else if p.step == StartStep.Off { panel_cells(s, p.g, mut out) }
+    out
+}
+
+/// The word Muỗi, a row in each number: the lowest bit is the left cell. Its two marks are in blood.
+const WORD_W: u64 = 42
+const WORD_H: u64 = 21
+const WORD_INK: [u64; 21] = [0, 0, 0, 0, 0, 0x38000000000, 0x38000000e07, 0x38000000f0f, 0xf9f, 0xfff, 0x387f0e38fff, 0x38ff8e38ef7, 0x38ff8e38e67, 0x38e38e38e67, 0x38e38e38e07, 0x38e38e38e07, 0x38e38e38e07, 0x38e38e38e07, 0x38ff8ff8e07, 0x38ff8ff8e07, 0x387f07f0e07]
+const WORD_RED: [u64; 21] = [0xc70000000, 0xff8000000, 0x718000000, 0, 0, 0x1c0000000, 0x770000000, 0xc18000000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+fn word_cells(g: Lattice, mut out: Vec<Spark>) {
+    let u = std.num.max<u64>(1, std.num.min<u64>(5, std.num.min<u64>(g.w / WORD_W, g.free / (WORD_H + 2))))
+    let x0 = std.u64.saturating_sub(g.w, WORD_W * u) / 2
+    let y0 = std.u64.saturating_sub(g.free, WORD_H * u) / 2
+    for y in 0..WORD_H * u {
+        for x in 0..WORD_W * u {
+            let bit = 1u64 << (x / u)
+            let red = WORD_RED[y / u] & bit != 0
+            if red || WORD_INK[y / u] & bit != 0 { out.push(Spark { x: (x0 + x).to_f32(), y: (y0 + y).to_f32(), v: 1.0, q: if red { 1.0 } else { 0.0 } }) }
+        }
+    }
+}
+
+/// One raised thing: a key cap with a `lip` below it, a folder with a `tab` on top, or a block. `sign`: 1 to 4 for
+/// ⌃ ⌥ ⇧ ⌘, then a link, lines of text and a script.
+/// `bare`: half the width kept free in the middle for a word.
+@derive(Copy)
+struct Raised { at: ui.Rect, lip: f32 = 0.0, tab: f32 = 0.0, full: bool = false, red: bool = false, dim: f32 = 1.0, sign: u64 = 0, bare: f32 = 0.0, broken: bool = false }
+
+fn in_round(x: f32, y: f32, w: f32, h: f32, r: f32) -> bool {
+    let dx = std.num.max<f32>(0.0, std.num.max<f32>(r - x - 0.5, x + 0.5 - (w - r)))
+    let dy = std.num.max<f32>(0.0, std.num.max<f32>(r - y - 0.5, y + 0.5 - (h - r)))
+    dx * dx + dy * dy <= r * r + 0.3
+}
+
+fn Raised.body(b: Raised, x: f32, y: f32) -> bool {
+    let h = b.at.h - b.lip
+    if b.tab == 0.0 { return in_round(x, y, b.at.w, h, std.num.max<f32>(3.0, std.f32.round(b.at.h * 0.16))) }
+    if y < b.tab { return in_round(x, y, b.at.w * 0.42, h, 2.0) }
+    in_round(x, y - b.tab, b.at.w, h - b.tab, 2.0) || y < b.tab + 2.0 && x >= 0.0 && x < b.at.w * 0.3
+}
+
+/// How far the point is from the line, squared.
+fn off_line(x: f32, y: f32, l: [f32; 4]) -> f32 {
+    let (dx, dy) = (l[2] - l[0], l[3] - l[1])
+    let t = ui.clamp01(((x - l[0]) * dx + (y - l[1]) * dy) / (dx * dx + dy * dy))
+    let (ex, ey) = (x - l[0] - t * dx, y - l[1] - t * dy)
+    ex * ex + ey * ey
+}
+
+/// The lines of the signs in a square of 1. The corners of ⌘ are rings, and the ends of a link are halves of one.
+const SIGN_LINES: [[f32; 4]; 29] = [[0.16, 0.62, 0.5, 0.28], [0.5, 0.28, 0.84, 0.62], [0.08, 0.24, 0.34, 0.24], [0.34, 0.24, 0.66, 0.78], [0.66, 0.78, 0.92, 0.78], [0.6, 0.24, 0.92, 0.24], [0.5, 0.1, 0.9, 0.5], [0.5, 0.1, 0.1, 0.5], [0.1, 0.5, 0.31, 0.5], [0.69, 0.5, 0.9, 0.5], [0.31, 0.5, 0.31, 0.88], [0.69, 0.5, 0.69, 0.88], [0.31, 0.88, 0.69, 0.88], [0.37, 0.24, 0.37, 0.76], [0.63, 0.24, 0.63, 0.76], [0.24, 0.37, 0.76, 0.37], [0.24, 0.63, 0.76, 0.63], [0.28, 0.3, 0.42, 0.3], [0.28, 0.7, 0.42, 0.7], [0.58, 0.3, 0.72, 0.3], [0.58, 0.7, 0.72, 0.7], [0.32, 0.5, 0.68, 0.5], [0.16, 0.24, 0.84, 0.24], [0.16, 0.42, 0.84, 0.42], [0.16, 0.6, 0.84, 0.6], [0.16, 0.78, 0.52, 0.78], [0.16, 0.28, 0.42, 0.5], [0.42, 0.5, 0.16, 0.72], [0.5, 0.74, 0.86, 0.74]]
+/// Where the lines of each sign begin.
+const SIGN_FROM: [u64; 9] = [0, 0, 2, 6, 13, 17, 22, 26, 29]
+const LINK_SIGN: u64 = 5
+
+fn on_sign(sign: u64, x: f32, y: f32, half: f32) -> bool {
+    for k in SIGN_FROM[sign]..SIGN_FROM[sign + 1] { if off_line(x, y, SIGN_LINES[k]) < half * half { return true } }
+    if sign == LINK_SIGN { return (far((x - 0.5).abs() - 0.22, y - 0.5) - 0.2).abs() < half && (x - 0.5).abs() > 0.22 }
+    if sign != 4 { return false }
+    let (dx, dy) = ((x - 0.5).abs() - 0.26, (y - 0.5).abs() - 0.26)
+    // The quarter of the ring inside the crossing is left out.
+    ((dx * dx + dy * dy).sqrt() - 0.13).abs() < half && (dx > 0.0 || dy > 0.0)
+}
+
+/// Whether a broken cap has lost this cell: holes as clouds make them, always the same ones.
+fn is_lost(x: u64, y: u64) -> bool {
+    blot(x, y, 6) * 0.65 + blot(x + 300, y, 3) * 0.35 > 0.6
+}
+
+/// A cloud with a chance every `n` cells, and what is between them.
+fn blot(x: u64, y: u64, n: u64) -> f32 {
+    let (i, j) = (x / n, y / n)
+    let (fx, fy) = (soft((x % n).to_f32() / n.to_f32()), soft((y % n).to_f32() / n.to_f32()))
+    between(between(grain(i, j), grain(i + 1, j), fx), between(grain(i, j + 1), grain(i + 1, j + 1), fx), fy)
+}
+
+/// The same chance for the same place.
+@overflow(wrap)
+fn grain(i: u64, j: u64) -> f32 {
+    let h = i * 0x9e3779b97f4a7c15 + j * 0xc2b2ae3d27d4eb4f
+    h = (h ^ (h >> 29)) * 0xbf58476d1ce4e5b9
+    (h >> 40).to_f32() / 16777216.0
+}
+
+fn raise(mut out: Vec<Spark>, b: Raised) {
+    let (w, h) = (b.at.w, b.at.h - b.lip)
+    let edge: f32 = if b.tab == 0.0 && b.at.h > 34.0 { 2.0 } else { 1.0 }
+    let hot = b.full || b.red
+    let n = std.f32.floor(std.num.min<f32>(w, h) * 0.62)
+    for yy in 0..b.at.h.to_u64() {
+        for xx in 0..w.to_u64() {
+            let (x, y) = (xx.to_f32(), yy.to_f32())
+            let red = hot
+            let v: f32 = 0.0
+            if y >= h || !b.body(x, y) {
+                if b.broken && is_lost(b.at.x.to_u64() + xx, yy) { continue }
+                if b.lip > 0.0 && in_round(x, y, w, b.at.h, std.num.max<f32>(3.0, std.f32.round(b.at.h * 0.16))) { v = if hot { 0.62 } else { 0.42 } }
+            } else if b.sign > 0 && on_sign(b.sign, (x + 0.5 - (w - n) / 2.0) / n, (y + 0.5 - (h - n) / 2.0) / n, std.num.max<f32>(0.6 / n, 0.045)) {
+                v = 1.0
+                red = false
+            } else if b.broken && is_lost(b.at.x.to_u64() + xx, yy) {
+                continue
+            } else if !b.body(x - edge, y) || !b.body(x + edge, y) || !b.body(x, y - edge) || !b.body(x, y + edge) {
+                v = if hot { 1.0 } else { 0.78 }
+            } else if b.bare > 0.0 && (x + 0.5 - w / 2.0).abs() < b.bare && (y + 0.5 - h / 2.0).abs() < h * 0.2 {
+                v = if b.full { 0.8 } else { 0.0 }
+            } else if b.full {
+                v = if (xx + yy) % 2 == 1 { 0.92 } else if y > h * 0.3 { 0.62 } else { 0.0 }
+            } else if b.lip > 0.0 && xx % 2 == 0 && yy % 2 == 0 { v = if hot { 0.6 } else { 0.3 } }
+            if v > 0.0 { out.push(Spark { x: b.at.x + x, y: b.at.y + y, v: v * b.dim, q: if red { 1.0 } else { 0.0 } }) }
+        }
+    }
+}
+
+fn sign_of(key: str) -> u64 { match key { "⌃" => 1, "⌥" => 2, "⇧" => 3, "⌘" => 4, _ => 0 } }
+
+fn cap_part(key: str) -> f32 { if key == "Space" { 2.3 } else if is_word(key) { 1.5 } else { 1.0 } }
+
+/// Where each cap of `keys` stands.
+fn cap_places(g: Lattice, keys: Vec<str>, broken: bool) -> Vec<ui.Rect> {
+    let parts: f32 = 0.15 * (keys.len().to_f32() - 1.0)
+    for k in keys { parts += cap_part(k) }
+    let side = std.f32.floor(std.num.min<f32>(56.0, std.num.min<f32>((g.w.to_f32() - 8.0) / parts, g.free.to_f32() * 0.7)))
+    let x = std.f32.round((g.w.to_f32() - side * parts) / 2.0)
+    let y = std.f32.round((g.free.to_f32() - side) / 2.0)
+    let out: Vec<ui.Rect> = []
+    for i in 0..keys.len() {
+        let w = std.f32.round(side * cap_part(keys[i]))
+        out.push(ui.Rect { x, y: y + if broken { [2.0f32, -1.0, 3.0, 0.0][i % 4] } else { 0.0 }, w, h: side })
+        x += w + std.f32.round(side * 0.15)
+    }
+    out
+}
+
+fn cap_cells(p: Pose, mut out: Vec<Spark>) {
+    let keys = key_signs(start_key(p.chord))
+    let broken = p.step == StartStep.Lost
+    let at = cap_places(p.g, keys, broken)
+    for i in 0..keys.len() {
+        let on = is_held(keys[i], p.held)
+        let r = at[i]
+        let sign = sign_of(keys[i])
+        if on { r.y += std.num.max<f32>(1.0, std.f32.round(r.h * 0.05)) }
+        raise(mut out, Raised { at: r, lip: std.num.max<f32>(2.0, std.f32.round(r.h * 0.1)), full: on || p.step == StartStep.Works, red: i + 1 == keys.len() && !broken, dim: if broken { 0.6 } else { 1.0 }, sign, bare: if sign == 0 { columns(keys[i]).to_f32() * r.h * 0.068 + 1.0 } else { 0.0 }, broken })
+    }
+}
+
+/// The home folder: three folders that macOS guards above three that it does not. A bit for each that is searched.
+const COVERED: [u64; 4] = [0b111000, 0b111111, 0b010000, 0]
+
+fn folder_places(g: Lattice) -> Vec<ui.Rect> {
+    let (w0, free) = (g.w.to_f32(), g.free.to_f32())
+    let w = std.f32.floor(std.num.min<f32>(44.0, std.num.min<f32>((w0 - 30.0) / 3.0, (free - 9.0) / 1.36)))
+    let h = std.f32.round(w * 0.68)
+    let x = std.f32.round((w0 - 3.0 * w - 24.0) / 2.0)
+    let y = std.f32.round((free - 2.0 * h - 8.0) / 2.0)
+    let out: Vec<ui.Rect> = []
+    if w < 8.0 { return out }
+    for i in 0..6 { out.push(ui.Rect { x: x + (i % 3).to_f32() * (w + 12.0), y: y + (i / 3).to_f32() * (h + 8.0), w, h }) }
+    out
+}
+
+fn folder_cells(g: Lattice, sel: u64, mut out: Vec<Spark>) {
+    let at = folder_places(g)
+    for i in 0..at.len() {
+        let full = (COVERED[sel] >> i) & 1 == 1
+        raise(mut out, Raised { at: at[i], tab: std.num.max<f32>(2.0, std.f32.round(at[i].h * 0.16)), full, dim: if full { 1.0 } else { 0.62 } })
+    }
+}
+
+/// What can come over from Raycast, a block for each: quick links, snippets and scripts.
+fn kind_places(g: Lattice) -> Vec<ui.Rect> {
+    let (all, free) = (g.w.to_f32(), g.free.to_f32())
+    let w = std.f32.floor(std.num.min<f32>(46.0, std.num.min<f32>((all - 16.0) / 3.0, (free - 8.0) * 0.8)))
+    let out: Vec<ui.Rect> = []
+    if w < 8.0 { return out }
+    let gap = std.num.min<f32>(14.0, std.f32.floor((all - 6.0 - 3.0 * w) / 2.4))
+    let (x, y) = (std.f32.round((all - 3.0 * w - 2.0 * gap) / 2.0), std.f32.round((free - w - 6.0) / 2.0))
+    for i in 0..3 { out.push(ui.Rect { x: x + i.to_f32() * (w + gap), y, w, h: w }) }
+    out
+}
+
+fn kind_cells(g: Lattice, on: bool, mut out: Vec<Spark>) {
+    let at = kind_places(g)
+    for i in 0..at.len() { raise(mut out, Raised { at: at[i], full: on, dim: if on { 1.0 } else { 0.62 }, sign: LINK_SIGN + i }) }
+}
+
+/// Lights a box given in points.
+@inline(never)
+fn fill(g: Lattice, x: f32, y: f32, w: f32, h: f32, q: f32, mut out: Vec<Spark>) {
+    let (x0, y0) = (std.f32.round(x / g.side), std.f32.round(y / g.side))
+    for yy in 0..std.f32.ceil(h / g.side).to_u64() { for xx in 0..std.f32.ceil(w / g.side).to_u64() { out.push(Spark { x: x0 + xx.to_f32(), y: y0 + yy.to_f32(), v: 0.8, q }) } }
+}
+
+/// The four edges of a box, in blood.
+@inline(never)
+fn rim(g: Lattice, at: ui.Rect, mut out: Vec<Spark>) {
+    for y in [at.y, at.y + at.h - 4.0] { fill(g, at.x + 4.0, y, at.w - 8.0, 1.0, 1.0, mut out) }
+    for x in [at.x, at.x + at.w - 4.0] { fill(g, x, at.y + 4.0, 1.0, at.h - 8.0, 1.0, mut out) }
+}
+
+/// Whether a letter reaches up. Of the small ones these do: b d f h i k l t.
+fn is_tall(ch: u8) -> bool {
+    match ch { 98u8 | 100u8 | 102u8 | 104u8 | 105u8 | 107u8 | 108u8 | 116u8 => true, _ => ch < 97u8 || ch > 122u8 }
+}
+
+/// Words as cells: too small to read, but with the gaps and the tall letters of the real ones. `mid`: the middle
+/// of their line.
+fn word_lights(g: Lattice, x: f32, mid: f32, words: str, em: f32, v: f32, q: f32, mut out: Vec<Spark>) {
+    let i: f32 = 0.0
+    let base = std.f32.round((mid + 5.0) / g.side)
+    for k in 0..words.len() {
+        if splits_char(words, k) { continue }
+        let at = x + i * em
+        i += 1.0
+        let ch = std.text.byte(words, k)
+        if ch == 32u8 { continue }
+        let high: u64 = if is_tall(ch) { 3 } else { 2 }
+        for col in 0..2 { for row in 0..high {
+            // Inside a letter there is less light than at its stem.
+            out.push(Spark { x: std.f32.floor(at / g.side) + col.to_f32(), y: base - 1.0 - row.to_f32(), v: v * if col == 0 || row == 0 { 1.0 } else { 0.55 }, q })
+        } }
+    }
+}
+
+/// Its wing, belly, chest and head as rings: the middle of each, how far it reaches along and across, and its turn.
+/// In the units of the engraving, whose beak ends at (0, 0).
+const BUG_RINGS: [[f32; 5]; 4] = [[-59.8, -52.2, 32.6, 9.8, 0.6], [-68.5, -30.4, 32.6, 12.0, 0.5], [-33.7, -28.3, 10.9, 9.8, 0.0], [-17.4, -21.7, 7.6, 7.6, 0.0]]
+
+/// The mosquito under the list, drinking at `at`. `k`: points for each unit.
+fn bug_cells(g: Lattice, at: ui.canvas.Pt, k: f32, mut out: Vec<Spark>) {
+    let (x0, y0) = (std.f32.floor((at.x - 100.0 * k) / g.side), std.f32.floor((at.y - 78.0 * k) / g.side))
+    for yy in 0..std.f32.ceil(78.0 * k / g.side).to_u64() + 1 {
+        for xx in 0..std.f32.ceil(100.0 * k / g.side).to_u64() + 1 {
+            let (x, y) = (x0 + xx.to_f32(), y0 + yy.to_f32())
+            let (px, py) = (((x + 0.5) * g.side - at.x) / k, ((y + 0.5) * g.side - at.y) / k)
+            let near: f32 = 9999.0
+            for r in BUG_RINGS {
+                let (s, c) = std.f32.sin_cos(r[4])
+                let (u, v) = ((px - r[0]) * c + (py - r[1]) * s, (py - r[1]) * c - (px - r[0]) * s)
+                // How far it is from the ring, close enough beside the ring itself.
+                let (a, b) = (u / r[2], v / r[3])
+                near = std.num.min<f32>(near, (a * a + b * b - 1.0).abs() / (2.0 * far(a / r[2], b / r[3]) + 0.001))
+            }
+            if near * k < g.side * 0.55 { out.push(Spark { x, y, v: 0.9 }) }
+        }
+    }
+}
+
+/// Where the panel stands on the display of the first start.
+fn panel_place(s: State) -> ui.Rect {
+    let f = s.start.frame
+    ui.Rect { x: s.origin.x - f.x, y: f.y + f.h - s.origin.y - win_h(s), w: win_w(s), h: win_h(s) }
+}
+
+/// What the panel shows when it opens. No cells when it opens on another display.
+fn panel_cells(s: State, g: Lattice, mut out: Vec<Spark>) {
+    let f = s.start.frame
+    let p = panel_place(s)
+    if p.x < 0.0 || p.y < 0.0 || p.x + p.w > f.w || p.y + p.h > f.h { return }
+    let (left, wide, top) = (p.x + PAD, inner_w(s), p.y + 19.0 + head_h(s))
+    let (em, k) = (text_pt(s) * 0.6, zoom(s))
+    fill(g, left, p.y + 24.0, 16.0, 12.0, 0.0, mut out)
+    fill(g, p.x + 41.0, p.y + 16.0, 2.0, 28.0, 1.0, mut out)
+    word_lights(g, p.x + 50.0, p.y + 30.0, "find anything, or / for features", text_pt(s) * 0.7, 0.75, 0.0, mut out)
+    fill(g, left, top - 9.0, wide, 1.0, 0.0, mut out)
+    fill(g, left, p.y + p.h - 16.0 - foot_h(s), wide, 1.0, 0.0, mut out)
+    fill(g, left, p.y + p.h - foot_h(s) - 4.0, 32.0, 16.0, 1.0, mut out)
+    let hint = footer_hint(s)
+    word_lights(g, left + wide - columns(hint).to_f32() * em, p.y + p.h - foot_h(s) + 4.0, hint, em, 0.75, 0.0, mut out)
+    let l = list_lay(s)
+    for seat in l.seats {
+        if seat.y + l.row > l.h { break }
+        let (y, mid) = (top + seat.y, top + seat.y + l.row / 2.0)
+        if seat.i == s.sel { rim(g, ui.Rect { x: left, y, w: wide, h: l.row }, mut out) }
+        word_lights(g, left + 18.0, mid, "00", em, 0.75, 0.0, mut out)
+        fill(g, left + 18.0 + 26.0 * k, mid - 8.0, 16.0, 16.0, 0.0, mut out)
+        word_lights(g, left + 46.0 + 26.0 * k, mid, if app_of(s.rows[seat.i]) is .Some(a) { s.apps[a].name } else { row_name(s, seat.i) }, em, 1.0, 0.0, mut out)
+    }
+    if shows_veins(s) {
+        let at = mouth(room(s), band(s))
+        bug_cells(g, pt(left + at.x, top + at.y), band(s) / 84.0, mut out)
+    }
+}
+
+test "every shape stands above the words, on a small display and on a wide one" {
+    for (w, h) in [(1024.0f32, 640.0f32), (1512.0, 982.0), (3840.0, 2160.0), (5120.0, 1440.0)] {
+        let s = new_start([])
+        s.start.frame = ui.Rect { x: 0.0, y: 0.0, w, h }
+        for step in [StartStep.Intro, StartStep.Key, StartStep.Works, StartStep.Lost, StartStep.Files, StartStep.Raycast] {
+            s.start.step = step
+            let p = start_pose(s)
+            let cells = pose_cells(s, p)
+            assert cells.len() > 200 && p.g.w <= 400
+            for c in cells { assert c.x >= 0.0 && c.x < p.g.w.to_f32() && c.y >= 0.0 && c.y < p.g.free.to_f32() && c.v > 0.0 }
+        }
+    }
+}
+
+test "there is a point for every cell of the largest shapes" {
+    for (w, h) in [(1024.0f32, 640.0f32), (1440.0, 900.0), (1600.0, 1200.0), (5120.0, 2880.0)] {
+        let s = new_start(["Raycast"])
+        s.start.frame = ui.Rect { x: 0.0, y: 0.0, w, h }
+        s.start.chord = .Some(Chord { key: ui.KeyIn.Space, mods: ui.Mods { ctrl: true, opt: true, shift: true, cmd: true } })
+        for step in [StartStep.Intro, StartStep.Works, StartStep.Files, StartStep.Raycast] {
+            s.start.step = step
+            assert pose_cells(s, start_pose(s)).len() <= POINTS
+        }
+    }
+}
+
+test "a held key fills its cap, and an answer fills its folders" {
+    let s = new_start([])
+    s.start.frame = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+    s.start.step = StartStep.Key
+    let (rest, still) = (start_pose(s), pose_cells(s, start_pose(s)).len())
+    s.start.held = ui.Mods { opt: true }
+    assert start_pose(s) != rest && pose_cells(s, start_pose(s)).len() > still
+    s.start.step = StartStep.Files
+    let lit: Vec<u64> = []
+    for row in 0..4 { s.start.row_files = row; lit.push(pose_cells(s, start_pose(s)).len()) }
+    assert lit[1] > lit[0] && lit[0] > lit[2] && lit[2] > lit[3]
+    // The blocks are full of blood when things come over, and empty for later.
+    s.start.step = StartStep.Raycast
+    let bring = pose_cells(s, start_pose(s))
+    s.start.row_bring = 1
+    let later = pose_cells(s, start_pose(s))
+    assert bring.any(|c| c.q > 0.0) && !later.any(|c| c.q > 0.0) && bring.len() > later.len() && later.len() > 300
+}
+
+test "the cells take the panel's shape where it opens, and none when that is another display" {
+    let s = test_state(["Clock", "Mail"])
+    s.start.frame = ui.Rect { x: 100.0, y: 0.0, w: 1440.0, h: 900.0 }
+    s.origin = ui.app.Point { x: 500.0, y: 300.0 }
+    let g = start_lattice(s)
+    let cells = pose_cells(s, start_pose(s))
+    let (low, high, red) = (9999.0f32, 0.0f32, 0u64)
+    for c in cells { low = std.num.min<f32>(low, c.x); high = std.num.max<f32>(high, c.x); if c.q > 0.0 { red += 1 } }
+    assert (low * g.side - 400.0 - PAD).abs() <= g.side && (high * g.side - 400.0 - win_w(s) + PAD).abs() <= 2.0 * g.side && red > 0
+    // The mosquito sits under the list, left of the middle.
+    let foot = (900.0 - s.origin.y - foot_h(s)) / g.side
+    let bug: u64 = 0
+    for c in cells { if c.v == 0.9 { bug += 1; assert c.y < foot && c.y > foot - 30.0 && c.x * g.side < 400.0 + win_w(s) / 2.0 } }
+    assert bug > 40
+    s.origin.x = 1500.0
+    assert pose_cells(s, start_pose(s)).len() == 0
+}

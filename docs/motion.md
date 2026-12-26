@@ -94,6 +94,27 @@ The window keeps its height while the list is away, so its glass goes and comes 
 - The turn that ends it draws one more frame, or the last drops would stay on screen.
 - A new view gets short drips instead: 460 ms out and back, and nothing waits for them.
 
+## The first start
+
+[`start_cells.blood`](../src/start/start_cells.blood) moves the cells, and [`start_shapes.blood`](../src/start/start_shapes.blood) says what they form. One set of points carries the whole first start: it leaves one shape and becomes the next, and at the end it becomes the panel.
+
+| Number | Value | Why |
+|---|---|---|
+| `CELL_PT`, `MOST_CELLS` | 4 points, 400 in a row | On a wider display the cells grow, so that the work for each picture has a limit |
+| `WAVE_AT`, `WAVE_S` | 1.5 s, 1.45 s | Dust is there first, then a wave of blood gathers it into the word |
+| `POINTS` | 18,000 | One for every cell of the largest shape. On a small display some of them show only in a shape, so there is no more dust |
+| `STANDS_S` | 1 s | From then on the names of keys and folders stand on the cells |
+| `REST_S` | 0.5 s | A cell that woke cannot wake again sooner, so nothing flickers |
+| `RING_S`, `PUSH_S` | 1.5 s, 2.4 s | The ring of a click is seen that long, and pushes the points a little longer |
+| `FLY_S`, `FADE_S`, `ROW_LATE_S` | 0.98 s, 0.52 s, 0.035 s | The cells close in over the panel, then its rows come out from the top |
+
+- A move begins where the points are, so no key waits for one to end.
+- The panel is open and has the keyboard before the cells close in over it. A key brings it out at once.
+- A second thread draws the picture, and the main loop never waits for it. The two share `CellDesk`.
+- Behind another app nothing moves. Once the first start is over, the thread gives its memory back.
+- The cells go from left to right on *Next* and the other way on *back*. Within one screen only the cells that change move.
+- With Reduce Motion a shape is there after one fade of `CALM_S`, 0.3 s, the panel fades in as fast, and nothing else moves.
+
 ## After a change
 
 Run `make check`, then look at the real window:
