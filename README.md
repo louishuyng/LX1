@@ -148,6 +148,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
 | **Extensions** | Lists, pages and forms from small programs in any language. Install one from the store with <kbd>↵</kbd>, or write your own. Each can have its own shortcut, and can be turned off in settings | Type its name, `/extensions` or `/store` |
+| **Functions** | Runs a script of your own by its name, asks for what it needs and shows what it prints. Reads the same header as Raycast's Script Commands. [Write a function](docs/functions.md) | Type its name, `new function` or `/functions` |
 | **Google** | Searches what you typed in your default browser | Type, then <kbd>⌘G</kbd> or click its tab |
 | **Look and sound** | Five themes, a full or compact window, any font on your Mac, and short sounds or none | <kbd>⌘,</kbd> |
 | **Settings** | Turns each feature on or off and changes every shortcut | <kbd>⌘,</kbd> |
@@ -241,6 +242,8 @@ end
 ```
 
 To give yours to other people, run `make extension id=my-tool` and follow [Publish an extension](docs/publish-an-extension.md). [Write an extension](docs/extensions.md) says what a program can show. Claude Code or Codex can write it with you, once you [add the skills](docs/skills.md).
+
+For one script that only needs an answer or two, a [function](docs/functions.md) is less work.
 
 An extension runs as you, so it can read your files and go online. Installing from the store is your yes. For one you add yourself, Muỗi shows the command and asks first, and asks again when its files change. Install only what you trust.
 

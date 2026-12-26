@@ -1,0 +1,232 @@
+/// How functions look: the question before one runs, the form, what it prints, the blood that goes
+/// along the line while it does, and the strip after Muỗi closed.
+namespace muoi
+
+const FN_STRIP_H: f32 = 36.0
+
+/// What the header calls the page, before the ›.
+fn fn_word(s: State) -> str {
+    if fn_field(s) is .Some(field) { return cut(field.label, 24) }
+    if !holds_fn(s) || is_slash(s.query) { return view_word(View.Functions) }
+    cut(if shown_run(s) is .Some(k) { s.fns.runs[k].title.clone() } else { fn_title(s) }, 32)
+}
+
+fn fn_title(s: State) -> str { if open_fn(s) is .Some(f) { f.title } else { "new function" } }
+
+fn fn_hint(s: State) -> str {
+    if !holds_fn(s) { return "find a function" }
+    let .Some(field) = fn_field(s) else { return "" }
+    if field.kind == FnKind.Choice { "← or → to choose" } else if s.fns.step == FnStep.Make { if s.fns.field == 0 { "what you will type to find it" } else { "up to three words, with commas, or empty" } } else if field.optional { "or leave it empty" } else { "" }
+}
+
+fn seconds(ns: u64) -> str { "${std.num.max<u64>(1, (ns + 500_000_000) / 1_000_000_000)} s" }
+
+fn fn_label(s: State) -> str {
+    if !holds_fn(s) { return if counted(s) == 1 { " function" } else { " functions" } }
+    if s.fns.step == FnStep.Made { return cut("made ${s.fns.id}", 30) }
+    let .Some(k) = shown_run(s) else { return cut(fn_title(s), 24) }
+    if s.fns.runs[k].why.len() > 0 { return "did not run" }
+    match s.fns.runs[k].over {
+        .None => "running · ${seconds(s.fns.runs[k].took)}"
+        .Some(.Code(0u8)) => "done in ${seconds(s.fns.runs[k].took)}"
+        .Some(.Code(code)) => "failed with code $code"
+        .Some(.Killed) => "failed: macOS ended it"
+        .Some(.Stopped) => "stopped"
+    }
+}
+
+fn fn_hints(s: State) -> str {
+    if !holds_fn(s) { return if s.rows.len() == 0 && s.query.len() == 0 { "↵ make one · esc back" } else { "${hint(s, ACTIONS, "actions")}${hint(s, NEW_FUNCTION, "new")}↵ open · esc back" } }
+    match s.fns.step {
+        .Allow | .Sure => "↵ run it · esc back"
+        .Fill | .Make => {
+            let what = if s.fns.step == FnStep.Make { "make it" } else { "run" }
+            if s.fns.field + 1 >= s.fns.values.len() { "esc back · ↵ $what" } else { "esc back · ⌘↵ $what · ↵ next" }
+        }
+        .Show => if shown_run(s) is .Some(k) && s.fns.runs[k].over is .None { "${hint(s, STOP_FUNCTION, "stop")}esc back" } else { "${hint(s, COPY_ITEM, "copy")}↵ run again · esc back" }
+        .Made => "⌘↵ run · ↵ edit · esc back"
+        .List => ""
+    }
+}
+
+/// What a row says after the title, and at the right edge.
+fn fn_row_words(s: State, f: Function) -> (str, str) {
+    let about = if f.wrong.len() > 0 { f.wrong.clone() } else if s.view != View.Functions { "function" } else if f.about.len() > 0 { f.about.clone() } else { f.id.clone() }
+    if run_named(s, f.id) is .Some(k) {
+        if s.fns.runs[k].over is .None { return (about, "running") }
+        if s.fns.runs[k].fresh { return (about, if failed(s.fns.runs[k]) { "failed" } else { "done" }) }
+    }
+    if s.view == View.Functions && fn_chord(s, f.id) is .Some(chord) { return (about, chord_text(chord, s.leader)) }
+    let asks = ""
+    for field in f.fields { if !field.optional { asks.push("${if asks.len() > 0 { "," } else { "" }} ${field.label}") } }
+    (about, if asks.len() > 0 && f.wrong.len() == 0 { "+$asks" } else { "" })
+}
+
+/// One dot for each letter of a password.
+fn hidden_text(text: str) -> str {
+    let out = ""
+    for at in 0..text.len() { if !splits_char(text, at) { out.push("•") } }
+    out
+}
+
+fn draw_fn(s: State, lk: Look, mut v: ui.View<Msg>) {
+    match s.fns.step {
+        .Allow | .Sure => if open_fn(s) is .Some(f) { draw_fn_question(s, f, lk, mut v) }
+        .Fill | .Make => draw_fn_form(s, fn_fields(s), lk, mut v)
+        .Show => if shown_run(s) is .Some(k) {
+            if s.fns.runs[k].why.len() > 0 { v.row("why", ui.Box { w: .Fill, h: .Fixed(room(s)), pad: ui.Insets { left: ANSWER_X + 2.0, top: 4.0 } }) { mut v => v.text("t", cut(s.fns.runs[k].why, prose_cols(s)), lk.text) } } else { draw_fn_text(s, "fnrun", s.fns.runs[k].page, lk, mut v) }
+        }
+        .Made => draw_fn_text(s, "fnmade", s.fns.made, lk, mut v)
+        .List => {}
+    }
+}
+
+/// What the user says yes to.
+fn question_lines(s: State, f: Function) -> Vec<str> {
+    let about = if f.about.len() > 0 { f.about.clone() } else { "It does not say what it does." }
+    if s.fns.step == FnStep.Sure {
+        let lines: Vec<str> = ["Run ${f.title}?", about]
+        for i in 0..std.num.min<u64>(f.fields.len(), s.fns.values.len()) { lines.push("${f.fields[i].label}: ${if s.fns.values[i].len() == 0 { "empty" } else if f.fields[i].kind == FnKind.Password { hidden_text(s.fns.values[i]) } else { s.fns.values[i].clone() }}") }
+        lines.push("")
+        lines.push("Its file says to ask every time.")
+        return lines
+    }
+    let known = false
+    for a in s.fns.allowed { if a.ends_with(" ${f.id}") { known = true } }
+    let lines: Vec<str> = [if known { "${f.title} changed. Run it?" } else { "Run ${f.title}?" }, about, short_path(f.path, s.home), "${f.runs} runs it", "", "It can read your files and go online, as any program.", "It gets none of Muỗi's permissions or tokens."]
+    for field in f.fields { if field.kind == FnKind.Password { lines.push("While it runs, every account on this Mac can read its password."); break } }
+    lines.push("Muỗi asks again when this file changes,")
+    lines.push("but not when a program that it calls does.")
+    lines
+}
+
+fn draw_fn_question(s: State, f: Function, lk: Look, mut v: ui.View<Msg>) {
+    let cols = ((inner_w(s) - 40.0) / lk.em).to_u64()
+    let lines: Vec<str> = []
+    for line in question_lines(s, f) { if line.len() == 0 { lines.push("") } else { for part in wrapped(line, cols, 2) { lines.push(cut(part, cols)) } } }
+    invite(s, lines, "run it", lk, mut v)
+}
+
+fn draw_fn_form(s: State, fields: Vec<FnField>, lk: Look, mut v: ui.View<Msg>) {
+    if s.fns.values.len() != fields.len() { return }
+    let w = inner_w(s)
+    let heads: Vec<str> = []
+    let label: u64 = 6
+    for f in fields { heads.push(""); label = std.num.max<u64>(label, std.num.min<u64>(columns(f.label), 22)) }
+    let label_w = (label + 3).to_f32() * lk.em
+    let chars = std.num.max<f32>(4.0, (w - 34.0 - label_w) / lk.em).to_u64()
+    let lay = lay_out(heads, lk.row, 0.0, 0.0, fields.len().to_f32() * lk.row)
+    v.stack("list", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        selection("sel_fn", window_at(lay, 0.0, 0.0), s.fns.field, ui.Size { w, h: lay.h }, false, lk, mut v)
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for i in 0..fields.len() {
+                v.row("f$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+                    v.on_click(.Fn(.Field(i)))
+                    v.spacer("gut", .Fixed(22.0), .Fixed(1.0))
+                    v.text_box("l", cut(fields[i].label, 22), .Fixed(label_w), .Hug, lk.muted)
+                    let value = s.fns.values[i]
+                    if fields[i].kind == FnKind.Choice {
+                        let names: Vec<str> = []
+                        for o in fields[i].options { names.push(o.0.clone()) }
+                        draw_options(names, value, chars, lk, mut v)
+                    } else if value.len() == 0 { v.text("v", "empty", lk.faint) } else { v.text("v", cut(if fields[i].kind == FnKind.Password { hidden_text(value) } else { value }, chars), lk.text) }
+                }
+            }
+        }
+    }
+}
+
+fn draw_fn_text(s: State, key: str, t: FnText, lk: Look, mut v: ui.View<Msg>) {
+    let line = prose_line_h(s)
+    let h = room(s)
+    let shown = text_window(key, t, line, h, mut v)
+    v.stack("list", strip(h)) { mut v =>
+        v.list("over", strip(h), slid(shown)) { mut v =>
+            v.col("rows", strip(h + shown.shift)) { mut v =>
+                for seat in shown.seats {
+                    if seat.i >= t.rows.len() { break }
+                    v.row("l${seat.i}", ui.Box { w: .Fill, h: .Fixed(line), align: .Center, pad: ui.Insets { left: ANSWER_X + 2.0 } }) { mut v => v.text("t", t.row(seat.i), lk.text) }
+                }
+            }
+        }
+        soft_edges(shown, h, lk, mut v)
+    }
+}
+
+/// Whether the wheel turns the text of a page.
+fn has_fn_text(s: State) -> bool { holds_fn(s) && !is_slash(s.query) && (s.fns.step == FnStep.Made || shown_run(s) is .Some(_)) }
+
+fn turn_fn(mut s: State, by: f32, notched: bool) {
+    let line = prose_line_h(s)
+    let h = room(s)
+    if shown_run(s) is .Some(k) { s.fns.runs[k].page.turn(by, notched, line, h) } else if s.fns.step == FnStep.Made { s.fns.made.turn(by, notched, line, h) }
+}
+
+fn rest_fn(mut s: State) {
+    let line = prose_line_h(s)
+    let h = room(s)
+    if shown_run(s) is .Some(k) { s.fns.runs[k].page.rest(line, h) } else if s.fns.step == FnStep.Made { s.fns.made.rest(line, h) }
+}
+
+/// The blood on the line under the search bar: a drop runs along it while the function runs, and it
+/// fills when the function did what it should.
+fn draw_fn_beat(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(k) = shown_run(s) else { return }
+    if is_slash(s.query) { return }
+    let running = s.fns.runs[k].over is .None
+    if !running && s.fns.full == 0 { return }
+    let w = win_w(s)
+    let y = 10.0 + head_h(s) + 0.5
+    let ink = c(lk.p.accent)
+    v.canvas_static("fnbeat", ui.Size { w, h: y + 12.0 }) { mut cx =>
+        let from = PAD
+        let to = w - PAD
+        if s.reduced { cx.line(ui.canvas.Pt.new(from, y), ui.canvas.Pt.new(to, y), ui.canvas.StrokeStyle { width: 1.0, ink }); return }
+        if !running {
+            let end = from + (to - from) * std.num.min<f32>(1.0, s.fns.beat * 2.2)
+            let tall = 0.8 + 2.6 * std.num.max<f32>(0.0, std.f32.sin(3.14159 * std.num.min<f32>(1.0, s.fns.beat * 1.05)))
+            cx.line(ui.canvas.Pt.new(from, y), ui.canvas.Pt.new(end, y), ui.canvas.StrokeStyle { width: tall, ink, caps: ui.CAP_ROUND })
+            return
+        }
+        let mid = from + (to - from) * swing(s.fns.beat)
+        for i in 0..12u64 {
+            let a = std.num.max<f32>(from, mid - 190.0 + i.to_f32() * 15.8)
+            let b = std.num.max<f32>(from, mid - 190.0 + (i + 1).to_f32() * 15.8)
+            if b > a { cx.line(ui.canvas.Pt.new(a, y), ui.canvas.Pt.new(b, y), ui.canvas.StrokeStyle { width: 1.0, ink: lk.tint(lk.p.accent, (i + 1).to_f32() / 12.0) }) }
+        }
+        // The drop hangs under the line, with a tail that thins out behind it.
+        let heavy = 6.4 * std.f32.pow(std.num.max<f32>(0.0, std.f32.sin(3.14159 * s.fns.beat)), 0.6)
+        for i in 0..96u64 {
+            let off = i.to_f32() * 1.5 - 120.0
+            let x = mid + off
+            if x < from || x > to { continue }
+            let near = std.f32.exp(-(off * off) / 52.0)
+            let tail = if off < 0.0 { 0.34 * std.f32.exp(off / 30.0) } else { 0.0 }
+            let deep = heavy * std.num.max<f32>(near, tail)
+            if deep > 0.2 { cx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x, y + deep), ui.canvas.StrokeStyle { width: 1.7, ink }) }
+        }
+    }
+}
+
+/// As wide as its words, up to the width of the panel.
+fn fn_strip_w(s: State) -> f32 {
+    let .Some(strip) = s.fns.strip else { return 200.0 }
+    let em = text_pt(s) * 0.605
+    std.num.min<f32>(win_w(s), 58.0 + (columns(cut(strip.title, 32)) + std.num.min<u64>(columns(strip.text), 80) + 2).to_f32() * em)
+}
+
+/// At the place of the search bar, in the middle.
+fn fn_strip_at(s: State) -> ui.app.Point { ui.app.Point { x: s.origin.x + (win_w(s) - fn_strip_w(s)) / 2.0, y: s.origin.y + win_h(s) - FN_STRIP_H } }
+
+fn draw_fn_strip(s: State, mut v: ui.View<Msg>) {
+    let .Some(strip) = s.fns.strip else { return }
+    let lk = look(s, mut v)
+    let title = cut(strip.title, 32)
+    let room = std.num.max<f32>(6.0, (fn_strip_w(s) - 54.0) / lk.em).to_u64()
+    let box_st = v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: FN_STRIP_H / 2.0, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0 })
+    v.row("strip", ui.Box { style: box_st, w: .Fill, h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(15.0, 0.0) }) { mut v =>
+        mark(lk, mut v)
+        v.text("title", title, lk.muted)
+        v.text("say", cut(strip.text, if room > columns(title) + 6 { room - columns(title) - 1 } else { 5 }), if strip.bad { lk.accent } else { lk.text })
+    }
+}

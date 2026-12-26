@@ -37,6 +37,17 @@ One spring, `behind`, says how far the blood hangs back towards the row before. 
 | `LEFT_EDGE`, `RIGHT_EDGE` | 0.2 s for the edge that goes first, 0.36 s for the edge that follows | The blood is pulled along, not moved as one piece |
 | `FOLD` | 0.2 s, no bounce | A tab gives its room to the typed text before the two can touch |
 
+## A function that runs
+
+[`fn_page.blood`](../src/functions/fn_page.blood). While the page of a running function is open, blood goes along the line under the search bar. When the function ends, it fills the line once and is gone.
+
+| Number | Value | Why |
+|---|---|---|
+| `BEAT_NS` | 2.6 s | Slow enough to read the output below it |
+| `FULL_NS` | 0.42 s | Seen once, and nothing waits for it |
+
+With Reduce Motion the line is red while the function runs, and nothing moves.
+
 ## The compact bar
 
 [`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). The list leaves the bar as one mouthful of blood, and the bar swallows it again.

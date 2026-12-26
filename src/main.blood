@@ -67,6 +67,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let telling = told.sink()
             let me = own_path()
             let env = extension_env(home)
+            let wants = std.sync.Channel.new<FnAsk>(64)
+            let prints = std.sync.Channel.new<FnNews>(64)
+            let want = wants.sink()
+            let printing = prints.sink()
+            let own_env = env.clone()
+            let own_name = me.clone()
+            let doer = fork { run_functions(home, own_env, own_name, wants, printing) }
+            let functions = FnWire { ask: move want, news: move prints }
             let runner = fork { run_programs(home, env, me, orders, telling) }
             let programs = ExtWire { ask: move order, news: move told }
             let looks = std.sync.Channel.new<UpdateAsk>(8)
@@ -85,7 +93,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let keeper_of_store = fork { run_store(home, store_dir, gets, bringing) }
             let store = StoreWire { ask: move get, news: move brought }
             let current: Option<Task> = .Some(move wire)
-            let code = run(mut current, files, programs, updates, store)
+            let code = run(mut current, files, programs, functions, updates, store)
             close_store_wire(move store)
             keeper_of_store.join_ok()
             bringing.release()
@@ -94,6 +102,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             updater.join_ok()
             finding.release()
             looks.release()
+            close_fn_wire(move functions)
+            doer.join_ok()
+            printing.release()
+            wants.release()
             close_ext_wire(move programs)
             runner.join_ok()
             telling.release()
@@ -192,7 +204,7 @@ fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>
     next_icon = 0
 }
 
-fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: UpdateWire, store: StoreWire) -> u8 needs { Speaker, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.Unsafe, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire) -> u8 needs { Speaker, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.Unsafe, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
     // What Muỗi writes is for this user alone.
     let _ = Mac.umask(0o077u16)
     stay_out_of_dock()
@@ -209,6 +221,10 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: Upda
     read_store(mut s, read_list("store"))
     // The shortcuts of extensions need their list before the panel shows.
     if s.features.contains(Feature.Extensions) { s.ext.asks.push(ExtAsk.Look) }
+    s.fns.allowed = read_list("functions")
+    s.fns.hidden = read_list("functions-hidden")
+    s.fns.keys = fn_keys_from(read_list("functions-keys"))
+    if s.features.contains(Feature.Functions) { s.fns.asks.push(FnAsk.Look) }
     s.update.app = app_of_program(own_path())
     s.update.version = version_of(s.update.app)
     read_updates(mut s.update, read_list("updates"))
@@ -229,6 +245,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: Upda
     let box_turns: u64 = 0
     let link_keys: Vec<(u64, Chord)> = []
     let ext_keys: Vec<(u64, Chord)> = []
+    let fn_keys: Vec<(u64, Chord)> = []
     s.caps.on = read_list("caps").contains("lead=on")
     s.caps.ask = CapsAsk.Check
     run_caps(mut s)
@@ -305,8 +322,10 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: Upda
         if s.shown && run_news(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel); drawing = true }
         let ext_wait = run_extensions(mut s, mut r, programs, std.sys.Clock.now())
         ext_wait = std.num.min<u64>(ext_wait, run_store_wire(mut s, mut r, store, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()))
+        let fn_wait = run_fns(mut s, mut r, functions, std.sys.Clock.now())
         if s.ext.shows_folder { s.ext.shows_folder = false; show_programs(mut s) }
-        if ready && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) { r.request_quit() }
+        // An update restarts Muỗi, which ends every function and forgets what it printed.
+        if ready && !needs_muoi_up(s, std.sys.Clock.now()) && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) { r.request_quit() }
         sound(mut s, mut sounds)
         if s.done && s.shown {
             s.shown = false
@@ -350,6 +369,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: Upda
             // No fade: macOS can hold a window's alpha changes back for half a second.
             s.shown = true
             if s.features.contains(Feature.Extensions) { s.ext.asks.push(ExtAsk.Look) }
+            if s.features.contains(Feature.Functions) { s.fns.asks.push(FnAsk.Look) }
             s.cue = .Some(Cue.Show)
             if ready { let _ = r.send(mut s, Win.Panel, .Boot, on) }
             if take_landing(mut s) is .Some(k) { let _ = r.send(mut s, Win.Panel, .Ext(.Call(k)), on) }
@@ -372,7 +392,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: Upda
         run_job(mut s, mut r)
         sound(mut s, mut sounds)
         if s.caps.ask != CapsAsk.None { run_caps(mut s); r.invalidate(Win.Panel) }
-        if ready { sync_hotkeys(mut s, mut r, mut hotkeys); sync_chords(mut s, mut r, LINK_HOTKEY, wanted_links(s), mut link_keys); sync_chords(mut s, mut r, EXT_HOTKEY, if s.settings.recording { [] } else { s.ext.chords.clone() }, mut ext_keys) }
+        if ready { sync_hotkeys(mut s, mut r, mut hotkeys); sync_chords(mut s, mut r, LINK_HOTKEY, wanted_links(s), mut link_keys); sync_chords(mut s, mut r, EXT_HOTKEY, if s.settings.recording { [] } else { s.ext.chords.clone() }, mut ext_keys); sync_chords(mut s, mut r, FN_HOTKEY, if s.settings.recording { [] } else { s.fns.chords.clone() }, mut fn_keys) }
         if s.shown && flow_to(mut s, std.sys.Clock.now()) {
             change_look(mut s, mut r, mut icons, mut next_icon)
             // The work above took time that the blood should not skip.
@@ -440,7 +460,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, updates: Upda
         let busy = scan_due || !ready || next_icon < icons.len() || reading || looking || picturing || s.fonts.picking && !fonts_read(s)
         let watching = s.shown && s.view == View.Monitor
         if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
-        link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, note_wait), ext_wait)
+        link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, note_wait), std.num.min<u64>(ext_wait, fn_wait))
         let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves { 4 } else if watching { until(s.monitor.due) } else if s.shown && s.gulp.next > 0 { until(s.gulp.next) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(clip_wait, improve_wait)))
     }

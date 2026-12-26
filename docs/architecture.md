@@ -118,6 +118,8 @@ flowchart TD
 | `extensions/store.blood`, `store_page.blood`, `store_run.blood`, `catalogue.blood` | The store: when to look and what ↵ does, how it looks, the thread that downloads and proves, and the signed list |
 | `extensions/owned.blood`, `ext_settings.blood`, `ext_pics.blood` | What the user chose for each extension, their pages in settings, and their pictures |
 | `extensions/store_tool.blood`, `store_files.blood`, `store_rules.blood`, `store_pack.blood` | The tool of the store, which is a program of its own: checks an extension against the rules, packs them all and signs the list |
+| `functions/functions.blood`, `fn_page.blood` | The open function: its question, form and result, what each key does, its shortcuts, and how it looks |
+| `functions/fn_files.blood`, `fn_run.blood`, `fn_text.blood` | The folder of scripts and their headers, the thread that runs them and reads what they print, and that text as rows |
 | `settings/settings.blood`, `settings_page.blood`, `keyboard.blood` | What the settings hold, how they look, and the keyboard shown while you record a shortcut |
 | `settings/appearance.blood`, `fonts.blood` | The controls and the preview of the look page, and the font list |
 | `update/update.blood`, `update_run.blood` | When Muỗi looks for a new version, and the thread that gets it, proves it and trades the two apps |
@@ -133,6 +135,7 @@ flowchart TD
 - **A token never leaves the Keychain and the worker thread.** A Claude key is in state only while its page is open. Neither is in defaults, logs or the arguments of a process.
 - **An extension runs without Muỗi's permissions.** Muỗi starts itself with `--run-extension`, and that process turns into the program after telling macOS that it answers for itself. Never start one in another way.
 - **An extension runs only with the files the user said yes to.** The hash is taken right before each start. Everything about the program happens on its own thread, so the panel never waits for it.
+- **A function goes on when the user leaves.** It starts through `start_alone`, so it has no permissions of Muỗi either. `needs_muoi_up` keeps an update from ending it halfway.
 - **The store has a key of its own.** Its list is signed, only ever gets newer, and names the SHA-256 of each zip and of the files in it. Files are proven in a hidden folder, then trade places with the old ones. What the user changed or made is never replaced without a second yes.
 - **An extension is updated on its own only when it reaches no further.** A new command or a new word in `uses` waits for the user.
 - **One sound for one action.** `cue_of` finds it from what the action changed. Set `s.cue` only for what that cannot see, and use `refuse` and `tell` for messages.

@@ -21,7 +21,7 @@ pub enum Page { General, Look, Keys, Account, Of(Feature), Store, Ext(u64) }
 pub struct Group { name: str, items: Vec<Item> }
 
 @derive(Copy, Eq)
-pub enum Item { Leader, Caps, Key(u64), Choice(u64), Taste(u64), Account, Usage, ApiKey, Access, Folder, Programs, Version, News, StoreOpen, StoreLook, ExtKey, ExtVersion, ExtAuto, ExtFolder, ExtRemove }
+pub enum Item { Leader, Caps, Key(u64), Choice(u64), Taste(u64), Account, Usage, ApiKey, Access, Folder, Programs, Version, News, StoreOpen, StoreLook, ExtKey, ExtVersion, ExtAuto, ExtFolder, ExtRemove, FnFolder, FnNew, FnKey(u64) }
 
 fn settings_id() -> ui.Id { ui.key("root").child("main").child("in").child("set") }
 
@@ -87,6 +87,7 @@ fn page_groups(s: State, page: Page) -> Vec<Group> {
             if f == Feature.Notes { choices.push(Item.Folder) }
             if f == Feature.Extensions { choices.push(Item.Programs) }
             if choices.len() > 0 { out.push(Group { name: if f == Feature.Monitor { "limits" } else if f == Feature.Links { "a link's own shortcut" } else if f == Feature.Files { "also look in" } else if f == Feature.Notes { "a note" } else if f == Feature.Extensions { "where they are" } else { "history" }, items: choices }) }
+            if f == Feature.Functions { for g in fn_groups(s) { out.push(Group { name: g.name.clone(), items: g.items.clone() }) } }
             if keys.len() > 1 { out.push(Group { name: if f == Feature.Improve { "in the box" } else if f == Feature.Ask { "inside Muỗi" } else if f == Feature.Notes { "in notes" } else { "in the list" }, items: key_items(keys[1..keys.len()].to_vec()) }) }
             out
         }
@@ -100,7 +101,7 @@ fn page_items(s: State, page: Page) -> Vec<Item> {
 }
 
 /// Every shortcut goes by the name of what it opens on the page that lists them all.
-fn item_label(page: Page, item: Item) -> str {
+fn item_label(s: State, page: Page, item: Item) -> str {
     match item {
         .Leader => "leader key"
         .Caps => "use Caps Lock as ⌥"
@@ -121,6 +122,7 @@ fn item_label(page: Page, item: Item) -> str {
         .ExtAuto => "update on its own"
         .ExtFolder => "files"
         .ExtRemove => "move to Trash…"
+        .FnFolder | .FnNew | .FnKey(_) => fn_item_label(s, item)
     }
 }
 
@@ -148,6 +150,7 @@ fn item_about(s: State, page: Page, item: Item) -> str {
         .Version => update_about(s)
         .News => "in this version"
         .StoreOpen | .StoreLook | .ExtKey | .ExtVersion | .ExtAuto | .ExtFolder | .ExtRemove => ext_item_about(s, item)
+        .FnFolder | .FnNew | .FnKey(_) => fn_item_about(s, item)
     }
 }
 
@@ -162,7 +165,7 @@ fn pages(s: State, query: str) -> Vec<Page> {
     let typed = plain(query)
     all.retain(|p| {
         if std.text.contains(plain(page_name(s, p)), typed) { return true }
-        for item in page_items(s, p) { if std.text.contains(plain(item_label(p, item)), typed) { return true } }
+        for item in page_items(s, p) { if std.text.contains(plain(item_label(s, p, item)), typed) { return true } }
         false
     })
     all
@@ -253,6 +256,7 @@ fn change_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
         .Version => press_update(mut s)
         .News => go(mut s, View.News, mut cmds)
         .StoreOpen | .StoreLook | .ExtKey | .ExtVersion | .ExtAuto | .ExtFolder | .ExtRemove => change_ext_item(mut s, item, mut cmds)
+        .FnFolder | .FnNew | .FnKey(_) => change_fn_item(mut s, item, mut cmds)
         .Access => if !s.clip.trusted { need_access(mut s, View.Settings, .None) } else { s.note = "on. To turn it off, use Accessibility in System Settings" }
     }
 }
@@ -321,6 +325,11 @@ fn record(mut s: State, chord: Chord, mut cmds: ui.Cmds<Msg>) {
     }
     if open_item(s) is .Some(.ExtKey) {
         record_ext(mut s, chord)
+        focus_view(s, mut cmds)
+        return
+    }
+    if open_item(s) is .Some(.FnKey(k)) {
+        record_fn(mut s, k, chord)
         focus_view(s, mut cmds)
         return
     }
@@ -397,6 +406,7 @@ fn reset_key(mut s: State) {
     }
     if open_item(s) is .Some(.Leader) { set_leader(mut s, LEADER); return }
     if open_item(s) is .Some(.ExtKey) && open_page(s) is .Some(page) && page_ext(s, page) is .Some(ext) { chord_ext(mut s, ext.id, ""); return }
+    if open_item(s) is .Some(.FnKey(k)) && k < s.fns.list.len() { chord_fn(mut s, s.fns.list[k].id, ""); return }
     let .Some(.Key(i)) = open_item(s) else { return }
     s.note = ""
     let usual = default_chord(i, s.leader)
@@ -433,6 +443,7 @@ fn settings_hint(s: State) -> str {
         return if open_items(s).len() > 0 { "↵ on/off · → options · esc back" } else { "↵ on/off · esc back" }
     }
     if open_item(s) is .Some(item) && ext_item_hint(s, item) is .Some(words) { return words }
+    if open_item(s) is .Some(item) && fn_item_hint(item) is .Some(words) { return words }
     if open_item(s) is .Some(.Choice(_)) { return "←→ change · esc back" }
     if open_item(s) is .Some(.Account) { return if is_connected(s) { "↵ sign out · ← back" } else { "↵ Continue with ChatGPT · ← back" } }
     if open_item(s) is .Some(.Usage) || open_item(s) is .Some(.News) { return "↵ open · ← back" }
@@ -523,6 +534,6 @@ test "the shortcuts page lists only features that are on" {
 
 test "settings find a page by its name or by a row on it" {
     assert pages(with_features(all_features()), "force") == [Page.Keys, Page.Of(Feature.ForceQuit)]
-    assert pages(with_features(all_features()), "move") == [Page.Keys, Page.Of(Feature.Notes)]
+    assert pages(with_features(all_features()), "move") == [Page.Keys, Page.Of(Feature.Notes), Page.Of(Feature.Functions)]
     assert pages(with_features([]), "heavy").len() == 0
 }

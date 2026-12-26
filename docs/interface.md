@@ -33,6 +33,8 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | A short word that finds a quick link first | alias |
 | A word that groups quick links | tag |
 | A small program that the user adds, shown by Muỗi | extension |
+| A script of the user's own, found by its name | function |
+| Start a function | run; it is *running*, then *done* or *failed* |
 | Where Muỗi gets extensions that it has checked | store |
 | Put an extension from the store on this Mac | install |
 | What an extension shows: a list, a page, a form or a text to type | screen |
@@ -50,7 +52,7 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | Number, icon | Where the row is and what it is. A page of Muỗi has its own icon, never an app's |
 | Name | The name, cut with `…` when it is long |
 | After the name | One muted line, only when the name does not say enough. For an app that is its folder, and only when another row has the same name. For a quick link it is its alias. For a file it is always its folder, because many files share a name |
-| Right edge | One thing: *open* for an open app, the shortcut that does the same, the value the list is sorted by, or what a quick link still asks for, as `+ owner repo`. Otherwise empty |
+| Right edge | One thing: *open* for an open app, the shortcut that does the same, the value the list is sorted by, or what a quick link still asks for, as `+ owner repo`. For a function, what it asks for, as `+ file, shelf`, and *running*, *done* or *failed* until the user looks. Otherwise empty |
 | Title over rows | Why these rows are together |
 
 Put no other state at the right edge. If every row would say the same, say it once in the title or the footer, or leave it out.
