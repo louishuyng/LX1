@@ -4,6 +4,8 @@ What changed for people who use Muỗi, newest first. The text under a version b
 
 ## Unreleased
 
+- **Emoji and symbols**: type `/emoji`, then search in English or Vietnamese, with or without accents. Press <kbd>↵</kbd> to paste or <kbd>⇧⌘C</kbd> to copy. The last 16 you pasted appear first. Choose a skin tone in settings.
+
 - **Glass**: the screen behind Muỗi glows through it, and words stay easy to read. Pick *glass* or *solid* in settings, under *look*. With Reduce Transparency or Increase Contrast on in macOS, Muỗi is solid.
 - **Links in notes**: a task box or an earlier bracket no longer turns the words before a link into part of it.
 - **Google and ask as tabs**: type anything, and both stand at the end of the search bar with their shortcuts. Press <kbd>⌘G</kbd> or <kbd>⌘J</kbd>, or click a tab, and your text goes there at once. After five uses of a shortcut its tab is only an icon; hold <kbd>⌘</kbd> to see the keys again.

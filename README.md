@@ -146,6 +146,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Monitor** | CPU, memory and disk by app, with filters | <kbd>⌥M</kbd> from any app, or type `/monitor` |
 | **Force quit** | Ends an app that hangs, after asking twice | <kbd>⌃⇧Q</kbd>, twice |
 | **Clipboard** | Finds text, links, colours and images you copied, and pastes them into the app you came from. Off until you say yes | <kbd>⌥V</kbd> from any app, or type `/clipboard` |
+| **Emoji** | Finds emoji and symbols in English or Vietnamese, with or without accents. Keeps the last 16 you pasted and lets you choose a skin tone in settings | Type `/emoji`, then <kbd>↵</kbd> to paste, <kbd>⇧⌘C</kbd> to copy, or <kbd>Tab</kbd> to change groups |
 | **Improve** | Rewrites the text you selected in any app with your own ChatGPT plan, shows what changed, and replaces it when you agree | Select text, then <kbd>⌥I</kbd> |
 | **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
