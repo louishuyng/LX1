@@ -40,8 +40,13 @@ pub struct Functions {
     sure: bool = false
     made: FnText = FnText {}
     back: FnBack = FnBack {}
-    /// Opens once the panel shows and the folder was read.
+    /// Whether the question on the page came by itself, and until which clock time it takes no yes. 0: the
+    /// clock has not begun.
+    itself: bool = false
+    early: Option<u64> = .None
+    /// Opens once the panel shows and the folder was read. `lands_itself`: not because the user called it.
     landing: str = ""
+    lands_itself: bool = false
     copies: bool = false
     edits: str = ""
     drops: str = ""
@@ -55,6 +60,8 @@ pub struct Functions {
 @derive(Eq) pub enum FnMsg { Field(u64), Send, Stop, Copy, Edit, New, Hide, Drop, Call(u64) }
 
 const LONGEST_ANSWER: u64 = 100_000
+/// A ↵ this soon was meant for the page before.
+const EARLY_NS: u64 = 500_000_000
 const STRIP_NS: u64 = 2_400_000_000
 const BAD_STRIP_NS: u64 = 4_000_000_000
 const BEAT_NS: u64 = 2_600_000_000
@@ -126,6 +133,8 @@ fn close_function(mut s: State) {
     s.fns.field = 0
     s.fns.changed = false
     s.fns.sure = false
+    s.fns.itself = false
+    s.fns.early = .None
     s.fns.made = FnText {}
 }
 
@@ -140,6 +149,8 @@ fn turn_to(mut s: State, step: FnStep, id: str) {
     s.fns.step = step
     s.fns.id = id.clone()
     s.fns.sure = false
+    s.fns.itself = false
+    s.fns.early = .None
     s.query = ""
     s.note = ""
     s.menu = Menu {}
@@ -178,6 +189,21 @@ fn open_function(mut s: State, i: u64) {
     }
 }
 
+/// `open_function` where the user did not ask for the page: the file changed under the one they were on.
+fn reopen_function(mut s: State, i: u64) {
+    open_function(mut s, i)
+    if s.fns.step == FnStep.Allow { s.fns.itself = true; s.fns.early = .Some(0) }
+}
+
+/// Begins and ends the time in which a question that came by itself takes no yes. Returns the milliseconds
+/// until its end.
+fn time_question(mut s: State, now: u64) -> u64 {
+    let .Some(end) = s.fns.early else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let until = if end == 0 { now + EARLY_NS } else { end }
+    s.fns.early = if now < until { .Some(until) } else { .None }
+    if now < until { (until - now) / 1_000_000 + 1 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
 fn ask_or_run(mut s: State, f: Function) {
     if f.fields.len() > 0 {
         turn_to(mut s, FnStep.Fill, f.id)
@@ -202,7 +228,7 @@ fn first_values(fields: Vec<FnField>, kept: Vec<str>) -> Vec<str> {
 /// The only place that asks for a run. The file may have changed since its yes, on whatever page this is.
 fn start_run(mut s: State, f: Function) {
     if !is_allowed(s, f) {
-        if fn_named(s, f.id) is .Some(i) { open_function(mut s, i) }
+        if fn_named(s, f.id) is .Some(i) { reopen_function(mut s, i) }
         return
     }
     let n: u64 = 0
@@ -301,7 +327,7 @@ fn in_fn(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         .Escape | .Erase => leave_fn(mut s)
         .Down => turn_fn(mut s, prose_line_h(s), true)
         .Up => turn_fn(mut s, 0.0 - prose_line_h(s), true)
-        .Fn(.Send) => if s.fns.step == FnStep.Made && fn_named(s, s.fns.id) is .Some(i) { open_function(mut s, i) }
+        .Fn(.Send) => if s.fns.step == FnStep.Made && fn_named(s, s.fns.id) is .Some(i) { reopen_function(mut s, i) }
         // Only a slash means something here.
         .Query(text) => return !is_slash(text)
         .Select(_) | .OpenNth(_) | .Force | .Google | .Complete => {}
@@ -316,9 +342,9 @@ fn enter_fn(mut s: State) {
     let f = s.fns.list[i].clone()
     match s.fns.step {
         // Only what was on the page is allowed; a file that changed since then asks again.
-        .Allow => { allow(mut s, f.id, s.fns.hash); open_function(mut s, i) }
+        .Allow => if s.fns.early is .None { allow(mut s, f.id, s.fns.hash); reopen_function(mut s, i) }
         .Sure => start_run(mut s, f)
-        .Show => if shown_run(s) is .Some(k) && s.fns.runs[k].over is .Some(_) { open_function(mut s, i) }
+        .Show => if shown_run(s) is .Some(k) && s.fns.runs[k].over is .Some(_) { reopen_function(mut s, i) }
         .Made => s.fns.edits = f.path.clone()
         .List | .Fill | .Make => {}
     }
@@ -385,6 +411,7 @@ fn call_function(mut s: State, id: str) {
     }
     if s.shown { if holds_fn(s) && s.fns.id == id { s.done = true } else { open_function(mut s, i) }; return }
     s.fns.landing = id.clone()
+    s.fns.lands_itself = false
     s.next = View.Open
     s.wanted = true
 }
@@ -402,17 +429,18 @@ fn hear_function(mut s: State, move news: FnNews, now: u64) {
             rechord_fns(mut s)
             let waits = s.fns.landing.clone()
             // What stands in the form was typed for the file as it was.
-            if s.fns.step == FnStep.Fill && open_fn(s) is .Some(f) && f.hash != s.fns.hash && fn_named(s, f.id) is .Some(i) { open_function(mut s, i) }
+            if s.fns.step == FnStep.Fill && open_fn(s) is .Some(f) && f.hash != s.fns.hash && fn_named(s, f.id) is .Some(i) { reopen_function(mut s, i) }
             if holds_fn(s) && s.fns.step != FnStep.Make && open_fn(s) is .None && shown_run(s) is .None { leave_fn(mut s) }
             if s.view == View.Functions && !holds_fn(s) || s.view == View.Open && s.query.len() > 0 { relist(mut s) }
             if s.shown && waits.len() > 0 {
                 s.fns.landing = ""
-                if fn_named(s, waits) is .Some(i) { open_function(mut s, i) }
+                if fn_named(s, waits) is .Some(i) { if s.fns.lands_itself { reopen_function(mut s, i) } else { open_function(mut s, i) } }
             }
         }
         .Changed { serial, .. } => {
             let .Some(k) = run_with(s, serial) else { return }
             s.fns.landing = s.fns.runs[k].id.clone()
+            s.fns.lands_itself = true
             if shown_run(s) == .Some(k) { leave_fn(mut s) }
             s.fns.runs.retain(|r| r.serial != serial)
             s.fns.asks.push(FnAsk.Look)
@@ -503,6 +531,7 @@ fn run_fns(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, now: u64)
     let wait = if s.fns.landing.len() > 0 { 8 } else if s.shown && s.fns.list.len() == 0 { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
     if time_runs(mut s, now) || heard { r.invalidate(Win.Panel) }
     if is_running(s) { wait = 60 }
+    wait = std.num.min<u64>(wait, time_question(mut s, now))
     if s.shown && shown_run(s) is .Some(k) {
         let running = s.fns.runs[k].over is .None
         let line = prose_line_h(s)
@@ -751,6 +780,7 @@ test "a function runs only after a yes to the file as it is now" {
     s.fns.list[1].hash = "d2"
     on(mut s, .Open, mut cmds)
     assert s.fns.step == FnStep.Allow && asked_run(mut s) == ["none"] && question_lines(s, s.fns.list[1])[0] == "Toggle Dock changed. Run it?"
+    for now in [1u64, 1 + EARLY_NS] { let _ = time_question(mut s, now) }
     on(mut s, .Open, mut cmds)
     assert asked_run(mut s).len() == 0 && s.done && s.fns.allowed.contains("d2 d.sh")
 }
@@ -779,6 +809,66 @@ test "a file that changed after its yes is asked about again, on every way to a 
         if way == "again" { open_function(mut s, i) } else if way == "shortcut" { s.shown = false; call_function(mut s, id); assert s.wanted; s.shown = true; hear_function(mut s, .Found(s.fns.list.clone()), 9) } else if way != "form" { on(mut s, .Open, mut cmds) }
         assert "$way: ${asked_run(mut s)}" == "$way: [none]" && !s.fns.allowed.contains("new $id")
         assert s.fns.step == FnStep.Allow && s.fns.hash == "new"
+    }
+}
+
+test "a question that comes by itself takes no yes for half a second" {
+    let cmds = ui.Cmds.new<Msg>()
+    // The question for every run, the form that is sent, the form that is open, the same question again, a
+    // result to run again, a new script, and a run that found another file.
+    for way in ["sure", "sent", "form", "question", "result", "made", "run"] {
+        let s = fn_state()
+        let i: u64 = 1
+        s.fns.list[i].mode = FnMode.Page
+        s.fns.list[i].sure = way == "sure"
+        if way == "sent" || way == "form" { s.fns.list[i].fields = [FnField { label: "side", optional: true }] }
+        if way == "question" { s.fns.allowed = [] }
+        open_function(mut s, i)
+        if way == "result" { end_run(mut s, 0, .Code(0u8), 5) }
+        if way == "made" { s.fns.runs = []; turn_to(mut s, FnStep.Made, "d.sh") }
+        s.fns.asks = []
+        let found = s.fns.list.clone()
+        found[i].hash = "new"
+        if way == "run" { hear_function(mut s, .Changed { serial: s.fns.serial, hash: "new" }, 6) }
+        hear_function(mut s, .Found(found), 7)
+        if way == "made" { on(mut s, .Fn(.Send), mut cmds) } else if way != "form" && way != "run" { on(mut s, .Open, mut cmds) }
+        assert "$way: ${s.fns.step == FnStep.Allow && s.fns.hash == "new"}" == "$way: true"
+        // Before the main loop turns, in the half second, by key and by click.
+        s.fns.asks = []
+        on(mut s, .Open, mut cmds)
+        assert time_question(mut s, 9) <= EARLY_NS / 1_000_000 + 1
+        on(mut s, .Open, mut cmds)
+        on(mut s, .Press("↵"), mut cmds)
+        let _ = time_question(mut s, 8 + EARLY_NS)
+        on(mut s, .Open, mut cmds)
+        assert "$way: ${asked_run(mut s)}" == "$way: [none]" && s.fns.step == FnStep.Allow && !s.fns.allowed.contains("new d.sh")
+        let left = s.clone()
+        on(mut left, .Escape, mut cmds)
+        assert !holds_fn(left) && !left.fns.itself && left.fns.early is .None
+        let _ = time_question(mut s, 9 + EARLY_NS)
+        on(mut s, .Open, mut cmds)
+        assert "$way: ${s.fns.allowed.contains("new d.sh")}" == "$way: true"
+    }
+}
+
+test "a question that the user opened takes a yes at once" {
+    let cmds = ui.Cmds.new<Msg>()
+    for way in ["row", "shortcut", "shortcut from another app", "shortcut after a run that found another file"] {
+        let s = fn_state()
+        s.fns.list[1].hash = "new"
+        if way == "row" {
+            on(mut s, .Query("toggle"), mut cmds)
+            on(mut s, .Open, mut cmds)
+        } else if way == "shortcut" { call_function(mut s, "d.sh") } else {
+            s.shown = false
+            s.fns.lands_itself = way != "shortcut from another app"
+            call_function(mut s, "d.sh")
+            s.shown = true
+            hear_function(mut s, .Found(s.fns.list.clone()), 9)
+        }
+        assert s.fns.step == FnStep.Allow && !s.fns.itself
+        on(mut s, .Open, mut cmds)
+        assert "$way: ${asked_run(mut s).len()}" == "$way: 0"
     }
 }
 
@@ -947,4 +1037,27 @@ test "a function has a shortcut of its own, which nothing else can take" {
     assert fn_keys_from(fn_key_lines(s.fns.keys)) == s.fns.keys && fn_keys_from(["opt+d a b.sh", "nonsense x", "opt+d"]) == [("a b.sh", "opt+d")]
     on(mut s, .Erase, mut cmds)
     assert fn_chord(s, "d.sh") is .None && s.fns.keys.len() == 0
+}
+
+test "a held return never answers a question that came by itself, and a new press does" {
+    provide { ui.WindowHost } {
+        let s = fn_state()
+        s.fns.list[1].hash = "new"
+        reopen_function(mut s, 1)
+        s.fns.early = .None
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(2048, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+        for mods in [ui.engine.MOD_REPEAT, 0u32] {
+            assert s.fns.step == FnStep.Allow && s.fns.asks.len() == 0
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: 13, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, sent_on)
+        }
+        assert s.fns.asks.len() == 1
+    }
+}
+
+fn sent_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
 }
