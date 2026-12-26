@@ -8,14 +8,14 @@ const PRESS_MS: i64 = 110
 
 /// `sel` counts the rows that `typed` leaves. `armed`: a row that loses something was chosen once and
 /// needs a second ↵. `held` are the modifier keys that are down, `fired` the action whose shortcut was
-/// pressed.
-pub struct Menu { open: bool = false, sel: u64 = 0, armed: bool = false, typed: str = "", held: ui.Mods = NO_KEYS, fired: Option<Action> = .None, slide: Slide = Slide {} }
+/// pressed. `apps`: the menu offers these apps to pick one from, and no actions.
+pub struct Menu { open: bool = false, apps: Vec<u64> = [], sel: u64 = 0, armed: bool = false, typed: str = "", held: ui.Mods = NO_KEYS, fired: Option<Action> = .None, slide: Slide = Slide {} }
 
 /// Work for the main loop: message handlers cannot call AppKit or start processes.
 pub enum Job { None, Run { app: u64, action: Action }, Reveal(str), CopyPath(str), CopyResult(str) }
 
 @derive(Copy, Eq)
-pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult }
+pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult, QuietApp(u64) }
 
 /// `live`: the app has a process. Menu bar apps have one without being marked as running.
 fn actions_for(app: App, live: bool, on: Vec<Feature>) -> Vec<Action> {
@@ -64,6 +64,7 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Unlearn => "reset ranking"
         .Deed(i) => if ext_pane(s) is .Some(pane) && i < ext_actions(pane.screen).len() { cut(ext_actions(pane.screen)[i].title, 30) } else { "" }
         .UnlearnAll => if armed { "again to reset all" } else { "reset all rankings…" }
+        .QuietApp(a) => s.apps[a].name.clone()
     }
 }
 
@@ -107,7 +108,7 @@ fn action_key(a: Action) -> Option<u64> {
         .NewNote => .Some(NEW_NOTE)
         .DropNote => .Some(DELETE_NOTE)
         // ↵ does the first one.
-        .OpenIt | .Paste | .AllowPaste | .Deed(_) => .None
+        .OpenIt | .Paste | .AllowPaste | .Deed(_) | .QuietApp(_) => .None
     }
 }
 
@@ -121,6 +122,11 @@ fn can_act(s: State) -> bool { !in_settings(s) && !holds_note(s) && !is_box(s) &
 
 /// What ⌘K offers for the selected row; empty when it offers nothing.
 fn selected_actions(s: State) -> Vec<Action> {
+    if s.menu.apps.len() > 0 {
+        let all: Vec<Action> = []
+        for a in s.menu.apps { if a < s.apps.len() { all.push(Action.QuietApp(a)) } }
+        return all
+    }
     if ext_pane(s) is .Some(pane) {
         let deeds: Vec<Action> = []
         if s.rows.len() > 0 || !(pane.screen is .List { .. }) { for i in 0..ext_actions(pane.screen).len() { deeds.push(Action.Deed(i)) } }
@@ -220,7 +226,7 @@ fn move_menu(mut s: State, down: bool) {
 
 fn find_action(mut s: State, move typed: str) {
     if !s.menu.open { return }
-    s.menu = Menu { open: true, typed, held: s.menu.held }
+    s.menu = Menu { open: true, apps: s.menu.apps.clone(), typed, held: s.menu.held }
 }
 
 /// esc takes back one thing at a time.
@@ -258,6 +264,7 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
         .FloatNote => { on_notes(mut s, .Swap(false), mut cmds); return }
         .NewNote => { on_notes(mut s, .New(false), mut cmds); return }
         .DropNote => { s.notes.delete = selected_note(s); return }
+        .QuietApp(a) => { s.snips.adds = .Some((s.apps[a].name.clone(), s.apps[a].path.clone())); return }
         _ => {}
     }
     if selected_app(s) is .Some(app) { s.job = Job.Run { app, action } } else if selected_link(s) is .Some(id) { do_link(mut s, id, action) } else { ask_clip(mut s, action) }
@@ -400,6 +407,7 @@ fn trash_app(mut s: State, app: u64) needs { Mac, std.sys.Process } {
 fn find_id() -> ui.Id { ui.key("root").child("menuw").child("menu").child("find").child("qwrap").child("q") }
 
 fn menu_title(s: State) -> str {
+    if s.menu.apps.len() > 0 { return "add an app…" }
     if ext_pane(s) is .Some(pane) && !(pane.screen is .List { .. }) { return ext_title(pane.screen) }
     if holds_fn(s) { return fn_word(s) }
     if s.sel >= s.rows.len() { return "" }
@@ -469,7 +477,7 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
             }
             v.stack("items", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
                 if list.len() == 0 {
-                    v.row("none", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0 } }) { mut v => v.text("t", "no action", lk.muted) }
+                    v.row("none", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0 } }) { mut v => v.text("t", if s.menu.apps.len() > 0 { "no match" } else { "no action" }, lk.muted) }
                     return
                 }
                 v.list("over", strip(h), slid(shown)) { mut v =>
@@ -506,7 +514,7 @@ fn find_row(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
             if s.menu.typed.len() == 0 {
                 v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
                     v.decorative()
-                    v.text("t", "find an action", lk.muted)
+                    v.text("t", if s.menu.apps.len() > 0 { "find an app" } else { "find an action" }, lk.muted)
                 }
             }
             v.field("q", "", s.menu.typed, ui.FieldSpec { w: .Fill, h: .Fixed(tall), style: st }, |move t| .Find(move t))
@@ -530,7 +538,7 @@ fn menu_row(s: State, i: u64, a: Action, hits: Vec<u64>, held: ui.Mods, lk: Look
     let fired = s.menu.fired == .Some(a)
     let fits = starts_with_keys(chord, held)
     let far = held != NO_KEYS && !fits && !armed
-    let keys = if armed || action_key(a) is .None && chord is .None { "↵" } else if chord is .Some(k) { chord_text(k, s.leader) } else { "" }
+    let keys = if a is .QuietApp(_) { "" } else if armed || action_key(a) is .None && chord is .None { "↵" } else if chord is .Some(k) { chord_text(k, s.leader) } else { "" }
     v.row("m$i", ui.Box { style: v.style(ui.Style { opacity: if far { 0.32 } else { 1.0 } }), w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0, right: 8.0 } }) { mut v =>
         v.on_click(.MenuPick(i))
         if armed { v.text("l", action_text(s, a, true), lk.text) } else { name_stamps(action_text(s, a, false), hits, lk, mut v) }

@@ -83,6 +83,7 @@ flowchart TD
 | `paths.blood` | Paths with `~` for the home folder |
 | `blanks.blood` | The `{…}` parts of a quick link or a snippet: reading them, what they ask for, and filling them in |
 | `pad.blood` | A text with a caret, a selection and undo, and the keys that need nothing else. It knows nothing of files, the clipboard or drawing |
+| `heard.blood`, `telex.blood` | A key pressed in a different app as a plain value, and how little of it is kept; what Telex and VNI make of a word |
 
 ### `system/`: what macOS gives
 
@@ -110,6 +111,8 @@ flowchart TD
 | `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding, saving and pasting it, and why a name, a keyword or a text cannot stay |
 | `snippets/snippet_page.blood`, `snippet_form.blood` | The snippets view and the row in the main list, and the form with its preview. Its name and its text are edited on a pad, as a note is |
 | `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, snippets from and to a file, and what they need from the main loop. The thread of functions does the reading and writing |
+| `snippets/typed.blood`, `fill.blood` | Filling in while you type: finding a keyword in the last letters, and each step until its text stands there. Both only take values and give values |
+| `snippets/fill_page.blood` | The one question about filling in, the apps where Muỗi does not listen, and how both are saved |
 | `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |
