@@ -1,12 +1,12 @@
 # Notes
 
-Type `/notes` and press <kbd>⌘N</kbd> to write a note. Type a heading on the first line and write the note below it. Muỗi saves as you write, to a Markdown file in `~/Notes` by default.
+Type `/notes` and press <kbd>↵</kbd>, then press <kbd>⌘N</kbd> to write a note. Type a heading on the first line and write the note below it. Muỗi saves as you write, to a Markdown file in `~/Notes` by default.
 
 ## Write and find notes
 
 Use Markdown for headings, lists, code and Mermaid flowcharts. Write `- [ ] Buy tea` to make a task, then click its checkbox to mark it done. Search from `/notes` to match titles or body text. The main list finds notes by title only.
 
-In the notes list, <kbd>↵</kbd> opens the note on a page by default. Press <kbd>⌘↵</kbd> to float it in its own window. Press <kbd>⌥N</kbd> from any app to show or hide the last floating note.
+In the notes list, <kbd>↵</kbd> opens the note on a page by default. Press <kbd>⌘↵</kbd> to float it in its own window. From another app, press <kbd>⌥N</kbd> to open Notes. If *open notes as* is set to *floating*, the shortcut shows or hides the last floating note instead.
 
 | Action | Default key |
 |---|---|

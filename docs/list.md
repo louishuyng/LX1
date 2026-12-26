@@ -1,6 +1,6 @@
 # The list and its keys
 
-Type a few letters to find an app, file, note or command. Move with the arrow keys and press <kbd>↵</kbd> to use the selected row. Its footer shows what Return will do.
+Type a few letters to find an app, file, note or command. Move with the arrow keys and press <kbd>↵</kbd> to use the selected row.
 
 ## Find and use a row
 

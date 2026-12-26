@@ -1,6 +1,6 @@
 # How Ports is made
 
-Ports sends a confirmation form when you choose *stop…*, and does not act until you submit it. Type `ports` and press <kbd>↵</kbd> to open it.
+Ports sends a confirmation form when you choose *stop…*, and does not act until you submit it. Install Ports from Muỗi’s store: type `/store`, press <kbd>↵</kbd>, then select Ports and press <kbd>↵</kbd> to install it. Or copy the [extension folder](../../extensions/ports/) to `~/.config/muoi/extensions`. Then type `ports` and press <kbd>↵</kbd> to open it.
 
 1. On `{"on":"open"}`, the [Ruby program](../../extensions/ports/ports.rb) reads listening TCP ports with `lsof` and sends a list. A row ID combines a process ID with a port.
 2. When you choose *stop…*, Muỗi sends the screen, row and action.

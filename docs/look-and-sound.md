@@ -1,6 +1,6 @@
 # Look and sound
 
-Press <kbd>⌘,</kbd> and choose *look* to change Muỗi’s theme, background, text or window. To mute Muỗi, choose *general* and set *sound* to *no sound*.
+Press <kbd>⌘,</kbd> and choose *look* to change Muỗi’s theme, background, text or window. To mute Muỗi, go to *general* → *sound* and set *actions* to *no sound*.
 
 ## Choose a background
 

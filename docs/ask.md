@@ -4,7 +4,7 @@ Type a question in the main list and press <kbd>⌘J</kbd> or click the *ask* ta
 
 ## Connect an AI account
 
-Ask can use your ChatGPT plan or your Claude API key. Follow *continue* to connect your ChatGPT account. Press <kbd>Tab</kbd> to switch AI and follow the key prompt for Claude. If Muỗi says *Anthropic did not accept this key*, press <kbd>↵</kbd> to enter a different key.
+Ask can use your ChatGPT plan or your Claude API key. Follow *continue* to connect your ChatGPT account. To set up Claude, press <kbd>Tab</kbd>, paste your key on the key page and press <kbd>↵</kbd> to connect. If a question fails with *Anthropic did not accept this key*, press <kbd>↵</kbd> to reopen the key page, then enter a replacement and press <kbd>↵</kbd> to submit it.
 
 | Action in Ask | Default key |
 |---|---|

@@ -1,6 +1,6 @@
 # How Blood Rush is made
 
-Blood Rush sends Muỗi a typing test and saves the best score for each duration. Type `blood rush` and press <kbd>↵</kbd> to try it.
+Blood Rush sends Muỗi a typing test and saves the best score for each duration. Install Blood Rush from Muỗi’s store: type `/store`, press <kbd>↵</kbd>, then select Blood Rush and press <kbd>↵</kbd> to install it. Or copy the [extension folder](../../extensions/blood-rush/) to `~/.config/muoi/extensions`. Then type `blood rush` and press <kbd>↵</kbd> to try it.
 
 1. On `{"on":"open"}`, the [Ruby program](../../extensions/blood-rush/blood_rush.rb) chooses words and sends a `type` screen. Its screen ID is `test`. The actions are `again` for new words and `modes` for the list of durations.
 2. Muỗi starts the timer on the first key. When time runs out or the user finishes, Muỗi sends the counts:

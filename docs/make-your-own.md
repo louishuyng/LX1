@@ -15,7 +15,7 @@ See [Write a function](functions.md) for script headers, inputs and results.
 
 ## Build a screen
 
-1. Open settings with <kbd>⌘,</kbd>, select *extensions* and press <kbd>↵</kbd> on *folder*.
+1. Open settings with <kbd>⌘,</kbd>, select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*.
 2. Follow [Start with one file](extensions.md#start-with-one-file) to make an extension that displays a page.
 3. Type `hello` in Muỗi, press <kbd>↵</kbd> and read the command it shows before approving it. If the Python example cannot start, check that Apple’s Command Line Tools are installed.
 

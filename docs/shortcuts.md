@@ -10,14 +10,15 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | <kbd>⌥M</kbd> | Open Monitor |
 | <kbd>⌥V</kbd> | Open Clipboard |
 | <kbd>⌥I</kbd> | Improve selected text |
-| <kbd>⌥N</kbd> | Show or hide the floating note |
+| <kbd>⌥N</kbd> | Open Notes, or show or hide the last floating note if *open notes as* is set to *floating* |
 
 ## In the main list
 
 | Default | What it does |
 |---|---|
 | <kbd>↵</kbd> | Use the selected result |
-| <kbd>⌃J</kbd>, <kbd>⌃K</kbd> | Move down, up |
+| <kbd>⌘1</kbd> to <kbd>⌘9</kbd> | Use the result in that numbered row |
+| <kbd>⌃J</kbd>, <kbd>⌃K</kbd> | Move down, up. The down and up arrow keys also work. |
 | <kbd>Tab</kbd> | Complete a name |
 | <kbd>⌘K</kbd> | Show actions |
 | <kbd>⌘,</kbd> | Open settings |
@@ -48,5 +49,9 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | [Ask](ask.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd>, <kbd>⌘N</kbd> | Next AI, copy answer, new question |
 | [Functions](functions.md) | <kbd>⌘N</kbd>, <kbd>⌘E</kbd>, <kbd>⇧⌘H</kbd> | New function, edit, toggle search visibility |
 | Functions | <kbd>⌘⌫</kbd>, <kbd>⌘.</kbd> | Move function to Trash, stop running function |
+| Quick link form | <kbd>⌘↵</kbd> | Save the link |
+| Function form or newly created function | <kbd>⌘↵</kbd> | Submit the form or run the new function |
+| Extension form | <kbd>⌘↵</kbd> | Submit the form |
+| Extension with actions | <kbd>⌘↵</kbd>, <kbd>⌥⌘3</kbd> to <kbd>⌥⌘9</kbd> | Run the second action or the numbered action after it |
 
 With words in the search field, <kbd>⌘⌫</kbd> can clear the text instead of acting on the row. Use <kbd>⌘K</kbd> to find the action. Quick links, the Ask view, Extensions and Functions have no default shortcuts for opening their views directly.

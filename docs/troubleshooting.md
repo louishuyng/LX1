@@ -10,7 +10,7 @@ Match what you see to the symptom below, then try the fix before changing unrela
 | Clipboard footer says *copy* | Automatic paste is off. | Paste with <kbd>⌘V</kbd>, or choose *let ↵ paste…* in [Clipboard](clipboard.md). |
 | *kept both, yours is …* | A note changed outside Muỗi while you edited it. | Open the named copy and reconcile the two [notes](notes.md). |
 | *could not write to the folder* | Muỗi could not save your note. | Restore access to the folder. Muỗi keeps the edit in memory and retries. |
-| *Anthropic did not accept this key* | Claude rejected the key you entered. | Press <kbd>↵</kbd> and provide a different key in [Ask](ask.md). |
+| *Anthropic did not accept this key* | Claude rejected the key. | If a question failed, press <kbd>↵</kbd> to open the key page. On the key page, enter a different key and press <kbd>↵</kbd> to submit it. See [Ask](ask.md). |
 | *macOS did not accept the new version* | The update did not pass verification. | Keep the installed copy and see [Updates](updates.md). |
 
 For scripts that do not appear or fail to run, see [When it does not work](functions.md#when-it-does-not-work).
