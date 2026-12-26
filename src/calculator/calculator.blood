@@ -1,0 +1,366 @@
+/// The calculator reads one complete expression without consulting the app.
+namespace muoi
+
+struct Calculation { sum: str, answer: str }
+
+struct CalcInput {
+    at: u64 = 0,
+    sum: str = "",
+    operated: bool = false,
+    pending: bool = false,
+    comma: bool,
+}
+
+fn calc_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+fn calc_byte(s: str, at: u64) -> u8 { if at < s.len() { s.byte(at) } else { 0 } }
+fn calc_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+fn calc_skip(s: str, mut p: CalcInput) {
+    while calc_space(calc_byte(s, p.at)) { p.at += 1 }
+}
+
+fn calc_filename(s: str) -> bool {
+    let dashes = 0u64
+    let first = s.len()
+    let digits = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if calc_space(b) { return false }
+        if b == 45 {
+            if dashes == 0 { first = i }
+            dashes += 1
+        }
+        if calc_digit(b) { digits += 1 }
+    }
+    if dashes >= 2 { return true }
+    if dashes == 0 || first == 0 { return false }
+    if first == 4 && (s.len() == 6 || s.len() == 7) && digits == s.len() - 1 {
+        let year = std.num.parse_u64(s[0..4].clone()) ?? 0
+        let month = std.num.parse_u64(s[5..s.len()].clone()) ?? 13
+        if year >= 1900 && year <= 2099 && month <= 12 && (month != 0 || s.len() == 6) { return true }
+    }
+    if s.byte(0) != 48 { return false }
+    for i in 0..first { if !calc_digit(s.byte(i)) { return false } }
+    true
+}
+
+fn calculate(text: str, comma: bool) -> Option<Calculation> {
+    // No accepted character uses more than two UTF-8 bytes.
+    if text.is_empty() || text.len() > 128 { return .None }
+    let first = 0u64
+    while calc_space(calc_byte(text, first)) { first += 1 }
+    let b = calc_byte(text, first)
+    if !calc_digit(b) && b != 40 && b != 45 && b != 46 && b != 44 && b != 61 { return .None }
+    if text.len() > 64 {
+        let n = 0u64
+        for _ in text.chars() { n += 1; if n > 64 { return .None } }
+    }
+    let s = text[first..text.len()].trim()
+    let forced = s.starts_with("=") || s.ends_with("=")
+    if !forced && s.contains("-") && calc_filename(s) { return .None }
+    let start = if s.starts_with("=") { 1u64 } else { 0u64 }
+    let end = if s.ends_with("=") { s.len() - 1 } else { s.len() }
+    if start >= end { return .None }
+    calc_read(s[start..end].trim(), comma, forced) catch { std.Malformed { .. } => .None }
+}
+
+fn calc_read(s: str, comma: bool, forced: bool) -> Option<Calculation> fails { std.Malformed } {
+    let p = CalcInput { comma }
+    let n = calc_expr(s, mut p, 0, 0)?
+    let answer = ""
+    if p.at == s.len() {
+        if !forced && !p.operated { return .None }
+        answer = calc_format(n.value, comma, false)
+    } else {
+        if p.operated || s.starts_with("(") { return .None }
+        let .Some(converted) = calc_convert(n.value, s[p.at..s.len()]) else { return .None }
+        answer = calc_format(converted.0, comma, true)
+        answer.push(" ")
+        answer.push(converted.1)
+        p.sum.push(converted.2)
+    }
+    .Some(Calculation { sum: move p.sum, answer: move answer })
+}
+
+@derive(Copy)
+struct CalcTerm { value: CalcValue, percent: bool = false }
+
+fn calc_expr(s: str, mut p: CalcInput, min: u8, depth: u8) -> CalcTerm fails { std.Malformed } {
+    if depth == 16 { fail std.Malformed { at: p.at } }
+    calc_skip(s, mut p)
+    if p.at == s.len() { p.pending = true; fail std.Malformed { at: p.at } }
+    let term = match calc_byte(s, p.at) {
+        40 => {
+            p.at += 1
+            p.sum.push("(")
+            let inside = calc_expr(s, mut p, 0, depth + 1)?
+            if calc_byte(s, p.at) != 41 {
+                p.pending = p.at == s.len()
+                fail std.Malformed { at: p.at }
+            }
+            p.at += 1
+            p.sum.push(")")
+            inside
+        }
+        45 => {
+            p.at += 1
+            p.sum.push("−")
+            let inside = calc_expr(s, mut p, 4, depth + 1)?
+            CalcTerm { value: calc_negate(inside.value), percent: inside.percent }
+        }
+        _ => CalcTerm { value: calc_number(s, mut p)? },
+    }
+    calc_skip(s, mut p)
+    if calc_byte(s, p.at) == 37 && !term.percent {
+        term = CalcTerm { value: .Real(calc_float(term.value) / 100.0), percent: true }
+        p.operated = true
+        p.at += 1
+        p.sum.push("%")
+    }
+    while true {
+        calc_skip(s, mut p)
+        let op = calc_byte(s, p.at)
+        let width = 1u64
+        if op == 195 {
+            let tail = calc_byte(s, p.at + 1)
+            if tail == 151 { op = 42; width = 2 }
+            if tail == 183 { op = 47; width = 2 }
+        }
+        let of = false
+        if op == 111 && term.percent {
+            if s.len() - p.at == 1 || (s.len() - p.at == 2 && s.byte(p.at + 1) == 102) {
+                p.at = s.len()
+                break
+            }
+            if calc_byte(s, p.at + 1) == 102 && calc_space(calc_byte(s, p.at + 2)) {
+                op = 42
+                width = 2
+                of = true
+            }
+        }
+        let prec: u8 = match op { 43 | 45 => 1, 42 | 47 => 2, 94 => 4, _ => 0 }
+        if prec == 0 || prec < min { break }
+        let kept = p.sum.len()
+        let worked = p.operated
+        p.at += width
+        p.sum.push(if of { " of " } else {
+            match op { 43 => " + ", 45 => " − ", 42 => " × ", 47 => " ÷ ", _ => " ^ " }
+        })
+        let right = calc_expr(s, mut p, if op == 94 { prec } else { prec + 1 }, depth + 1) catch {
+            std.Malformed { .. } => {
+                if !p.pending { fail std.Malformed { at: p.at } }
+                // Only an unfinished suffix may leave the last complete expression on screen.
+                p.sum = p.sum[0..kept].clone()
+                p.operated = worked
+                return term
+            },
+        }
+        p.operated = true
+        let value = right.value
+        if right.percent && (op == 43 || op == 45) { value = .Real(calc_float(term.value) * calc_float(value)) }
+        term = CalcTerm { value: calc_apply(op, term.value, value)? }
+    }
+    term
+}
+
+// A local grouping separator is grouping only when all its groups are valid.
+fn calc_grouped(s: str, sep: u8) -> bool {
+    if s.starts_with("0") { return false }
+    let group = 0u64
+    let seen = false
+    for i in 0..s.len() {
+        if s.byte(i) == sep {
+            if group == 0 || group > 3 || (seen && group != 3) { return false }
+            seen = true
+            group = 0
+        } else {
+            if !calc_digit(s.byte(i)) { return false }
+            group += 1
+        }
+    }
+    seen && group == 3
+}
+
+fn calc_number(s: str, mut p: CalcInput) -> CalcValue fails { std.Malformed } {
+    let start = p.at
+    let local: u8 = if p.comma { 44 } else { 46 }
+    let foreign: u8 = if p.comma { 46 } else { 44 }
+    let decimal = 0u64
+    let local_count = 0u64
+    let foreign_at = 0u64
+    let foreign_count = 0u64
+    let digits = 0u64
+    while p.at < s.len() {
+        let b = s.byte(p.at)
+        if b == local {
+            decimal = p.at + 1
+            local_count += 1
+        } else if b == foreign {
+            foreign_at = p.at + 1
+            foreign_count += 1
+        } else if calc_digit(b) { digits += 1 }
+        else { break }
+        p.at += 1
+    }
+    if digits == 0 {
+        p.pending = p.at == s.len() && p.at == start + 1
+        fail std.Malformed { at: start }
+    }
+    if local_count > 1 {
+        let end = if foreign_count == 0 { p.at } else { foreign_at - 1 }
+        if foreign_count > 1 || (foreign_count == 1 && foreign_at < decimal) || !calc_grouped(s[start..end], local) {
+            fail std.Malformed { at: start }
+        }
+        decimal = foreign_at
+    } else if foreign_count != 0 {
+        if decimal != 0 && foreign_at > decimal { fail std.Malformed { at: start } }
+        let end = if decimal == 0 { p.at } else { decimal - 1 }
+        if !calc_grouped(s[start..end], foreign) {
+            if decimal != 0 || foreign_count != 1 { fail std.Malformed { at: start } }
+            decimal = foreign_at
+        }
+    }
+    let plain = ""
+    for i in start..p.at {
+        if calc_digit(s.byte(i)) { plain.push(s[i..i + 1]) }
+        else if i + 1 == decimal { plain.push(".") }
+    }
+    if p.comma && decimal != 0 { p.sum.push(plain.replace(".", ",")) }
+    else { p.sum.push(plain) }
+    if decimal == 0 {
+        let whole = std.num.parse_u64(plain) ?? 10000000000000000000u64
+        if whole <= CALC_MAX { return .Whole(whole, false) }
+    }
+    // The number reader expects digits on both sides of a decimal point.
+    if plain.starts_with(".") { plain = "0$plain" }
+    if plain.ends_with(".") { plain.push("0") }
+    let real = std.num.parse_f64(plain)?
+    if !real.is_finite() { fail std.Malformed { at: start } }
+    .Real(real)
+}
+
+test "calculator accepts sums, not search names" {
+    let cases = [
+        ("12*7", "84"), ("(80+15)/3", "31.6666666667"), ("(-2)^3", "-8"),
+        ("-2^2", "-4"), ("2^3^2", "512"), ("3 × 4 ÷ 2", "6"),
+        ("20% of 80", "16"), ("80 + 10%", "88"), ("80 - 10%", "72"),
+        ("24/7", "3.42857142857"), ("2026 - 12", "2014"), ("2026-12=", "2014"),
+        ("=10", "10"), ("0.1 + 0.2", "0.3"), ("1,5 + .5", "2"),
+        ("9999999999999999998 + 1", "9999999999999999999"),
+        ("9999999999999999999 + 1", "1e19"),
+        ("5 km in miles", "3.106856 miles"), ("30 c to f", "86 °F"),
+        ("1 kB in B", "1000 B"), ("1 KiB in B", "1024 B"),
+        ("10", ""), ("1password", ""), ("7-zip", ""), ("3d", ""),
+        ("2026-12", ""), ("2026-12-26", ""), ("01-2", ""), ("7--2", ""),
+        ("1/0", ""), ("10^309", ""), ("(-2)^0.5", ""), ("1 + 2 x", ""),
+        ("99 kg to km", ""), ("1 usd to vnd", ""), ("sqrt(4)", ""),
+    ]
+    for c in cases {
+        let result = calculate(c.0, false)
+        if result is .Some(r) { assert r.answer == c.1 }
+        else { assert c.1 == "" }
+    }
+}
+
+test "calculator shows the separator it understood" {
+    let .Some(v) = calculate("1.500 + 0,25", true) else { assert false; return }
+    assert v.sum == "1500 + 0,25"
+    assert v.answer == "1500,25"
+    let .Some(p) = calculate("1.500 + 1", false) else { assert false; return }
+    assert p.sum == "1.500 + 1"
+    assert p.answer == "2.5"
+    let .Some(g) = calculate("1,234.5 + 0,25", false) else { assert false; return }
+    assert g.sum == "1234.5 + 0.25"
+    assert g.answer == "1234.75"
+    let .Some(f) = calculate("0.125 + 0,125", true) else { assert false; return }
+    assert f.answer == "0,25"
+    assert calculate("1,2.3 + 4", false) is .None
+    assert calculate("((((((((((((((((((((1+2))))))))))))))))))))", false) is .None
+    assert calculate("1 + 111111111111111111111111111111111111111111111111111111111111111", false) is .None
+}
+
+test "calculator unit table covers each dimension" {
+    let cases = [
+        ("1 mile in m", "1609.344 m"),
+        ("1 lb to kg", "0.453592 kg"),
+        ("32 °F in °C", "0 °C"),
+        ("1 acre to m²", "4046.856422 m²"),
+        ("1 gal to L", "3.785412 L"),
+        ("1 mph in km/h", "1.609344 km/h"),
+        ("1 day in h", "24 h"),
+        ("1 MiB in KiB", "1024 KiB"),
+    ]
+    for c in cases {
+        let .Some(r) = calculate(c.0, false) else { assert false; return }
+        assert r.answer == c.1
+    }
+}
+
+test "calculator refuses only plausible year-month names" {
+    for text in ["1900-0", "2026-1", "2026-01", "2026-09", "2099-12"] {
+        assert calculate(text, false) is .None
+    }
+    for text in ["1500-20", "1899-12", "2100-12", "2026-13", "2026-00", "2026 -1", "2026-1="] {
+        assert calculate(text, false) is .Some(_)
+    }
+}
+
+test "calculator zeros float cancellation but keeps small values" {
+    let .Some(z) = calculate("0.3 - 0.1 - 0.2", false) else { assert false; return }
+    assert z.answer == "0"
+    let .Some(tiny) = calculate("0.0000000000000001 + 0", false) else { assert false; return }
+    assert tiny.answer == "1e-16"
+}
+
+test "calculator accepts repeated grouping in either region" {
+    for c in [("=1,500,000", true), ("=1.500.000", false), ("=1,500,000", false), ("=1.500.000", true)] {
+        let .Some(r) = calculate(c.0, c.1) else { assert false; return }
+        assert r.answer == "1500000"
+        assert r.sum == "1500000"
+    }
+    assert calculate("=1.50.000", false) is .None
+}
+
+test "calculator accepts long and lowercase units and rounds conversions" {
+    let cases = [
+        ("5 gb IN mb", "5000 MB"), ("1 TB in GB", "1000 GB"), ("1 TiB to gib", "1024 GiB"),
+        ("1 week in d", "7 d"), ("1 t in kilograms", "1000 kg"),
+        ("1 square metres in cm²", "10000 cm²"), ("1 litre in ml", "1000 mL"),
+        ("1 kilometers to millimetres", "1000000 mm"), ("1 centimeters in meters", "0.01 m"),
+        ("1 grams in milligrams", "1000 mg"), ("0 celsius in kelvin", "273.15 K"),
+        ("32 fahrenheit to celsius", "0 °C"), ("5 km in miles", "3.106856 miles"),
+        ("1 L to gallons", "0.264172 US gal"), ("1 mm in km", "0.000001 km"),
+        ("1 cm² in km²", "1e-10 km²"), ("1 cm in inches", "0.393701 inches"),
+        ("1 m in feet", "3.28084 feet"), ("1 m in yards", "1.093613 yards"),
+        ("1 kg in pounds", "2.204623 pounds"), ("1 kg in ounces", "35.273962 ounces"),
+    ]
+    for c in cases {
+        let .Some(r) = calculate(c.0, false) else { assert false; return }
+        assert r.answer == c.1
+    }
+}
+
+test "calculator retains complete work while typing" {
+    let cases = [
+        ("(80+15)/", "(80 + 15)", "95"),
+        ("(80+15)/3", "(80 + 15) ÷ 3", "31.6666666667"),
+        ("2+3*(", "2 + 3", "5"),
+        ("2+3*(4+", "2 + 3", "5"),
+        ("(2+3* -4)-1", "(2 + 3 × −4) − 1", "-11"),
+        ("2+3 + .", "2 + 3", "5"),
+        ("20% of", "20%", "0.2"), ("20% of 80", "20% of 80", "16"),
+        ("5 km in m", "5 km in m", "5000 m"),
+        ("5 km in mi", "5 km in miles", "3.106856 miles"),
+        ("5 km in mil", "5 km in miles", "3.106856 miles"),
+        ("5 km in mile", "5 km in miles", "3.106856 miles"),
+        ("5 km in miles", "5 km in miles", "3.106856 miles"),
+    ]
+    for c in cases {
+        let .Some(r) = calculate(c.0, false) else { assert false; return }
+        assert r.sum == c.1
+        assert r.answer == c.2
+    }
+    for text in ["2+3x", "1920x1080", "8x8", "2+3/0", "2+3*)", "5 km in milx"] {
+        assert calculate(text, false) is .None
+    }
+}
