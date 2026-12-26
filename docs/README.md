@@ -11,3 +11,4 @@
 | Put it in the store | [Publish an extension](publish-an-extension.md) |
 | Add a feature | [Add a feature](adding-a-feature.md) |
 | Send a change | [Contribute](../CONTRIBUTING.md) |
+| Know what stops a pull request | [Guard main](guarding-main.md) |
