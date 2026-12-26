@@ -61,8 +61,8 @@ Home has its own folder, and nothing else has to change for it.
 - Write addresses from the root: `href="/docs/"`, `src="/home/media/a.webp"`. The build moves them under `SITE`. In `home.css`, write `url(media/a.webp)`. A script takes addresses from the page, for example from `img.src`, or puts `document.documentElement.dataset.base` in front.
 - The page forbids `<script>`, `<style>`, `style="…"`, `onclick="…"` and anything from another site. Set styles from a script with `element.style`.
 - All words, links and commands are in `index.html`, not only in a script. An `<a href>` leads to a page, a `<button>` does something.
-- A first view may weigh 600 KB with fonts, styles and scripts. Pictures further down have `loading="lazy"`. A film has `poster`, `width`, `height` and `preload="none"`. The check does not see what a script loads, so load nothing before the first scroll or tap.
-- `/docs/`, `/store/`, `/docs/install/` and `/docs/monitor/` have to be linked. An item of a list, `<li><a href="/docs/install/">…</a></li>`, is left out while its page waits.
+- A first view may weigh 600 KB with fonts, styles and scripts. Pictures further down have `loading="lazy"`. A film has `poster`, `width`, `height` and `preload="none"`. The check also counts the pictures a script names by their whole path from the script, such as `'media/a.webp'`. It cannot see a name that is put together, or a film or sound, so load none of those before the first scroll or tap.
+- `/docs/`, `/store/`, `/docs/install/` and `/docs/monitor/` have to be linked. An item of a list, `<li><a href="/docs/install/">…</a></li>`, is left out while its page waits, and `<li><a href="/store/ports/">…</a></li>` when that extension is withdrawn.
 - Ids that start with `x-` belong to the frame.
 
 ## Extensions

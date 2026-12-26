@@ -162,6 +162,15 @@ def check(out, address):
                         wrong.append("%s: url(%s) leads nowhere" % (os.path.basename(sheet), name))
                     else:
                         parts.add(near)
+        # A script names a picture it loads by its path from the script, such as 'media/a.webp', so that it is counted here.
+        for script in [p for p in parts if p.endswith(".js")]:
+            with open(script, encoding="utf-8") as f:
+                for name in re.findall(r"[\"']([\w./-]+\.(?:webp|png|jpg|svg))[\"']", f.read()):
+                    near = os.path.normpath(os.path.join(os.path.dirname(script), name))
+                    if not os.path.isfile(near):
+                        wrong.append("%s: %s leads nowhere" % (os.path.basename(script), name))
+                    else:
+                        parts.add(near)
         total += sum(map(os.path.getsize, parts))
         heavy = max(heavy, (total, at))
         if total > FIRST_VIEW:
