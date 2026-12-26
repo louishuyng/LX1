@@ -39,6 +39,7 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | [Clipboard](clipboard.md) | <kbd>Tab</kbd>, <kbd>⌘P</kbd> | Next type, add or remove a favorite |
 | Clipboard | <kbd>⇧⌘C</kbd>, <kbd>⌘⌫</kbd> | Copy, delete one clip |
 | Clipboard only | <kbd>⇧⌘⌫</kbd> | Delete everything after confirmation |
+| [Emoji](emoji.md) | <kbd>↵</kbd>, <kbd>⇧⌘C</kbd>, <kbd>Tab</kbd> | Paste, copy, next group |
 | [Quick links](quick-links.md) | <kbd>Tab</kbd>, <kbd>⌘N</kbd>, <kbd>⌘E</kbd> | Next tag, new link, edit link |
 | Quick links | <kbd>⌘P</kbd>, <kbd>⌘D</kbd>, <kbd>⇧⌘C</kbd> | Add or remove a favorite, duplicate, copy link |
 | Quick links | <kbd>⇧⌘H</kbd>, <kbd>⇧⌘U</kbd> | Toggle search visibility, toggle showing under every search |
@@ -54,4 +55,4 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | Extension form | <kbd>⌘↵</kbd> | Submit the form |
 | Extension with actions | <kbd>⌘↵</kbd>, <kbd>⌥⌘3</kbd> to <kbd>⌥⌘9</kbd> | Run the second action or the numbered action after it |
 
-With words in the search field, <kbd>⌘⌫</kbd> can clear the text instead of acting on the row. Use <kbd>⌘K</kbd> to find the action. Quick links, the Ask view, Extensions and Functions have no default shortcuts for opening their views directly.
+With words in the search field, <kbd>⌘⌫</kbd> can clear the text instead of acting on the row. Use <kbd>⌘K</kbd> to find the action. Emoji, Quick links, the Ask view, Extensions and Functions have no default shortcuts for opening their views directly.

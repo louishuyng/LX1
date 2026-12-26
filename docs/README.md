@@ -13,6 +13,7 @@
 | Send a search to the browser | [Google](google.md) |
 | Bring over my quick links | [Quick links](quick-links.md) |
 | Work out a sum or convert a unit | [Calculator](calculator.md) |
+| Paste an emoji or a symbol | [Emoji and symbols](emoji.md) |
 | Change the background, theme or sound | [Look and sound](look-and-sound.md) |
 | Change a shortcut or turn off a feature | [Settings](settings.md) |
 | Control update checks | [Updates](updates.md) |
