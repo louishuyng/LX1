@@ -23,7 +23,7 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | <kbd>⌘K</kbd> | Show actions |
 | <kbd>⌘,</kbd> | Open settings |
 | <kbd>⌘P</kbd> | Add or remove a favorite app |
-| <kbd>⌘↵</kbd>, <kbd>⇧⌘C</kbd> | Show in Finder, copy the selected path |
+| <kbd>⌘↵</kbd>, <kbd>⇧⌘C</kbd> | Show in Finder, copy the selected path or the [result of a sum](calculator.md) |
 | <kbd>⌃Q</kbd>, <kbd>⌃⇧Q</kbd> | Quit, force quit the selected app |
 | <kbd>⌘⌫</kbd> | Move an eligible selection to Trash when the search is empty |
 | <kbd>⌘R</kbd>, <kbd>⇧⌘R</kbd> | Reset the selected ranking, reset all rankings |
