@@ -1,0 +1,288 @@
+/// Name and keyword use the search bar. Text has its own focus so Return never saves it.
+namespace muoi
+
+const SNIP_FIELDS: [str; 3] = ["name", "keyword", "text"]
+
+pub struct SnippetForm {
+    item: Snippet
+    sel: u64 = 0
+    changed: bool = false
+    sure: bool = false
+    at: u64 = 0
+    mark: str = ""
+    caret: u64 = 0
+}
+
+@derive(Eq)
+pub enum SnipMsg { Save, Field(u64), Write(str), Compose(str, u64), Point(u64), Key(ui.KeyIn) }
+
+fn snippet_pad_id() -> ui.Id { ui.key("root").child("main").child("in").child("snippet").child("pad") }
+
+fn snippet_word(s: State) -> str {
+    if s.snips.form is .Some(f) { SNIP_FIELDS[f.sel].clone() } else { "snippets" }
+}
+
+fn snippet_placeholder(s: State) -> str {
+    let .Some(f) = s.snips.form else { return "find a snippet" }
+    match f.sel { 0 => "what you will type to find it", 1 => "short, such as ;ty", _ => "write it below" }
+}
+
+fn open_snippet_form(mut s: State, item: Snippet) {
+    if s.view != View.Snippets { open_view(mut s, View.Snippets) }
+    s.menu = Menu {}
+    s.query = ""
+    s.note = ""
+    s.snips.form = .Some(SnippetForm { item: item.clone(), at: item.text.len() })
+}
+
+fn snip_lines(text: str, cols: u64) -> Vec<(u64, u64)> {
+    let lines = text_lines(text, cols)
+    if lines.len() == 0 || text.ends_with("\n") { lines.push((text.len(), text.len())) }
+    lines
+}
+
+fn snip_line(lines: Vec<(u64, u64)>, at: u64) -> u64 {
+    let i: u64 = 0
+    while i + 1 < lines.len() && lines[i + 1].0 <= at { i += 1 }
+    i
+}
+
+fn snip_column(text: str, line: (u64, u64), col: u64) -> u64 {
+    let x: u64 = 0
+    for i in line.0..line.1 {
+        if splits_char(text, i) { continue }
+        x += if std.text.byte(text, i) == 9u8 { 2 } else { char_cols(text, i) }
+        if x > col { return ui.doc.boundary(text, i, .Before) }
+    }
+    line.1
+}
+
+fn snip_cols(s: State) -> u64 { std.num.max<f32>(4.0, (inner_w(s) - 35.0) / (text_pt(s) * 0.605)).to_u64() }
+
+fn snip_write(mut f: SnippetForm, from: u64, to: u64, insert: str) {
+    let text = f.item.text
+    f.item.text = "${text[0..from]}$insert${text[to..text.len()]}"
+    f.at = from + insert.len()
+    f.changed = true
+}
+
+fn snip_key(mut f: SnippetForm, key: ui.KeyIn, cols: u64) {
+    let text = f.item.text
+    let at = f.at
+    if (key is .Left || key is .Backspace) && at > 0 {
+        let before = ui.doc.boundary(text, at - 1, .Before)
+        if key is .Left { f.at = before } else { snip_write(mut f, before, at, "") }
+    } else if (key is .Right || key is .Delete) && at < text.len() {
+        let after = ui.doc.boundary(text, at + 1, .After)
+        if key is .Right { f.at = after } else { snip_write(mut f, at, after, "") }
+    } else if key is .Up || key is .Down {
+        let lines = snip_lines(text, cols)
+        let i = snip_line(lines, at)
+        if key is .Up && i == 0 { f.sel = 1; return }
+        if key is .Down && i + 1 == lines.len() { return }
+        let (start, end) = lines[i]
+        let col = columns(shown_text(text, start, std.num.min<u64>(at, end)))
+        f.at = snip_column(text, lines[if key is .Up { i - 1 } else { i + 1 }], col)
+    }
+}
+
+fn in_snippet_form(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(f) = s.snips.form.clone() else { return false }
+    let at = f.at
+    let note = ""
+    let close = false
+    f.mark = ""
+    match msg {
+        .Query(text) => {
+            if f.sel == 0 { f.item.name = text.clone() } else if f.sel == 1 { f.item.keyword = text.clone() } else { return true }
+            f.changed = true
+        }
+        .Snip(.Field(i)) => if i < 3 { f.sel = i }
+        .Snip(.Point(i)) => { f.sel = 2; f.at = ui.doc.boundary(f.item.text, std.num.min<u64>(i, f.item.text.len()), .Before) }
+        .Snip(.Compose(text, caret)) => if f.sel == 2 {
+            f.mark = text.clone()
+            f.caret = ui.doc.boundary(text, std.num.min<u64>(caret, text.len()), .Before)
+        }
+        .Snip(.Write(text)) => if f.sel == 2 {
+            if text.len() + f.item.text.len() > 65536 { note = "use at most 64 KiB of text" } else { snip_write(mut f, at, at, text) }
+        }
+        .Snip(.Key(key)) => if f.sel == 2 { snip_key(mut f, key, snip_cols(s)) }
+        .Down => if f.sel == 2 { snip_key(mut f, ui.KeyIn.Down, snip_cols(s)) } else { f.sel += 1 }
+        .Up => if f.sel == 2 { snip_key(mut f, ui.KeyIn.Up, snip_cols(s)) } else { f.sel = 0 }
+        .Complete => f.sel = (f.sel + 1) % 3
+        .Open => if f.sel < 2 { f.sel += 1 } else if f.item.text.len() >= 65536 { note = "use at most 64 KiB of text" } else { snip_write(mut f, at, at, "\n") }
+        .Erase => if f.sel == 2 { snip_key(mut f, ui.KeyIn.Backspace, snip_cols(s)) }
+        .Snip(.Save) => {
+            note = snippet_refusal(s.snips.list, f.item)
+            if note == "" { save_snippet(mut s, f.item); cmds.focus(field_id()); return true }
+        }
+        .Escape => if f.changed && !f.sure { note = "esc again to drop it" } else { close = true }
+        .OpenNth(_) | .Select(_) | .Menu | .Force | .Google | .Act(_) => return true
+        _ => return false
+    }
+    f.sure = msg is .Escape
+    s.note = note
+    if close {
+        s.snips.form = .None
+        s.rows = snippet_rows(s)
+        count_to(mut s, counted(s), true)
+        let i = s.sel
+        select(mut s, i)
+    } else { s.snips.form = .Some(f) }
+    cmds.focus(if s.snips.form is .Some(form) && form.sel == 2 { snippet_pad_id() } else { field_id() })
+    true
+}
+
+/// Show examples, never read a clipboard, selection or clock during drawing.
+fn snip_sample(text: str, list: Vec<Snippet>) -> (str, u64) {
+    let end = ui.doc.boundary(text, std.num.min<u64>(2048, text.len()), .Before)
+    let out = ""
+    let n: u64 = 0
+    for part in link_parts(text[0..end], true) {
+        match part {
+            .Text(t) => out.push(t)
+            .Fill(b) => {
+                n += 1
+                let example = match b.source {
+                    .Typed => b.usual.clone() ?? asked_name(b)
+                    .Cursor => ""
+                    .Clipboard => "clipboard"
+                    .Selection => "selection"
+                    .Date => "today"
+                    .Time => "19:30"
+                    .DateTime => "today 19:30"
+                    .Day => "Saturday"
+                    .Uuid => "uuid"
+                    .Snippet => {
+                        let value = b.name.clone()
+                        for item in list { if item.name == b.name { value = cut(item.text, 200); break } }
+                        value
+                    }
+                }
+                out.push(changed(example, b.changes, false))
+            }
+        }
+        if out.len() > 2048 { break }
+    }
+    (out, n)
+}
+
+fn draw_snip_pad(s: State, f: SnippetForm, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let on = f.sel == 2
+    let text = if f.mark == "" { f.item.text.clone() } else { "${f.item.text[0..f.at]}${f.mark}${f.item.text[f.at..f.item.text.len()]}" }
+    let at = f.at + (if f.mark == "" { 0 } else { f.caret })
+    let lines = snip_lines(text, snip_cols(s))
+    let row = snip_line(lines, at)
+    let line = line_h(s)
+    let fits = std.num.max<f32>(1.0, (h - 16.0) / line).to_u64()
+    let first = if on && row >= fits { row + 1 - fits } else { 0 }
+    let font = ui.Font.sized(text_pt(s), NOTE_FACE)
+    let em = v.measure_text("0", font)
+    let ink = v.style(ui.Style { color: .Some(c(lk.p.ink)), font })
+    let box = v.style(ui.Style { bg: .Some(c(lk.p.bg)), border: .Some(lk.tint(lk.p.ink, if on { 0.4 } else { 0.16 })), border_w: 1.0, radius: 8.0, clip_children: true })
+    v.col("pad", ui.Box { w: .Fill, h: .Fixed(h), style: box, pad: ui.Insets { top: 8.0, left: 21.0 } }) { mut v =>
+        for i in first..std.num.min<u64>(first + fits, lines.len()) {
+            let (a, b) = lines[i]
+            v.stack("line$i", strip(line)) { mut v =>
+                v.row("written", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    let caret: Option<u64> = if on && i == row { .Some(at - a) } else { .None }
+                    snip_written(shown_text(text, a, b), caret, line, ink, lk, mut v)
+                }
+                if on && i == row {
+                    let x = em * columns(shown_text(text, a, std.num.min<u64>(at, b))).to_f32()
+                    v.row("caret", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x }, align: .Center }) { mut v =>
+                        v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(text_pt(s) + 3.0), style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }) })
+                    }
+                }
+            }
+        }
+    }
+    v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "snippet text")
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button, .. } => if button is .Left {
+                let i = std.num.min<u64>(lines.len() - 1, first + std.num.max<f32>(0.0, (ev.y - 8.0) / line).to_u64())
+                let col = std.num.max<f32>(0.0, (ev.x - 21.0) / em + 0.5).to_u64()
+                .Send(Msg.Snip(.Point(snip_column(text, lines[i], col))))
+            } else { .Pass }
+            .Text { text } => .Send(Msg.Snip(.Write(text)))
+            .Composing { text, caret } => .Send(Msg.Snip(.Compose(text, caret)))
+            .Key { key, .. } => if ev.mods.cmd || ev.mods.ctrl { .Pass } else if key is .Space && !ev.mods.opt { .Send(Msg.Snip(.Write(" "))) } else if key is .Left || key is .Right || key is .Backspace || key is .Delete { .Send(Msg.Snip(.Key(key))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+fn draw_snippet_form(s: State, f: SnippetForm, lk: Look, mut v: ui.View<Msg>) {
+    let w = inner_w(s)
+    let about = 20.0 * lk.k
+    let top = 3.0 * lk.row + about
+    let h = std.num.max<f32>(line_h(s) + 16.0, std.num.min<f32>(120.0 * lk.k, (room(s) - top) * 0.48))
+    let lay = lay_out(["", "", " "], lk.row, about, 0.0, top)
+    let (sample, n) = snip_sample(f.item.text, s.snips.list)
+    v.col("snippet", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        v.stack("fields", strip(top)) { mut v =>
+            selection("sel_snip", window_at(lay, 0.0, 0.0), f.sel, ui.Size { w, h: top }, false, lk, mut v)
+            v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0..3u64 {
+                    let value = if i == 0 { f.item.name.clone() } else if i == 1 { f.item.keyword.clone() } else if n == 1 { "1 part to fill in" } else if n > 1 { "$n parts to fill in" } else { "" }
+                    form_field(s, i, f.sel == i, SNIP_FIELDS[i], value, if i == 2 && f.item.text != "" { "" } else { "none" }, .Snip(.Field(i)), lk, mut v)
+                    if i == 1 {
+                        let warning = if f.item.keyword == "" { "optional, start with a sign such as ;" } else { keyword_warning(f.item.keyword) }
+                        v.row("about", ui.Box { w: .Fill, h: .Fixed(about), pad: ui.Insets { left: 22.0 } }) { mut v =>
+                            v.text("word", cut(warning, ((w - 32.0) / lk.em).to_u64()), lk.muted)
+                        }
+                    }
+                }
+            }
+        }
+        draw_snip_pad(s, f, h, lk, mut v)
+        let left = room(s) - top - h - 10.0
+        if left >= line_h(s) {
+            v.col("preview", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 8.0, left: 22.0 } }) { mut v =>
+                if f.item.text == "" {
+                    snippet_prose(s, "write {date} for today", w - 34.0, left, lk, mut v)
+                } else if left >= 2.0 * line_h(s) {
+                    v.text_box("title", "it pastes", .Fill, .Fixed(line_h(s)), lk.muted)
+                    snippet_prose(s, sample, w - 34.0, left - line_h(s), lk, mut v)
+                }
+            }
+        }
+    }
+}
+
+test "snippet form keeps newlines, editing inside a line and confirming discard" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, Snippet {})
+    assert snippet_label(s) == "new snippet"
+    assert in_snippet_form(mut s, .Query("Greeting"), mut cmds)
+    assert snippet_bar(s) == "Greeting"
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Query(";hi"), mut cmds)
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("Chào ")), mut cmds)
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("Mai")), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Point(0)), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("!")), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Key(ui.KeyIn.Backspace)), mut cmds)
+    assert s.snips.form is .Some(f) && f.item.text == "Chào \nMai" && f.item.keyword == ";hi"
+    assert in_snippet_form(mut s, .Escape, mut cmds)
+    assert s.snips.form is .Some(armed) && armed.sure
+    assert in_snippet_form(mut s, .Escape, mut cmds)
+    assert s.snips.form is .None && s.snips.list.len() == 0
+}
+
+test "snippet preview omits the cursor without fetching private values" {
+    let (sample, n) = snip_sample("{name}\n{cursor}{clipboard} {selection}", [])
+    assert sample == "name\nclipboard selection" && n == 4
+}
+
+test "invalid snippet stays open on save" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, Snippet { name: "Empty" })
+    assert in_snippet_form(mut s, .Snip(.Save), mut cmds)
+    assert s.snips.form is .Some(_) && s.note != ""
+}

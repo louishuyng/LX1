@@ -1,0 +1,107 @@
+namespace muoi
+
+test "snippet actions work from the list, and holding delete cannot confirm" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.clip.trusted = true
+        open_view(mut s, View.Snippets)
+        let _ = press_keys(mut s, 110, 1u32, 0)
+        assert s.snips.form is .Some(_)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Query("Letter"), mut cmds)
+        on(mut s, .Open, mut cmds)
+        on(mut s, .Query(";mail"), mut cmds)
+        on(mut s, .Open, mut cmds)
+        on(mut s, .Snip(.Write("Private body")), mut cmds)
+        let _ = press_keys(mut s, 13, 1u32, 0)
+        assert s.snips.list.len() == 1 && selected_snippet(s) == .Some(1)
+        assert selected_actions(s) == [Action.OpenIt, Action.EditSnippet, Action.FavoriteSnippet, Action.DuplicateSnippet, Action.NewSnippet, Action.ImportSnippets, Action.ExportSnippets, Action.DeleteSnippet]
+        let _ = press_keys(mut s, 112, 1u32, 0)
+        assert s.snips.list[0].favorite && tall_group(s, 0) == "favorites"
+        let _ = press_keys(mut s, 100, 1u32, 0)
+        assert s.snips.form is .Some(f) && f.item.name == "Letter copy" && f.item.keyword == "" && f.item.text == "Private body"
+        on(mut s, .Escape, mut cmds)
+        let _ = press_keys(mut s, 127, 1u32, 5)
+        assert s.menu.armed && s.snips.list.len() == 1
+        let _ = press_keys(mut s, 127, 1u32, 5)
+        assert s.snips.list.len() == 0
+    }
+}
+
+test "snippet name and keyword find the same template without indexing text or saving answers" {
+    let s = test_state([])
+    s.snips.list = [Snippet { id: 8, name: "Letter", keyword: ";mail", text: "privatebody {argument name=\"to\"}" }]
+    s.clip.trusted = true
+    let cmds = ui.Cmds.new<Msg>()
+    for query in ["Letter", ";mail"] {
+        set_query(mut s, query.clone(), mut cmds)
+        assert selected_snippet(s) == .Some(8) && row_name(s, s.sel) == "Letter"
+    }
+    set_query(mut s, "privatebody", mut cmds)
+    assert !s.rows.any(|r| r.target is .Snippet(_))
+    open_view(mut s, View.Snippets)
+    on(mut s, .Open, mut cmds)
+    assert s.query == ";mail " && selected_snippet(s) == .Some(8)
+    set_query(mut s, ";mail Mai", mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.done && s.snips.paste is .Some(p) && p.typed.len() == 1 && p.typed[0] == "Mai"
+    assert s.uses.list.len() == 0
+    count_snippet(mut s, 8, s.uses.now)
+    assert s.uses.list.len() == 1 && s.uses.list[0].id == "snippet:8" && s.uses.list[0].typed.len() == 0
+    assert suggested(s).contains(Target.Snippet(8))
+}
+
+test "snippet access precedes clipboard or selection work and declining copies instead" {
+    let s = test_state([])
+    s.snips.list = [Snippet { id: 1, name: "Reply", text: "{clipboard}" }]
+    open_view(mut s, View.Snippets)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    assert s.access.step == AccessStep.Asking && s.snips.paste is .None
+    on(mut s, .Escape, mut cmds)
+    assert s.access.later && s.snips.paste is .Some(p) && p.id == 1
+}
+
+test "snippet file jobs round trip only templates and keep later edits" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-snippet-jobs")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/export.json"
+        let item = Snippet { id: 7, name: "Letter", text: "Dear \"{name}\"\n", keyword: ";hi", favorite: true, uses: 4 }
+        let sent = work_on_snippets(.File([item.clone()], path.clone(), true, 10))
+        assert sent is .Read(_, note) && note == "exported 1 snippet"
+        let s = test_state([])
+        hear_snippets(mut s, work_on_snippets(.File([], path.clone(), false, 11)))
+        assert s.snips.changed && s.snips.list.len() == 1
+        assert s.snips.list[0].text == item.text && s.snips.list[0].uses == 0 && !s.snips.list[0].favorite
+        s.snips.list[0].name = "Greeting"
+        hear_snippets(mut s, work_on_snippets(.File([], path.clone(), false, 12)))
+        assert s.snips.list[0].name == "Greeting" && s.snips.say == "snippets changed, try again"
+        s.snips.changed = false
+        hear_snippets(mut s, .Saved(false))
+        assert s.snips.changed && s.snips.failed
+    }
+}
+
+test "snippet list with a thousand names" {
+    provide { std.sys.Host } {
+        let s = test_state([])
+        for i in 1..=1000u64 { s.snips.list.push(Snippet { id: i, name: "Letter $i", keyword: ";${1000 + i}", text: "Hi {date}" }) }
+        let cmds = ui.Cmds.new<Msg>()
+        for view in [View.Snippets, View.Open] {
+            open_view(mut s, view)
+            let slow = 0u64
+            for round in 0..6u64 {
+                for q in ["l", "let", "letter 8", ";1", ";1001", ""] {
+                    let start = std.perf.now_ns()
+                    on(mut s, .Query(q.clone()), mut cmds)
+                    let _ = list_lay(s)
+                    let took = std.perf.now_ns() - start
+                    if round > 0 { slow = std.num.max<u64>(slow, took) }
+                }
+            }
+            std.sys.Stdio.eprintln("${view_word(view)} slowest $slow ns")
+        }
+        assert s.snips.list.len() == 1000
+    }
+}
