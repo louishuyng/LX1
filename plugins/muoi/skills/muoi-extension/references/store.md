@@ -62,9 +62,9 @@ If `make` does not find `blood`, add `BLOOD="$HOME/.blood/bin/blood"` to the `ma
 make extension id=my-tool
 ```
 
-This makes `extensions/my-tool` from the template. Copy the program over from `~/.config/muoi/extensions/my-tool`, take out the template's `main.rb` if yours has another name, and fill in `muoi.json`, `README.md` and `CHANGELOG.md`. Keep every field that the template has.
+This makes `extensions/my-tool` from the template. If you wrote the program in `~/.config/muoi/extensions/my-tool`, copy it over, and take out the template's `main.rb` if yours has another name. If you wrote it here, it stays as it is. Then fill in `muoi.json`, `README.md` and `CHANGELOG.md`. Keep every field that the template has.
 
-- `author` is the GitHub name of the account from step 2. Never make one up: the check does not notice.
+- `author` is the GitHub name of the account from step 2. If you skipped that step, ask for it. Never make one up: the check does not notice.
 - `uses` names all it touches: `network`, `files`, `programs`. The README names each program, folder and address. The folder of `MUOI_DATA` is the extension's own and does not count as `files`.
 - `from` stays as the template has it, unless `CHANGELOG.md` says that a screen you use came in a later version.
 - A shot is no picture. Save one line of JSON that the program could send in `shots/1.json`, with made-up data.
@@ -89,24 +89,24 @@ Stage only `extensions/my-tool`. `git diff --cached --stat` has to list nothing 
 The commit shows a name and an email to everyone, for good. Before you commit, show the user both and wait for a yes:
 
 ```sh
-git config user.name
-git config user.email
+git var GIT_AUTHOR_IDENT
+git var GIT_COMMITTER_IDENT
 ```
 
-Say so when the email looks like one from work. If the user wants another name or email, set it in this clone only, without `--global`: `git config user.email <email>`. GitHub gives each account a private address for this, under *Settings*, *Emails*.
+Say so when the email looks like one from work. If the user wants another name or email, set it in this clone only, without `--global`: `git config user.name <name>` and `git config user.email <email>`. Then look again, because a variable in the environment wins over both. GitHub gives each account a private address for this, under *Settings*, *Emails*.
 
 The message is one line, such as `feat: add My Tool to the store`.
 
 ## 7. Push, after a yes
 
-Look at `git remote -v`: `origin` has to be the fork of the account from step 2, and never `louishuyng/muoi`. With an SSH address, the key decides who pushes, so `ssh -T git@github.com` has to greet that account too. With an `https` address, Git may use another sign-in than `gh`, so push with the second command, after `gh api user -q .login` printed the right name. If a name differs, or GitHub refuses the push, stop and ask. Do not try another account.
+Look at `git remote -v`: `origin` has to be the fork of the account from step 2, and never `louishuyng/muoi`. With an SSH address, the key decides who pushes, so `ssh -T git@github.com` has to greet that account too. With an `https` address, Git may use another sign-in than `gh`, so push with the second command, after `gh api user -q .login` printed the right name. If a name differs, or GitHub refuses the push, stop and ask. Do not try another account. Without `gh`, you cannot see who an `https` address pushes as, so let the user push.
 
 Say which account, which fork and which branch. After a yes:
 
 ```sh
-# SSH, or no gh
+# with an SSH address
 git push -u origin extension-my-tool
-# https, as the active account of gh
+# with an https address, as the active account of gh
 git -c credential.helper= -c credential.helper='!gh auth git-credential' push -u origin extension-my-tool
 ```
 
