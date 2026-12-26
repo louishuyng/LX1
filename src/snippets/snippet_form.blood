@@ -14,7 +14,7 @@ pub struct SnippetForm {
 }
 
 @derive(Eq)
-pub enum SnipMsg { Save, Field(u64), Write(str), Compose(str, u64), Point(u64), Key(ui.KeyIn) }
+pub enum SnipMsg { Save, Paste, Field(u64), Write(str), Compose(str, u64), Point(u64), Key(ui.KeyIn) }
 
 fn snippet_pad_id() -> ui.Id { ui.key("root").child("main").child("in").child("snippet").child("pad") }
 
@@ -40,9 +40,50 @@ fn open_snippet_form(mut s: State, item: Snippet) {
     s.snips.form = .Some(SnippetForm { item: item.clone(), at: item.text.len() })
 }
 
-fn snip_lines(text: str, cols: u64) -> Vec<(u64, u64)> {
-    let lines = text_lines(text, cols)
-    if lines.len() == 0 || text.ends_with("\n") { lines.push((text.len(), text.len())) }
+/// Where the piece of text from `from` ends: after its line, or in a very long line after the last space
+/// within 4 KB, so that wrapping one piece is always quick.
+fn snip_end(text: str, from: u64) -> u64 {
+    let most = std.num.min<u64>(from + 4096, text.len())
+    let line = std.text.find_byte_in(text, from, most, 10)
+    if line < most { return line + 1 }
+    if most == text.len() { return most }
+    let end = most
+    while end > from && std.text.byte(text, end - 1) != 32u8 { end -= 1 }
+    if end == from { end = ui.doc.boundary(text, most, .Before) }
+    if end > from { end } else { ui.doc.boundary(text, most, .After) }
+}
+
+/// The lines on screen around byte `at`, at least `around` before and after its own if the text has them.
+/// Wrapping all of a long text for each key takes too long.
+fn snip_lines(text: str, cols: u64, at: u64, around: u64) -> Vec<(u64, u64)> {
+    let from = at
+    let left = around + 1
+    while from > 0 {
+        if std.text.byte(text, from - 1) == 10u8 { left -= 1; if left == 0 { break } }
+        from -= 1
+    }
+    let ends: Vec<u64> = [from]
+    let first: u64 = 0
+    let below: u64 = 0
+    while from < text.len() && below <= around {
+        if from <= at { first = ends.len() - 1 } else { below += 1 }
+        from = snip_end(text, from)
+        ends.push(from)
+    }
+    let next = first
+    let lines: Vec<(u64, u64)> = []
+    while next + 1 < ends.len() && (next == first || lines.len() <= snip_line(lines, at) + around) {
+        for (a, b) in text_lines(text[ends[next]..ends[next + 1]], cols) { lines.push((ends[next] + a, ends[next] + b)) }
+        next += 1
+    }
+    while first > 0 && snip_line(lines, at) < around {
+        first -= 1
+        let above: Vec<(u64, u64)> = []
+        for (a, b) in text_lines(text[ends[first]..ends[first + 1]], cols) { above.push((ends[first] + a, ends[first] + b)) }
+        for line in lines { above.push(line) }
+        lines = move above
+    }
+    if ends[next] == text.len() && (text.len() == 0 || text.ends_with("\n")) { lines.push((text.len(), text.len())) }
     lines
 }
 
@@ -81,7 +122,7 @@ fn snip_key(mut f: SnippetForm, key: ui.KeyIn, cols: u64) {
         let after = ui.doc.boundary(text, at + 1, .After)
         if key is .Right { f.at = after } else { snip_write(mut f, at, after, "") }
     } else if key is .Up || key is .Down {
-        let lines = snip_lines(text, cols)
+        let lines = snip_lines(text, cols, at, 1)
         let i = snip_line(lines, at)
         if key is .Up && i == 0 { f.sel = 1; return }
         if key is .Down && i + 1 == lines.len() { return }
@@ -108,6 +149,7 @@ fn in_snippet_form(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
             f.mark = text.clone()
             f.caret = ui.doc.boundary(text, std.num.min<u64>(caret, text.len()), .Before)
         }
+        .Snip(.Paste) => s.snips.pastes = f.sel == 2
         .Snip(.Write(text)) => if f.sel == 2 {
             if text.len() + f.item.text.len() > 65536 { note = "use at most 64 KiB of text" } else { snip_write(mut f, at, at, text) }
         }
@@ -164,7 +206,7 @@ fn snip_sample(text: str, list: Vec<Snippet>) -> (str, u64) {
                         value
                     }
                 }
-                out.push(changed(example, b.changes, false))
+                out.push(changed(example, b.changes, false, 2048))
             }
         }
         if out.len() > 2048 { break }
@@ -176,10 +218,10 @@ fn draw_snip_pad(s: State, f: SnippetForm, h: f32, lk: Look, mut v: ui.View<Msg>
     let on = f.sel == 2
     let text = if f.mark == "" { f.item.text.clone() } else { "${f.item.text[0..f.at]}${f.mark}${f.item.text[f.at..f.item.text.len()]}" }
     let at = f.at + (if f.mark == "" { 0 } else { f.caret })
-    let lines = snip_lines(text, snip_cols(s))
-    let row = snip_line(lines, at)
     let line = line_h(s)
     let fits = std.num.max<f32>(1.0, (h - 16.0) / line).to_u64()
+    let lines = snip_lines(text, snip_cols(s), if on { at } else { 0 }, fits)
+    let row = snip_line(lines, at)
     let first = if on && row >= fits { row + 1 - fits } else { 0 }
     let font = ui.Font.sized(text_pt(s), NOTE_FACE)
     let em = v.measure_text("0", font)
@@ -212,7 +254,7 @@ fn draw_snip_pad(s: State, f: SnippetForm, h: f32, lk: Look, mut v: ui.View<Msg>
             } else { .Pass }
             .Text { text } => .Send(Msg.Snip(.Write(text)))
             .Composing { text, caret } => .Send(Msg.Snip(.Compose(text, caret)))
-            .Key { key, repeat } => if repeat && key is .Escape { .Take } else if ev.mods.cmd || ev.mods.ctrl { .Pass } else if key is .Space && !ev.mods.opt { .Send(Msg.Snip(.Write(" "))) } else if key is .Left || key is .Right || key is .Backspace || key is .Delete { .Send(Msg.Snip(.Key(key))) } else { .Pass }
+            .Key { key, repeat } => if repeat && key is .Escape { .Take } else if key == char_key(118u32) && ev.mods == (ui.Mods { cmd: true }) { .Send(Msg.Snip(.Paste)) } else if ev.mods.cmd || ev.mods.ctrl { .Pass } else if key is .Space && !ev.mods.opt { .Send(Msg.Snip(.Write(" "))) } else if key is .Left || key is .Right || key is .Backspace || key is .Delete { .Send(Msg.Snip(.Key(key))) } else { .Pass }
             _ => .Pass
         }
     }
@@ -277,6 +319,23 @@ test "snippet form keeps newlines, editing inside a line and confirming discard"
     assert s.snips.form is .Some(armed) && armed.sure
     assert in_snippet_form(mut s, .Escape, mut cmds)
     assert s.snips.form is .None && s.snips.list.len() == 0
+}
+
+test "the lines around the caret are those of the whole text" {
+    let long = std.text.repeat("ngày mai ", 9)
+    for text in ["", "\n", "a", "a\n", "\n\na\n\n", "one\n$long\n\ntwo\n$long$long\nthree", "$long\n", std.text.repeat("ngày mai ", 900), std.text.repeat("mai", 1500)] {
+        let whole = snip_lines(text, 12, 0, 9999)
+        for at in 0..=text.len() {
+            if splits_char(text, at) || text.len() > 1000 && at % 61 != 0 && at + 3 < text.len() { continue }
+            let near = snip_lines(text, 12, at, 1)
+            let row = snip_line(whole, at)
+            let here = snip_line(near, at)
+            assert near[here] == whole[row]
+            assert (here == 0) == (row == 0) && (here + 1 == near.len()) == (row + 1 == whole.len())
+            if row > 0 { assert near[here - 1] == whole[row - 1] }
+            if row + 1 < whole.len() { assert near[here + 1] == whole[row + 1] }
+        }
+    }
 }
 
 test "snippet preview omits the cursor without fetching private values" {

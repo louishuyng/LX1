@@ -59,7 +59,14 @@ test "snippet access precedes clipboard or selection work and declining copies i
     on(mut s, .Open, mut cmds)
     assert s.access.step == AccessStep.Asking && s.snips.paste is .None
     on(mut s, .Escape, mut cmds)
-    assert s.access.later && s.snips.paste is .Some(p) && p.id == 1
+    assert s.snips.paste is .Some(p) && p.id == 1
+    // It is not the answer about clips, so nothing is stored, and it holds until Muỗi quits.
+    assert s.snips.later && !s.access.later && !s.access.later_changed
+    s.snips.paste = .None
+    use_snippet(mut s, 1, mut cmds)
+    assert s.access.step == AccessStep.Idle && s.snips.paste is .Some(_)
+    use_clip(mut s, 7)
+    assert s.access.step == AccessStep.Asking
 }
 
 test "snippet file jobs round trip only templates and keep later edits" {
@@ -110,6 +117,58 @@ test "a snippet waits for its app, and is dropped when another one or the panel 
             assert (s.snips.paste is .Some(_)) == (way == "nothing")
             assert (s.snips.say != "") == (way == "another app")
             assert s.clip.paste_at == 0 && s.snips.list[0].uses == 0 && Board.change(board) == before
+        }
+    }
+}
+
+fn keep_text(mut s: State, text: str) -> bool needs { std.sys.Fs, std.sys.Clock } { remember(mut s.clip.clips, s.clip.dir, 300, BoardCopy { body: std.bytes.of_str(text) }, "") }
+
+test "a pasted snippet is filled in from the history, counted, and meant for one app" {
+    provide { Board, Mac, Ax, Dates, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-snippet-paste")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let board = Board.private_board(Board.class())
+        defer Board.release_board(board)
+        let s = pasting_state("Hi {clipboard offset=1 | uppercase},\n{clipboard}")
+        s.clip.dir = "${tmp.path()}/clipboard"
+        for text in ["mai", "Thank you"] { assert keep_text(mut s, text) }
+        assert paste_snippet(mut s, board, 71, 1000) == 4
+        assert board_words(board) == "Hi MAI,\nThank you"
+        assert s.snips.paste is .None && s.snips.list[0].uses == 1 && s.snips.changed
+        assert s.clip.paste_at == 1000 + PASTE_NS && s.clip.paste_to == 71
+        assert s.improve.change == Board.change(board)
+        let copies = ""
+        for i in 0..=MOST_VALUES { copies.push("{clipboard offset=$i}") }
+        assert pasting_state(copies).snips.paste is .None && snippet_parts_error(copies) != ""
+        // Too long once filled in: the clipboard stays as it is.
+        let many = pasting_state(std.text.repeat("{clipboard | json-stringify | json-stringify}", 1400))
+        many.clip.dir = s.clip.dir.clone()
+        assert keep_text(mut many, std.text.repeat("\"", 2000))
+        let _ = paste_snippet(mut many, board, 71, 1000)
+        assert many.snips.say.contains("1 MB") && many.clip.paste_at == 0 && many.snips.list[0].uses == 0
+        assert board_words(board) == "Hi MAI,\nThank you"
+    }
+}
+
+test "⌘V writes what was copied into the text of a snippet" {
+    provide { Board, ui.WindowHost, std.sys.Host } {
+        let board = Board.private_board(Board.class())
+        defer Board.release_board(board)
+        let s = test_state([])
+        open_snippet_form(mut s, Snippet { id: 1, name: "Letter", text: "Dear \nMai" })
+        s.snips.form = .Some(SnippetForm { item: Snippet { id: 1, name: "Letter", text: "Dear \nMai" }, sel: 2, at: 5 })
+        assert write_board(board, std.bytes.of_str("Lan,\r\nBình"), false) is .Some(_)
+        let _ = press_keys(mut s, 118, 1u32, 0)
+        assert s.snips.pastes
+        paste_in_form(mut s, board)
+        assert !s.snips.pastes && s.snips.form is .Some(f) && f.item.text == "Dear Lan,\nBình\nMai" && f.at == 15 && f.changed
+        assert write_board(board, std.bytes.of_str(std.text.repeat("a", 65536)), false) is .Some(_)
+        paste_in_form(mut s, board)
+        assert s.snips.form is .Some(g) && g.item.text == "Dear Lan,\nBình\nMai" && s.note.contains("64 KiB")
+        // The text has no selection and no undo: these keys do nothing in it.
+        for key in [99i32, 120, 97, 122] {
+            let _ = press_keys(mut s, key, 1u32, 0)
+            assert s.snips.form is .Some(h) && h.item.text == "Dear Lan,\nBình\nMai" && h.at == 15 && !s.snips.pastes
         }
     }
 }
@@ -178,25 +237,98 @@ test "quitting while a save is on its way keeps the last snippet too" {
     }
 }
 
-test "snippet list with a thousand names" {
-    provide { std.sys.Host } {
+/// A turn has 5 ms in the program that people get. A test is not optimised and takes 10 to 40 times as long, so
+/// this stops only what is far too slow. `blood test --release --show-output -k "8 MB"` prints the real times.
+const TURN_NS: u64 = 40_000_000
+
+test "a thousand snippets of 8 MB leave every turn short" {
+    provide { Board, Mac, Ax, Dates, ui.WindowHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("muoi-snippets-full")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let board = Board.private_board(Board.class())
+        defer Board.release_board(board)
         let s = test_state([])
-        for i in 1..=1000u64 { s.snips.list.push(Snippet { id: i, name: "Letter $i", keyword: ";${1000 + i}", text: "Hi {date}" }) }
+        s.clip.trusted = true
+        s.clip.keeps = true
+        s.clip.dir = "$root/clipboard"
+        for i in 0..10u64 { assert keep_text(mut s, std.text.repeat("clip $i ", 500)) }
+        let body = std.text.repeat("Dear Mai, thank you for the \"photo\". ", 194)
+        for i in 1..=1000u64 { s.snips.list.push(Snippet { id: i, name: "Letter $i", keyword: ";${1000 + i}", text: "Hi {date} $body" }) }
+        for i in 0..18u64 { s.snips.list[i].text = std.text.repeat("a line of a long letter\n", 2700) }
+        s.snips.list[18].text = std.text.repeat("a long letter without a line ", 2240)
+        let filled = ""
+        for i in 0..290u64 { filled.push("{clipboard offset=${i % 10}}") }
+        for i in 0..10u64 { filled.push("{date offset=+${i + 1}d}") }
+        s.snips.list[19].text = filled.clone()
+        let size = 0u64
+        for item in s.snips.list { size += snippet_size(item) }
+        assert size > 8_200_000 && snippet_refusal(s.snips.list, s.snips.list[0]) == ""
         let cmds = ui.Cmds.new<Msg>()
+        let took: Vec<(str, u64)> = []
         for view in [View.Snippets, View.Open] {
             open_view(mut s, view)
-            let slow = 0u64
-            for round in 0..6u64 {
-                for q in ["l", "let", "letter 8", ";1", ";1001", ""] {
-                    let start = std.perf.now_ns()
+            for q in ["l", "let", "letter 8", ";1", ";1001", ""] {
+                let best = std.u64.MAX
+                for _ in 0..10u64 {
+                    let start = std.sys.Clock.now()
                     on(mut s, .Query(q.clone()), mut cmds)
                     let _ = list_lay(s)
-                    let took = std.perf.now_ns() - start
-                    if round > 0 { slow = std.num.max<u64>(slow, took) }
+                    best = std.num.min<u64>(best, std.sys.Clock.now() - start)
                 }
+                took.push(("${view_word(view)}, $q", best))
             }
-            std.sys.Stdio.eprintln("${view_word(view)} slowest $slow ns")
         }
-        assert s.snips.list.len() == 1000
+        let best = std.u64.MAX
+        for _ in 0..10u64 {
+            s.wanted = false
+            use_snippet(mut s, 20, mut cmds)
+            let start = std.sys.Clock.now()
+            let _ = paste_snippet(mut s, board, 71, 1000)
+            best = std.num.min<u64>(best, std.sys.Clock.now() - start)
+            assert s.snips.say == ""
+        }
+        assert board_words(board).len() > 1_000_000
+        took.push(("a paste of 1 MB", best))
+        best = std.u64.MAX
+        for _ in 0..10u64 {
+            s.snips.form = .Some(SnippetForm { item: s.snips.list[0].clone(), sel: 2, changed: true })
+            let start = std.sys.Clock.now()
+            on(mut s, .Snip(.Save), mut cmds)
+            let copy = s.snips.list.clone()
+            best = std.num.min<u64>(best, std.sys.Clock.now() - start)
+            assert copy.len() == 1000 && s.snips.form is .None
+        }
+        took.push(("⌘↵ in the form and the copy to save", best))
+        for (name, i) in [("lines", 0u64), ("one line", 18)] {
+            open_view(mut s, View.Snippets)
+            s.snips.form = .Some(SnippetForm { item: s.snips.list[i].clone(), sel: 2, at: 50_000 })
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            w.input_with(mut s, .Focus { id: snippet_pad_id() }, draw_panel, sent_on)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            best = std.u64.MAX
+            for k in 0..10u64 {
+                let start = std.sys.Clock.now()
+                let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 127, b: 0, t_ns: 5 + k }, mut w, mut s, draw_panel, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                best = std.num.min<u64>(best, std.sys.Clock.now() - start)
+            }
+            assert s.snips.form is .Some(f) && f.at == 49_990 && snip_lines(f.item.text, snip_cols(s), f.at, 4).len() < 200
+            took.push(("a key in 64 KB of $name", best))
+        }
+        let slow = ""
+        for (what, ns) in took {
+            std.sys.Stdio.eprintln("$what: ${ns / 1000} us")
+            if ns > TURN_NS { slow = "$slow $what: ${ns / 1000} us." }
+        }
+        assert slow == ""
+        let dir = "$root/snippets"
+        let start = std.sys.Clock.now()
+        assert save_snippets(dir, s.snips.list) && save_snippets(dir, s.snips.list)
+        let saved = std.sys.Clock.now()
+        assert load_snippets(dir).list.len() == 1000
+        std.sys.Stdio.eprintln("two saves on the thread: ${(saved - start) / 1000} us, the load at the start: ${(std.sys.Clock.now() - saved) / 1000} us")
     }
 }

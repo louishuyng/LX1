@@ -32,6 +32,8 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | A name for a link, with a part to fill in | quick link |
 | A short word that finds a quick link first | alias |
 | A word that groups quick links | tag |
+| A text with a name that you paste again and again | snippet |
+| A short text that starts with a sign, such as `;ty`, and calls a snippet | keyword |
 | A small program that the user adds, shown by Muỗi | extension |
 | A script of the user's own, found by its name | function |
 | Start a function | run; it is *running*, then *done* or *failed* |

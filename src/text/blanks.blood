@@ -2,6 +2,10 @@
 namespace muoi
 
 const MOST_ASKED: u64 = 3
+/// Filling in stops here, so a longer text was not filled in to its end.
+const MOST_FILLED: u64 = 1024 * 1024
+/// Each is work in the turn that pastes: a file of the history to read, or a date for macOS to write.
+const MOST_VALUES: u64 = 20
 /// What Raycast fills in and Muỗi cannot.
 const UNKNOWN_BLANKS: [str; 4] = ["snippet", "cursor", "calculator", "browser-tab"]
 const CHANGES: [str; 6] = ["uppercase", "lowercase", "trim", "percent-encode", "json-stringify", "raw"]
@@ -162,8 +166,23 @@ fn link_parts(link: str, snippets: bool = false) -> Vec<Part> {
 fn snippet_parts_error(text: str) -> str {
     let parts = link_parts(text, true)
     if parts.count(|p| p is .Fill(b) && b.source == Origin.Cursor) > 1 { return "use {cursor} only once" }
-    if unknown_blank(text, true) is .Some(word) { return "Muỗi cannot fill in {$word}" }
+    if unknown_part(parts) is .Some(word) { return "Muỗi cannot fill in {$word}" }
     if part_questions(parts).len() > MOST_ASKED { return "$MOST_ASKED things to type is the most" }
+    values_error(parts)
+}
+
+fn same_value(a: Blank, b: Blank) -> bool { a.source == b.source && a.source != Origin.Uuid && a.nth == b.nth && a.offset == b.offset && a.format == b.format && a.locale == b.locale }
+
+/// Why there are too many different copies, dates and ids to look up for one snippet.
+fn values_error(parts: Vec<Part>) -> str {
+    let seen: Vec<Blank> = []
+    for part in parts {
+        let .Fill(blank) = part else { continue }
+        if blank.source == Origin.Typed || blank.source == Origin.Selection || blank.source == Origin.Cursor || blank.source == Origin.Snippet { continue }
+        if seen.any(|b| same_value(b, blank)) { continue }
+        if seen.len() == MOST_VALUES { return "$MOST_VALUES different copies, dates and ids is the most" }
+        seen.push(blank.clone())
+    }
     ""
 }
 
@@ -194,16 +213,17 @@ fn snippet_parts(text: str, lookup: (str) -> Option<str>) -> Option<Vec<Part>> {
 }
 
 /// The blank Raycast fills in and Muỗi cannot, if the link has one.
-fn unknown_blank(link: str, snippets: bool = false) -> Option<str> {
-    for part in link_parts(link, snippets) {
-        let .Fill(blank) = part else { continue }
-        if blank.source != Origin.Typed { continue }
-        let first = std.text.split(blank.name, " ")[0].clone()
-        for word in UNKNOWN_BLANKS { if first == word { return .Some(first) } }
-    }
-    for part in link_parts(link, snippets) {
-        if part is .Text(text) {
-            for word in UNKNOWN_BLANKS { if std.text.contains(text, "{$word ") { return .Some(word.clone()) } }
+fn unknown_blank(link: str) -> Option<str> { unknown_part(link_parts(link)) }
+
+fn unknown_part(parts: Vec<Part>) -> Option<str> {
+    for part in parts {
+        match part {
+            .Fill(blank) => {
+                if blank.source != Origin.Typed { continue }
+                let first = std.text.split(blank.name, " ")[0].clone()
+                for word in UNKNOWN_BLANKS { if first == word { return .Some(first) } }
+            }
+            .Text(text) => if std.text.contains(text, "{") { for word in UNKNOWN_BLANKS { if std.text.contains(text, "{$word ") { return .Some(word.clone()) } } }
         }
     }
     .None
@@ -288,10 +308,12 @@ fn unanswered(asks: Vec<Blank>, typed: Vec<str>) -> Option<u64> {
 }
 
 /// `value` after the words that follow `|`. A link escapes every special character unless it says `raw`.
-fn changed(value: str, changes: Vec<str>, escapes: bool) -> str {
+/// Each change can make it six times longer, so none starts on more than `most` bytes.
+fn changed(value: str, changes: Vec<str>, escapes: bool, most: u64 = MOST_FILLED) -> str {
     let out = value.clone()
     let escaped = false
     for change in changes {
+        if out.len() > most { break }
         match change {
             "uppercase" => out = std.text.upper(out)
             "lowercase" => out = std.text.lower(out)
@@ -319,6 +341,7 @@ fn fill_parts(parts: Vec<Part>, known: Known, escapes: bool) -> (str, Option<u64
     let out = ""
     let cursor: Option<u64> = .None
     let names: Vec<str> = []
+    let dates: Vec<(Blank, str)> = []
     for part in parts {
         match part {
             .Text(text) => out.push(text)
@@ -332,11 +355,17 @@ fn fill_parts(parts: Vec<Part>, known: Known, escapes: bool) -> (str, Option<u64
                     .Clipboard => if blank.nth < known.clips.len() { known.clips[blank.nth].clone() } else { "" }
                     .Selection => known.selection.clone()
                     .Uuid => new_uuid()
-                    _ => date_text(blank, known.at)
+                    _ => {
+                        let i: u64 = 0
+                        while i < dates.len() && !same_value(dates[i].0, blank) { i += 1 }
+                        if i == dates.len() { dates.push((blank.clone(), date_text(blank, known.at))) }
+                        dates[i].1.clone()
+                    }
                 }
                 out.push(changed(value, blank.changes, escapes))
             }
         }
+        if out.len() > MOST_FILLED { break }
     }
     (out, cursor)
 }
@@ -443,5 +472,19 @@ test "snippets resolve one level and keep only the outer cursor" {
         assert snippet_parts(text, |_| .Some("{snippet name=\"loop\"}")) is .None
         assert snippet_parts_error("{cursor}{cursor}") != ""
         assert unknown_blank(text) is .Some(_)
+    }
+}
+
+test "a text full of dates writes each different one once" {
+    let many = std.text.repeat("{date}", 5000)
+    assert snippet_parts_error(many) == ""
+    let ids = std.text.repeat("{uuid}", MOST_VALUES)
+    assert snippet_parts_error(ids) == "" && snippet_parts_error("$ids{uuid}").contains("$MOST_VALUES different")
+    assert snippet_parts_error("$ids{selection}{name}") == ""
+    provide { Dates, Board, std.sys.Host } {
+        let at = 1655294400
+        let once = filled("{date offset=+1d}", Known { at }, false)
+        let text = filled("{date} {date offset=+1d | uppercase} {date} {time}", Known { at }, false)
+        assert text == "${filled("{date}", Known { at }, false)} ${std.text.upper(once)} ${filled("{date}", Known { at }, false)} ${filled("{time}", Known { at }, false)}"
     }
 }
