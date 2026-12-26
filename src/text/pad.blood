@@ -342,13 +342,20 @@ fn Pad.write(mut p: Pad, text: str) {
     p.drop_mark()
     let retyped = p.retypes(new)
     if retyped { p.take_as_typing() }
-    // More than one character at once is a paste.
+    // A committed composition or a retype belongs with typing, even when it has several characters.
     let typed = new.len() > 0 && !std.text.contains(new, "\n") && (composed || retyped || char_after(new, 0) == new.len())
     if typed && !is_blank(std.text.byte(new, 0)) && p.ends_word() { p.hand = Hand.None }
     p.open(if typed { Hand.Types } else { Hand.None })
     let (from, to) = p.range()
     p.put(from, to, new)
     p.close()
+}
+
+fn Pad.paste(mut p: Pad, text: str) {
+    p.settle()
+    p.hand = Hand.None
+    p.write(text)
+    p.hand = Hand.None
 }
 
 fn Pad.compose(mut p: Pad, text: str, caret: u64) {
@@ -583,6 +590,26 @@ fn Pad.reload(mut p: Pad, text: str) {
     p.past = []
     p.future = []
     p.pick(anchor, caret)
+}
+
+/// Does what the key does in any text. False, with nothing done, for a key that needs more than the text:
+/// the rows on screen, the clipboard or Markdown.
+fn Pad.press(mut p: Pad, key: ui.KeyIn, m: ui.Mods) -> bool {
+    let unit = if m.cmd { Unit.Line } else if m.opt { Unit.Word } else { Unit.Char }
+    match key {
+        .Space => { p.settle(); p.write(" ") }
+        .Backspace => p.delete(unit, false)
+        .Delete => p.delete(unit, true)
+        .Left | .Right => { if m.cmd { return false }; p.step(unit, key is .Right, m.shift) }
+        .Up => { if !m.cmd { return false }; p.go(0, m.shift) }
+        .Down => { if !m.cmd { return false }; p.go(p.text.len(), m.shift) }
+        .Char { ch } => {
+            if !m.cmd || m.ctrl || m.opt { return false }
+            if ch == 122u32 { if m.shift { p.redo() } else { p.undo() } } else if ch == 97u32 && !m.shift { p.select_all() } else { return false }
+        }
+        _ => return false
+    }
+    true
 }
 
 /// A pad from `text` with `|` at the caret and, for a selection, `^` at the anchor.
@@ -938,5 +965,27 @@ test "any mix of operations stays sound, and undoing it all brings the first tex
         assert p.text == first
         for _ in 0..steps { p.redo(); assert is_sound(p) }
         assert p.text == last
+    }
+}
+
+test "a key that needs only the text is done here, and any other key does nothing" {
+    let cmd = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    for (before, key, mods, after) in [
+        ("a|b", ui.KeyIn.Space, ui.Mods {}, "a |b"), ("một hai|", ui.KeyIn.Backspace, ui.Mods { opt: true }, "một |"), ("a|b\nc", ui.KeyIn.Delete, cmd, "a|\nc"),
+        ("a|b", ui.KeyIn.Left, ui.Mods { shift: true }, "|a^b"), ("a\nb|", ui.KeyIn.Up, both, "|a\nb^"), ("a|\nb", ui.KeyIn.Down, cmd, "a\nb|"),
+        ("a|b", ui.KeyIn.Char { ch: 97u32 }, cmd, "^ab|"),
+    ] {
+        let p = pad_from(before)
+        assert p.press(key, mods) && pad_text(p) == after
+    }
+    let p = pad_from("ab|")
+    p.write("c")
+    assert p.press(ui.KeyIn.Char { ch: 122u32 }, cmd) && pad_text(p) == "ab|"
+    assert p.press(ui.KeyIn.Char { ch: 122u32 }, both) && pad_text(p) == "abc|"
+    // A row, a line break, marks, the clipboard and plain letters are for whoever has the text.
+    for (key, mods) in [(ui.KeyIn.Left, cmd), (ui.KeyIn.Up, ui.Mods {}), (ui.KeyIn.Down, ui.Mods {}), (ui.KeyIn.Enter, ui.Mods {}), (ui.KeyIn.Tab, ui.Mods {}), (ui.KeyIn.Home, ui.Mods {}),
+        (ui.KeyIn.Char { ch: 98u32 }, cmd), (ui.KeyIn.Char { ch: 99u32 }, cmd), (ui.KeyIn.Char { ch: 97u32 }, ui.Mods { ctrl: true }), (ui.KeyIn.Char { ch: 122u32 }, ui.Mods {})] {
+        assert !p.press(key, mods) && pad_text(p) == "abc|"
     }
 }
