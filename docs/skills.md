@@ -44,7 +44,7 @@ A function is one script that you run from Muỗi by its name. It can ask you fo
 
 > I have this script for Raycast. Bring it to Muỗi.
 
-Your agent writes it in `~/.config/muoi/functions`. It never tries the part that deletes, sends or approves: it only prints that command, and tells you so. Then you open Muỗi and type the name. Muỗi shows the file and asks before it runs. Read it, and answer yourself.
+Your agent writes it in `~/.config/muoi/functions`. It never tries the part that deletes, sends or approves: it only prints that command, and tells you so. Then you open Muỗi and type the name. Muỗi says which file it is and asks before it runs. Press <kbd>⌘E</kbd> there to read it in your text editor, then open it again and answer yourself.
 
 Muỗi 1.0.0 has no functions, they come with the version after it. Your agent checks which one you have and tells you. [Write a function](functions.md) has all the details.
 
