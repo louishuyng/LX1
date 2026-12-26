@@ -139,6 +139,8 @@ flowchart TD
 - **The store has a key of its own.** Its list is signed, only ever gets newer, and names the SHA-256 of each zip and of the files in it. Files are proven in a hidden folder, then trade places with the old ones. What the user changed or made is never replaced without a second yes.
 - **An extension is updated on its own only when it reaches no further.** A new command or a new word in `uses` waits for the user.
 - **One sound for one action.** `cue_of` finds it from what the action changed. Set `s.cue` only for what that cannot see, and use `refuse` and `tell` for messages.
+- **Muỗi starts a program with a list of arguments, never through a shell.** From macOS, each by its full path: `open`, `curl`, `trash`, `defaults`, `hidutil`, `tccutil`, `ditto`, `sw_vers`, `codesign`, `spctl` and `pkill`. Apart from those, only Muỗi itself, and the extensions and functions that the user said yes to.
+- **Native code is only what macOS brings.** `package.blood` lists every function in `ffi`, and an `extern service` declares it where it is used. `std.Unsafe` stands for one thing: `image_rgba` in `system/mac.blood` reads the pixels that AppKit drew.
 - **An update needs two signatures.** The release file is signed with Muỗi's own key, and the app with Apple's Developer ID. Muỗi checks both, then asks Gatekeeper, and checks the app again right before the trade.
 - **The old version stays until the new one runs.** Muỗi starts itself with `--trade-update`, and that process trades the two apps in one step. It puts the old one back when the new one does not say within 15 seconds that it runs.
 - **A quit from macOS is a SIGTERM.** `answer_macos` sees to it, because the answer of pkg/ui would stop a log out.
