@@ -27,6 +27,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | When macOS last saw each app open | To have *suggestions* before it has learned any. Read once an hour and never saved |
 | The Markdown files in your notes folder, `~/Notes` until you choose another one | For *notes*: when Muỗi starts, each time the panel closes, and while a note or the list of notes is on screen. The text stays in memory for the search. The main list finds a note by its title only |
 | The files in `~/.config/muoi/extensions` | For *extensions*: the name of each one when the panel opens, and all its files right before it runs, to see whether they changed |
+| The files in `~/.config/muoi/functions`, up to 1 MB each, and the files that links there lead to | For *functions*: when Muỗi starts and each time the panel opens, to list them, and again right before one runs, to see whether it changed |
 | The clipboard, or the text you selected | For a quick link that asks for `{clipboard}` or `{selection}`, and for one that you run by its own shortcut. Only at that moment |
 | What you copy, and the app you copied it from. For an image file, the image and its name | For the clipboard history, only after you choose *start saving* |
 
@@ -37,10 +38,12 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | Your notes, as Markdown files | `~/Notes`, or the folder you chose. Muỗi makes it when you write the first note |
 | Where the floating note stood, its size, and the name of its file | macOS defaults, `dev.louishuyng.muoi` |
 | Which extensions you allowed to run, with a fingerprint of their files, and for each one its version, its shortcut and whether it is on | macOS defaults, `dev.louishuyng.muoi` |
+| Which functions may run, with a fingerprint of each script, which ones you hid from search, and their shortcuts | macOS defaults, `dev.louishuyng.muoi` |
 | The last list of the extension store, with its icons | `store` in the same folder as the clipboard history |
 | The extensions, and what each one saves for itself | `~/.config/muoi/extensions` and `~/.config/muoi/extension-data` |
+| Your functions | `~/.config/muoi/functions`. *New function* writes a script there and never replaces one |
 | Your quick links, how often and when each was opened | `links/index.json` in the same folder. Not what you filled in |
-| What it learned for suggestions: at most 200 apps, features, settings, actions, extensions, quick links, notes and files you opened from the panel. A note goes by the name of its file. A single use fades within a month | `suggestions` in the same folder |
+| What it learned for suggestions: at most 200 apps, features, settings, actions, extensions, functions, quick links, notes and files you opened from the panel. A note or a function goes by the name of its file. A single use fades within a month | `suggestions` in the same folder |
 | The last text you replaced, before and after, and the app it was in, until Muỗi sees that the new one arrived | `improve/last.json` in the same folder |
 | Your ChatGPT sign-in | macOS Keychain, `dev.louishuyng.muoi.chatgpt` |
 | Your Claude API key | macOS Keychain, `dev.louishuyng.muoi.claude` |
@@ -51,6 +54,8 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 A note is saved 0.7 s after the last key. If another app changed the file in the meantime, your text goes to a file of its own beside it, and both stay. A note you delete goes to the Trash.
 
 An extension is a program of its own. It can read your files and go online, and this page does not cover what it does. A person reads each one before it is in the store. What it says it uses is its maker's word, which Muỗi shows and cannot enforce. Muỗi gives it none of its own permissions, and never your clipboard, the text you selected or a token.
+
+A function is a script of your own, and it runs as you. It can read your files and go online, and this page does not cover what it does. Muỗi asks before the first run of a script that it did not write itself, and again when any script changed. A function gets what you filled in and none of Muỗi's own permissions, and never your clipboard, the text you selected or a token. What you filled in and what the script printed stay in memory, at most until you quit Muỗi, and are never saved. A password is dropped when the run starts, but while the script runs, every account on this Mac can read it.
 
 What you ask and what the AI answers are never saved. Closing the panel forgets them.
 
@@ -76,4 +81,4 @@ rm -r ~/Library/Application\ Support/dev.louishuyng.muoi
 rm -f ~/Library/Application\ Support/dev.louishuyng.muoi-chatgpt.lock
 ```
 
-Your extensions, and any you wrote yourself, are in `~/.config/muoi`. Delete that folder too when you need none of them.
+Your extensions and functions, and any you wrote yourself, are in `~/.config/muoi`. Delete that folder too when you need none of them.
