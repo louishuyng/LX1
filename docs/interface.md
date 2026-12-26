@@ -23,6 +23,7 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | Back to how it came | default; for what Muỗi learned, *reset* |
 | Text, link, colour or image | type |
 | A part of Muỗi that settings can turn off | feature |
+| *google* or *ask* at the end of the search bar, which takes what is typed | tab |
 | How Muỗi looks: theme, layout, font, sizes | look |
 | The sign-in that answers for *improve text* and *ask* | AI account |
 | A Markdown file that you write in Muỗi | note |

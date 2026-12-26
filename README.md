@@ -144,11 +144,11 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Force quit** | Ends an app that hangs, after asking twice | <kbd>⌃⇧Q</kbd>, twice |
 | **Clipboard** | Finds text, links, colours and images you copied, and pastes them into the app you came from. Off until you say yes | <kbd>⌥V</kbd> from any app, or type `/clipboard` |
 | **Improve** | Rewrites the text you selected in any app with your own ChatGPT plan, shows what changed, and replaces it when you agree | Select text, then <kbd>⌥I</kbd> |
-| **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> |
+| **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
 | **Extensions** | Lists, pages and forms from small programs in any language. Install one from the store with <kbd>↵</kbd>, or write your own. Each can have its own shortcut, and can be turned off in settings | Type its name, `/extensions` or `/store` |
-| **Google** | Searches what you typed in your default browser | Type, then <kbd>⌘G</kbd> |
+| **Google** | Searches what you typed in your default browser | Type, then <kbd>⌘G</kbd> or click its tab |
 | **Look and sound** | Five themes, a full or compact window, any font on your Mac, and short sounds or none | <kbd>⌘,</kbd> |
 | **Settings** | Turns each feature on or off and changes every shortcut | <kbd>⌘,</kbd> |
 | **Updates** | Installs a new version while nobody uses Muỗi, and shows what it brought | On its own, or off in settings |

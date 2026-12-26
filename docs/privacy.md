@@ -44,6 +44,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | The last text you replaced, before and after, and the app it was in, until Muỗi sees that the new one arrived | `improve/last.json` in the same folder |
 | Your ChatGPT sign-in | macOS Keychain, `dev.louishuyng.muoi.chatgpt` |
 | Your Claude API key | macOS Keychain, `dev.louishuyng.muoi.claude` |
+| How often you used the shortcuts of *google* and *ask*, up to 5 each, so that their tabs can drop the words you know. Not what you typed | macOS defaults, `dev.louishuyng.muoi` |
 | Which AI *ask* uses, and whether a Claude key is saved | macOS defaults, `dev.louishuyng.muoi` |
 | The email and ID of the ChatGPT accounts you connected, also after you disconnect, and a random ID for this Mac, which OpenAI gets when you sign in | macOS defaults, `dev.louishuyng.muoi` |
 

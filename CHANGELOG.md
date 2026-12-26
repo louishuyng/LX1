@@ -2,6 +2,10 @@
 
 What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
 
+## Unreleased
+
+- **Google and ask as tabs**: type anything, and both stand at the end of the search bar with their shortcuts. Press <kbd>⌘G</kbd> or <kbd>⌘J</kbd>, or click a tab, and your text goes there at once. After five uses of a shortcut its tab is only an icon; hold <kbd>⌘</kbd> to see the keys again.
+
 ## 1.0.0
 
 The first release. Muỗi is Vietnamese for mosquito: it opens your apps, and kills the one eating your CPU.
