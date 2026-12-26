@@ -2,7 +2,7 @@
 
 An extension is a small program in any language. It tells Muỗi what to show as JSON, one object a line, and Muỗi draws it in the user's theme, font and size. It has four kinds of screens: a list, a page, a form and a text to type.
 
-Three complete ones are in [extensions](../extensions), all in Ruby: *Ports*, *Homebrew*, and *Blood Rush*, a typing test that keeps results. To try one, copy its folder to `~/.config/muoi/extensions` and type `/extensions`. To give yours to other people, read [Publish an extension](publish-an-extension.md).
+Three complete ones are in [extensions](../extensions), all in Ruby: *Ports*, *Homebrew*, and *Blood Rush*, a typing test that keeps results. To try one, copy its folder to `~/.config/muoi/extensions` and type `/extensions`. To give yours to other people, read [Publish an extension](publish-an-extension.md). To let Claude Code or Codex write it with you, add the [skills](skills.md).
 
 ## Start with one file
 

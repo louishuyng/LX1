@@ -7,6 +7,7 @@
 | See what comes next | [Roadmap](roadmap.md) |
 | Understand the code | [Architecture](architecture.md) |
 | Know why it works this way | [Decisions](adr/) |
+| Let my AI agent help | [Skills for Claude Code and Codex](skills.md) |
 | Write an extension | [Write an extension](extensions.md) |
 | Put it in the store | [Publish an extension](publish-an-extension.md) |
 | Add a feature | [Add a feature](adding-a-feature.md) |

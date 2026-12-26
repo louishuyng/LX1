@@ -1,0 +1,69 @@
+# Let your AI agent help with Muỗi
+
+[Muỗi](https://github.com/louishuyng/muoi) is a keyboard launcher for macOS. If you use Claude Code or Codex, you can give it two skills: one answers your questions about Muỗi, and one writes extensions for it. You need the app, not its source code.
+
+A skill is a page of instructions that your agent follows with the rights you give it. Read these before you install them: [muoi-guide](../plugins/muoi/skills/muoi-guide/SKILL.md) and [muoi-extension](../plugins/muoi/skills/muoi-extension/SKILL.md). They contain no program.
+
+## Install
+
+In Claude Code, run this in a terminal:
+
+```sh
+claude plugin marketplace add louishuyng/muoi
+claude plugin install muoi@muoi
+```
+
+In Codex:
+
+```sh
+codex plugin marketplace add louishuyng/muoi
+codex plugin add muoi@muoi
+```
+
+Then start a new session. The skills work in every folder, and your agent picks the right one from what you ask.
+
+## Use Muỗi
+
+Ask how to do something, or why something does not work:
+
+> How do I change the shortcut that opens Muỗi?
+
+> Why does Muỗi not find a file on my desktop?
+
+> What does Muỗi store on my Mac?
+
+Your agent looks up which version you have and reads the docs of that version on GitHub. It tells you what to press. It does not change your settings.
+
+## Make an extension
+
+An extension shows your own list, page or form in Muỗi. Say what you want to find, and what <kbd>↵</kbd> should do:
+
+> Make a Muỗi extension that lists my timers. ↵ stops the selected one.
+
+Your agent writes it in `~/.config/muoi/extensions` and tries it with made-up data. Then you open Muỗi and type its name. Muỗi shows the command and asks before it runs. Read it, and answer yourself.
+
+## Send it to the store
+
+The [extension store](../extensions/README.md) is part of Muỗi's repository. An extension gets in as a pull request from your own GitHub account:
+
+> Send my timers extension to the Muỗi store.
+
+Your agent makes a copy of the repository on your account, moves the extension in, and runs the check of the store. It asks you before it makes that copy, before it pushes, and before it opens the pull request, because all three are public. When the reviewer asks for a change, tell your agent, and it helps you answer.
+
+You need a GitHub account, and [Blood](https://blood-lang.org) for the check. Your agent asks before it installs Blood. You also draw the icon and try the extension yourself. [Publish an extension](publish-an-extension.md) has all the rules.
+
+## Update
+
+| | Run in a terminal |
+|---|---|
+| Claude Code | `claude plugin marketplace update muoi`, then `claude plugin update muoi@muoi` |
+| Codex | `codex plugin marketplace upgrade muoi`, then `codex plugin add muoi@muoi` |
+
+## Remove
+
+| | Run in a terminal |
+|---|---|
+| Claude Code | `claude plugin uninstall muoi@muoi`, then `claude plugin marketplace remove muoi` |
+| Codex | `codex plugin remove muoi@muoi`, then `codex plugin marketplace remove muoi` |
+
+Extensions you made stay in `~/.config/muoi/extensions`.

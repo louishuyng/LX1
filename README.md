@@ -240,7 +240,7 @@ $stdin.each_line do |line|
 end
 ```
 
-To give yours to other people, run `make extension id=my-tool` and follow [Publish an extension](docs/publish-an-extension.md). [Write an extension](docs/extensions.md) says what a program can show.
+To give yours to other people, run `make extension id=my-tool` and follow [Publish an extension](docs/publish-an-extension.md). [Write an extension](docs/extensions.md) says what a program can show. Claude Code or Codex can write it with you, once you [add the skills](docs/skills.md).
 
 An extension runs as you, so it can read your files and go online. Installing from the store is your yes. For one you add yourself, Muỗi shows the command and asks first, and asks again when its files change. Install only what you trust.
 
