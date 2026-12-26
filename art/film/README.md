@@ -11,7 +11,7 @@ TAKES=RECORDINGS art/film/draw.sh OUT monitor 3 7.5  # two moments as pictures, 
 art/readme/media.sh OUT MEDIA                        # what the README shows, from everything in OUT
 ```
 
-`draw.sh` keeps its own copy of Bloodshot in `build/bloodshot`, at the commit it names, because Bloodshot still changes a lot. Bloodshot brings its own version of Blood, so the version in `package.blood` stays that of the app. The first run downloads both. After that, on a Mac that is also in use, the film takes about 70 minutes and a clip 2 to 12.
+`draw.sh` keeps its own copy of Bloodshot in `build/bloodshot`, at the commit it names, because Bloodshot still changes a lot. Bloodshot brings its own version of Blood, so the version in `package.blood` stays that of the app. The first run downloads both. After that, on a Mac that is also in use, the film takes about 16 minutes and a clip 2 to 6. Keep the Mac awake, because a render stops while it sleeps.
 
 | File | What it holds |
 |---|---|
