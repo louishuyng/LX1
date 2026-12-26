@@ -18,7 +18,7 @@ flowchart LR
 flowchart TD
   main --> panel
   main --> features
-  panel <--> features["features: clipboard, monitor, files, links, notes, ai, extensions, settings, update"]
+  panel <--> features["features: clipboard, monitor, files, links, notes, ai, extensions, settings, update, start"]
   panel --> shared["shared: look, text, system"]
   features --> shared
 ```
@@ -58,6 +58,12 @@ flowchart TD
 | `sound.blood` | Which action sounds, and playing it |
 | `veins.blood` | The veins on the first screen: one line for each part of an open app's memory, and a pulse for its CPU |
 | `pour.blood`, `gulp.blood` | The blood that covers a change of theme or window size, and the blood that lets the list out of the compact bar |
+
+### `start/`: the guided first start
+
+| File | What it holds |
+|---|---|
+| `start.blood` | Which screen is open, what was answered, what each key does, and the words |
 
 ### `look/`: how things are drawn
 
