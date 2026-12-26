@@ -1,9 +1,23 @@
 # Questions
 
-Start with the guide that matches what you want to do.
+Use these answers to decide what to try next in Muỗi.
 
-- [How do I install Muỗi and set a shortcut?](install.md)
-- [What leaves my Mac?](privacy.md)
-- [Which keys work here?](shortcuts.md)
-- [Should I write a function or an extension?](make-your-own.md)
-- [What should I try if something fails?](troubleshooting.md)
+## Why does Option alone do nothing?
+
+Option is the leader key, the modifier that starts shortcuts such as <kbd>⌥M</kbd> for Monitor. Muỗi leaves its own launcher shortcut unassigned. [Record a shortcut](install.md#give-muỗi-a-shortcut) under *general*.
+
+## Can Muỗi search inside a file?
+
+File search matches names, not contents. For notes, search from [Notes](notes.md) to match text as well as titles.
+
+## Why did a clip copy instead of paste?
+
+Without Accessibility, Muỗi can copy a clip but cannot press <kbd>⌘V</kbd> for you. [Enable automatic paste](clipboard.md) or paste it yourself.
+
+## Does Muỗi keep my AI conversation?
+
+No. When you close the panel, Ask forgets the questions and answers. See [Privacy](privacy.md) for what Ask sends and how Improve differs.
+
+## Should I write a function or an extension?
+
+Write a function to run a script by name. Write an extension when you need a list, page, form or typing test, or want to publish in the store. See [Function or extension?](make-your-own.md).

@@ -1,8 +1,16 @@
 # When something fails
 
-Start with the setting or permission for the feature that failed.
+Match what you see to the symptom below, then try the fix before changing unrelated settings.
 
-- **Muỗi does not appear:** launch it from Applications and [record its shortcut](install.md).
-- **A file is missing:** [check where Muỗi can look](files.md).
-- **A clip copies but does not paste:** [check automatic paste](clipboard.md).
-- **A script is missing or fails:** [check its header and how it runs](functions.md#when-it-does-not-work).
+| Symptom or message | What it means | What to do |
+|---|---|---|
+| Muỗi does not appear | The launcher shortcut may be unassigned or in use. | Launch Muỗi from Applications and [record a shortcut](install.md). |
+| *macOS said no* | Muỗi cannot read the folder. | Check [where Muỗi can look](files.md) and the folder’s macOS permission. |
+| *no file passes these filters* | The search found matches, but the filters excluded them. | Choose *clear all* and tick only the filters you need. |
+| Clipboard footer says *copy* | Automatic paste is off. | Paste with <kbd>⌘V</kbd>, or choose *let ↵ paste…* in [Clipboard](clipboard.md). |
+| *kept both, yours is …* | A note changed outside Muỗi while you edited it. | Open the named copy and reconcile the two [notes](notes.md). |
+| *could not write to the folder* | Muỗi could not save your note. | Restore access to the folder. Muỗi keeps the edit in memory and retries. |
+| *Anthropic did not accept this key* | Claude rejected the key you entered. | Press <kbd>↵</kbd> and provide a different key in [Ask](ask.md). |
+| *macOS did not accept the new version* | The update did not pass verification. | Keep the installed copy and see [Updates](updates.md). |
+
+For scripts that do not appear or fail to run, see [When it does not work](functions.md#when-it-does-not-work).

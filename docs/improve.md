@@ -1,7 +1,23 @@
 # Improve text
 
-Select the text in its app and press <kbd>⌥I</kbd> to review a rewrite before replacing it. When prompted, connect your AI account and allow Accessibility so Muỗi can read the selection.
+Select text in the app where you wrote it and press <kbd>⌥I</kbd> to review a rewrite before replacing it. If prompted, choose *continue* to connect your ChatGPT plan and allow Accessibility so Muỗi can read the selection.
 
-Read the rewrite and press <kbd>↵</kbd> to replace the selection when the footer says *replace*. Press <kbd>Esc</kbd> to leave without replacing it.
+## Review and revise
 
-You can change the shortcut in settings. See [Privacy](privacy.md) for what leaves your Mac.
+1. Read the rewrite. Muỗi marks new words so you can see what changed.
+2. Press <kbd>Tab</kbd> to try *improve writing*, *fix spelling*, *make shorter* or *make friendlier*. For a specific change, type what you want and press <kbd>↵</kbd> when the footer says *change it*.
+3. Press <kbd>↵</kbd> when the footer says *replace in* and names the app. If it says *copy*, paste the result yourself. Press <kbd>Esc</kbd> to leave without replacing the original.
+
+| Action | Default key |
+|---|---|
+| Try the next kind of edit | <kbd>Tab</kbd> |
+| Copy a finished rewrite | <kbd>⌘⇧C</kbd> |
+| Stop a rewrite in progress | <kbd>Esc</kbd> |
+
+## When a rewrite fails
+
+- *ChatGPT sent nothing back, ↵ tries again*: retry or leave your text as it is.
+- *too long*: select a shorter passage and try again.
+- *could not save a copy of your text, so nothing was replaced*: your original is unchanged. Copy the rewrite if you need it.
+
+Muỗi saves a copy before replacing your text. If the welcome page offers *copy original*, press <kbd>⌘⇧C</kbd> to recover it. See [Privacy](privacy.md) for what is sent and saved. You can change the shortcuts in settings.
