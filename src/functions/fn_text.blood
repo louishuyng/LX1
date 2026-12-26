@@ -1,0 +1,164 @@
+/// The plain text of a page that grows while a script prints: its lines on screen, without laying out
+/// again what already stands.
+namespace muoi
+
+const MOST_FN_TEXT: u64 = 1_048_576
+const MOST_FN_ROWS: u64 = 50_000
+
+/// `rows`: where each line on screen starts and ends in `text`, for `cols`. The first `kept` of them
+/// cannot change any more; the text from `from` on is laid out again. `at`: points scrolled. `follows`:
+/// the page stays at its end.
+pub struct FnText { text: str = "", rows: Vec<(u64, u64)> = [], cols: u64 = 0, kept: u64 = 0, from: u64 = 0, stale: bool = false, slide: Slide = Slide {}, follows: bool = true }
+
+/// A carriage return takes the unfinished line back, as in a terminal.
+fn FnText.add(mut t: FnText, more: str) {
+    let parts = std.text.split(more, "\r")
+    for i in 0..parts.len() {
+        if i > 0 {
+            let start = line_start(t.text)
+            t.text = t.text[0..start].clone()
+        }
+        t.text.push(parts[i])
+    }
+    t.stale = true
+    if t.text.len() > MOST_FN_TEXT + 65_536 { t.drop_to(t.text.len() - MOST_FN_TEXT) } else if t.rows.len() > MOST_FN_ROWS + 5000 { t.drop_to(t.rows[t.rows.len() - MOST_FN_ROWS].0) }
+}
+
+fn line_start(text: str) -> u64 { 1 + (std.text.rfind(text, "\n") catch { std.NotFound => return 0 }) }
+
+/// Forgets what is before byte `at`, up to the end of its line.
+fn FnText.drop_to(mut t: FnText, at: u64) {
+    let cut = std.num.min<u64>(std.text.find_byte_in(t.text, at, t.text.len(), 10) + 1, t.text.len())
+    if cut == t.text.len() { cut = at; while splits_char(t.text, cut) { cut += 1 } }
+    t.text = t.text[cut..t.text.len()].clone()
+    // The lines that stay are the same ones, unless the cut went through one of them.
+    let rows: Vec<(u64, u64)> = []
+    let gone: u64 = 0
+    for (a, b) in t.rows { if a < cut { gone += 1 } else { rows.push((a - cut, b - cut)) } }
+    t.rows = rows
+    if t.from < cut || t.kept < gone { t.rows = []; t.kept = 0; t.from = 0 } else { t.from -= cut; t.kept -= gone }
+}
+
+/// True when the lines changed.
+fn FnText.lay(mut t: FnText, cols: u64) -> bool {
+    if cols == t.cols && !t.stale { return false }
+    if cols != t.cols { t.cols = cols; t.kept = 0; t.from = 0 }
+    t.stale = false
+    t.rows.truncate(t.kept)
+    let last = line_start(t.text)
+    let at = t.from
+    t.kept = t.rows.len()
+    while at < t.text.len() {
+        let before = at
+        if at == last { t.kept = t.rows.len() }
+        let line = ui.tokens.next_wrapped_line(t.text, std.num.max<u64>(cols, 4), mut at)
+        t.rows.push((line.start, line.end))
+        if at == before { break }
+    }
+    if last == t.text.len() { t.kept = t.rows.len() }
+    t.from = last
+    true
+}
+
+fn FnText.row(t: FnText, i: u64) -> str { t.text[t.rows[i].0..t.rows[i].1].clone() }
+
+/// The last line that says something.
+fn FnText.said(t: FnText) -> str {
+    let end = std.text.trim_end(t.text).len()
+    std.text.trim(t.text[line_start(t.text[0..end])..end]).clone()
+}
+
+/// The furthest the page scrolls, in whole lines.
+fn FnText.end(t: FnText, line: f32, h: f32) -> f32 {
+    let fit = (h / line + 0.02).to_u64()
+    if t.rows.len() > fit { (t.rows.len() - fit).to_f32() * line } else { 0.0 }
+}
+
+fn FnText.turn(mut t: FnText, by: f32, notched: bool, line: f32, h: f32) {
+    let end = t.end(line, h)
+    let at = std.num.max<f32>(0.0, std.num.min<f32>(end, t.slide.at + by))
+    if notched { at = std.num.min<f32>(end, std.f32.round(at / line + (if by > 0.0 { 0.45 } else { -0.45 })) * line) }
+    t.slide.at = std.num.max<f32>(0.0, at)
+    t.slide.turns += 1
+    t.follows = t.slide.at >= end - 0.5
+}
+
+/// After the page grew, or the wheel rests: at its end, or on a whole line.
+fn FnText.rest(mut t: FnText, line: f32, h: f32) {
+    let end = t.end(line, h)
+    t.slide.at = if t.follows { end } else { std.num.min<f32>(end, std.f32.round(t.slide.at / line) * line) }
+}
+
+/// `window` for lines of one height, of which there can be many thousands.
+fn text_window(key: str, t: FnText, line: f32, h: f32, mut v: ui.View<Msg>) -> Window {
+    let at = v.spring("${key}_at${t.slide.run}", t.slide.at, GLIDE)
+    let whole = std.f32.round(t.slide.at / line) * line
+    let loose = v.spring("${key}_loose${t.slide.run}", if (at - t.slide.at).abs() > 0.5 || (t.slide.at - whole).abs() > 0.5 { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    text_rows(t.rows.len(), if loose < 0.01 { whole } else { std.num.max<f32>(0.0, at) }, line, h, if loose < 0.01 { 0.0 } else { loose })
+}
+
+fn text_rows(n: u64, at: f32, line: f32, h: f32, loose: f32) -> Window {
+    let first = std.num.min<u64>((at / line + 0.01).to_u64(), if n > 0 { n - 1 } else { 0 })
+    let base = first.to_f32() * line
+    let shift = std.num.max<f32>(0.0, at - base)
+    let seats: Vec<Seat> = []
+    for i in first..n {
+        let y = (i - first).to_f32() * line
+        if seats.len() > 0 && (if loose > 0.01 { y > h + shift } else { y + line > h + 0.5 }) { break }
+        seats.push(Seat { i, y, head: "" })
+    }
+    Window { seats, base, shift, loose }
+}
+
+fn rows_of(t: FnText) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..t.rows.len() { out.push(t.row(i)) }
+    out
+}
+
+test "a page that grows stands as one that came at once" {
+    let t = FnText {}
+    let whole = FnText {}
+    for part in ["one\ntw", "o two two\n", "", "\nthree", " and more words\n", "10%", "\r20%", "\r", "done\nend"] {
+        t.add(part)
+        assert t.lay(9)
+    }
+    whole.add("one\ntwo two two\n\nthree and more words\ndone\nend")
+    let _ = whole.lay(9)
+    assert rows_of(t) == rows_of(whole) && t.text == whole.text && t.said() == "end"
+    assert rows_of(t)[0] == "one" && !t.lay(9) && t.lay(20) && whole.lay(20) && rows_of(t) == rows_of(whole)
+}
+
+test "only the end of a long text is kept, and its lines stay whole" {
+    let t = FnText {}
+    let line = "0123456789012345678901234567890123456789012345678901234567890123456789\n"
+    let block = ""
+    for _ in 0..1000u64 { block.push(line) }
+    for _ in 0..40u64 { t.add(block); let _ = t.lay(40) }
+    assert t.text.len() <= MOST_FN_TEXT + 65_536 && t.text.starts_with("0123") && t.rows.len() % 2 == 0
+    let again = FnText {}
+    again.add(t.text)
+    let _ = again.lay(40)
+    assert again.rows == t.rows
+    let empty = FnText {}
+    let nothing = ""
+    for _ in 0..30_000u64 { nothing.push("\n") }
+    for _ in 0..4u64 { empty.add(nothing); let _ = empty.lay(40) }
+    assert empty.rows.len() <= MOST_FN_ROWS + 35_000 && empty.said() == ""
+}
+
+test "the page follows its end until the user scrolls away from it" {
+    let t = FnText {}
+    t.add("1\n2\n3\n4\n5\n6")
+    let _ = t.lay(20)
+    t.rest(10.0, 35.0)
+    assert t.slide.at == 30.0 && text_rows(6, t.slide.at, 10.0, 35.0, 0.0).seats.len() == 3
+    t.turn(-10.0, true, 10.0, 35.0)
+    assert t.slide.at == 20.0 && !t.follows
+    t.add("\n7")
+    let _ = t.lay(20)
+    t.rest(10.0, 35.0)
+    assert t.slide.at == 20.0
+    t.turn(500.0, false, 10.0, 35.0)
+    assert t.follows && t.slide.at == 40.0
+}

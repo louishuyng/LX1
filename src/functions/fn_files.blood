@@ -1,0 +1,224 @@
+/// The folder of functions: what the header of each script asks for, and the hash that a yes is for.
+namespace muoi
+
+@derive(Copy, Eq) pub enum FnKind { Text, Password, Choice }
+
+/// Where the result goes: a page, one line in the footer, or a strip after Muỗi closed.
+@derive(Copy, Eq) pub enum FnMode { Page, Line, Silent }
+
+/// One answer that a function needs. `options`: what a choice shows, and what the script gets for it.
+@derive(Eq) pub struct FnField { label: str, kind: FnKind = FnKind.Text, optional: bool = false, escapes: bool = false, options: Vec<(str, str)> = [] }
+
+/// `id`: the name of its file. `runs`: what its first line names. `sure`: asks before every run.
+/// `wrong`: why it cannot run.
+@derive(Eq) pub struct Function { id: str, title: str, about: str = "", mode: FnMode = FnMode.Page, fields: Vec<FnField> = [], sure: bool = false, path: str = "", dir: str = "", runs: str = "", hash: str = "", wrong: str = "" }
+
+const MOST_FUNCTIONS: u64 = 200
+const MOST_FN_BYTES: u64 = 1_048_576
+const MOST_FN_LINES: u64 = 200
+const FN_KEY: str = "@raycast."
+
+fn functions_dir(home: str) -> str { "$home/.config/muoi/functions" }
+
+fn scan_functions(home: str) -> Vec<Function> needs { std.sys.Fs } {
+    let out: Vec<Function> = []
+    let root = functions_dir(home)
+    let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return out }
+    for e in entries {
+        if e.hidden || e.name.starts_with(".") || e.kind is .Dir || out.len() >= MOST_FUNCTIONS { continue }
+        let path = "$root/${e.name}"
+        let bytes = std.sys.Fs.read_regular_bounded(path, MOST_FN_BYTES) catch { std.sys.IoError { .. } => continue }
+        let .Some(found) = read_function(e.name, std.text.from_utf8_lossy(bytes.view_of())) else { continue }
+        found.dir = run_folder(found.dir, root, home)
+        found.hash = hash_script(path, bytes.view_of())
+        found.path = path
+        out.push(found)
+    }
+    out.sort_by { a, b => std.text.cmp(plain(a.title), plain(b.title)) }
+    out
+}
+
+/// Where it runs: the folder it names, from its own folder on when that is not a whole path.
+fn run_folder(named: str, root: str, home: str) -> str { if named.len() == 0 { root.clone() } else if named == "~" { home.clone() } else if named.starts_with("/") || named.starts_with("~/") { whole_path(named, home) } else { "$root/$named" } }
+
+/// The SHA-256 of what the script says and, for a link, of where it leads.
+fn hash_script(path: str, bytes: [u8]) -> str needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return "" }
+    let to = if info.kind is .Symlink { std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return "" } } else { "" }
+    script_hash(to, bytes)
+}
+
+fn script_hash(to: str, bytes: [u8]) -> str {
+    let sum = std.crypto.Sha256.new()
+    // The length goes first, so that a path cannot run on into the script.
+    sum.update(std.bytes.of_str("${to.len()}:$to"))
+    sum.update(bytes)
+    std.enc.hex_str(sum.finish())
+}
+
+fn hash_function(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded(path, MOST_FN_BYTES) catch { std.sys.IoError { .. } => return "" }
+    hash_script(path, bytes.view_of())
+}
+
+/// `# @raycast.title Say Hello` as `title` and `Say Hello`.
+fn header_pair(line: str) -> Option<(str, str)> {
+    let t = std.text.trim(line)
+    let rest = if t.starts_with("//") { t[2..t.len()] } else if t.starts_with("#") { t[1..t.len()] } else { return .None }
+    let key = std.text.trim(rest)
+    if !key.starts_with(FN_KEY) { return .None }
+    let end = FN_KEY.len()
+    while end < key.len() && std.text.byte(key, end) > 32u8 { end += 1 }
+    .Some((key[FN_KEY.len()..end].clone(), std.text.trim(key[end..key.len()]).clone()))
+}
+
+/// None when the file has no title, for it is not a function then.
+fn read_function(name: str, text: str) -> Option<Function> {
+    let known: std.Map<str, str> = std.Map.new<str, str>()
+    let lines = std.text.split(text, "\n")
+    for i in 0..std.num.min<u64>(lines.len(), MOST_FN_LINES) {
+        // The first one counts, so a script may print a header of another one further down.
+        if header_pair(lines[i]) is .Some((key, value)) && known.lookup(key) is .None { known.insert(key, value) }
+    }
+    let title = known.lookup("title") ?? ""
+    if title.len() == 0 { return .None }
+    let f = Function { id: name.clone(), title, about: known.lookup("description") ?? "", sure: known.lookup("needsConfirmation") == .Some("true"), dir: known.lookup("currentDirectoryPath") ?? "" }
+    f.mode = match known.lookup("mode") ?? "" { "silent" => FnMode.Silent, "compact" | "inline" => FnMode.Line, _ => FnMode.Page }
+    if (known.lookup("schemaVersion") ?? "1") != "1" { f.wrong = "it needs a newer Muỗi" }
+    for i in 1..4u64 {
+        let .Some(json) = known.lookup("argument$i") else { continue }
+        if read_field(json) is .Some(field) { f.fields.push(field) } else if f.wrong.len() == 0 { f.wrong = "Muỗi cannot read its argument$i" }
+    }
+    if lines[0].starts_with("#!") { f.runs = std.text.trim(lines[0][2..lines[0].len()]).clone() }
+    if f.wrong.len() == 0 && f.runs.len() == 0 { f.wrong = "its first line must say what runs it, as #!/bin/sh" }
+    .Some(f)
+}
+
+fn is_yes(v: std.json.Value, key: str) -> bool { json_get(v, key) is .Bool(true) || json_text(v, key) == "true" }
+
+fn read_field(json: str) -> Option<FnField> {
+    let v = std.json.Value.parse(json) catch { std.json.Bad { .. } => return .None }
+    let kind = match json_text(v, "type") { "text" => FnKind.Text, "password" => FnKind.Password, "dropdown" => FnKind.Choice, _ => return .None }
+    let named = std.text.trim(json_text(v, "placeholder"))
+    let field = FnField { label: if named.len() > 0 { std.text.lower(named) } else if kind == FnKind.Password { "password" } else { "text" }, kind, optional: is_yes(v, "optional"), escapes: is_yes(v, "percentEncoded") }
+    if kind != FnKind.Choice { return .Some(field) }
+    let list = json_get(v, "data")
+    for i in 0..MOST_FN_LINES {
+        let one = list.at(i) catch { std.NotFound => break }
+        if json_text(one, "title").len() > 0 { field.options.push((json_text(one, "title"), json_text(one, "value"))) }
+    }
+    if field.options.len() == 0 { .None } else { .Some(field) }
+}
+
+/// What the script gets for what stands in the form.
+fn answer_of(field: FnField, value: str) -> str {
+    let out = value.clone()
+    if field.kind == FnKind.Choice { for (shown, gets) in field.options { if shown == value { out = gets.clone() } } }
+    if !field.escapes { return out }
+    let safe = ""
+    std.url.encode_component(mut safe, out)
+    safe
+}
+
+/// `Say Hello` as `say-hello.sh`; "" when the name has no letter or digit.
+fn file_for(title: str) -> str {
+    let out = ""
+    let name = plain(title)
+    for i in 0..name.len() {
+        let b = std.text.byte(name, i)
+        if b >= 97u8 && b <= 122u8 || b >= 48u8 && b <= 57u8 { out.push(name[i..i + 1]) } else if out.len() > 0 && !out.ends_with("-") { out.push("-") }
+    }
+    while out.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    if out.len() == 0 { "" } else { "$out.sh" }
+}
+
+/// A script that works, for the user to change.
+fn new_script(title: str, asks: Vec<str>, mode: str) -> str {
+    let head = "#!/bin/sh\n# @raycast.schemaVersion 1\n# @raycast.title $title\n# @raycast.mode $mode\n"
+    let body = ""
+    for i in 0..asks.len() {
+        head.push("# @raycast.argument${i + 1} { \"type\": \"text\", \"placeholder\": ${std.json.encode(asks[i])} }\n")
+        // Printed as it is, whatever the name holds.
+        body.push("printf '%s: %s\\n' '${std.text.replace(asks[i], "'", "'\\''")}' \"$$${i + 1}\"\n")
+    }
+    "$head\n${if asks.len() == 0 { "echo \"it works\"\n" } else { body }}"
+}
+
+/// Makes the folder and the file; "" when it could, else why not. It never replaces a file.
+fn write_function(home: str, name: str, text: str) -> str needs { std.sys.Fs, std.os.Libc } {
+    let root = functions_dir(home)
+    std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => return "Muỗi may not write to its folder" }
+    let fd = std.sys.Fs.open("$root/$name", .CreateNew) catch { std.sys.IoError { kind, .. } => return if kind is .Exists { "$name is there already" } else { "Muỗi may not write to its folder" } }
+    let wrote = true
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of()) catch { std.sys.IoError { .. } => wrote = false }
+    std.os.fchmod(fd.borrow().raw_fd(), 0o700) catch { std.os.Errno { .. } => {} }
+    std.sys.Fs.close_quiet(move fd)
+    if wrote { "" } else { "Muỗi could not write $name" }
+}
+
+/// Lets the user run the script; "" when they may, else why not. Muỗi changes no file outside its folder.
+fn make_runnable(path: str) -> str needs { std.sys.Fs, std.os.Libc } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return "its file is gone" }
+    if info.kind is .Symlink {
+        let to = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return "its file is gone" }
+        let there = std.sys.Fs.lstat(to) catch { std.sys.IoError { .. } => return "its file is gone" }
+        return if there.mode & 0o100 != 0 { "" } else { "it may not run yet: chmod +x ${file_name(to)}" }
+    }
+    if info.mode & 0o100 != 0 { return "" }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => return "Muỗi may not read it" }
+    let why = ""
+    std.os.fchmod(fd.borrow().raw_fd(), (info.mode & 0o777).to_u32() | 0o100) catch { std.os.Errno { .. } => why = "Muỗi could not let it run" }
+    std.sys.Fs.close_quiet(move fd)
+    why
+}
+
+const FN_SAMPLE: str = "#!/usr/bin/env -S node --no-warnings\n\n// @raycast.schemaVersion 1\n// @raycast.title Send to Pi\n// @raycast.mode compact\n// @raycast.icon 🥧\n// @raycast.description Copies a file\n// @raycast.needsConfirmation true\n// @raycast.currentDirectoryPath ~/code\n// @raycast.argument1 { \"type\": \"text\", \"placeholder\": \"File\", \"percentEncoded\": true }\n// @raycast.argument2 { \"type\": \"dropdown\", \"placeholder\": \"which one\", \"data\": [{\"title\": \"Attic\", \"value\": \"a1\"}, {\"title\": \"Boat\", \"value\": \"b2\"}] }\n// @raycast.argument3 { \"type\": \"password\", \"placeholder\": \"key\", \"optional\": true }\n// @raycast.title Another\n"
+
+test "the header of a Raycast script says what a function asks for" {
+    let .Some(f) = read_function("send.js", FN_SAMPLE) else { assert false; return }
+    assert f.title == "Send to Pi" && f.about == "Copies a file" && f.mode == FnMode.Line && f.sure && f.dir == "~/code" && f.wrong == ""
+    assert f.runs == "/usr/bin/env -S node --no-warnings" && f.fields.len() == 3
+    assert f.fields[0].label == "file" && answer_of(f.fields[0], "a b&c") == "a%20b%26c"
+    assert f.fields[1].kind == FnKind.Choice && answer_of(f.fields[1], "Boat") == "b2"
+    assert f.fields[2].kind == FnKind.Password && f.fields[2].optional && !f.fields[0].optional
+}
+
+test "a script without a title is left out, and one that cannot run says why" {
+    assert read_function("a.sh", "#!/bin/sh\n# @raycast.mode silent\necho '# @raycast.title no'") is .None
+    let why: Vec<str> = []
+    for head in ["# @raycast.title A", "#!/bin/sh\n# @raycast.title A\n# @raycast.schemaVersion 2", "#!/bin/sh\r\n#@raycast.title A\r\n# @raycast.argument1 {\"type\":\"text\"", "#!/bin/sh\n# @raycast.title A\n# @raycast.argument1 {\"type\":\"dropdown\",\"data\":[]}", "#!/bin/sh\r\n# @raycast.title A\r\n"] { why.push(if read_function("a.sh", head) is .Some(f) { "${f.title}: ${f.wrong}" } else { "none" }) }
+    assert why == ["A: its first line must say what runs it, as #!/bin/sh", "A: it needs a newer Muỗi", "A: Muỗi cannot read its argument1", "A: Muỗi cannot read its argument1", "A: "]
+}
+
+test "a new script reads back as the function that was asked for" {
+    assert file_for(" Say Hello! ") == "say-hello.sh" && file_for("Đổi tên") == "doi-ten.sh" && file_for("…") == ""
+    let .Some(f) = read_function("say-hello.sh", new_script("Say Hello", ["whose \"name\"", "it's"], "silent")) else { assert false; return }
+    assert f.wrong == "" && f.mode == FnMode.Silent && f.fields.len() == 2 && f.fields[0].label == "whose \"name\"" && f.fields[1].label == "it's"
+}
+
+test "the folder is read with its links, and another file behind a link is another function" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-fn")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = functions_dir(home)
+        assert scan_functions(home).len() == 0
+        assert write_function(home, "b.sh", new_script("Bee", [], "fullOutput")) == ""
+        assert write_function(home, "b.sh", "") == "b.sh is there already"
+        std.sys.Fs.write("$root/notes.txt", std.bytes.of_str("not a function"))?
+        std.sys.Fs.create_dir("$root/more")?
+        for name in ["one", "two"] { std.sys.Fs.write("$home/$name", std.bytes.of_str(new_script("Ant", [], "fullOutput")))? }
+        std.sys.Fs.symlink("$home/one", "$root/a")?
+        let all = scan_functions(home)
+        assert all.len() == 2 && all[0].id == "a" && all[1].id == "b.sh" && all[1].dir == root
+        assert all[0].hash == hash_function("$root/a") && all[0].hash != hash_function("$home/one")
+        std.sys.Fs.remove("$root/a")?
+        std.sys.Fs.symlink("$home/two", "$root/a")?
+        assert hash_function("$root/a") != all[0].hash
+        // A link leads out of Muỗi's folder, where Muỗi changes nothing.
+        assert make_runnable("$root/a") == "it may not run yet: chmod +x two" && make_runnable("$root/b.sh") == ""
+        std.sys.Fs.write("$root/c.sh", std.bytes.of_str(new_script("Cat", [], "silent")))?
+        assert make_runnable("$root/c.sh") == "" && std.sys.Fs.lstat("$root/c.sh")?.mode & 0o100 != 0
+        assert run_folder("~", root, home) == home && run_folder("~/x", root, home) == "$home/x" && run_folder("sub", root, home) == "$root/sub"
+    }
+}

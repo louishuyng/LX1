@@ -10,6 +10,7 @@ fn ghost(s: State) -> str {
         .App(a) => s.apps[a].name.clone()
         .Place(p) => "/${view_word(p.view)}"
         .Link(id) => if s.rows[s.sel].under { return "" } else if link_at(s, id) is .Some(l) { l.name } else { return "" }
+        .Function(i) => s.fns.list[i].title.clone()
         .Extension(i) => s.ext.list[i].title.clone()
         .Clip(_) | .File(_) | .Note(_) | .Item(_) | .Offer(_) | .New(_) | .Ask => return ""
         .Knob(k) => knob_name(s, knobs()[k])
@@ -27,6 +28,7 @@ fn count_label(s: State) -> str {
     if s.view == View.Ask { return chat_note(s) }
     if holds_note(s) { return sheet_note(s, s.notes.page) }
     if s.view == View.Extensions { return ext_label(s) }
+    if s.view == View.Functions { return fn_label(s) }
     if s.view == View.Store { return if counted(s) == 1 { " extension" } else { " extensions" } }
     if s.view == View.News { return " new in $NEWS_OF" }
     if s.view == View.Notes { return if counted(s) == 1 { " note" } else { " notes" } }
@@ -90,6 +92,7 @@ fn header(s: State, lk: Look, mut v: ui.View<Msg>) {
         .Ask => if s.chat.connecting || wants_account(s) { "" } else if s.chat.turns.len() > 0 { "ask a follow-up" } else { "ask anything" }
         .Notes => "find a note"
         .Links => if s.links.form is .Some(form) { field_hint(form.sel) } else { "find a link" }
+        .Functions => fn_hint(s)
         .Extensions => ext_hint(s)
         .Store => "find something for Muỗi to do"
         .News => "type to search"
@@ -97,6 +100,12 @@ fn header(s: State, lk: Look, mut v: ui.View<Msg>) {
     }
     let typed = bar_text(s)
     let tabs = tabs_beside(s, lk, mut v)
+    // The field draws its own letters, so a password's are clear and dots lie under them.
+    let secret = types_password(s) && typed.len() > 0
+    let unseen = v.style(ui.Style {
+        bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+        pad: ui.Insets.zero(), color: .Some(ui.Color.clear()), font: qf, caret_ink: .Some(ui.Color.clear())
+    })
     let rest = if typed.len() == 0 { hint } else { ghost(s) }
     if tabs.len() > 0 {
         let room = tabs[0].x - PAD - 35.0 - v.measure_text(typed, qf)
@@ -105,7 +114,7 @@ fn header(s: State, lk: Look, mut v: ui.View<Msg>) {
     v.row("hdr", ui.Box { w: .Fill, h: .Fixed(head_h(s)), align: .Center, gap: 10.0 }) { mut v =>
         if is_box(s) || shows_chat(s) { v.spacer("home", .Fixed(15.0), .Fixed(12.0)) } else { mark(lk, mut v) }
         // The first screen needs no name: the mosquito is it.
-        if !is_box(s) && s.view != View.Open { v.text("word", "${if s.fonts.picking { "font" } else if s.links.form is .Some(form) { FIELDS[form.sel].clone() } else if s.view == View.Extensions { ext_word(s) } else { view_word(s.view) }} ›", lk.accent) }
+        if !is_box(s) && s.view != View.Open { v.text("word", "${if s.fonts.picking { "font" } else if s.links.form is .Some(form) { FIELDS[form.sel].clone() } else if s.view == View.Extensions { ext_word(s) } else if s.view == View.Functions { fn_word(s) } else { view_word(s.view) }} ›", lk.accent) }
         v.stack("qwrap", ui.Box { w: .Fill, h: .Fixed(field_h) }) { mut v =>
             if rest.len() > 0 {
                 let off = v.measure_text(typed, qf)
@@ -114,8 +123,13 @@ fn header(s: State, lk: Look, mut v: ui.View<Msg>) {
                     v.text("g", rest, ghost_st)
                 }
             }
+            if secret { v.row("dots", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.decorative()
+                v.text("t", cut(hidden_text(typed), std.num.max<f32>(8.0, (inner_w(s) - 220.0) / lk.em).to_u64()), v.style(ui.Style { color: .Some(c(lk.p.ink)), font: qf }))
+                v.rect("caret", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }), w: .Fixed(2.0), h: .Fixed(text_pt(s) + 4.0) })
+            } }
             // An empty field shows its label as placeholder text, so the label stays empty.
-            v.field("q", "", typed, ui.FieldSpec { w: .Fill, h: .Fixed(field_h), style: field_st }, |move t| .Query(move t))
+            v.field("q", "", typed, ui.FieldSpec { w: .Fill, h: .Fixed(field_h), style: if secret { unseen } else { field_st } }, |move t| .Query(move t))
             if s.view == View.Open { v.on_input { move ev => if ev.kind is .Mods && ev.mods != s.tabs.held { .Send(Msg.Hold(ev.mods)) } else { .Pass } } }
         }
         draw_tabs(s, tabs, lk, mut v)
@@ -146,6 +160,7 @@ fn footer_hint(s: State) -> str {
         .Ask => chat_hints(s)
         .Notes => note_hints(s)
         .Links => links_hint(s)
+        .Functions => fn_hints(s)
         .Extensions => ext_hints(s)
         .Store => store_hints(s)
         .News => if s.sel + 1 == s.rows.len() { "↵ open GitHub · esc back" } else { "↵ try it · esc back" }
@@ -181,7 +196,7 @@ fn footer(s: State, lk: Look, mut v: ui.View<Msg>) {
         if in_settings(s) {
             signed("lbl", label, if s.note.len() > 0 { lk.accent } else { lk.muted }, false, lk, mut v)
         } else {
-            if s.links.form is .None && s.view != View.Improve && s.view != View.Ask && !holds_note(s) && (s.view != View.Extensions || counts_ext(s)) || is_slash(s.query) || shows_improve(s) && s.improve.step == Step.Ready && s.improve.marks.len() > 0 && s.note.len() == 0 { v.row("count", ui.Box { style: box_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            if s.links.form is .None && s.view != View.Improve && s.view != View.Ask && !holds_note(s) && (s.view != View.Extensions || counts_ext(s)) && !holds_fn(s) || is_slash(s.query) || shows_improve(s) && s.improve.step == Step.Ready && s.improve.marks.len() > 0 && s.note.len() == 0 { v.row("count", ui.Box { style: box_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
                 ui.kit.rolling_number(mut v, "n", s.odo, ui.kit.NumberType { column: std.f32.round(lk.em), height: text_pt(s) + 3.0, size: text_pt(s) - 1.0, color: c(lk.p.bg) })
             } }
             signed("note", label, if s.note.len() > 0 || holds_note(s) && s.notes.shelf.say.len() > 0 { lk.accent } else { lk.muted }, false, lk, mut v)
@@ -196,7 +211,7 @@ fn press_of(s: State, key: str) -> Option<Msg> {
     match key {
         "↵" => return .Some(.Open)
         "esc" => return .Some(.Escape)
-        "⌘↵" => if s.links.form is .Some(_) { return .Some(.Link(.Save)) } else if ext_form(s) is .Some(_) { return .Some(.Ext(.Send)) }
+        "⌘↵" => if s.links.form is .Some(_) { return .Some(.Link(.Save)) } else if ext_form(s) is .Some(_) { return .Some(.Ext(.Send)) } else if holds_fn(s) && (fn_field(s) is .Some(_) || s.fns.step == FnStep.Made) { return .Some(.Fn(.Send)) }
         "⌫" => return .Some(.Erase)
         "←" => return .Some(.Left)
         "→" => return .Some(.Right)
