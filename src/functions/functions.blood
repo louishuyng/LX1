@@ -40,9 +40,8 @@ pub struct Functions {
     sure: bool = false
     made: FnText = FnText {}
     back: FnBack = FnBack {}
-    /// Whether the question on the page came by itself, and until which clock time it takes no yes. 0: the
-    /// clock has not begun.
-    itself: bool = false
+    /// Until which clock time the question on the page takes no yes, because it came by itself. 0: the clock has
+    /// not begun.
     early: Option<u64> = .None
     /// Opens once the panel shows and the folder was read. `lands_itself`: not because the user called it.
     landing: str = ""
@@ -71,6 +70,13 @@ const UNSEEN_NS: u64 = 43_200_000_000_000
 const SHOWS: [str; 3] = ["all of it", "last line", "nothing"]
 
 fn holds_fn(s: State) -> bool { s.view == View.Functions && s.fns.step != FnStep.List }
+
+/// Whether `key` answers for a function on its page, or starts one from its row. A key that is held does this once:
+/// its repeats belong to the page before.
+fn starts_fn(s: State, key: ui.KeyIn) -> bool {
+    let row = match key { .Enter => s.sel, .Char { ch } => if ch >= 49u32 && ch <= 57u32 { (ch - 49u32).to_u64() } else { return false }, _ => return false }
+    key is .Enter && holds_fn(s) || row < s.rows.len() && s.rows[row].target is .Function(_)
+}
 
 fn fn_named(s: State, id: str) -> Option<u64> { for i in 0..s.fns.list.len() { if s.fns.list[i].id == id { return .Some(i) } }; .None }
 
@@ -133,7 +139,6 @@ fn close_function(mut s: State) {
     s.fns.field = 0
     s.fns.changed = false
     s.fns.sure = false
-    s.fns.itself = false
     s.fns.early = .None
     s.fns.made = FnText {}
 }
@@ -149,7 +154,6 @@ fn turn_to(mut s: State, step: FnStep, id: str) {
     s.fns.step = step
     s.fns.id = id.clone()
     s.fns.sure = false
-    s.fns.itself = false
     s.fns.early = .None
     s.query = ""
     s.note = ""
@@ -192,7 +196,7 @@ fn open_function(mut s: State, i: u64) {
 /// `open_function` where the user did not ask for the page: the file changed under the one they were on.
 fn reopen_function(mut s: State, i: u64) {
     open_function(mut s, i)
-    if s.fns.step == FnStep.Allow { s.fns.itself = true; s.fns.early = .Some(0) }
+    if s.fns.step == FnStep.Allow { s.fns.early = .Some(0) }
 }
 
 /// Begins and ends the time in which a question that came by itself takes no yes. Returns the milliseconds
@@ -844,7 +848,7 @@ test "a question that comes by itself takes no yes for half a second" {
         assert "$way: ${asked_run(mut s)}" == "$way: [none]" && s.fns.step == FnStep.Allow && !s.fns.allowed.contains("new d.sh")
         let left = s.clone()
         on(mut left, .Escape, mut cmds)
-        assert !holds_fn(left) && !left.fns.itself && left.fns.early is .None
+        assert !holds_fn(left) && left.fns.early is .None
         let _ = time_question(mut s, 9 + EARLY_NS)
         on(mut s, .Open, mut cmds)
         assert "$way: ${s.fns.allowed.contains("new d.sh")}" == "$way: true"
@@ -866,7 +870,7 @@ test "a question that the user opened takes a yes at once" {
             s.shown = true
             hear_function(mut s, .Found(s.fns.list.clone()), 9)
         }
-        assert s.fns.step == FnStep.Allow && !s.fns.itself
+        assert s.fns.step == FnStep.Allow && s.fns.early is .None
         on(mut s, .Open, mut cmds)
         assert "$way: ${asked_run(mut s).len()}" == "$way: 0"
     }
@@ -1060,4 +1064,52 @@ test "a held return never answers a question that came by itself, and a new pres
 fn sent_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     on(mut s, move msg, mut cmds)
     cmds
+}
+
+test "a held return runs a function once and answers no question, and a new press does" {
+    provide { ui.WindowHost } {
+        let got: Vec<str> = []
+        let want: Vec<str> = []
+        // How often each press runs it, with five repeats after each.
+        for (way, first, then) in [("a page", 1u64, 1u64), ("a line", 1, 1), ("a changed file", 0, 1), ("asks each time", 0, 1), ("a form", 0, 1), ("run again", 1, 1), ("its list", 1, 1), ("command 2", 1, 1), ("the menu", 1, 1), ("the feature", 0, 1)] {
+            let s = fn_state()
+            s.fns.list[1].mode = if way == "a line" || way == "its list" || way == "command 2" { FnMode.Line } else { FnMode.Page }
+            s.fns.list[1].sure = way == "asks each time"
+            if way == "a changed file" { s.fns.list[1].hash = "new" }
+            if way == "a form" { s.fns.list[1].fields = [FnField { label: "a", optional: true }, FnField { label: "b", optional: true }, FnField { label: "c", optional: true }] }
+            if way == "its list" || way == "command 2" { open_view(mut s, View.Functions) } else { s.query = "toggle"; s.rows = list_rows(s) }
+            if way == "its list" { select(mut s, 1) }
+            if way == "the feature" { s.query = "/functions"; s.rows = list_rows(s) }
+            if way == "run again" { open_function(mut s, 1); let _ = asked_run(mut s); end_run(mut s, 0, .Code(0u8), 5) }
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+            if way == "the menu" {
+                let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 107, b: 0, t_ns: 4 }, mut w, mut s, draw_panel, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                assert s.menu.open
+            }
+            let (key, chord) = if way == "command 2" { (50i32, 1u32) } else { (13i32, 0u32) }
+            let runs: Vec<u64> = []
+            for round in 0..2u64 {
+                let count: u64 = 0
+                for i in 0..6u64 {
+                    let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: chord | (if i > 0 { ui.engine.MOD_REPEAT } else { 0u32 }), a: key, b: 0, t_ns: 5 + i }, mut w, mut s, draw_panel, sent_on)
+                    for a in s.fns.asks { if a is .Run { .. } { count += 1 } }
+                    s.fns.asks = []
+                    // Each run is over before the next repeat comes.
+                    if s.fns.runs.len() > 0 && s.fns.runs[0].over is .None { end_run(mut s, 0, .Code(0u8), 9 + i); s.fns.runs[0].fresh = false }
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                }
+                // The feature opens its list, and only the next press opens the first function there.
+                if way == "the feature" { count = if s.fns.step == FnStep.List { 0 } else { 1 } }
+                runs.push(count)
+            }
+            if way == "a form" { runs[1] = s.fns.field }
+            got.push("$way $runs")
+            want.push("$way [$first, $then]")
+        }
+        assert std.text.join(got, ", ") == std.text.join(want, ", ")
+    }
 }
