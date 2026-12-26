@@ -52,7 +52,7 @@ flowchart TD
 | `suggestions.blood` | What you open most: learning it, ranking by it, forgetting it |
 | `google.blood` | The Google search and its address |
 | `tabs.blood` | The *google* and *ask* tabs in the search bar: how they fold, the blood under them, and how often their shortcuts were used |
-| `window.blood` | Placing and dragging the window |
+| `window.blood` | Placing and dragging the window, and the one function that puts the glass of macOS behind one or takes it away |
 | `access.blood` | Asking for the Accessibility permission when something needs it, and going back after |
 | `caps.blood` | Making Caps Lock a second ⌥ |
 | `sound.blood` | Which action sounds, and playing it |
@@ -64,6 +64,7 @@ flowchart TD
 | File | What it holds |
 |---|---|
 | `look.blood`, `taste.blood` | The colours, font and sizes of a frame, and the themes and sizes the user picks from |
+| `glass.blood` | Every number of the glass look, the background of a window, and the test that its words can be read over any page |
 | `scroll.blood` | How every list scrolls, and which rows show |
 | `flood.blood`, `drop.blood` | The selection every list shares, and the drop that marks a row |
 | `keycaps.blood`, `controls.blood` | The one look of a key and of a button, and the switches and choices of settings |
@@ -158,6 +159,7 @@ flowchart TD
 - **A note belongs to the user.** `Shelf.save` compares the file with what it last read, and never writes over an edit made elsewhere. A text that could not be saved stays in memory and is tried again.
 - **A snippet file that cannot be read is never written over.** `load_snippets` then sets `off`, and nothing is saved until Muỗi starts again. Only a damaged file is set aside, as `unread.json`.
 - **All snippets together hold up to 8 MB.** The main loop copies them for each save, so `SNIPPETS_SIZE` is what keeps that turn short.
+- **A snippet looks up at most 20 different values.** Each copy, date or id is work in the turn that pastes, so `MOST_VALUES` limits them, and the same date is written once.
 - **A paste that waits is for one app.** A snippet with `{selection}` is dropped when the panel opens again or another app comes to the front.
 - **A picture belongs to one window.** The floating note has its own copies of the key signs, uploaded with `upload_to`.
 - **A talk with the AI is never written to disk.** `forget_chat` drops it when the panel closes.

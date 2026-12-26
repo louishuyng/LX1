@@ -1,0 +1,214 @@
+/// The glass look: every number of it, and how its colours come from them. Another tint or row is a change
+/// here alone. Greys are what was measured on macOS 26.6 behind the panel.
+namespace muoi
+
+/// The words on glass that are not ink, by theme. Lighter than on the solid look, darker for bone.
+const GLASS_MUTED: [u32; 5] = [0xb4b4b4, 0x4a453e, 0xd3b991, 0xb2c1b6, 0xb2bbd0]
+/// The selected row on glass, opaque.
+const GLASS_ROW: [u32; 5] = [0x4a161d, 0xe4acad, 0x734c16, 0x406029, 0x324b77]
+/// How much ink is in a line on glass: between rows, under the search bar, and around the panel.
+const LINE: f32 = 0.16
+const HEAD_LINE: f32 = 0.30
+const INNER_LINE: f32 = 0.26
+/// The accent line around the selected row, and where the lighter band inside it ends, both from the row's edge.
+const ROW_RIM: f32 = 1.6
+const ROW_BAND: f32 = 4.0
+const BAND_BLOOD: f32 = 0.22
+/// The outer points of the panel, where macOS 26 bends the light and only a little tint may lie.
+const CUT: f32 = 3.0
+const CUT_TINT: f32 = 0.10
+const GLASS_IN_NS: f32 = 200_000_000.0
+
+/// A glass of macOS. `list` and `note`: how much of the theme's background lies over it. `dark` and `light`:
+/// the greys that a black, a middle and a white page become behind it, in dark and in light themes.
+@derive(Copy)
+struct Pane { list: f32, note: f32, cut: bool, dark: [f32; 3], light: [f32; 3] }
+
+/// Before macOS 26 the blur does not dim the page, so more tint lies over it.
+fn pane_of(liquid: bool) -> Pane {
+    if liquid { Pane { list: 0.55, note: 0.70, cut: true, dark: [15.0, 60.0, 94.0], light: [179.0, 219.0, 250.0] } } else { Pane { list: 0.84, note: 0.90, cut: false, dark: [0.0, 128.0, 255.0], light: [0.0, 128.0, 255.0] } }
+}
+
+/// A note can float for hours, so its window can be made solid on its own.
+const NOTES_ON_GLASS: bool = true
+
+/// The glass of one window. `on`: macOS draws it, and has since `since`. `k`: how much of the glass look
+/// shows, from 0 to 1. `used`: the window has had glass before.
+@derive(Copy, Eq)
+pub struct Glazing { on: bool = false, k: f32 = 0.0, since: u64 = 0, light: bool = false, used: bool = false }
+
+/// Gives a window the glass it wants. True when macOS has to change it.
+fn Glazing.turn(mut g: Glazing, want: bool, light: bool, now: u64, reduced: bool) -> bool {
+    let news = want != g.on || want && light != g.light
+    if want && !g.on { g.since = now }
+    g.on = want
+    g.used = g.used || want
+    g.light = light
+    // The tint grows thin, so that a solid panel does not turn to glass in one frame.
+    g.k = if !want { 0.0 } else if reduced { 1.0 } else { std.num.max<f32>(g.k, ui.clamp01((now - g.since).to_f32() / GLASS_IN_NS)) }
+    news
+}
+
+fn Glazing.eases(g: Glazing) -> bool { g.on && g.k < 1.0 }
+
+/// The ground where a line is hardest to see: over a white page in a dark theme, over a black one in bone.
+fn Pane.low(g: Pane, p: Paint, a: f32) -> u32 { over_grey(p.bg, a, if is_light(p) { g.light[0] } else { g.dark[2] }) }
+
+fn Pane.mid(g: Pane, p: Paint, a: f32) -> u32 { over_grey(p.bg, a, if is_light(p) { g.light[1] } else { g.dark[1] }) }
+
+/// `rgb` at `a` over the grey that comes through the glass.
+fn over_grey(rgb: u32, a: f32, grey: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] { out = out | ((channel(rgb, shift) * a + grey * (1.0 - a) + 0.5).to_u32() << shift) }
+    out
+}
+
+fn to_linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+/// `rgb` at `a` over the glass, as a browser would show it. pkg/ui weighs a colour in linear light and macOS
+/// lays the result over the glass in sRGB, so without this a pale tint comes out too light.
+fn see_through(rgb: u32, a: f32) -> ui.Color {
+    if a >= 0.999 || a <= 0.001 { return ui.Color.from_rgb(rgb, a) }
+    ui.Color { r: to_linear(channel(rgb, 16u32) / 255.0 * a) / a, g: to_linear(channel(rgb, 8u32) / 255.0 * a) / a, b: to_linear(channel(rgb, 0u32) / 255.0 * a) / a, a }
+}
+
+/// The background of a window `w` by `h`: the theme's colour, or one tint over the glass and the edge that
+/// catches the light. Nowhere do two see-through colours lie over each other but in that edge.
+fn draw_pane(w: f32, h: f32, cut: bool, lk: Look, mut v: ui.View<Msg>) {
+    if lk.glass <= 0.0 {
+        v.rect("bg", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0 }), w: .Fill, h: .Fixed(h) })
+        return
+    }
+    v.stack("glass", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        if cut { v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(see_through(lk.p.bg, 1.0 - (1.0 - CUT_TINT) * lk.glass)), radius: CORNER }), w: .Fill, h: .Fill }) }
+        let inset = if cut { CUT } else { 0.0 }
+        v.stack("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(inset, inset) }) { mut v =>
+            v.rect("out", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true, radius: CORNER - inset }), w: .Fill, h: .Fill })
+            v.rect("bg", ui.Box { style: v.style(ui.Style { bg: .Some(see_through(lk.p.bg, lk.cover)), radius: CORNER - inset }), w: .Fill, h: .Fill })
+        }
+        v.stack("inner", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(CUT, CUT) }) { mut v => v.rect("line", ui.Box { style: v.style(ui.Style { border: .Some(lk.line(0.0, INNER_LINE)), border_w: 0.8, radius: CORNER - CUT }), w: .Fill, h: .Fill }) }
+        v.canvas_static("light", ui.Size { w, h }) { mut cx =>
+            let ring = ring_of(w, h, 0.5, CORNER - 0.5)
+            for i in 0..ring.len() {
+                let a = ring[i]
+                let b = ring[(i + 1) % ring.len()]
+                let along = ((a.0 + b.0) / w + (a.1 + b.1) / h) / 4.0
+                let ink = if is_light(lk.p) { blend(0xffffff, lk.p.ink, ui.clamp01(along / 0.4)) } else { lk.p.ink }
+                cx.line(ui.canvas.Pt.new(a.0, a.1), ui.canvas.Pt.new(b.0, b.1), ui.canvas.StrokeStyle { width: 1.0, ink: see_through(ink, edge_light(along) * lk.glass) })
+            }
+        }
+    }
+}
+
+/// How bright the edge is, from the upper left corner at 0 to the lower right one at 1.
+fn edge_light(at: f32) -> f32 {
+    let steps: [(f32, f32); 4] = [(0.0, 0.95), (0.4, 0.28), (0.7, 0.20), (1.0, 0.70)]
+    for i in 1..steps.len() {
+        let (from, a) = steps[i - 1]
+        let (to, b) = steps[i]
+        if at <= to { return a + (b - a) * ui.clamp01((at - from) / (to - from)) }
+    }
+    0.70
+}
+
+/// Points around a box with round corners, `inset` from its edge.
+fn ring_of(w: f32, h: f32, inset: f32, r: f32) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let mids: [(f32, f32); 4] = [(inset + r, inset + r), (w - inset - r, inset + r), (w - inset - r, h - inset - r), (inset + r, h - inset - r)]
+    for side in 0..4u64 {
+        let (x, y) = mids[side]
+        for i in 0..9u64 {
+            let (sin, cos) = std.f32.sin_cos(std.f32.PI * (1.0 + 0.5 * side.to_f32() + i.to_f32() / 16.0))
+            out.push((x + r * cos, y + r * sin))
+        }
+        // The light changes along a side, so it is drawn in pieces.
+        let (nx, ny) = mids[(side + 1) % 4]
+        let from = out[out.len() - 1]
+        for i in 1..14u64 { out.push((from.0 + (nx - x) * i.to_f32() / 14.0, from.1 + (ny - y) * i.to_f32() / 14.0)) }
+    }
+    out
+}
+
+fn luminance(rgb: u32) -> f32 { 0.2126 * to_linear(channel(rgb, 16u32) / 255.0) + 0.7152 * to_linear(channel(rgb, 8u32) / 255.0) + 0.0722 * to_linear(channel(rgb, 0u32) / 255.0) }
+
+/// As WCAG counts it, from 1 to 21.
+fn contrast(a: u32, b: u32) -> f32 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+/// The ground over a page of `grey`, between the three greys that were measured.
+fn ground_over(g: Pane, p: Paint, a: f32, grey: f32) -> u32 {
+    let seen = if is_light(p) { g.light } else { g.dark }
+    over_grey(p.bg, a, if grey < 128.0 { seen[0] + (seen[1] - seen[0]) * grey / 128.0 } else { seen[1] + (seen[2] - seen[1]) * (grey - 128.0) / 127.0 })
+}
+
+test "words and the selected row can be read on glass over every grey page" {
+    for liquid in [true, false] {
+        let g = pane_of(liquid)
+        for theme in 0..THEMES.len() {
+            let p = paint_of(theme)
+            assert contrast(p.ink, GLASS_ROW[theme]) >= 4.5
+            for a in [g.list, g.note] {
+                // The words on a key that is not the last one of a shortcut.
+                assert contrast(GLASS_MUTED[theme], blend(g.mid(p, a), p.ink, 0.1)) >= 4.5
+                for grey in 0..256u64 {
+                    let ground = ground_over(g, p, a, grey.to_f32())
+                    assert contrast(GLASS_MUTED[theme], ground) >= 5.5
+                    assert contrast(p.ink, ground) >= 7.0
+                    assert contrast(linked(p), ground) >= 4.5
+                    // The fill of the row says which one it is, or the line around it does.
+                    assert contrast(GLASS_ROW[theme], ground) >= 1.2 || contrast(p.accent, ground) >= 3.0
+                }
+            }
+        }
+    }
+}
+
+test "a ground without glass is the background of the theme" {
+    for theme in 0..THEMES.len() {
+        let p = paint_of(theme)
+        for liquid in [true, false] { assert pane_of(liquid).low(p, 1.0) == p.bg && pane_of(liquid).mid(p, 1.0) == p.bg }
+    }
+}
+
+test "the lines of blood on macOS 26 are the ones that were drawn for it" {
+    let p = paint_of(0)
+    let low = pane_of(true).low(p, 0.55)
+    assert blend(low, p.ink, LINE) == 0x4f4f4f && blend(low, p.ink, HEAD_LINE) == 0x6a6a6a && blend(low, p.ink, INNER_LINE) == 0x626262
+    assert pane_of(true).mid(p, 0.55) == 0x212121
+}
+
+test "a pale tint is made darker before it is laid over the glass" {
+    let bone = see_through(0xf3efe6, 0.55)
+    assert bone.a == 0.55 && bone.r < to_linear(243.0 / 255.0)
+    assert see_through(0xf3efe6, 1.0) == ui.Color.from_rgb(0xf3efe6, 1.0)
+}
+
+test "glass comes in slowly and goes at once" {
+    let g = Glazing {}
+    assert !g.turn(false, false, 5, false) && !g.used
+    assert g.turn(true, false, 1_000_000_000, false) && g.k == 0.0 && g.eases()
+    assert !g.turn(true, false, 1_100_000_000, false) && g.k > 0.4 && g.k < 0.6
+    assert !g.turn(true, false, 1_200_000_000, false) && g.k == 1.0 && !g.eases()
+    // Another theme on the same glass does not start again.
+    assert g.turn(true, true, 1_300_000_000, false) && g.k == 1.0
+    assert g.turn(false, true, 1_400_000_000, false) && g.k == 0.0 && g.used
+    assert g.turn(true, true, 1_500_000_000, true) && g.k == 1.0
+    // Glass that was there at once does not start to come in afterwards.
+    assert !g.turn(true, true, 1_500_000_001, false) && g.k == 1.0
+}
+
+test "the light runs once around the edge and stays on it" {
+    let ring = ring_of(560.0, 520.0, 0.5, CORNER - 0.5)
+    for (x, y) in ring { assert x >= 0.49 && x <= 559.51 && y >= 0.49 && y <= 519.51 }
+    for i in 0..ring.len() {
+        let (x, y) = ring[i]
+        let (nx, ny) = ring[(i + 1) % ring.len()]
+        assert (nx - x).abs() + (ny - y).abs() < 45.0
+    }
+    assert edge_light(0.0) == 0.95 && edge_light(1.0) == 0.70 && edge_light(0.55) < 0.28
+    assert ring.len() <= 256
+}

@@ -129,21 +129,20 @@ fn draw_panel(s: State, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Enter, ui.Mods {}, .Open)
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Escape)
     for n in 1..10u64 { v.key(ui.KeyIn.Char { ch: (48 + n).to_u32() }, ui.Mods { cmd: true }, .OpenNth(n - 1)) }
-    let lk = look(s, mut v)
+    let lk = glass_look(s, s.glass, pane_of(s.liquid).list, mut v)
     let hole = v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true })
     let pouring = is_pouring(s)
-    let panel_bg = v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0 })
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.rect("hole", ui.Box { style: hole, w: .Fill, h: .Fill })
         if s.rolled { v.col("away", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(.Focus(false)) } }
-        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => if pouring { draw_ground(s, lk, mut v) } else { v.rect("bg", ui.Box { style: panel_bg, w: .Fill, h: .Fixed(if s.rolled { bar_h(s) } else { win_h(s) }) }) } }
+        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => if pouring { draw_ground(s, lk, mut v) } else { draw_pane(win_w(s), if s.rolled { bar_h(s) } else { win_h(s) }, s.liquid, lk, mut v) } }
         backdrop(s, lk, mut v)
         v.col("main", ui.Box { style: v.style(ui.Style { clip_children: pouring }), w: .Fill, h: .Fixed(bared(s)) }) { mut v =>
             v.col("in", ui.Box { w: .Fill, h: .Fixed(win_h(s)), pad: ui.Insets.xy(PAD, 10.0) }) { mut v =>
                 if is_box(s) { draw_box(s, lk, mut v); return }
                 header(s, lk, mut v)
                 if s.rolled { return }
-                hairline(lk, mut v, "h1")
+                head_line(lk, mut v, "h1")
                 v.spacer("s1", .Fill, .Fixed(8.0))
                 if s.access.step == AccessStep.Asking { draw_access(s, lk, mut v) } else if in_settings(s) {
                     draw_settings(s, lk, mut v)
@@ -161,7 +160,7 @@ fn draw_panel(s: State, mut v: ui.View<Msg>) {
         if is_box(s) { draw_biter(s, lk, mut v) }
         if shows_chat(s) && !s.rolled { draw_drinker(s, lk, mut v) }
         draw_fn_beat(s, lk, mut v)
-        if !s.rolled { draw_menu(s, lk, mut v) }
+        if !s.rolled { draw_menu(s, look(s, mut v), mut v) }
         draw_gulp(s, lk, mut v)
         draw_blood(s, mut v)
     }
@@ -171,5 +170,86 @@ fn draw_panel(s: State, mut v: ui.View<Msg>) {
             .Wheel { dy, precise, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Wheel(ev.x, if precise { dy } else if dy > 0.0 { std.num.max<f32>(dy, 30.0) } else { std.num.min<f32>(dy, -30.0) }, !precise)) }
             _ => .Pass
         }
+    }
+}
+
+/// The four bytes of the pixel at `x` and `y`, in points, of the panel as it is drawn.
+fn panel_pixel(s: State, x: f32, y: f32) -> [u8; 4] needs { ui.WindowHost } {
+    let w = win_w(s)
+    let h = win_h(s)
+    let win = ui.Window.open(w, h, "", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    defer win.close()
+    let scene = ui.Scene.open<Msg>(2048, w, h)
+    let _ = scene.step_host_with(s, mut win, draw_panel)
+    let _ = win.flush_sync(scene.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
+    let px: Vec<u8> = []
+    for _ in 0..(16.0 * w * h).to_u64() { px.push(0u8) }
+    let _ = win.read_pixels(mut px)
+    let at = ((2.0 * y).to_u64() * (2.0 * w).to_u64() + (2.0 * x).to_u64()) * 4
+    [px[at], px[at + 1], px[at + 2], px[at + 3]]
+}
+
+test "one tint lies on the glass, and none under a menu or on the solid look" {
+    provide { ui.WindowHost } {
+        let s = State { apps: [App { name: "Clock", path: "/Applications/Clock.app", folder: "/Applications" }], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords(), shown: true }
+        s.rows = [listed(0, [])]
+        assert panel_pixel(s, 500.0, 300.0) == [10u8, 10u8, 10u8, 255u8]
+        for liquid in [true, false] {
+            s.liquid = liquid
+            s.glass = Glazing { on: true, k: 1.0 }
+            let seen = panel_pixel(s, 500.0, 300.0)
+            assert (seen[3].to_f32() - 255.0 * pane_of(liquid).list).abs() <= 1.0
+            // Laid over the glass it gives the plain sum: 10 of 255 at the tint.
+            assert (seen[0].to_f32() - 10.0 * pane_of(liquid).list).abs() <= 1.0
+            let under = s
+            under.menu = Menu { open: true }
+            assert panel_pixel(under, 500.0, 470.0)[3] == 255u8
+        }
+    }
+}
+
+test "the page that asks where to look for files has the row of glass" {
+    provide { ui.WindowHost } {
+        let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [Feature.Files], choices: default_choices(), monitor: new_monitor(), keys: default_chords(), shown: true, liquid: true }
+        s.view = View.Files
+        s.sift.asking = true
+        s.rows = list_rows(s)
+        s.glass = Glazing { on: true, k: 1.0 }
+        let px = panel_pixel(s, 480.0, 19.0 + head_h(s) + says_h(s) + where_h(s) / 2.0)
+        let row = GLASS_ROW[0]
+        assert px[3] == 255u8 && px[1].to_f32() == channel(row, 8u32) && px[0].to_f32() + px[2].to_f32() == channel(row, 16u32) + channel(row, 0u32)
+    }
+}
+
+test "the line of an empty box on glass is as strong as muted words" {
+    provide { ui.WindowHost } {
+        let s = sift_state()
+        s.shown = true
+        s.liquid = true
+        s.glass = Glazing { on: true, k: 1.0 }
+        let left = PAD + inner_w(s) - sift_w(s) + 18.0
+        let l = tick_lay(s)
+        for (i, ink) in [(4u64, GLASS_MUTED[0]), (5u64, paint(s).ink)] {
+            s.sift.side = ink == paint(s).ink
+            s.sift.sel = i
+            let px = panel_pixel(s, left + 0.75, 19.0 + head_h(s) + l.seats[i].y + l.row / 2.0)
+            assert px[0].to_f32() == channel(ink, 0u32) && px[1].to_f32() == channel(ink, 8u32)
+        }
+    }
+}
+
+test "a row that waits behind a menu keeps a thin line on glass, and none on solid" {
+    provide { ui.WindowHost } {
+        let s = test_state(["Clock"])
+        s.rows = [listed(0, [])]
+        s.shown = true
+        s.liquid = true
+        s.menu = Menu { open: true }
+        let edge = 19.0 + head_h(s) + 0.25
+        assert panel_pixel(s, 100.0, edge) == panel_pixel(s, 100.0, edge + 4.0)
+        s.glass = Glazing { on: true, k: 1.0 }
+        let line = blend(pane_of(true).low(paint(s), pane_of(true).list), paint(s).ink, HEAD_LINE)
+        assert panel_pixel(s, 100.0, edge)[1].to_f32() == channel(line, 8u32)
+        assert panel_pixel(s, 100.0, edge + 4.0)[1].to_f32() != channel(line, 8u32)
     }
 }
