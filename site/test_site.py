@@ -1,0 +1,331 @@
+"""python3 -m unittest discover site"""
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from html.parser import HTMLParser
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build  # noqa: E402
+from check import check  # noqa: E402
+from markdown import Reader, Stop, headings  # noqa: E402
+from screen import draw  # noqa: E402
+
+REAL = build.ROOT
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def ours(text):
+    return Reader("a.md", lambda url, n, words: '<a href="%s">%s</a>' % (url, words)).read(list(enumerate(text.split("\n"), 1)))
+
+
+class OurMarkdown(unittest.TestCase):
+    def test_what_the_docs_use(self):
+        for text, html in (
+            ("one\ntwo", "<p>one two</p>"),
+            ("a **b** *c* `d*e*`", "<p>a <strong>b</strong> <em>c</em> <code>d*e*</code></p>"),
+            ("press <kbd>⌘↵</kbd> or ⌥M", "<p>press <kbd>⌘↵</kbd> or <kbd>⌥M</kbd></p>"),
+            ("a < b & 2 * 3 * 4", "<p>a &lt; b &amp; 2 * 3 * 4</p>"),
+            ("[`x`](b.md#c)", '<p><a href="b.md#c"><code>x</code></a></p>'),
+            ("- a\n- b\n  c", "<ul><li>a</li><li>b c</li></ul>"),
+            ("- a\n\n  b\n- c", "<ul><li><p>a</p>\n<p>b</p></li><li>c</li></ul>"),
+            ("3. a", '<ol start="3"><li>a</li></ol>'),
+            ("> [!WARNING]\n> hot", '<aside class="careful"><b>careful</b><p>hot</p></aside>'),
+        ):
+            self.assertEqual(ours(text), html)
+        self.assertIn('data-of="B"', ours("| A | B |\n|---|---|\n| 1 | a \\| b |"))
+        self.assertIn("a | b", ours("| A | B |\n|---|---|\n| 1 | a \\| b |"))
+
+    def test_stops_with_file_and_line(self):
+        for text, line, words in (
+            ("a\n\n<div>b</div>", 3, "raw HTML"),
+            ("a <b>b</b>", 1, "raw HTML"),
+            ("a\n\n---", 3, "a line of"),
+            ("```rust\nx\n```", 1, "code in"),
+            ("```sh\nx", 1, "no end"),
+            ("```json\n{\"a\": }\n```", 1, "JSON is wrong"),
+            ("| A | B |\n|---|---|\n| 1 |", 3, "table"),
+            ("a **b", 1, "no end"),
+            ("a `b", 1, "no end"),
+            ("a __b__", 1, "not used"),
+            ("a [b][c]", 1, "write a link"),
+            ("a ![b][c]", 1, "write a link"),
+            ("see https://example.org", 1, "write a link"),
+            ("- a\nb", 2, "spaces"),
+            ("> [!TIP]\n> a", 1, "known are"),
+            ("   a", 1, "starts with a space"),
+        ):
+            with self.assertRaises(Stop, msg=text) as e:
+                ours(text)
+            self.assertRegex(str(e.exception), r"^a\.md:%d: .*%s" % (line, re.escape(words)))
+
+    def test_anchors_are_those_of_github(self):
+        heads = headings("# A `b` c\n```sh\n# not one\n```\n## What's new?\n## Ask, and\n## Ask, and".split("\n"))
+        self.assertEqual([h[3] for h in heads], ["a-b-c", "whats-new", "ask-and", "ask-and-1"])
+
+
+class Tags(HTMLParser):
+    def __init__(self, text):
+        super().__init__()
+        self.tags = []
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, dict(attrs)))
+
+
+EVIL = """# Title
+
+<script>alert(1)</script> <img src=x onerror=alert(1)> <iframe src="//evil.example"></iframe>
+
+<div onclick="x()">a</div>
+
+[a](javascript:alert(1)) [b](JaVaScRiPt:alert(1)) [c](data:text/html,x) [d](//evil.example) [e](https://a.example/"onmouseover="x)
+[f](https://a.example/<script>) ![p](https://evil.example/pixel.png) ![q](x" onerror="alert(1))
+
+<kbd><script>alert(1)</script></kbd> <sub><img src=x></sub> `</code><script>` [[README]] [[CSS]]
+
+| a | b |
+|---|---|
+| <script>x</script> | "> <b onclick=x> |
+
+```html"><script>
+</code></pre><script>alert(1)</script>
+```
+
+> <style>*{display:none}</style>
+
+- <svg onload=alert(1)>
+
+# <script>x</script>
+
+**a `b [c](d
+"""
+ALLOWED = set("p a em strong code pre kbd span ul ol li blockquote div button br b i s table thead tbody tr th td h2 h3 h4 h5 h6".split())
+
+
+class Strangers(unittest.TestCase):
+    def harmless(self, html):
+        for tag, attrs in Tags(html).tags:
+            self.assertIn(tag, ALLOWED)
+            self.assertFalse([k for k in attrs if k.startswith("on") or k in ("style", "id", "src")], (tag, attrs))
+            if tag == "a":
+                self.assertRegex(attrs["href"], r"^https?://")
+                self.assertEqual(attrs["rel"], "nofollow ugc noopener")
+
+    def test_a_readme_is_only_words_and_links(self):
+        html = build.Store.stranger("README.md", EVIL)
+        self.harmless(html)
+        self.assertIn("&lt;script&gt;alert(1)", html)
+        self.assertNotIn("evil.example/pixel.png\"", html)
+
+    def test_nesting_does_not_break_the_build(self):
+        with self.assertRaises(Stop):
+            build.Store.stranger("README.md", "> " * 5000 + "a")
+        with self.assertRaises(Stop):
+            build.Store.stranger("README.md", "a" * 20001)
+        build.Store.stranger("README.md", "[" * 3000 + "*" * 3000 + "`" * 3001)
+
+    def test_a_screen_is_escaped(self):
+        bad = '"><script>x</script>'
+        for screen in (
+            {"show": "list", "title": bad, "items": [{"title": bad, "note": bad, "tag": bad}], "actions": [{"title": bad}]},
+            {"show": "page", "title": bad, "text": "# %s\n\n%s [a](javascript:x)" % (bad, bad), "facts": [{"name": bad, "value": bad}]},
+            {"show": "form", "title": bad, "fields": [{"label": bad, "options": [bad, 3], "value": bad}], "send": bad},
+            {"show": "type", "title": bad, "text": bad},
+            {"show": bad, "title": 3, "items": 4, "actions": "x"},
+        ):
+            tags = {tag for tag, _ in Tags(draw(screen, bad)).tags}
+            self.assertFalse(tags & {"script", "a", "img"}, screen)
+
+
+class WholeSite(unittest.TestCase):
+    """Builds a copy of the repository, broken in one place at a time."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.root, self.out = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "out")
+        os.mkdir(self.root)
+        for name in sorted(os.listdir(REAL)):
+            if name in ("docs", "extensions", "site", "functions", "plugins"):
+                shutil.copytree(os.path.join(REAL, name), os.path.join(self.root, name), ignore=shutil.ignore_patterns("media") if name == "docs" else None)
+            elif name.endswith(".md"):
+                shutil.copy(os.path.join(REAL, name), self.root)
+        old = build.ROOT, build.HERE, build.history
+        self.addCleanup(lambda: [setattr(build, k, v) for k, v in zip(("ROOT", "HERE", "history"), old)])
+        build.ROOT, build.HERE, build.history = self.root, os.path.join(self.root, "site"), dict
+
+    def path(self, name):
+        return os.path.join(self.root, name)
+
+    def text(self, name):
+        with open(self.path(name), encoding="utf-8") as f:
+            return f.read()
+
+    def put(self, name, text):
+        with open(self.path(name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def built(self, name):
+        with open(os.path.join(self.out, name), encoding="utf-8") as f:
+            return f.read()
+
+    def build(self, address="https://example.org/muoi"):
+        shutil.rmtree(self.out, ignore_errors=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            site = build.Site(address, self.out)
+            site.build()
+        return site, check(self.out, address)[0]
+
+    def stops(self, words):
+        with self.assertRaises(Stop) as e:
+            self.build()
+        self.assertIn(words, str(e.exception))
+
+    def test_is_right_at_a_root_and_in_a_folder(self):
+        for address in ("https://example.org", "https://example.org/muoi"):
+            self.assertEqual(self.build(address)[1], [])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "robots.txt")))
+        self.assertIn('href="/muoi/docs/"', self.built("404.html"))
+
+    def test_a_page_that_waits_is_nowhere(self):
+        pages = json.loads(self.text("site/pages.json"))
+        pages["groups"][1]["pages"].append(dict(at="/docs/tomorrow/", name="Tomorrow", asks="When?", title="Tomorrow", about="Not yet.",
+                                                file="docs/tomorrow.md", heading="Tomorrow", waits=True))
+        self.put("site/pages.json", json.dumps(pages))
+        self.assertEqual(self.build()[1], [])
+        for name in ("sitemap.xml", "llms.txt", "search.json", "docs/index.html"):
+            self.assertNotIn("omorrow", self.built(name))
+        self.put("docs/tomorrow.md", "# Tomorrow\n\nToday.\n")
+        self.assertEqual(self.build()[1], [])
+        for name in ("sitemap.xml", "llms.txt", "search.json", "docs/index.html"):
+            self.assertIn("omorrow", self.built(name))
+
+    def test_no_section_stands_on_two_pages(self):
+        self.build()
+        words = "Each argument is one JSON object on one line."
+        self.assertIn(words, self.built("docs/functions/answers/index.html"))
+        self.assertNotIn(words, self.built("docs/functions/index.html"))
+        self.assertIn('href="/muoi/docs/functions/answers/"', self.built("docs/functions/index.html"))
+        self.assertIn(words, self.built("docs/functions.md"))
+        self.assertNotIn("](#", self.built("docs/functions.md"))
+
+    def test_the_markdown_has_full_addresses(self):
+        with open(os.path.join(REAL, "site/art/icon.png"), "rb") as f:
+            icon = f.read()
+        os.makedirs(self.path("docs/media"))
+        with open(self.path("docs/media/a.png"), "wb") as f:
+            f.write(icon)
+        self.put("docs/privacy.md", self.text("docs/privacy.md") + "\n`[a](b.md)` [`code`](functions.md#answers) ![An icon](media/a.png)\n")
+        self.assertEqual(self.build()[1], [])
+        text = self.built("docs/privacy.md")
+        self.assertIn("`[a](b.md)` [`code`](https://example.org/muoi/docs/functions/answers/) ![An icon](https://example.org/muoi/assets/docs/media/a.png?v=", text)
+        self.assertIn('alt="An icon" width="180" height="180" loading="lazy"', self.built("docs/privacy/index.html"))
+
+    def test_a_mistake_in_the_docs_stops_with_its_place(self):
+        good = self.text("docs/privacy.md")
+        at = len(good.split("\n")) + 1
+        for text, words in (
+            ("[a](nothing.md)", "docs/privacy.md:%d: nothing.md: there is no such file" % at),
+            ("[a](functions.md#nothing)", "docs/privacy.md:%d: functions.md#nothing: this file has no such heading" % at),
+            ("[a](#nothing)", "this file has no such heading"),
+            ("[a](../../secret.md)", "there is no such file"),
+            ("![a](media/nothing.png)", "docs/privacy.md:%d: media/nothing.png: there is no such file" % at),
+            ("![](media/nothing.png)", "say in the [ ]"),
+            ("[a](mailto:a@b.c)", "a link starts with https://"),
+        ):
+            self.put("docs/privacy.md", good + "\n" + text + "\n")
+            self.stops(words)
+        self.put("docs/privacy.md", good.replace("# Privacy", "# Private"))
+        self.stops("docs/privacy.md has no heading “Privacy”")
+
+    def test_a_link_goes_to_the_page_that_shows_the_heading(self):
+        self.put("docs/privacy.md", self.text("docs/privacy.md") + "\n[a](functions.md#answers) [b](functions.md#what-it-may-do) [c](architecture.md) [d](functions.md)\n")
+        self.assertEqual(self.build()[1], [])
+        html = self.built("docs/privacy/index.html")
+        for to in ("/muoi/docs/functions/answers/", "/muoi/docs/functions/#what-it-may-do", build.REPO + "/blob/main/docs/architecture.md", "/muoi/docs/functions/"):
+            self.assertIn('href="%s"' % to, html)
+
+    def test_an_extension_that_is_not_right_stops(self):
+        name, good = "extensions/ports/muoi.json", json.loads(self.text("extensions/ports/muoi.json"))
+        for change, words in (({"id": "homebrew"}, "“id”"), ({"author": 'a"b'}, "“author”"), ({"category": "games"}, "“category”"),
+                              ({"uses": ["camera"]}, "“uses”"), ({"title": 3}, "“title”"), ({"about": "a" * 200}, "“about”")):
+            self.put(name, json.dumps(dict(good, **change)))
+            self.stops(words)
+        self.put(name, json.dumps(good))
+        os.remove(self.path("extensions/ports/README.md"))
+        os.symlink("/etc/hosts", self.path("extensions/ports/README.md"))
+        self.stops("this is a link")
+
+    def test_a_readme_cannot_reach_the_frame(self):
+        self.put("extensions/ports/README.md", EVIL)
+        self.put("extensions/ports/muoi.json", json.dumps(dict(json.loads(self.text("extensions/ports/muoi.json")), about='</title><script>x</script>" onload="x')))
+        self.assertEqual(self.build()[1], [])
+        for name in ("store/ports/index.html", "store/index.html"):
+            scripts = [a for tag, a in Tags(self.built(name)).tags if tag == "script"]
+            self.assertEqual([a.get("src", a.get("type")).split("?")[0] for a in scripts], ["application/ld+json", "/muoi/assets/site.js"])
+        self.assertIn("[[README]] [[CSS]]", self.built("store/ports/index.html"))
+
+    def test_a_withdrawn_extension_is_gone(self):
+        self.put("extensions/stopped.json", '{"ports": "a test"}')
+        self.assertEqual(self.build()[1], [])
+        self.assertNotIn("/store/ports/", self.built("sitemap.xml") + self.built("store/index.html"))
+
+    def test_the_check_finds_what_a_build_could_get_wrong(self):
+        self.build()
+        page = os.path.join(self.out, "docs/privacy/index.html")
+        good = self.built("docs/privacy/index.html")
+        for old, new, words in (
+            ('href="/muoi/docs/"', 'href="/docs/"', "leaves the site"),
+            ('href="/muoi/docs/"', 'href="/muoi/nothing/"', "leads nowhere"),
+            ('href="/muoi/docs/"', 'href="/muoi/docs/#nothing"', "no such heading"),
+            ("<h1", "<h1>a</h1><h1", "2 headings"),
+            ("</main>", '<script>x</script></main>', "a script stands"),
+            ("</main>", '<img src="https://a.example/x.png" alt=""></main>', "another site"),
+            ("</main>", '<img src="/muoi/assets/icon.png"></main>', "without alt"),
+            ("</main>", '<p onclick="x">a</p></main>', "onclick"),
+            ("</main>", '<p id="x-main">a</p></main>', "twice"),
+            ("https://example.org/muoi/docs/privacy/", "https://example.org/muoi/docs/", "canonical"),
+            ('lang="en"', "", "language"),
+        ):
+            self.assertIn(old, good)
+            with open(page, "w", encoding="utf-8") as f:
+                f.write(good.replace(old, new, 1))
+            self.assertTrue([w for w in check(self.out, "https://example.org/muoi")[0] if words in w], words)
+        with open(page, "w", encoding="utf-8") as f:
+            f.write(good)
+        with open(os.path.join(self.out, "assets/reddit.woff2"), "ab") as f:
+            f.write(b"0" * 600 * 1024)
+        self.assertTrue([w for w in check(self.out, "https://example.org/muoi")[0] if "before the first scroll" in w])
+
+
+class Look(unittest.TestCase):
+    def test_text_has_a_contrast_of_seven(self):
+        with open(os.path.join(HERE, "site.css"), encoding="utf-8") as f:
+            colour = dict(re.findall(r"--(\w+): (#[0-9a-f]{6})", f.read()))
+
+        def light(c):
+            v = [int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            r, g, b = [x / 12.92 if x <= .03928 else ((x + .055) / 1.055) ** 2.4 for x in v]
+            return .2126 * r + .7152 * g + .0722 * b
+        for ground, texts in (("ground", "bone ink dim rose"), ("step", "bone ink dim rose"), ("row", "bone ink dim")):
+            for text in texts.split():
+                low, high = sorted((light(colour[ground]), light(colour[text])))
+                self.assertGreaterEqual((high + .05) / (low + .05), 7, "%s on %s" % (text, ground))
+
+    def test_our_own_words(self):
+        for folder, _, names in os.walk(HERE):
+            for name in names:
+                if name.endswith((".html", ".json")) or name == "start.md":
+                    with open(os.path.join(folder, name), encoding="utf-8") as f:
+                        self.assertNotRegex(f.read().lower(), r"\bothers?\b|coming soon", name)
+
+
+if __name__ == "__main__":
+    unittest.main()
