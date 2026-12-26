@@ -299,9 +299,9 @@ class Docs:
 class Store:
     def __init__(self, site):
         self.site, self.items = site, []
-        withdrawn = object_of("extensions/stopped.json") if os.path.exists(os.path.join(ROOT, "extensions/stopped.json")) else {}
+        self.withdrawn = object_of("extensions/stopped.json") if os.path.exists(os.path.join(ROOT, "extensions/stopped.json")) else {}
         for name in sorted(os.listdir(os.path.join(ROOT, "extensions"))):
-            if os.path.isdir(os.path.join(ROOT, "extensions", name)) and name[0] not in "_." and name not in withdrawn:
+            if os.path.isdir(os.path.join(ROOT, "extensions", name)) and name[0] not in "_." and name not in self.withdrawn:
                 self.items.append(self.load(name))
         self.items.sort(key=lambda d: d["title"].lower())
         self.items.sort(key=lambda d: d["added"], reverse=True)
@@ -496,7 +496,7 @@ class Site:
 
     def home(self, words):
         """site/home/: index.html is what stands in <main>, the rest is copied to /home/.
-        An item of a list that leads to a page that waits is left out until the page is there."""
+        An item of a list is left out while its page waits, and when its extension is withdrawn."""
         extra, folder = "", os.path.join(HERE, "home")
         for name in ("home.css", "home.js"):
             if os.path.isfile(os.path.join(folder, name)):
@@ -516,8 +516,8 @@ class Site:
                "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": REPO + "/blob/main/LICENSE",
                "downloadUrl": REPO + "/releases/latest", "sameAs": REPO}
         main = read("site/home/index.html")
-        for at in self.docs.waiting:
-            main = re.sub(r'\n?<li><a href="%s">.*?</a></li>' % at, "", main)
+        for at in self.docs.waiting | {"/store/%s/" % name for name in self.store.withdrawn}:
+            main = re.sub(r'\n?<li><a href="%s">.*?</a></li>' % re.escape(at), "", main)
         self.page("/", "home", main, words["title"], words["about"], day=self.day("site/home/index.html"), extra=extra, bar=bar,
                   data={"@context": "https://schema.org", "@graph": [site, app]})
 

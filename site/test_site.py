@@ -274,8 +274,12 @@ class WholeSite(unittest.TestCase):
 
     def test_a_withdrawn_extension_is_gone(self):
         self.put("extensions/stopped.json", '{"ports": "a test"}')
+        self.put("site/home/index.html", self.text("site/home/index.html") +
+                 '<ul><li><a href="/store/ports/"><b>Ports</b></a></li>\n<li><a href="/store/homebrew/"><b>Homebrew</b></a></li></ul>\n')
         self.assertEqual(self.build()[1], [])
-        self.assertNotIn("/store/ports/", self.built("sitemap.xml") + self.built("store/index.html"))
+        for name in ("sitemap.xml", "store/index.html", "index.html"):
+            self.assertNotIn("/store/ports/", self.built(name))
+        self.assertIn('<ul>\n<li><a href="/muoi/store/homebrew/"><b>Homebrew</b></a></li></ul>', self.built("index.html"))
 
     def test_the_check_finds_what_a_build_could_get_wrong(self):
         self.build()
@@ -303,6 +307,16 @@ class WholeSite(unittest.TestCase):
         with open(os.path.join(self.out, "assets/reddit.woff2"), "ab") as f:
             f.write(b"0" * 600 * 1024)
         self.assertTrue([w for w in check(self.out, "https://example.org/muoi")[0] if "before the first scroll" in w])
+
+    def test_the_first_view_counts_what_a_script_loads(self):
+        os.makedirs(self.path("site/home/media"), exist_ok=True)
+        with open(self.path("site/home/media/heavy.webp"), "wb") as f:
+            f.write(b"0" * 600 * 1024)
+        self.assertEqual(self.build()[1], [])
+        self.put("site/home/home.js", "new Image().src = 'media/heavy.webp';")
+        self.assertRegex("\n".join(self.build()[1]), r"^/: a phone loads \d+ KB before the first scroll$")
+        self.put("site/home/home.js", "new Image().src = 'media/nothing.webp';")
+        self.assertEqual(self.build()[1], ["home.js: media/nothing.webp leads nowhere"])
 
 
 class Look(unittest.TestCase):
