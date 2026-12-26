@@ -103,16 +103,22 @@ fn stop_program(move p: FnProgram) needs { std.sys.Process } {
 }
 
 /// The hash is taken right before the start, so what runs is what the user said yes to.
-fn start_function(serial: u64, script: Function, known: str, answers: Vec<str>, env: Vec<str>, me: str, out: std.sync.Sink<FnNews>) -> Option<FnProgram> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
-    let hash = hash_function(script.path)
-    if hash.len() == 0 { let _ = out.send(.Refused { serial, why: "Muỗi cannot read its file" }); return .None }
+fn start_function(serial: u64, script: Function, known: str, answers: Vec<str>, home: str, env: Vec<str>, me: str, out: std.sync.Sink<FnNews>) -> Option<FnProgram> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+    let .Some(real) = script_path(script.path) else { let _ = out.send(.Refused { serial, why: "its file is gone" }); return .None }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, MOST_FN_BYTES) catch { std.sys.IoError { kind, .. } => {
+        let _ = out.send(.Refused { serial, why: if kind is .NotFound { "its file is gone" } else { "Muỗi cannot read its file" } })
+        return .None
+    } }
+    let linked = real != script.path
+    let hash = script_hash(if linked { real.clone() } else { "" }, bytes.view_of())
     if hash != known { let _ = out.send(.Changed { serial, hash }); return .None }
-    let why = make_runnable(script.path)
-    if why.len() == 0 && !has_dir(script.dir) { why = "there is no folder ${script.dir}" }
+    let dir = run_folder(script.dir, std.path.parent(real) ?? "/", home)
+    let why = make_runnable(real, linked)
+    if why.len() == 0 && !has_dir(dir) { why = "there is no folder $dir" }
     if why.len() > 0 { let _ = out.send(.Refused { serial, why }); return .None }
-    let argv: Vec<str> = [script.path.clone()]
+    let argv: Vec<str> = [real]
     for a in answers { argv.push(a.clone()) }
-    let .Some(child) = start_alone(argv, script.dir, env, me) else { let _ = out.send(.Refused { serial, why: "it could not start" }); return .None }
+    let .Some(child) = start_alone(argv, dir, env, me) else { let _ = out.send(.Refused { serial, why: "it could not start" }); return .None }
     // A script that waits for typing gets an end instead.
     child.close_stdin()
     .Some(FnProgram { serial, child: move child })
@@ -141,7 +147,7 @@ pub fn run_functions(home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<
                 let _ = out.send(.Made { name, text, why })
                 let _ = out.send(.Found(scan_functions(home)))
             }
-            .Some(.Run { serial, script, known, answers }) => if runs.len() >= MOST_RUNS { let _ = out.send(.Refused { serial, why: "eight functions run already" }) } else if start_function(serial, script, known, answers, env, me, out) is .Some(p) { runs.push(move p) }
+            .Some(.Run { serial, script, known, answers }) => if runs.len() >= MOST_RUNS { let _ = out.send(.Refused { serial, why: "eight functions run already" }) } else if start_function(serial, script, known, answers, home, env, me, out) is .Some(p) { runs.push(move p) }
             .Some(.Stop(serial)) => for i in 0..runs.len() {
                 if runs[i].serial != serial { continue }
                 let p = runs.remove(i) catch { std.NotFound => break }
@@ -174,8 +180,12 @@ fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64) -> str need
     let root = functions_dir(home)
     std.sys.Fs.make_dir_all(root)?
     std.sys.Fs.write("$root/a.sh", std.bytes.of_str("#!/bin/sh\n# @raycast.title A\n$body\n"))?
-    let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin"]
     let all = scan_functions(home)
+    run_sample(home, all[0], answers, stop_after)
+}
+
+fn run_sample(home: str, script: Function, answers: Vec<str>, stop_after: u64) -> str needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } {
+    let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin"]
     let told = ""
     scope {
         let inbox = std.sync.Channel.new<FnAsk>(16)
@@ -183,7 +193,7 @@ fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64) -> str need
         let ask = inbox.sink()
         let tell = news.sink()
         let job = fork { run_functions(home, env, "", inbox, tell) }
-        let _ = ask.send(.Run { serial: 1, script: all[0].clone(), known: all[0].hash.clone(), answers: answers.clone() })
+        let _ = ask.send(.Run { serial: 1, script: script.clone(), known: script.hash.clone(), answers: answers.clone() })
         let n: u64 = 0
         while true {
             let next = news.recv_timeout(9_000_000_000)
@@ -191,6 +201,7 @@ fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64) -> str need
                 .Ok(.Said { text, .. }) => { told.push(text); n += 1; if n == stop_after { let _ = ask.send(.Stop(1)) } }
                 .Ok(.Ended { how, .. }) => { told.push(match how { .Code(c) => "[$c]", .Killed => "[killed]", .Stopped => "[stopped]" }); break }
                 .Ok(.Refused { why, .. }) => { told.push(why); break }
+                .Ok(.Changed { .. }) => { told.push("[changed]"); break }
                 _ => { told.push("[?]"); break }
             }
         }
@@ -252,4 +263,56 @@ test "colours go, and a letter or a code that comes in two parts stays whole" {
     let out = plain_output(mut half, fly[0..3])
     out.push(plain_output(mut half, fly[3..fly.len()]))
     assert out == "Muỗi" && half.len() == 0
+}
+
+test "a linked script finds its neighbours by working folder and by its own name" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("muoi-linked")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = functions_dir(home)
+        let dir = "$home/Lamp Shop"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("$dir/sub")?
+        std.sys.Fs.create_dir("$home/whole")?
+        std.sys.Fs.symlink("$dir/start here.sh", "$root/go.sh")?
+        for (folder, word) in [(dir.clone(), "beside"), ("$dir/sub", "relative"), ("$home/whole", "whole")] {
+            std.sys.Fs.write("$folder/helper.sh", std.bytes.of_str("#!/bin/sh\necho $word\n"))?
+            assert make_runnable("$folder/helper.sh", false) == ""
+        }
+        for (named, word) in [("", "beside"), ("sub", "relative"), ("$home/whole", "whole")] {
+            let head = if named == "" { "" } else { "# @raycast.currentDirectoryPath $named\n" }
+            let body = "#!/bin/sh\n# @raycast.title Go\n$head./helper.sh\n\"$$(dirname \"$$0\")/helper.sh\"\n"
+            std.sys.Fs.write("$dir/start here.sh", std.bytes.of_str(body))?
+            assert make_runnable("$dir/start here.sh", false) == ""
+            let list = scan_functions(home)
+            assert list.len() == 1 && list[0].path == "$root/go.sh"
+            assert run_sample(home, list[0], [], 0) == "$word\nbeside\n[0]"
+        }
+        assert told_by(home, "echo \"$$0\"", [], 0)? == "$root/a.sh\n[0]"
+    }
+}
+
+test "a linked script asks again after a switch and says when its file is gone" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("muoi-switch")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = functions_dir(home)
+        let dir = "$home/Lamp Shop"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.create_dir(dir)?
+        for name in ["one", "two"] {
+            std.sys.Fs.write("$dir/$name", std.bytes.of_str(new_script("Tea", [], "compact")))?
+            assert make_runnable("$dir/$name", false) == ""
+        }
+        std.sys.Fs.symlink("$dir/one", "$root/tea")?
+        let before = scan_functions(home)
+        std.sys.Fs.remove("$root/tea")?
+        std.sys.Fs.symlink("$dir/two", "$root/tea")?
+        assert run_sample(home, before[0], [], 0) == "[changed]"
+        let after = scan_functions(home)
+        std.sys.Fs.remove("$dir/two")?
+        assert run_sample(home, after[0], [], 0) == "its file is gone"
+    }
 }
