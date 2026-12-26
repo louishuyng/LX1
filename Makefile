@@ -93,12 +93,13 @@ notarized: app
 	spctl --assess --type execute --verbose $(APP)
 
 define pack
-	rm -rf build/image $(DMG)
+	rm -rf build/image $(DMG) build/Muoi-pack-raw.dmg
 	mkdir -p build/image
 	cp -R $(APP) build/image/
 	ln -s /Applications build/image/Applications
-	hdiutil create -quiet -volname Muỗi -srcfolder build/image -format ULFO $(DMG)
-	rm -rf build/image
+	hdiutil create -quiet -volname Muỗi -srcfolder build/image -format UDRW build/Muoi-pack-raw.dmg
+	hdiutil convert -quiet build/Muoi-pack-raw.dmg -format ULFO -o $(DMG)
+	rm -rf build/image build/Muoi-pack-raw.dmg
 	codesign --force $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(DMG)
 endef
 
