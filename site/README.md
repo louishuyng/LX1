@@ -15,7 +15,7 @@ The build stops with file and line at anything it does not understand. Then it c
 `SITE` is the full address of the home page. It decides every link, canonical address and sitemap line. It is a local address unless you say so, which keeps a build by accident from claiming to be the real site.
 
 ```sh
-python3 site/build.py --site https://louishuyng.github.io/muoi
+python3 site/build.py --site https://muoi.app
 ```
 
 `robots.txt` is made only when the site is at the root of its host, because nobody reads it in a folder.
