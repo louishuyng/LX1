@@ -12,6 +12,8 @@
 | Ask a question | [Ask](ask.md) |
 | Send a search to the browser | [Google](google.md) |
 | Bring over my quick links | [Quick links](quick-links.md) |
+| Change the background, theme or sound | [Look and sound](look-and-sound.md) |
+| Change a shortcut or turn off a feature | [Settings](settings.md) |
 | Control update checks | [Updates](updates.md) |
 | Find a shortcut | [Every shortcut](shortcuts.md) |
 | Find a common answer | [Questions](questions.md) |
