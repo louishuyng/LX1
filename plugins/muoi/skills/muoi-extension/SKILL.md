@@ -22,11 +22,13 @@ Nothing printed means that Muỗi is somewhere else or not installed. Ask which.
 curl -fsSL https://raw.githubusercontent.com/louishuyng/muoi/v1.0.0/docs/extensions.md
 ```
 
-It has every field, line and limit. Read the file itself, not a summary, and do not invent a field. If the tag is not there, read `main` and say that it may describe a newer version. When the idea needs something that only `main` has, say so, and let the user choose between an update and a simpler extension.
+It has every field, line and limit. Read the file itself, not a summary, and do not invent a field. If the tag is not there, read `main` and say that it may describe a newer version. If your sandbox has no network, ask the user to allow this one `curl`. If you still cannot read the contract, stop and say so. Do not write the extension from memory.
+
+When the idea needs something that only `main` has, say so, and let the user choose between an update and a simpler extension.
 
 ## 2. Agree on one sentence
 
-Say what the user finds, and what <kbd>↵</kbd> does to it. If that takes two sentences, make it smaller. Wait for a yes only when you had to choose something for them. Look at `extensions/README.md` on `main` too: the store may have it already.
+Say what the user finds, and what <kbd>↵</kbd> does to it. If that takes two sentences, make it smaller. When the user's request says both already, go on. Otherwise propose it and wait for a yes. Look at `extensions/README.md` on `main` too: the store may have it already.
 
 ## 3. Write it
 
@@ -59,7 +61,7 @@ Do not try a real delete, message or approval. Give the program a way to print w
 
 ## 5. Let the user try it
 
-Ask the user to open Muỗi, type the title and press <kbd>↵</kbd>. Muỗi shows the command and asks whether to run it. That answer belongs to the user: never give it, and never press keys in Muỗi for them. Muỗi asks again after each change.
+Ask the user to open Muỗi, type the title and press <kbd>↵</kbd>. Muỗi shows the command and asks whether to run it. That answer belongs to the user. Do not give it in any way: no keys pressed in Muỗi for them, and no `defaults` command or edit on Muỗi's saved settings, where the answer is kept. Do not read those settings either. Muỗi asks again after each change.
 
 Stop here, unless the user wants it in the store.
 

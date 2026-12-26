@@ -20,6 +20,8 @@ codex plugin marketplace add louishuyng/muoi
 codex plugin add muoi@muoi
 ```
 
+Each agent keeps a copy of Muỗi's repository, about 55 MB. For less than 1 MB, add `--sparse .claude-plugin plugins` to the first line in Claude Code, or `--sparse .claude-plugin --sparse plugins` in Codex.
+
 Then start a new session. The skills work in every folder, and your agent picks the right one from what you ask.
 
 ## Use Muỗi
@@ -57,7 +59,7 @@ You need a GitHub account, and [Blood](https://blood-lang.org) for the check. Yo
 | | Run in a terminal |
 |---|---|
 | Claude Code | `claude plugin marketplace update muoi`, then `claude plugin update muoi@muoi` |
-| Codex | `codex plugin marketplace upgrade muoi`, then `codex plugin add muoi@muoi` |
+| Codex | `codex plugin marketplace upgrade muoi` |
 
 ## Remove
 

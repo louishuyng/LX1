@@ -28,6 +28,8 @@ curl -fsSL https://raw.githubusercontent.com/louishuyng/muoi/v1.0.0/README.md
 
 Read the file itself, because a summary of the page drops keys and limits. If the tag is not there, read `main` and say that it may describe a newer version.
 
+If your sandbox has no network, ask the user to allow this one `curl`. If you still cannot read the docs, stop and say so. Do not answer from memory.
+
 | The question is about | Read |
 |---|---|
 | What Muỗi can do, its keys, the first start, a comparison with Raycast | `README.md`, then `docs/privacy.md`, which names more of the settings |
@@ -41,7 +43,7 @@ Read the file itself, because a summary of the page drops keys and limits. If th
 
 - Give the keys to press, in order, with the words that stand on screen. Keep it short.
 - Name the page your answer comes from.
-- When the docs do not say it, or do not name the setting, tell the user so. You may look in `src/` at the same tag, and then say that the answer comes from the code.
+- When the docs do not say it, or do not name the setting, tell the user so. You may look in `src/` at the same tag, where `docs/architecture.md` says which file does what. Then say that the answer comes from the code.
 - When only a newer version can do it, check `CHANGELOG.md` on `main`, name that version, and say how to update.
 - When it looks like a bug, offer to write an issue for https://github.com/louishuyng/muoi/issues. The user sends it.
 
