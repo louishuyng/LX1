@@ -104,12 +104,16 @@ fn is_right(c: Case, ids: Vec<str>) -> bool {
 
 fn quoted(ids: Vec<str>) -> str { std.json.encode(ids) }
 
-/// `find <cases.json> <folder that it makes> <results.json>`, or `time <cases.json> <size>`.
+/// `find <cases.json> <folder that it makes> <results.json>`, or `time <cases.json> <size>`, where `files` is a size too.
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } {
     let what = std.sys.Env.arg(0) ?? ""
     let text = std.sys.Fs.read(std.sys.Env.arg(1) ?? "") catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("find | time <cases.json> …"); return 64 } }
     let all = std.json.decode_bytes<Cases>(text.view_of()) catch { std.json.Bad { .. } => { std.sys.Stdio.eprintln("cannot read the cases"); return 1 } }
-    if what == "time" { time(all, std.sys.Env.arg(2) ?? "small"); return 0 }
+    if what == "time" {
+        let size = std.sys.Env.arg(2) ?? "small"
+        if size == "files" { provide { std.tasks.PoolTasks } { time_files(all) } } else { time(all, size) }
+        return 0
+    }
     let home = std.sys.Env.arg(2) ?? ""
     let is_there = std.sys.Fs.exists(home) catch { std.sys.IoError { .. } => true }
     if !home.starts_with("/") || is_there { std.sys.Stdio.eprintln("give the whole path of a folder that is not there yet"); return 64 }
@@ -153,6 +157,7 @@ fn time(all: Cases, size: str) needs { std.sys.Stdio } {
     fill(mut s, size)
     let took: Vec<u64> = []
     let slowest = ""
+    let made = std.perf.heap_allocs()
     for round in 0..6u64 {
         for c in all.cases {
             for end in 1..=c.typed.len() {
@@ -167,9 +172,53 @@ fn time(all: Cases, size: str) needs { std.sys.Stdio } {
             }
         }
     }
+    made = std.perf.heap_allocs() - made
     took.sort()
     let n = took.len()
-    say("$size: $n keys, median ${ms(took[n / 2])}, 95th ${ms(took[n * 95 / 100])}, 99th ${ms(took[n * 99 / 100])}, slowest ${ms(took[n - 1])} (${slowest})\n")
+    say("$size: $n keys, $made allocations, median ${ms(took[n / 2])}, 95th ${ms(took[n * 95 / 100])}, 99th ${ms(took[n * 99 / 100])}, slowest ${ms(took[n - 1])} (${slowest})\n")
+}
+
+/// Fewer than `muoi.find` shares between threads, so that the work is the same each time.
+const MADE_FILES: u64 = 100_000
+const FILES_IN_FOLDER: u64 = 50
+
+/// An index in memory of files that are not on the disk.
+fn made_index() -> muoi.Index {
+    let ix = muoi.new_index()
+    muoi.add_root(mut ix, "/Users/a")
+    let folder = ix.folders[0]
+    for i in 0..MADE_FILES {
+        if i % FILES_IN_FOLDER == 0 {
+            // Every fourth folder is at the top, the next three are each inside the one before.
+            let up = ix.folders[if i / FILES_IN_FOLDER % 4 == 0 { 0 } else { ix.folders.len() - 1 }]
+            muoi.add_item(mut ix, up, std.bytes.of_str("${made_word(i * 3 + 1)} $i"), true)
+            folder = ix.folders[ix.folders.len() - 1]
+            continue
+        }
+        let end = [".md", ".pdf", ".swift", ".png", ""][i % 5]
+        muoi.add_item(mut ix, folder, std.bytes.of_str("${made_word(i)}-${made_word(i / 7)}$end"), false)
+    }
+    ix
+}
+
+fn time_files(all: Cases) needs { std.sys.Stdio, std.tasks.Tasks } {
+    let ix = made_index()
+    let took: Vec<u64> = []
+    let rows: u64 = 0
+    let made = std.perf.heap_allocs()
+    for c in all.cases {
+        for end in 1..=c.typed.len() {
+            if muoi.splits_char(c.typed, end) { continue }
+            let from = std.perf.now_ns()
+            let (list, _) = muoi.find(ix, c.typed[0..end], [], muoi.LOOKED)
+            took.push(std.perf.now_ns() - from)
+            rows += list.len()
+        }
+    }
+    made = std.perf.heap_allocs() - made
+    took.sort()
+    let n = took.len()
+    say("files: $n keys, $rows rows, $made allocations, median ${ms(took[n / 2])}, 95th ${ms(took[n * 95 / 100])}, 99th ${ms(took[n * 99 / 100])}, slowest ${ms(took[n - 1])}\n")
 }
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => {} } }

@@ -17,7 +17,7 @@ REPO := louishuyng/muoi
 TAP ?= git@github.com:louishuyng/homebrew-muoi.git
 OLDEST_MACOS := $(shell plutil -extract LSMinimumSystemVersion raw app/Info.plist)
 
-.PHONY: toolchain rules check app install dmg notarized notes update-key release-files upload tap publish proofs extension try check-extension store store-pack store-upload clean
+.PHONY: toolchain rules check app install dmg notarized notes update-key release-files upload tap publish proofs budget extension try check-extension store store-pack store-upload clean
 
 # The compiler version that package.blood asks for, by an installer that checks its SHA-256.
 BLOOD_VERSION := $(shell sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
@@ -39,6 +39,17 @@ rules:
 # Every order of events when two apps trade places in an update.
 proofs:
 	cd proofs/trade && $(BLOOD) pkg fetch && $(BLOOD) test .
+
+# What this tree costs, next to bench/budget.txt. With against=<folder>, also next to the tree in there,
+# which must be a copy that nobody works in: git worktree add --detach build/main origin/main
+against ?=
+budget: build/budget
+	build/budget $(against)
+
+build/budget: tools/budget/src/budget.blood
+	$(BLOOD) pkg fetch
+	mkdir -p build
+	cd tools/budget && $(BLOOD) test . && $(BLOOD) build budget.main -o ../../build/budget
 
 check:
 	$(BLOOD) pkg fetch

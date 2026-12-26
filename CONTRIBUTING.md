@@ -25,6 +25,7 @@ make check
 |---|---|
 | `make check` | Checks types, ownership, the rules and the proof, then runs the tests |
 | `make rules` | Only the rules: who may call whom, unused names, tests that check nothing |
+| `make budget` | Measures the size, the speed of search and the number of tests, and stops when they are over [the budget](docs/guarding-main.md#the-budget) |
 | `make app` | Builds `build/Muoi.app` |
 | `make install` | Builds, replaces `~/Applications/Muoi.app` and opens it |
 | `make dmg` | Builds `build/Muoi-<version>.dmg`, signed but not notarized |
@@ -50,6 +51,7 @@ make check
 3. Move the selection at once. The highlight is on the new row in the first frame, and decoration runs after it.
 4. Leave a comment only when the code cannot say why.
 5. Add no dependency without an issue.
+6. Stay within the budget: the app may grow 2% and search may get 20% slower in one change, no search may find the wrong thing first, and no test may go. [bench/budget.txt](bench/budget.txt) has the numbers.
 
 ## Send the pull request
 
@@ -58,16 +60,18 @@ make check
 3. Attach a screenshot or a short recording when the change is visible.
 4. Say what changed, why, and how you checked it.
 
-GitHub runs `make check` and `make app` on every pull request and every push to `main`, and the tests again with the memory and overflow checks of the compiler. Every night it runs them once more for data races, and feeds random text to everything that reads what others send.
+GitHub runs `make check` and `make app` on every pull request and every push to `main`, and the tests again with the memory and overflow checks of the compiler. A pull request also gets its size and speed measured next to `main`: when `budget` is red, its summary shows which number and by how much. Say what people get for it, or make it smaller. Every night it runs them once more for data races, and feeds random text to everything that reads what others send.
+
+Your first runs wait until the maintainer allows them. Some files need the maintainer’s yes, such as the workflows, `package.blood`, the updater and what calls macOS: [CODEOWNERS](.github/CODEOWNERS) lists them. Leave them out when your change works without them.
 
 If people who use Muỗi will notice the change, add a line to [CHANGELOG.md](CHANGELOG.md) under the next version.
 
 ## Release
 
-For maintainers. `main` is the only long-lived branch, and a release is a tag on it.
+For maintainers. [Guard main](docs/guarding-main.md) has the settings that protect `main` and the tags. `main` is the only long-lived branch, and a release is a tag on it.
 
 1. Set the version in `app/Info.plist` and finish its part of `CHANGELOG.md`. When it brings something to try, set `NEWS_OF` and `new_things` in `src/update/news.blood`, which people see after the update.
-2. Commit and push, and wait until the checks on `main` are green.
+2. Merge it, and wait until the checks on `main` are green.
 3. Push the tag: `git tag -s v1.0.0 -m v1.0.0` and `git push origin v1.0.0`.
 
 The `release` workflow does the rest. It runs every check again, builds the app, signs it, has Apple notarize it, proves that the app and the image are ours, signs `update.txt` for the updater, makes the release public with its notes, and pushes the cask to `homebrew-muoi`. Muỗi on other Macs updates within a day.

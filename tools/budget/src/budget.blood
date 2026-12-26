@@ -1,0 +1,226 @@
+/// Measures what this tree costs, and what the tree in the folder it is given costs. It stops when
+/// `bench/budget.txt` does not allow the difference. Its table is Markdown.
+namespace budget
+
+const BUDGET: str = "bench/budget.txt"
+/// The search tool and its cases. Both trees run the ones of this tree, so that they do the same work.
+const SHARED: Vec<str> = ["src/panel/search_cases.blood", "bench/search/cases.json"]
+/// The two trees take turns, and the best of the turns counts: a busy machine only ever adds time.
+const TURNS: u64 = 5
+
+struct Limit { name: str, most: Option<f64>, step: str, about: str }
+struct Row { name: str, value: f64 }
+
+/// What `program` printed, or nothing when it failed. `dir` is where it runs.
+fn said(dir: str, program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = dir.clone()
+    cmd.stderr = .MergeStdout
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot start $program"); return .None } }
+    if out.status is .Code(0) { return .Some(out.stdout) }
+    std.sys.Stdio.eprintln("$dir: $program ${std.text.join(args, " ")} failed\n${out.stdout}")
+    .None
+}
+
+/// The number in front of `word`, as 12 in "12 allocations".
+fn before(text: str, word: str) -> Option<f64> {
+    let words = std.text.split_whitespace(std.text.replace(text, ",", ""))
+    for i in 1..words.len() { if words[i] == word { return number(words[i - 1]) } }
+    .None
+}
+
+/// The number behind `word`, as 0.4 in "median 0.4 ms".
+fn behind(text: str, word: str) -> Option<f64> {
+    let words = std.text.split_whitespace(std.text.replace(text, ",", ""))
+    for i in 1..words.len() { if words[i - 1] == word { return number(words[i]) } }
+    .None
+}
+
+fn number(text: str) -> Option<f64> { .Some(std.num.parse_f64(text) catch { _ => return .None }) }
+
+fn add(mut rows: Vec<Row>, name: str, value: Option<f64>) { if value is .Some(v) { rows.push(Row { name: name.clone(), value: v }) } }
+
+fn value_of(rows: Vec<Row>, name: str) -> Option<f64> {
+    for r in rows { if r.name == name { return .Some(r.value) } }
+    .None
+}
+
+fn size_of(path: str) -> Option<f64> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    .Some(info.len.to_f64())
+}
+
+/// All that needs one run.
+fn measure(dir: str) -> Vec<Row> needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let rows: Vec<Row> = []
+    std.sys.Stdio.eprintln("building $dir")
+    if said(dir, "make", ["dmg", "SIGN_AS=-"]) is .Some(_) {
+        add(mut rows, "binary", size_of("$dir/build/Muoi.app/Contents/MacOS/Muoi"))
+        let version = said(dir, "plutil", ["-extract", "CFBundleShortVersionString", "raw", "app/Info.plist"]) ?? ""
+        add(mut rows, "image", size_of("$dir/build/Muoi-${std.text.trim(version)}.dmg"))
+    }
+    if said(dir, "blood", ["test", "--list", "."]) is .Some(text) { add(mut rows, "tests", behind(std.text.replace(text, "=", " "), "listed")) }
+    if said(dir, "blood", ["build", "--release", "muoi.cases.main", "-o", "build/cases"]) is .Some(_) {
+        let made = std.text.trim(said(dir, "mktemp", ["-d", "/private/tmp/muoi-budget.XXXXXX"]) ?? "")
+        if made.len() > 0 {
+            if said(dir, "build/cases", ["find", SHARED[1], "$made/home", "build/results.json"]) is .Some(text) {
+                std.sys.Stdio.eprintln(text)
+                if before(text, "of") is .Some(right) { if behind(text, "of") is .Some(all) { add(mut rows, "wrong", .Some(all - right)); add(mut rows, "searches", .Some(all)) } }
+            }
+            let _ = said(dir, "rm", ["-r", made])
+        }
+    }
+    // It would take the place of the Muỗi that runs on a person's Mac.
+    if std.sys.Env.var("GITHUB_ACTIONS") is .Some(_) { add(mut rows, "memory", memory_of(dir)) }
+    rows
+}
+
+const START: str = "home=$$(mktemp -d /private/tmp/muoi-start.XXXXXX); HOME=$$home build/Muoi.app/Contents/MacOS/Muoi & sleep 8; footprint $$! | sed -n 's/.*phys_footprint: \\([0-9.]*\\) MB.*/holds \\1/p'; kill $$! && wait $$!"
+
+/// It also shows that the app starts, stays, and quits when asked.
+fn memory_of(dir: str) -> Option<f64> needs { std.sys.Process, std.sys.Stdio } {
+    let text = said(dir, "sh", ["-c", START])?
+    behind(text, "holds")
+}
+
+/// One turn of a timed search. The best time stays.
+fn take_turn(dir: str, size: str, name: str, mut rows: Vec<Row>) needs { std.sys.Process, std.sys.Stdio } {
+    let .Some(text) = said(dir, "build/cases", ["time", SHARED[1], size.clone()]) else { return }
+    std.sys.Stdio.eprintln("$dir: ${std.text.trim(text)}")
+    let .Some(time) = behind(text, "median") else { return }
+    for i in 0..rows.len() { if rows[i].name == "$name-time" { rows[i].value = std.num.min<f64>(rows[i].value, time); return } }
+    add(mut rows, "$name-time", .Some(time))
+    add(mut rows, "$name-work", before(text, "allocations"))
+}
+
+/// The lines of the budget, or nothing when one of them makes no sense.
+fn limits_in(text: str) -> Option<Vec<Limit>> {
+    let out: Vec<Limit> = []
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() == 0 || line.starts_with("#") { continue }
+        if words.len() < 4 { return .None }
+        let most = number(words[1])
+        if most is .None && words[1] != "-" { return .None }
+        if words[2] != "-" && step_of(words[2], 1.0) is .None { return .None }
+        out.push(Limit { name: words[0].clone(), most, step: words[2].clone(), about: std.text.join(words[3..words.len()].to_vec(), " ") })
+    }
+    if out.len() > 0 { .Some(out) } else { .None }
+}
+
+/// How far `+2%` or `-0` lets a number go from `main`.
+fn step_of(step: str, main: f64) -> Option<f64> {
+    if step.len() < 2 || !(step.starts_with("+") || step.starts_with("-")) { return .None }
+    if step.ends_with("%") { return .Some(main * number(step[1..step.len() - 1])? / 100.0) }
+    number(step[1..step.len()])
+}
+
+/// Why `now` is too much, or "".
+fn too_much(l: Limit, now: Option<f64>, main: Option<f64>) -> str {
+    let .Some(n) = now else { return "not measured" }
+    if l.most is .Some(most) && n > most { return "over ${shown(most)}" }
+    let .Some(m) = main else { return "" }
+    let .Some(step) = step_of(l.step, m) else { return "" }
+    if l.step.starts_with("-") { return if n < m - step { "fewer than main" } else { "" } }
+    if n > m + step { "more than ${l.step} over main" } else { "" }
+}
+
+/// Whole numbers with commas, others with three digits.
+fn shown(n: f64) -> str {
+    if n != n.floor() { return std.text.fmt_f64_fixed(n, 3) }
+    let digits = "${n.to_i64()}"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out = "$out," }
+        out = "$out${digits[i..i + 1]}"
+    }
+    out
+}
+
+fn change(now: Option<f64>, main: Option<f64>) -> str {
+    let .Some(n) = now else { return "" }
+    let .Some(m) = main else { return "" }
+    if n == m { return "same" }
+    let sign = if n > m { "+" } else { "−" }
+    let by = if n > m { n - m } else { m - n }
+    if m == 0.0 { "$sign${shown(by)}" } else { "$sign${shown(by)} ($sign${std.text.fmt_f64_fixed(by * 100.0 / m, 1)}%)" }
+}
+
+/// Makes `main` run the search tool of this tree. A change that the code of main does not know keeps its own.
+fn share_tool(main: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let own: Vec<Vec<u8>> = []
+    for path in SHARED {
+        own.push(std.sys.Fs.read("$main/$path")?)
+        std.sys.Fs.write("$main/$path", std.sys.Fs.read(path)?)?
+    }
+    if said(main, "blood", ["check", "."]) is .Some(_) { return }
+    std.sys.Stdio.eprintln("main keeps its own search tool")
+    for i in 0..SHARED.len() { std.sys.Fs.write("$main/${SHARED[i]}", own[i])? }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let limits: Vec<Limit> = []
+        let main = if args.len() > 0 { args[0].clone() } else { "" }
+        try {
+            let .Some(list) = limits_in(std.sys.Fs.read_text(BUDGET)?) else { std.sys.Stdio.eprintln("$BUDGET has a line that is not: name most step words"); return 2 }
+            limits = list
+            if main.len() > 0 { share_tool(main)? }
+        } catch { _ => { std.sys.Stdio.eprintln("cannot read $BUDGET or the files of $main"); return 2 } }
+        let now = measure(".")
+        let old: Vec<Row> = if main.len() > 0 { measure(main) } else { [] }
+        for _ in 0..TURNS {
+            for (size, name) in [("medium", "list"), ("files", "files")] {
+                take_turn(".", size, name, mut now)
+                if main.len() > 0 { take_turn(main, size, name, mut old) }
+            }
+        }
+        let over: u64 = 0
+        let out = "| | This change | main | Difference | Allowed | |\n|---|--:|--:|--:|---|---|\n"
+        for l in limits {
+            if l.name == "memory" && std.sys.Env.var("GITHUB_ACTIONS") is .None { continue }
+            let (n, m) = (value_of(now, l.name), value_of(old, l.name))
+            let why = too_much(l, n, m)
+            if why.len() > 0 { over += 1 }
+            let most = if l.most is .Some(x) { "up to ${shown(x)}" } else { "" }
+            let step = if l.step == "-" { "" } else if l.step.starts_with("-") { "not fewer" } else { "${l.step} a change" }
+            let allowed = "$most${if most.len() > 0 && step.len() > 0 { ", " } else { "" }}$step"
+            out = "$out| **${l.name}**: ${l.about} | ${shown_or(n)} | ${shown_or(m)} | ${change(n, m)} | $allowed | ${if why.len() > 0 { "❌ $why" } else { "✅" }} |\n"
+        }
+        out = "$out\n${if over == 0 { "This change is within the budget." } else { "**$over over the budget.** $BUDGET says what each number is and how to raise it." }}\n"
+        std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => {} }
+        if over == 0 { 0 } else { 1 }
+    }
+}
+
+fn shown_or(n: Option<f64>) -> str { if n is .Some(x) { shown(x) } else { "–" } }
+
+test "a number stops a change when it is over the limit, too far from main, or missing" {
+    let size = Limit { name: "binary", most: .Some(1000.0), step: "+2%", about: "" }
+    assert too_much(size, .Some(1000.0), .Some(990.0)) == ""
+    assert too_much(size, .Some(1001.0), .Some(1000.0)) == "over 1,000"
+    assert too_much(size, .Some(930.0), .Some(900.0)) == "more than +2% over main"
+    assert too_much(size, .Some(500.0), .Some(900.0)) == ""
+    assert too_much(size, .None, .Some(900.0)) == "not measured"
+    let tests = Limit { name: "tests", most: .None, step: "-0", about: "" }
+    assert too_much(tests, .Some(295.0), .Some(296.0)) == "fewer than main"
+    assert too_much(tests, .Some(297.0), .Some(296.0)) == ""
+    assert too_much(tests, .Some(3.0), .None) == ""
+}
+
+test "a line of the budget that makes no sense is not skipped" {
+    let .Some(list) = limits_in("# words\n\nbinary 1000 +2% bytes of it\ntests - -0 all\n") else { assert false; return }
+    assert list.len() == 2 && list[0].about == "bytes of it" && list[1].most is .None
+    for line in ["binary 10OO +2% bytes", "binary 1000 2% bytes", "binary 1000", "binary 1000 +x% bytes", ""] { assert limits_in(line) is .None }
+}
+
+test "the numbers come out of what the search tool prints" {
+    let text = "files: 1534 keys, 7618 rows, 52 allocations, median 0.367 ms, 95th 1.170 ms\n"
+    assert before(text, "allocations") == .Some(52.0)
+    assert behind(text, "median") == .Some(0.367)
+    assert before("206 of 206 right", "of") == .Some(206.0)
+    assert behind("206 of 206 right", "right") is .None
+    assert shown(4832578.0) == "4,832,578" && shown(0.4) == "0.400" && shown(12.0) == "12"
+}
