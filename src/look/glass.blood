@@ -1,0 +1,111 @@
+/// The glass look: every number of it, and how its colours come from them. Another tint or row is a change
+/// here alone. Greys are what was measured on macOS 26.6 behind the panel.
+namespace muoi
+
+/// The words on glass that are not ink, by theme. Lighter than on the solid look, darker for bone.
+const GLASS_MUTED: [u32; 5] = [0xb4b4b4, 0x4a453e, 0xd3b991, 0xb2c1b6, 0xb2bbd0]
+/// The selected row on glass, opaque.
+const GLASS_ROW: [u32; 5] = [0x4a161d, 0xe4acad, 0x734c16, 0x406029, 0x324b77]
+/// How much ink is in a line on glass: between rows, under the search bar, and around the panel.
+const LINE: f32 = 0.16
+const HEAD_LINE: f32 = 0.30
+const INNER_LINE: f32 = 0.26
+/// The accent line around the selected row, and the lighter band inside it.
+const ROW_RIM: f32 = 1.6
+const ROW_BAND: f32 = 4.0
+const BAND_BLOOD: f32 = 0.22
+/// The outer points of the panel, where macOS 26 bends the light and only a little tint may lie.
+const CUT: f32 = 3.0
+const CUT_TINT: f32 = 0.10
+const GLASS_IN_NS: f32 = 200_000_000.0
+
+/// A glass of macOS. `list` and `note`: how much of the theme's background lies over it. `dark` and `light`:
+/// the greys that a black, a middle and a white page become behind it, in dark and in light themes.
+@derive(Copy)
+struct Pane { list: f32, note: f32, cut: bool, dark: [f32; 3], light: [f32; 3] }
+
+/// Before macOS 26 the blur does not dim the page, so more tint lies over it.
+fn pane_of(liquid: bool) -> Pane {
+    if liquid { Pane { list: 0.55, note: 0.70, cut: true, dark: [15.0, 60.0, 94.0], light: [179.0, 219.0, 250.0] } } else { Pane { list: 0.84, note: 0.90, cut: false, dark: [0.0, 128.0, 255.0], light: [0.0, 128.0, 255.0] } }
+}
+
+/// The glass of one window. `on`: macOS draws it. `k`: how much of the glass look shows, from 0 to 1.
+@derive(Copy, Eq)
+pub struct Glazing { on: bool = false, k: f32 = 0.0, since: u64 = 0, light: bool = false }
+
+/// The ground where a line is hardest to see: over a white page in a dark theme, over a black one in bone.
+fn Pane.low(g: Pane, p: Paint, a: f32) -> u32 { over_grey(p.bg, a, if is_light(p) { g.light[0] } else { g.dark[2] }) }
+
+fn Pane.mid(g: Pane, p: Paint, a: f32) -> u32 { over_grey(p.bg, a, if is_light(p) { g.light[1] } else { g.dark[1] }) }
+
+/// `rgb` at `a` over the grey that comes through the glass.
+fn over_grey(rgb: u32, a: f32, grey: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] { out = out | ((channel(rgb, shift) * a + grey * (1.0 - a) + 0.5).to_u32() << shift) }
+    out
+}
+
+fn to_linear(v: f32) -> f32 { if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) } }
+
+/// `rgb` at `a` over the glass, as a browser would show it. pkg/ui weighs a colour in linear light and macOS
+/// lays the result over the glass in sRGB, so without this a pale tint comes out too light.
+fn see_through(rgb: u32, a: f32) -> ui.Color {
+    if a >= 0.999 || a <= 0.001 { return ui.Color.from_rgb(rgb, a) }
+    ui.Color { r: to_linear(channel(rgb, 16u32) / 255.0 * a) / a, g: to_linear(channel(rgb, 8u32) / 255.0 * a) / a, b: to_linear(channel(rgb, 0u32) / 255.0 * a) / a, a }
+}
+
+fn luminance(rgb: u32) -> f32 { 0.2126 * to_linear(channel(rgb, 16u32) / 255.0) + 0.7152 * to_linear(channel(rgb, 8u32) / 255.0) + 0.0722 * to_linear(channel(rgb, 0u32) / 255.0) }
+
+/// As WCAG counts it, from 1 to 21.
+fn contrast(a: u32, b: u32) -> f32 {
+    let x = luminance(a) + 0.05
+    let y = luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+/// The ground over a page of `grey`, between the three greys that were measured.
+fn ground_over(g: Pane, p: Paint, a: f32, grey: f32) -> u32 {
+    let seen = if is_light(p) { g.light } else { g.dark }
+    over_grey(p.bg, a, if grey < 128.0 { seen[0] + (seen[1] - seen[0]) * grey / 128.0 } else { seen[1] + (seen[2] - seen[1]) * (grey - 128.0) / 127.0 })
+}
+
+test "words and the selected row can be read on glass over every grey page" {
+    for liquid in [true, false] {
+        let g = pane_of(liquid)
+        for theme in 0..THEMES.len() {
+            let p = paint_of(theme)
+            assert contrast(p.ink, GLASS_ROW[theme]) >= 4.5
+            for a in [g.list, g.note] {
+                // The words on a key that is not the last one of a shortcut.
+                assert contrast(GLASS_MUTED[theme], blend(g.mid(p, a), p.ink, 0.1)) >= 4.5
+                for grey in 0..256u64 {
+                    let ground = ground_over(g, p, a, grey.to_f32())
+                    assert contrast(GLASS_MUTED[theme], ground) >= 5.5
+                    assert contrast(p.ink, ground) >= 7.0
+                    // The fill of the row says which one it is, or the line around it does.
+                    assert contrast(GLASS_ROW[theme], ground) >= 1.2 || contrast(p.accent, ground) >= 3.0
+                }
+            }
+        }
+    }
+}
+
+test "a ground without glass is the background of the theme" {
+    for theme in 0..THEMES.len() {
+        let p = paint_of(theme)
+        for liquid in [true, false] { assert pane_of(liquid).low(p, 1.0) == p.bg && pane_of(liquid).mid(p, 1.0) == p.bg }
+    }
+}
+
+test "the lines of blood on macOS 26 are the ones that were drawn for it" {
+    let p = paint_of(0)
+    let low = pane_of(true).low(p, 0.55)
+    assert blend(low, p.ink, LINE) == 0x4f4f4f && blend(low, p.ink, HEAD_LINE) == 0x6a6a6a && blend(low, p.ink, INNER_LINE) == 0x626262
+    assert pane_of(true).mid(p, 0.55) == 0x212121
+}
+
+test "a pale tint is made darker before it is laid over the glass" {
+    let bone = see_through(0xf3efe6, 0.55)
+    assert bone.a == 0.55 && bone.r < to_linear(243.0 / 255.0)
+    assert see_through(0xf3efe6, 1.0) == ui.Color.from_rgb(0xf3efe6, 1.0)
+}
