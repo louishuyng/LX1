@@ -52,7 +52,7 @@ make check
 3. Move the selection at once. The highlight is on the new row in the first frame, and decoration runs after it.
 4. Leave a comment only when the code cannot say why.
 5. Add no dependency without an issue.
-6. Stay within the budget: the app may grow 2% and search may get 20% slower in one change, no search may find the wrong thing first, and no test may go. [bench/budget.txt](bench/budget.txt) has the numbers.
+6. Stay within the budget: the program and update ZIP may each grow by up to 2% per change. The disk image has a size cap, but no limit per change ([why](docs/guarding-main.md#why-these-numbers)). Search may get up to 20% slower, no search may find the wrong thing first, and no test may go. [bench/budget.txt](bench/budget.txt) has the numbers.
 
 ## Send the pull request
 

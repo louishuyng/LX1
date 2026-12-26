@@ -51,6 +51,14 @@ fn size_of(path: str) -> Option<f64> needs { std.sys.Fs } {
     .Some(info.len.to_f64())
 }
 
+fn update_size(dir: str) -> Option<f64> needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let tmp = std.text.trim(said(dir, "mktemp", ["-d", "/private/tmp/muoi-update.XXXXXX"])?)
+    defer { let _ = said(dir, "rm", ["-r", tmp.clone()]) }
+    let zip = "$tmp/Muoi.zip"
+    let _ = said(dir, "ditto", ["-c", "-k", "--keepParent", "build/Muoi.app", zip.clone()])?
+    size_of(zip)
+}
+
 /// All that needs one run.
 fn measure(dir: str) -> Vec<Row> needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let rows: Vec<Row> = []
@@ -59,6 +67,7 @@ fn measure(dir: str) -> Vec<Row> needs { std.sys.Process, std.sys.Stdio, std.sys
         add(mut rows, "binary", size_of("$dir/build/Muoi.app/Contents/MacOS/Muoi"))
         let version = said(dir, "plutil", ["-extract", "CFBundleShortVersionString", "raw", "app/Info.plist"]) ?? ""
         add(mut rows, "image", size_of("$dir/build/Muoi-${std.text.trim(version)}.dmg"))
+        add(mut rows, "update", update_size(dir))
     }
     if said(dir, "blood", ["test", "--list", "."]) is .Some(text) { add(mut rows, "tests", behind(std.text.replace(text, "=", " "), "listed")) }
     if said(dir, "blood", ["build", "--release", "muoi.cases.main", "-o", "build/cases"]) is .Some(_) {
@@ -225,7 +234,7 @@ pub fn main() -> u8 {
         for l in limits {
             if l.name == "memory" && std.sys.Env.var("GITHUB_ACTIONS") is .None { continue }
             let (n, m) = (value_of(now, l.name), value_of(old, l.name))
-            let why = too_much(l, n, m)
+            let why = if l.name == "update" && main.len() > 0 && m is .None { "main not measured" } else { too_much(l, n, m) }
             if why.len() > 0 { over += 1 }
             let most = if l.most is .Some(x) { "up to ${shown(x)}" } else { "" }
             let step = if l.step == "-" { "" } else if l.step.starts_with("-") { "not fewer" } else { "${l.step} a change" }
@@ -257,6 +266,15 @@ test "a line of the budget that makes no sense is not skipped" {
     let .Some(list) = limits_in("# words\n\nbinary 1000 +2% bytes of it\ntests - -0 all\n") else { assert false; return }
     assert list.len() == 2 && list[0].about == "bytes of it" && list[1].most is .None
     for line in ["binary 10OO +2% bytes", "binary 1000 2% bytes", "binary 1000", "binary 1000 +x% bytes", ""] { assert limits_in(line) is .None }
+}
+
+test "the disk image has only a cap, but the update also has a step" {
+    let .Some(limits) = limits_in("image 8000000 - download\nupdate 8000000 +2% zip\n") else { assert false; return }
+    assert too_much(limits[0], .Some(5_100_001.0), .Some(5_000_000.0)) == ""
+    assert too_much(limits[0], .Some(8_000_001.0), .Some(5_000_000.0)) == "over 8,000,000"
+    assert too_much(limits[1], .Some(5_100_000.0), .Some(5_000_000.0)) == ""
+    assert too_much(limits[1], .Some(5_100_001.0), .Some(5_000_000.0)) == "more than +2% over main"
+    assert too_much(limits[1], .Some(8_000_001.0), .Some(8_000_000.0)) == "over 8,000,000"
 }
 
 test "the numbers come out of what the search tool prints" {
