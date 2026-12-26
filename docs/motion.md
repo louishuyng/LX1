@@ -111,6 +111,7 @@ The window keeps its height while the list is away, so its glass goes and comes 
 - A move begins where the points are, so no key waits for one to end.
 - The panel is open and has the keyboard before the cells close in over it. A key brings it out at once.
 - A second thread draws the picture, and the main loop never waits for it. The two share `CellDesk`.
+- The turn that opens the window only makes it black. The words come a turn later, because the first text of a window takes 2 ms.
 - Behind another app nothing moves. Once the first start is over, the thread gives its memory back.
 - The cells go from left to right on *Next* and the other way on *back*. Within one screen only the cells that change move.
 - With Reduce Motion a shape is there after one fade of `CALM_S`, 0.3 s, the panel fades in as fast, and nothing else moves.
