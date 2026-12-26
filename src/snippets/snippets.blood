@@ -13,7 +13,9 @@ pub struct Snippet {
 }
 
 pub enum SnippetAsk { None, Import, Export }
-pub struct SnippetPaste { id: u64, parts: Vec<Part>, typed: Vec<str>, due: u64 = 0 }
+/// `pid`: the app that was behind the panel, while its selection is read.
+pub struct SnippetPaste { id: u64, parts: Vec<Part>, typed: Vec<str>, due: u64 = 0, pid: i32 = 0 }
+/// `off`: why nothing is saved until Muỗi starts again. The file on disk may still be good.
 pub struct Snippets {
     list: Vec<Snippet> = []
     form: Option<SnippetForm> = .None
@@ -24,6 +26,7 @@ pub struct Snippets {
     busy: bool = false
     failed: bool = false
     changed: bool = false
+    off: str = ""
     say: str = ""
 }
 
@@ -92,6 +95,7 @@ fn save_snippet(mut s: State, item: Snippet) {
 
 fn do_snippet(mut s: State, action: Action) {
     if action == Action.NewSnippet { open_snippet_form(mut s, Snippet {}); return }
+    if s.snips.off != "" { refuse(mut s, s.snips.off); return }
     if action == Action.ImportSnippets { s.snips.ask = SnippetAsk.Import; return }
     if action == Action.ExportSnippets { s.snips.ask = SnippetAsk.Export; return }
     let .Some(id) = selected_snippet(s) else { return }
@@ -183,9 +187,21 @@ fn hear_snippets(mut s: State, move reply: SnippetResult) {
     }
 }
 
-fn paste_snippet(mut s: State, now: u64) -> u64 needs { Board, Mac, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+fn not_pasted(mut s: State, why: str) {
+    s.snips.say = why.clone()
+    s.next = View.Snippets
+    s.wanted = true
+}
+
+/// Fills the snippet in and puts it on `board` once the panel is away. `front`: the app in front, 0 for Muỗi itself.
+fn paste_snippet(mut s: State, board: Obj, front: i32, now: u64) -> u64 needs { Board, Mac, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     let .Some(paste) = s.snips.paste.clone() else { return ui.app.DEFAULT_IDLE_WAIT_MS }
-    if s.shown { return 4 }
+    if s.wanted || s.shown {
+        // The panel is back, so this paste is over. The user's clipboard is given back first.
+        if s.links.copying && behind_text(mut s, now) is .None { return 4 }
+        s.snips.paste = .None
+        return 4
+    }
     let known = Known { typed: paste.typed.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }
     let clips = 0u64
     let selection = false
@@ -196,24 +212,28 @@ fn paste_snippet(mut s: State, now: u64) -> u64 needs { Board, Mac, Ax, Dates, s
         }
     }
     if selection {
-        if paste.due == 0 { paste.due = now + BEHIND_NS; s.snips.paste = .Some(paste); return 4 }
+        if paste.due == 0 { paste.due = now + BEHIND_NS; paste.pid = front; s.snips.paste = .Some(paste); return 4 }
         if now < paste.due { return 4 }
-        let .Some(text) = behind_text(mut s, now) else { return 4 }
-        known.selection = text.clone()
+        if paste.pid == 0 { paste.pid = front; s.snips.paste = .Some(paste.clone()) }
+        if front == paste.pid || s.links.copying {
+            let .Some(text) = behind_text(mut s, now) else { return 4 }
+            known.selection = text.clone()
+        }
+        if front != paste.pid {
+            s.snips.paste = .None
+            not_pasted(mut s, "another app came to the front, nothing was pasted")
+            return 4
+        }
     }
     s.snips.paste = .None
     if clips > 0 { known.clips = copied_texts(s, clips) }
     let (body, _) = fill_parts(paste.parts, known, false)
-    if body.len() > 0 && write_board(Board.general(Board.class()), std.bytes.of_str(body), false) is .Some(change) {
+    if body.len() > 0 && write_board(board, std.bytes.of_str(body), false) is .Some(change) {
         own_change(mut s, change)
-        if s.clip.trusted { s.clip.paste_at = now + PASTE_NS }
+        if s.clip.trusted { s.clip.paste_at = now + PASTE_NS; s.clip.paste_to = front }
         count_snippet(mut s, paste.id, known.at)
         s.cue = .Some(Cue.Done)
-    } else {
-        s.snips.say = "could not copy this snippet"
-        s.next = View.Snippets
-        s.wanted = true
-    }
+    } else { not_pasted(mut s, "could not copy this snippet") }
     4
 }
 

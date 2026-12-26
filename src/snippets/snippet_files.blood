@@ -89,16 +89,38 @@ fn read_snippet_index(raw: [u8]) -> Option<Vec<Snippet>> {
     .Some(list)
 }
 
-fn load_snippets(dir: str) -> Vec<Snippet> needs { std.sys.Fs } {
-    if !private_dir(dir) { return [] }
+/// Whether the file was written by a later Muỗi, which may hold more than this one can keep.
+fn is_newer_index(raw: [u8]) -> bool {
+    let file = std.json.Cursor.new(raw)
+    let version = file.field("version") catch { std.json.Bad { .. } => return false }
+    (version.as_u64() catch { std.json.Bad { .. } => return false }) > 1
+}
+
+/// What was saved. Only a folder or a file that is not there means that there is nothing yet: after anything
+/// else `off` says why nothing is saved, so that a good file is never written over.
+fn load_snippets(dir: str) -> Snippets needs { std.sys.Fs } {
+    let off = Snippets { off: "could not read your snippets, so none are saved now", say: "could not read your snippets, so none are saved now" }
+    if !private_dir(dir) {
+        if dir.len() == 0 { return off }
+        let _ = std.sys.Fs.lstat(dir) catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { Snippets {} } else { off } }
+        return off
+    }
     let path = "$dir/index.json"
-    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, SNIPPET_FILE_LIMIT) catch { std.sys.IoError { .. } => return [] }
-    if read_snippet_index(raw.view_of()) is .Some(list) { return list }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, SNIPPET_FILE_LIMIT) catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { Snippets {} } else { off } }
+    if read_snippet_index(raw.view_of()) is .Some(list) { return Snippets { list } }
+    if is_newer_index(raw.view_of()) {
+        off.off = "a newer Muỗi saved your snippets, update to use them"
+        off.say = off.off.clone()
+        return off
+    }
     // Reserve the backup name without replacing a previous recovery file.
-    let fd = std.sys.Fs.open("$dir/unread.json", .CreateNew) catch { std.sys.IoError { .. } => return [] }
+    let fd = std.sys.Fs.open("$dir/unread.json", .CreateNew) catch { std.sys.IoError { .. } => return off }
     std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.rename(path, "$dir/unread.json") catch { std.sys.IoError { .. } => {} }
-    []
+    std.sys.Fs.rename(path, "$dir/unread.json") catch { std.sys.IoError { .. } => {
+        std.sys.Fs.remove("$dir/unread.json") catch { std.sys.IoError { .. } => {} }
+        return off
+    } }
+    Snippets { say: "could not read your snippets, they are in unread.json" }
 }
 
 /// save_atomic preserves an existing file's permissions. Never inherit a public mode.
@@ -177,16 +199,17 @@ test "snippet files count UTF-8 bytes and keep private fields only in the index"
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/snippets"
         assert save_snippets(dir, list)
-        let saved = load_snippets(dir)
+        let saved = load_snippets(dir).list
         assert saved.len() == 1 && saved[0].id == 19 && saved[0].text == body && saved[0].favorite
         assert saved[0].uses == 7 && saved[0].last == 8 && saved[0].changed == 9
         assert private_dir(dir)
         assert std.sys.Fs.lstat("$dir/index.json")?.mode & 0o777 == 0o600
         std.sys.Fs.write("$dir/index.json", std.bytes.of_str("[broken"))?
-        assert load_snippets(dir).len() == 0
+        let aside = load_snippets(dir)
+        assert aside.list.len() == 0 && aside.off == "" && aside.say != ""
         assert std.sys.Fs.exists("$dir/unread.json")? && save_snippets(dir, list)
         std.sys.Fs.write("$dir/index.json", std.bytes.of_str("[broken again"))?
-        assert load_snippets(dir).len() == 0 && !save_snippets(dir, list)
+        assert load_snippets(dir).off != "" && !save_snippets(dir, list)
         let kept = std.sys.Fs.read_regular_bounded("$dir/unread.json", 100)?
         assert std.bytes.to_str(kept.view_of())? == "[broken"
     }
