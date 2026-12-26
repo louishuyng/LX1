@@ -62,7 +62,7 @@ Muỗi reads Raycast's own keys, `@raycast.*`, in lines that start with `#` or `
 - Muỗi starts the file itself, so its shebang chooses the language. Each answer is one entry of the argument list. No shell reads it.
 - Muỗi shows the file and asks before the first run, and again when the SHA-256 of the file changed. It takes the hash right before each start. The question also covers the executable bit, which Muỗi sets after the yes.
 - A question that comes by itself, because the file changed under the page the user was on, takes no <kbd>↵</kbd> or click for half a second. That key press was meant for the page before.
-- A key that is held counts once. Its repeats never start a function, run it again or answer a question, on every page of a function and on its row.
+- A key that is held counts once. Its repeats never start a function, run it again or answer a question, on every page of a function and on its row. In all of Muỗi a held key never confirms, deletes or force quits.
 - For a link, the hash covers the text of the file it leads to and the path of that file, so a link that leads elsewhere asks again too. Muỗi does not set the executable bit of a file outside its folder. It says which command does.
 - The hash covers one file, not the programs that it calls. The question says so.
 - It starts as an extension does: without Muỗi's permissions, with `HOME`, `PATH`, `LANG`, `USER`, `LOGNAME`, `TMPDIR` and two switches that make Python print at once and leave no cache files, and with empty standard input. `PATH` holds Homebrew, `/usr/local/bin`, `~/.local/bin` and mise. `#!/bin/zsh -l` loads the user's own.

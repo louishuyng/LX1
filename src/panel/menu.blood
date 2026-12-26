@@ -270,6 +270,33 @@ fn arm_menu(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) -> bool {
     false
 }
 
+/// Whether `msg` deletes something or ends an app, at once or after a second press.
+fn loses(msg: Msg) -> bool {
+    match msg {
+        .Act(a) => needs_confirm(a) || a == Action.Forget
+        .Clip(m) => m == ClipMsg.Forget
+        .Link(m) => m is .Delete
+        .Force => true
+        _ => false
+    }
+}
+
+/// Whether a held key counts once here: its repeats could say yes to a question, delete, force quit or run a
+/// function. ↵ always does, because after it another row or page may be there.
+fn needs_press(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let counts_once = match key {
+        .Enter => true
+        .Char { ch } => if mods.cmd && ch >= 49u32 && ch <= 57u32 {
+            let row = (ch - 49u32).to_u64()
+            s.links.armed is .Some(_) || s.store.sure.len() > 0 || row < s.rows.len() && s.rows[row].target is .Function(_)
+        } else { false }
+        .Backspace => s.settings.armed
+        .Escape => s.fns.sure || s.links.form is .Some(form) && form.sure || ext_form(s) is .Some(pane) && pane.sure
+        _ => false
+    }
+    counts_once || bindings(s).any(|b| s.keys[b.0] == .Some(Chord { key, mods }) && loses(b.1))
+}
+
 /// Shows a file or an app in its folder.
 fn reveal(path: str, home: str) needs { std.sys.Process } {
     let cmd = std.sys.command("/usr/bin/open")
@@ -449,7 +476,11 @@ fn find_row(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
             }
             v.field("q", "", s.menu.typed, ui.FieldSpec { w: .Fill, h: .Fixed(tall), style: st }, |move t| .Find(move t))
             // Tells which modifier keys are down.
-            v.on_input { move ev => match ev.kind { .Mods => .Send(Msg.Hold(ev.mods)), _ => .Pass } }
+            v.on_input { move ev => match ev.kind {
+                .Mods => .Send(Msg.Hold(ev.mods))
+                .Key { key, repeat: true } => if needs_press(s, key, ev.mods) { .Take } else { .Pass }
+                _ => .Pass
+            } }
         }
         v.row("esc", ui.Box { w: .Hug, h: .Hug }) { mut v =>
             v.on_click(.Escape)
@@ -561,4 +592,145 @@ test "after an action the selection keeps its place" {
     s.rows = [listed(0, [])]
     select(mut s, 3)
     assert s.sel == 0
+}
+
+/// Presses keys on the panel as macOS sends them, and does what was asked before the next one comes.
+fn press_keys(mut s: State, key: i32, mods: u32, repeats: u64) -> Vec<str> needs { ui.WindowHost } {
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+    let lost: Vec<str> = []
+    for i in 0..=repeats {
+        // The menu has a field of its own.
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: mods | (if i > 0 { ui.engine.MOD_REPEAT } else { 0u32 }), a: key, b: 0, t_ns: 5 + i }, mut w, mut s, draw_panel, sent_on)
+        if s.menu.fired is .Some(_) { on(mut s, .Fire, mut ui.Cmds.new<Msg>()) }
+        if take_loss(mut s) is .Some(what) { lost.push(what) }
+    }
+    lost
+}
+
+/// What the main loop would delete or end now. The row is gone after it, and the next one has its place.
+fn take_loss(mut s: State) -> Option<str> {
+    let what = if s.job is .Run { app, action } { "${s.apps[app].name}" } else if s.clip.ask is .Run { clip, action } { if action == Action.ForgetAll { "all clips" } else if action == Action.Forget { "clip $clip" } else { "used $clip" } } else if s.notes.delete is .Some(id) { "note $id" } else if s.fns.drops.len() > 0 { s.fns.drops.clone() } else if s.launch.len() > 0 { "opened ${s.launch}" } else { return .None }
+    s.job = Job.None
+    s.clip.ask = ClipAsk.None
+    s.notes.delete = .None
+    s.fns.drops = ""
+    s.launch = ""
+    if s.rows.len() > 1 { let _ = s.rows.remove(s.sel) catch { std.NotFound => return .Some(what) } }
+    s.sel = 0
+    .Some(what)
+}
+
+/// A state whose first two rows can both lose something by `action`.
+fn risky_state(action: Action) -> State {
+    let s = fn_state()
+    s.reduced = true
+    match action {
+        .DropFn => { s.rows = [Row { target: Target.Function(0), hits: [] }, Row { target: Target.Function(1), hits: [] }] }
+        .DropNote => { s = notes_state(); s.reduced = true }
+        .Forget | .ForgetAll => {
+            open_view(mut s, View.Clipboard)
+            s.clip.keeps = true
+            for id in 1..=3u64 { s.clip.clips.list.push(Clip { id, kind: ClipKind.Text, title: "clip $id", head: "clip $id", bytes: 6, width: 0, height: 0, from: "", at: 0 - id.to_i64(), pinned: false }) }
+            s.rows = list_rows(s)
+        }
+        .DeleteLink => {
+            s.links.list = [QuickLink { id: 1, name: "a", link: "https://a.vn" }, QuickLink { id: 2, name: "b", link: "https://b.vn" }]
+            open_view(mut s, View.Links)
+            s.rows = list_rows(s)
+        }
+        _ => {
+            s.apps = []
+            for n in ["Zed", "Slack"] {
+                s.apps.push(App { name: n.clone(), path: "/Applications/$n.app", folder: "/Applications", running: true })
+                note_use(mut s.uses.list, "/Applications/$n.app", "", s.uses.now)
+            }
+            s.rows = [listed(0, []), listed(1, [])]
+        }
+    }
+    s.shown = true
+    s.sel = 0
+    s
+}
+
+/// How many links and rankings are left, which a handler deletes itself.
+fn left_of(s: State) -> u64 { s.links.list.len() + s.uses.list.len() }
+
+test "a held key never confirms, deletes or force quits, and a new press does" {
+    provide { ui.WindowHost } {
+        let got: Vec<str> = []
+        let want: Vec<str> = []
+        for a in [Action.ForceQuit, Action.Trash, Action.ForgetAll, Action.DeleteLink, Action.DropNote, Action.UnlearnAll, Action.DropFn, Action.Forget] {
+            for way in ["shortcut", "changed shortcut", "return"] {
+                let s = risky_state(a)
+                let .Some(k) = action_key(a) else { continue }
+                // ⌃⇧X, which nothing else has.
+                if way == "changed shortcut" { s.keys[k] = .Some(Chord { key: char_key(120u32), mods: ui.Mods { ctrl: true, shift: true } }) }
+                let (key, mods) = if way == "return" { (13i32, 0u32) } else if way == "changed shortcut" { (120i32, 10u32) } else if a == Action.ForceQuit { (113i32, 10u32) } else if a == Action.UnlearnAll { (114i32, 3u32) } else { (127i32, if a == Action.ForgetAll { 3u32 } else { 1u32 }) }
+                if way == "return" {
+                    s.menu.open = true
+                    let rows = menu_rows(s)
+                    for i in 0..rows.len() { if rows[i].0 == a { s.menu.sel = i } }
+                }
+                let before = left_of(s)
+                let first = press_keys(mut s, key, mods, 5).len() + before - left_of(s)
+                let asked = s.menu.open && s.menu.armed
+                before = left_of(s)
+                let then = press_keys(mut s, key, mods, 5).len() + if left_of(s) < before { 1 } else { 0 }
+                got.push("${action_text(risky_state(a), a, false)} by $way: $first $asked $then ${s.menu.open}")
+                want.push("${action_text(risky_state(a), a, false)} by $way: ${if a == Action.Forget { "1 false" } else { "0 true" }} ${if a == Action.Forget && way == "return" { 0u64 } else { 1 }} false")
+            }
+        }
+        assert std.text.join(got, "\n") == std.text.join(want, "\n")
+    }
+}
+
+test "a held key still moves, writes and erases" {
+    provide { ui.WindowHost } {
+        let s = risky_state(Action.Trash)
+        s.rows = [listed(0, []), listed(1, []), listed(0, []), listed(1, [])]
+        for (key, mods) in [(ui.KeyIn.Down, NO_KEYS), (ui.KeyIn.Backspace, NO_KEYS), (ui.KeyIn.Escape, NO_KEYS), (char_key(49u32), NO_KEYS), (char_key(120u32), NO_KEYS), (char_key(49u32), ui.Mods { cmd: true })] { assert !needs_press(s, key, mods) }
+        // ⌘⌫ clears the words once, and asks nothing while it is held.
+        s.query = "sla"
+        assert press_keys(mut s, 127, 1u32, 5).len() == 0 && s.query == "" && !s.menu.open
+    }
+}
+
+test "a held digit types on the row of a function, and with ⌘ it runs the function once" {
+    provide { ui.WindowHost } {
+        for (mods, typed, runs) in [(0u32, "1111", 0u64), (1u32, "", 1u64)] {
+            let s = fn_state()
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+            for i in 0..4u64 {
+                s.rows = [Row { target: Target.Function(1), hits: [] }]
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: mods | (if i > 0 { ui.engine.MOD_REPEAT } else { 0u32 }), a: 49, b: 0, t_ns: 5 + i }, mut w, mut s, draw_panel, sent_on)
+            }
+            assert s.query == typed && s.fns.asks.len() == runs
+        }
+    }
+}
+
+test "a held key answers no second question" {
+    let c = risky_state(Action.Forget)
+    c.menu.open = true
+    assert needs_press(c, ui.KeyIn.Backspace, ui.Mods { cmd: true }) && !needs_press(c, ui.KeyIn.Backspace, NO_KEYS)
+    let s = test_state([])
+    let cmd = ui.Mods { cmd: true }
+    assert needs_press(s, ui.KeyIn.Enter, NO_KEYS) && !needs_press(s, ui.KeyIn.Backspace, NO_KEYS) && !needs_press(s, char_key(50u32), cmd)
+    s.settings.armed = true
+    assert needs_press(s, ui.KeyIn.Backspace, NO_KEYS)
+    s.links.armed = .Some(4)
+    assert needs_press(s, char_key(50u32), cmd) && !needs_press(s, char_key(50u32), NO_KEYS)
+    s.links.armed = .None
+    s.store.sure = "-pulls"
+    assert needs_press(s, char_key(50u32), cmd) && !needs_press(s, ui.KeyIn.Escape, NO_KEYS)
+    s.links.form = .Some(Form { link: QuickLink {}, changed: true, sure: true })
+    assert needs_press(s, ui.KeyIn.Escape, NO_KEYS)
 }

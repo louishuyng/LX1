@@ -6,6 +6,7 @@ What changed for people who use Muỗi, newest first. The text under a version b
 
 - **Google and ask as tabs**: type anything, and both stand at the end of the search bar with their shortcuts. Press <kbd>⌘G</kbd> or <kbd>⌘J</kbd>, or click a tab, and your text goes there at once. After five uses of a shortcut its tab is only an icon; hold <kbd>⌘</kbd> to see the keys again.
 - **Functions**: scripts of your own that you run by name. Muỗi asks for what they need and shows what they print. A script made for Raycast's Script Commands works as it is. Type `new function` to make one, or read [Write a function](docs/functions.md).
+- **A key you hold counts once** where it would confirm, delete or force quit. Holding <kbd>⌘⌫</kbd> asked and said yes in one go, and deleted one clip after another.
 
 ## 1.0.0
 
