@@ -264,7 +264,8 @@ Raycast does more, and most of it is free. Muỗi is for you if you want somethi
 | **Extensions** | Three in the store on day one, or your own in any language | [More than 3,000](https://www.raycast.com/pricing), in the free plan |
 | **File search** | By name, in your home folder or only in folders you choose | [By name or by content](https://manual.raycast.com/file-search) |
 | **Calculator** | Type a sum or unit conversion, then press <kbd>↵</kbd> to copy the result | [In the free plan](https://www.raycast.com/pricing) |
-| **Snippets, window management** | No | [In the free plan](https://www.raycast.com/pricing) |
+| **Snippets** | Built in | [In the free plan](https://www.raycast.com/pricing) |
+| **Window management** | No | [In the free plan](https://www.raycast.com/pricing) |
 | **Quick links** | Built in, with import from Raycast | [Built in](https://manual.raycast.com/quicklinks) |
 | **Notes** | Markdown files in your own folder | [Free, with no limit on how many](https://manual.raycast.com/notes). Sync needs Pro |
 | **Clipboard history** | The last 100, 300 or 1,000 items | [Up to 3 months free, longer with Pro](https://manual.raycast.com/clipboard-history) |

@@ -18,15 +18,33 @@ fn snippet_file_box(mut s: State, wire: FnWire, turns: u64) -> u64 needs { Mac }
     0
 }
 
-/// What was copied goes in at the caret of the form.
-fn paste_in_form(mut s: State, board: Obj) needs { Board } {
-    s.snips.pastes = false
-    let text = unix_text(board_words(board))
-    if text.len() > 0 { let _ = in_snippet_form(mut s, .Snip(.Write(text)), mut ui.Cmds.new<Msg>()) }
+/// Lets the caret of the form blink. True when it has to be drawn again, and the milliseconds until the next time.
+fn blink_form(mut s: State, now: u64) -> (bool, u64) {
+    if !s.shown || !writes_snippet(s) { return (false, ui.app.DEFAULT_IDLE_WAIT_MS) }
+    let .Some(f) = std.mem.replace<Option<SnippetForm>>(mut s.snips.form, .None) else { return (false, ui.app.DEFAULT_IDLE_WAIT_MS) }
+    let was = f.dark
+    if f.stirred == 0 { f.stirred = now }
+    f.dark = !s.reduced && blinks(now, f.stirred)
+    let (turned, wait) = (f.dark != was, blink_wait(now, f.stirred))
+    s.snips.form = .Some(move f)
+    (turned, wait)
+}
+
+/// ⌘C, ⌘X and ⌘V in the form.
+fn use_form_board(mut s: State, board: Obj) needs { Board } {
+    let ask = s.snips.board
+    s.snips.board = 0
+    let .Some(f) = s.snips.form else { return }
+    let said = if ask == 118 { SnipMsg.Write(board_words(board)) } else { SnipMsg.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS }) }
+    if said is .Write(text) { if text.len() == 0 { return } } else {
+        let words = (if f.sel == 0 { f.name } else { f.text }).pad.selected()
+        if words.len() == 0 || write_board(board, std.bytes.of_str(words), false) is .None || ask == 99 { return }
+    }
+    let _ = in_snippet_form(mut s, .Snip(said), mut ui.Cmds.new<Msg>())
 }
 
 fn run_snippets(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, dir: str, mut turns: u64) -> u64 needs { Board, Mac, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    if s.snips.pastes { paste_in_form(mut s, Board.general(Board.class())); r.invalidate(Win.Panel) }
+    if s.snips.board != 0 { use_form_board(mut s, Board.general(Board.class())); r.invalidate(Win.Panel) }
     if !(s.snips.ask is .None) { turns = snippet_file_box(mut s, wire, turns) }
     if s.snips.paste is .Some(_) {
         let front = front_pid()
@@ -37,7 +55,9 @@ fn run_snippets(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, dir:
         s.snips.changed = false
         s.snips.busy = true
     }
-    if s.snips.busy { 16 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+    let (turned, wait) = blink_form(mut s, std.sys.Clock.now())
+    if turned { r.invalidate(Win.Panel) }
+    if s.snips.busy { 16 } else { wait }
 }
 
 /// Sends what is not saved yet before Muỗi quits. The thread takes its jobs in order and ends only after the last one.
