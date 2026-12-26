@@ -21,8 +21,9 @@ pub enum Errand {
 pub struct UsedFile { path: str, points: i64 }
 
 /// `guess`: no name fits the question, and these come near. `all` is how many fit, up to `LOOKED`.
-/// `counts` comes when the question had a `sieve`. `shut`: folders that cannot be read.
-pub struct Answer { serial: u64, files: Vec<FoundFile>, guess: bool = false, all: u64 = 0, counts: Option<Tally> = .None, shut: Vec<Shut> = [] }
+/// `counts` comes when the question had a `sieve`. `shut`: folders that cannot be read. `more`: folders are still
+/// being read, and the same question is answered once more after that.
+pub struct Answer { serial: u64, files: Vec<FoundFile>, guess: bool = false, all: u64 = 0, counts: Option<Tally> = .None, shut: Vec<Shut> = [], more: bool = false }
 
 /// At most `FILE_ROWS` are shown; `LOOKED` get their date read, so that the newest of them come first.
 const FILE_ROWS: u64 = 20
@@ -49,20 +50,27 @@ pub fn keep_files(home: str, inbox: std.sync.Channel<Errand>, answers: std.sync.
     let reading = false
     let checked: Option<u64> = .None
     let every = false
+    // The question that was answered before all folders were read, and whether they are now.
+    let early: Option<Errand> = .None
+    let again = false
     let l = new_listing()
     let chunk = std.bytes.Bytes.zeroed(CHUNK)
     while true {
-        let errand: Option<Errand> = if reading || checked.is_some() {
+        let errand: Option<Errand> = if again && early.is_some() {
+            early.take()
+        } else if reading || checked.is_some() {
             let next = inbox.try_recv()
             if next is .Err(.Closed) { return }
             move next.ok()
         } else {
             .Some(inbox.recv() catch { std.sync.ChannelClosed => return })
         }
+        again = false
         match move errand {
             .Some(.Start { roots, leave }) => {
                 skip = leave
                 ix = Index { home: home.clone(), ..new_index() }
+                early = .None
                 for r in roots { add_root(mut ix, r) }
                 reading = true
                 checked = .None
@@ -73,24 +81,32 @@ pub fn keep_files(home: str, inbox: std.sync.Channel<Errand>, answers: std.sync.
                 checked = .None
             }
             .Some(.Look { serial, query, used, like_any, sieve }) => {
-                if query.len() == 0 {
-                    let _ = answers.send(Answer { serial, files: still_there(ix, used), shut: shut_folders(ix) })
-                    continue
-                }
+                let more = reading || checked.is_some()
+                let a = Answer { serial, files: [], shut: shut_folders(ix), more }
                 let ways = Ways { like_any }
                 for k in used {
                     if item_at(ix, std.bytes.of_str(k.path)) is .Some(i) { ways.known.push(Boost { item: i, points: k.points }) }
                 }
                 let now = std.sys.Clock.wall().ns / 1_000_000_000
-                if sieve is .Some(v) {
-                    let (best, counts, guess) = sift(ix, query, ways, v, home, now, FULL_LIST)
-                    let _ = answers.send(Answer { serial, files: first_files(ix, best, FULL_LIST), guess, all: counts.all, counts: .Some(counts), shut: shut_folders(ix) })
-                    continue
+                let best: Vec<Found> = []
+                if query.len() == 0 {
+                    for k in ways.known { best.push(Found { item: k.item, points: 0 }) }
+                } else if sieve is .Some(v) {
+                    let (list, counts, guess) = sift(ix, query, ways, v, home, now, FULL_LIST)
+                    best = move list
+                    a.guess = guess
+                    a.all = counts.all
+                    a.counts = .Some(counts)
+                } else {
+                    let (found, guess) = find(ix, query, ways, LOOKED)
+                    let (list, gone) = dated(ix, found, ways, now, FILE_ROWS)
+                    best = move list
+                    a.guess = guess
+                    a.all = found.len() - gone
                 }
-                let (found, guess) = find(ix, query, ways, LOOKED)
-                let (best, gone) = dated(ix, found, ways, now, FILE_ROWS)
-                let _ = answers.send(Answer { serial, files: first_files(ix, best, FILE_ROWS), guess, all: found.len() - gone, shut: shut_folders(ix) })
-                continue
+                for f in best { a.files.push(FoundFile { path: path_of(ix, f.item.to_u64()), folder: is_folder(ix, f.item.to_u64()) }) }
+                let _ = answers.send(move a)
+                early = if more { .Some(Errand.Look { serial, query, used, like_any, sieve }) } else { .None }
             }
             .Some(.Changed(folders)) => {
                 for f in folders {
@@ -110,28 +126,18 @@ pub fn keep_files(home: str, inbox: std.sync.Channel<Errand>, answers: std.sync.
                 if far && checked.is_none() { checked = .Some(0); every = false }
             }
             .None => {
+                let was = reading
                 if reading { reading = read_more(mut ix, skip, STEP) } else if checked is .Some(from) {
                     let to = std.num.min<u64>(from + COMPARED, ix.read)
                     for k in from..to { if (every || !is_heard(home, path_of(ix, ix.folders[k].item.to_u64()))) && is_stale(ix, k) { let _ = refresh_folder(mut ix, k, mut l, mut chunk, skip) } }
                     checked = if to < ix.read { .Some(to) } else { .None }
                     if ix.read < ix.folders.len() { reading = true }
                 }
+                again = !reading && (was || checked.is_none())
             }
         }
         if !reading && checked.is_none() && ix.gone > 1000 && ix.gone * 4 > size(ix) { ix = packed(ix) }
     }
-}
-
-fn first_files(ix: Index, best: Vec<Found>, n: u64) -> Vec<FoundFile> {
-    let out: Vec<FoundFile> = []
-    for k in 0..std.num.min<u64>(n, best.len()) { let i = best[k].item.to_u64(); out.push(FoundFile { path: path_of(ix, i), folder: is_folder(ix, i) }) }
-    out
-}
-
-fn still_there(ix: Index, used: Vec<UsedFile>) -> Vec<FoundFile> {
-    let out: Vec<FoundFile> = []
-    for u in used { if item_at(ix, std.bytes.of_str(u.path)) is .Some(i) { out.push(FoundFile { path: u.path.clone(), folder: is_folder(ix, i.to_u64()) }) } }
-    out
 }
 
 /// Time that changes get to gather, so that a burst is read once.
@@ -232,14 +238,13 @@ test "a new file is found while the threads run, and nothing after they stop" {
             put_empty(root, "fresh plan.txt")
             for i in 1..200u64 {
                 let _ = ask.send(.Look { serial: i, query: "fresh", used: [] })
-                let a = answers.recv() catch { std.sync.ChannelClosed => break }
+                let a = test_answer(answers, i)
                 if a.files.len() == 1 && a.files[0].path == "$root/fresh plan.txt" { found = true; break }
                 std.sys.Clock.sleep(std.time.millis(10))
             }
             let _ = ask.send(.Stop)
             let _ = ask.send(.Look { serial: 999, query: "fresh", used: [] })
-            let last = answers.recv() catch { std.sync.ChannelClosed => Answer { serial: 0, files: [] } }
-            after = last.files.len()
+            after = test_answer(answers, 999).files.len()
             errands.close()
             listens.close()
             watcher.join_ok()
@@ -256,12 +261,21 @@ test "a new file is found while the threads run, and nothing after they stop" {
     }
 }
 
+/// The next answer to `serial`; those to a question before it are skipped.
+fn test_answer(answers: std.sync.Channel<Answer>, serial: u64) -> Answer {
+    while true {
+        let a = answers.recv() catch { std.sync.ChannelClosed => break }
+        if a.serial == serial { return a }
+    }
+    Answer { serial: 0, files: [] }
+}
+
 /// Asks until `name` is found, for two seconds at most.
 fn test_seek(ask: std.sync.Sink<Errand>, answers: std.sync.Channel<Answer>, mut serial: u64, name: str) -> bool needs { std.sys.Clock } {
     for _ in 0..200u64 {
         serial += 1
         let _ = ask.send(.Look { serial, query: name.clone(), used: [] })
-        let a = answers.recv() catch { std.sync.ChannelClosed => return false }
+        let a = test_answer(answers, serial)
         if a.files.len() == 1 && !a.guess { return true }
         std.sys.Clock.sleep(std.time.millis(10))
     }
@@ -289,7 +303,7 @@ test "the panel opens, and a folder outside home is as it is on the disk" {
             std.sys.Fs.rename("$made/far", "$made/away") catch { std.sys.IoError { .. } => {} }
             let _ = ask.send(.Opened)
             let _ = ask.send(.Look { serial: 999, query: "vault", used: [] })
-            let a = answers.recv() catch { std.sync.ChannelClosed => Answer { serial: 0, files: [] } }
+            let a = test_answer(answers, 999)
             seen.push(a.files.len() == 0 && a.shut.len() == 1)
             std.sys.Fs.rename("$made/away", "$made/far") catch { std.sys.IoError { .. } => {} }
             let _ = ask.send(.Opened)
@@ -303,5 +317,42 @@ test "the panel opens, and a folder outside home is as it is on the disk" {
         answers.release()
         errands.release()
         std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+fn test_look(serial: u64) -> Errand { Errand.Look { serial, query: "vault", used: [] } }
+
+/// What the thread answers to `asks`, which all wait before it reads the first folder: serial, files, `more`.
+fn test_replies(home: str, move asks: Vec<Errand>) -> str needs { std.os.Libc, Threads, std.tasks.Tasks, std.sys.Clock } {
+    let errands = std.sync.Channel.new<Errand>(16)
+    let answers = std.sync.Channel.new<Answer>(16)
+    let ask = errands.sink()
+    let reply = answers.sink()
+    let got: Vec<str> = []
+    for a in asks { let _ = ask.send(a.clone()) }
+    scope {
+        let keeper = fork { keep_files(home, errands, reply) }
+        while answers.recv_timeout(600_000_000) is .Ok(a) { got.push("${a.serial} ${a.files.len()} ${a.more}") }
+        errands.close()
+        keeper.join_ok()
+    }
+    ask.release()
+    reply.release()
+    answers.release()
+    errands.release()
+    std.text.join(got, ", ")
+}
+
+test "a question that comes while folders are read is answered once more, unless something new came" {
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
+        let made = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-early-${std.sys.Clock.now()}"
+        for d in ["", "/me", "/far", "/far/deep"] { std.sys.Fs.create_dir("$made$d") catch { std.sys.IoError { .. } => {} } }
+        put_empty(made, "far/deep/vault.txt")
+        let start = Errand.Start { roots: ["$made/far"], leave: ["Library"] }
+        let a = test_replies("$made/me", [start.clone(), test_look(1), Errand.Stop, test_look(2), start.clone(), test_look(3), test_look(4)])
+        let b = test_replies("$made/me", [start.clone(), test_look(1), start.clone()])
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        assert a == "1 0 true, 2 0 false, 3 0 true, 4 0 true, 4 1 false"
+        assert b == "1 0 true"
     }
 }

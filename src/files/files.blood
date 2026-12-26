@@ -12,6 +12,9 @@ pub struct FileSearch {
     serial: u64 = 0
     /// When the question went out, until its answer is here.
     since: Option<u64> = .None
+    /// Another answer comes when all folders are read. `heard`: one came in this turn.
+    more: bool = false
+    heard: bool = false
     /// ↵ came before the answer, and acts on it.
     open: bool = false
     /// What the threads were last told.
@@ -46,6 +49,8 @@ const MOST_USED: u64 = 8
 const NAME_ROOM: u64 = 22
 /// ↵ waits this long for an answer.
 const PATIENCE_MS: u64 = 200
+/// How soon the second answer shows once it is here.
+const MORE_MS: u64 = 60
 
 fn told_of(s: State) -> Told {
     if !reads_files(s) { return Told.Off }
@@ -68,6 +73,7 @@ fn start_of(told: Told, home: str) -> Errand {
 /// Asks for the files of a new query and takes in the answer. Gives the milliseconds until it wants
 /// to look again.
 fn run_files(mut s: State, wire: FileWire, now: u64) -> u64 {
+    s.files.heard = false
     let told = told_of(s)
     if told != s.files.told {
         let errand = start_of(told, s.home)
@@ -77,6 +83,7 @@ fn run_files(mut s: State, wire: FileWire, now: u64) -> u64 {
         place_files(mut s, [])
         s.files.told = told.clone()
         s.files.since = .None
+        s.files.more = false
         s.files.all = 0
         s.files.shut = []
         seek_again(mut s)
@@ -89,6 +96,8 @@ fn run_files(mut s: State, wire: FileWire, now: u64) -> u64 {
         s.files.shut = a.shut.clone()
         if a.serial != s.files.serial { continue }
         s.files.since = .None
+        s.files.more = a.more
+        s.files.heard = true
         s.files.guess = a.guess
         s.files.all = a.all
         if a.counts is .Some(n) { s.sift.counts = n.clone(); s.sift.sel = std.num.min<u64>(s.sift.sel, std.num.max<u64>(tick_boxes(s).len(), 1) - 1) }
@@ -100,9 +109,10 @@ fn run_files(mut s: State, wire: FileWire, now: u64) -> u64 {
             s.files.serial = serial
             s.files.asked = s.query.clone()
             s.files.since = .Some(now)
+            s.files.more = false
         }
     }
-    let .Some(since) = s.files.since else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let .Some(since) = s.files.since else { return if s.files.more && s.shown { MORE_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS } }
     if now - since < PATIENCE_MS * 1_000_000 { return 2 }
     s.files.since = .None
     ui.app.DEFAULT_IDLE_WAIT_MS
@@ -131,10 +141,10 @@ fn used_files(s: State) -> Vec<UsedFile> {
 /// Takes in `list` and shows it; what was selected stays selected.
 fn place_files(mut s: State, move list: Vec<FoundFile>) {
     if s.view != View.Open && !shows_files(s) || is_slash(s.query) { s.files.list = move list; return }
-    let kept = if s.sel > 0 && s.sel < s.rows.len() { target_id(s, s.rows[s.sel].target) } else { Option.None<str> }
+    let kept = if (s.sel > 0 || s.menu.open) && s.sel < s.rows.len() { target_id(s, s.rows[s.sel].target) } else { Option.None<str> }
     s.files.list = move list
     s.rows = list_rows(s)
-    let at: u64 = 0
+    let at = if kept is .Some(_) { s.sel } else { 0 }
     if kept is .Some(id) { for i in 0..s.rows.len() { if target_id(s, s.rows[i].target) == .Some(id.clone()) { at = i } } }
     select(mut s, at)
     count_to(mut s, counted(s), true)
@@ -242,6 +252,100 @@ pub fn close_file_wire(move wire: FileWire) {
     ask.release()
     listen.release()
     answers.release()
+}
+
+/// Asks for what is typed and gives both answers to it. `between` is what the user does before the second, which
+/// does not come when `then` is empty.
+fn answered_twice(mut s: State, first: Vec<str>, then: Vec<str>, counts: Option<Tally>, between: |mut State| -> ()) -> Vec<u64> {
+    let errands = std.sync.Channel.new<Errand>(8)
+    let listens = std.sync.Channel.new<Vec<str>>(8)
+    let answers = std.sync.Channel.new<Answer>(8)
+    let reply = answers.sink()
+    let wire = FileWire { ask: errands.sink(), listen: listens.sink(), answers: move answers }
+    let waits: Vec<u64> = []
+    let _ = run_files(mut s, wire, 1)
+    let serial = s.files.serial
+    let list: Vec<FoundFile> = []
+    for p in first { list.push(FoundFile { path: p.clone() }) }
+    let _ = reply.send(Answer { serial, files: list, counts: counts.clone(), more: true })
+    waits.push(run_files(mut s, wire, 2))
+    assert s.files.heard && s.files.since is .None
+    waits.push(run_files(mut s, wire, 3))
+    assert !s.files.heard
+    between(mut s)
+    let list: Vec<FoundFile> = []
+    for p in then { list.push(FoundFile { path: p.clone() }) }
+    if then.len() > 0 { let _ = reply.send(Answer { serial, files: list, counts: counts.clone() }) }
+    waits.push(run_files(mut s, wire, 4))
+    // Once more, long after the user could wait for it.
+    waits.push(run_files(mut s, wire, 5_000_000_000))
+    waits.push(run_files(mut s, wire, 5_000_000_001))
+    reply.release()
+    errands.release()
+    listens.release()
+    close_file_wire(move wire)
+    waits
+}
+
+test "the second answer shows without another key, and the wait for it ends by itself" {
+    let rest = ui.app.DEFAULT_IDLE_WAIT_MS
+    for way in ["it comes", "the panel closes", "a new letter", "files off", "new folders in settings"] {
+        let s = test_state([])
+        s.home = "/Users/a"
+        s.shown = true
+        s.query = "vault"
+        let waits = answered_twice(mut s, [], if way == "it comes" { ["/x/vault.txt"] } else { [] }, .None) { mut s =>
+            if way == "the panel closes" { s.shown = false }
+            if way == "a new letter" { s.query = "vaults" }
+            if way == "files off" { s.features.retain(|f| f != Feature.Files) }
+            if way == "new folders in settings" { s.view = View.Settings; s.choices[FOLDERS] = CHOSEN; s.files.roots = ["/x"] }
+        }
+        assert waits[0] == MORE_MS && waits[1] == MORE_MS
+        assert "$way ${waits[3]} ${waits[4]}" == "$way $rest $rest"
+        if way == "it comes" { assert waits[2] == rest && s.rows[0].target == Target.File(0) }
+    }
+}
+
+test "neither answer moves the user from the row, the place or the boxes" {
+    for menu in [false, true] {
+        let s = test_state([])
+        s.home = "/Users/a"
+        s.shown = true
+        s.query = "vault"
+        let _ = answered_twice(mut s, ["/Users/a/a vault.txt", "/Users/a/b vault.txt", "/Users/a/c vault.txt"], ["/x/vault.txt", "/Users/a/a vault.txt", "/Users/a/c vault.txt"], .None) { mut s => if menu { s.menu.open = true } else { s.sel = 2 } }
+        assert s.files.list[if s.rows[s.sel].target is .File(f) { f } else { 9 }].path == if menu { "/Users/a/a vault.txt" } else { "/Users/a/c vault.txt" }
+        assert s.menu.open == menu
+    }
+    // The row under the keys is gone: the keys stay where they are.
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.shown = true
+    s.query = "vault"
+    let _ = answered_twice(mut s, ["/Users/a/a vault.txt", "/Users/a/b vault.txt", "/Users/a/c vault.txt"], ["/x/vault.txt", "/Users/a/a vault.txt", "/Users/a/c vault.txt"], .None) { mut s => s.sel = 1 }
+    assert s.sel == 1
+    let p = test_state([])
+    p.home = "/Users/a"
+    p.shown = true
+    p.query = "vault"
+    p.files.asked = "vault"
+    p.files.all = 60
+    open_all_files(mut p)
+    let counts = Tally { all: 60, left: 60 }
+    for _ in 0..AGES.len() { counts.ages.push(Count {}) }
+    for _ in 0..TYPES.len() { counts.types.push(Count {}) }
+    let many: Vec<str> = []
+    for i in 0..60u64 { many.push("/Users/a/vault $i.txt") }
+    let more = many.clone()
+    more.push("/x/vault.txt")
+    let sieve = Sieve { age: 1 }
+    let _ = answered_twice(mut p, many, more, .Some(counts)) { mut s =>
+        select(mut s, 45)
+        s.sift.side = true
+        s.sift.sel = 2
+        s.sift.sieve = sieve.clone()
+        s.slide.at = 40.0
+    }
+    assert p.sel == 45 && p.sift.side && p.sift.sel == 2 && p.sift.sieve == sieve && shows_files(p)
 }
 
 fn with_files(mut s: State, query: str, paths: Vec<str>) {
