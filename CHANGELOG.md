@@ -4,6 +4,8 @@ What changed for people who use Muỗi, newest first. The text under a version b
 
 ## Unreleased
 
+- **Calculator**: type `12*7`, `80 + 10%` or `5 km in miles`. The list shows the expression and its result. Press <kbd>↵</kbd> or use *copy result* in <kbd>⌘K</kbd> to copy what the row shows.
+
 - **Links in notes**: a task box or an earlier bracket no longer turns the words before a link into part of it.
 - **Google and ask as tabs**: type anything, and both stand at the end of the search bar with their shortcuts. Press <kbd>⌘G</kbd> or <kbd>⌘J</kbd>, or click a tab, and your text goes there at once. After five uses of a shortcut its tab is only an icon; hold <kbd>⌘</kbd> to see the keys again.
 - **Functions**: scripts of your own that you run by name. Muỗi asks for what they need and shows what they print. A script made for Raycast's Script Commands works as it is. Type `new function` to make one, or read [Write a function](docs/functions.md).

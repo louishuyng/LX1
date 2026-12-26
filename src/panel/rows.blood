@@ -107,6 +107,35 @@ fn all_files_row(s: State, i: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<
     }
 }
 
+fn sum_height(s: State) -> f32 { std.f32.round(54.0 * zoom(s)) }
+
+fn sum_row(s: State, i: u64, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(r) = s.rows[i].sum else { return }
+    let number_at = std.text.find(r.answer, " ") ?? r.answer.len()
+    let number = r.answer[0..number_at]
+    let unit = r.answer[number_at..r.answer.len()]
+    let width = std.num.max<f32>(1.0, rows_w(s) - 58.0 - 26.0 * lk.k)
+    let large = ui.Font.sized(22.0 * lk.k, FONT)
+    let small = ui.Font.sized(15.0 * lk.k, FONT)
+    let needed = v.measure_text(number, large) + v.measure_text(unit, small)
+    let fit = if needed > width { width / needed } else { 1.0 }
+    let ink = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(22.0 * lk.k * fit, FONT) })
+    let suffix = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(15.0 * lk.k * fit, FONT) })
+    v.row("sum", ui.Box { w: .Fill, h: .Fixed(sum_height(s)), align: .Center }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.spacer("gut", .Fixed(18.0), .Fixed(1.0))
+        v.text_box("ix", two_digits(i + 1), .Fixed(26.0 * lk.k), .Hug, lk.muted)
+        v.text_box("equals", "=", .Fixed(28.0), .Hug, lk.muted)
+        v.col("result", ui.Box { w: .Fixed(width), h: .Hug }) { mut v =>
+            v.text("expression", cut(r.sum, std.num.max<f32>(1.0, width / lk.em).to_u64()), lk.muted)
+            v.row("answer", ui.Box { w: .Fill, h: .Hug, align: .End }) { mut v =>
+                v.text("number", number, ink)
+                if unit.len() > 0 { v.text("unit", unit, suffix) }
+            }
+        }
+    }
+}
+
 fn draw_row(s: State, i: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
     match s.rows[i].target {
         .App(a) => app_row(s, i, a, s.rows[i].hits, win_w(s) - 2.0 * PAD, true, lk, row_st, mut v)
@@ -125,6 +154,7 @@ fn draw_row(s: State, i: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>)
         .Ask => ask_row(s, i, lk, row_st, mut v)
         .AllFiles => all_files_row(s, i, lk, row_st, mut v)
         .AskWhere | .Where(_) => named_row(s, i, .Some(Icon.Files), row_name(s, i), "", "", lk, row_st, mut v)
+        .Sum => sum_row(s, i, lk, mut v)
     }
 }
 
@@ -133,7 +163,7 @@ fn list(s: State, lk: Look, mut v: ui.View<Msg>) {
     let h = list_h(s)
     let shown = window("list", list_lay(s), s.slide, mut v)
     // Rows glide only while a search narrows them: old rows fading under a new view read as a stall.
-    let moving = s.view == View.Open && s.query.len() > 0 && shown.loose <= 0.01
+    let moving = s.view == View.Open && s.query.len() > 0 && shown.loose <= 0.01 && !s.rows.any(|r| r.target == Target.Sum)
     let row_st = v.style(ui.Style { animate: moving, fade_enter: moving, enter_dy: if moving { 8.0 } else { 0.0 } })
     v.stack("list", ui.Box { w: .Fill, h: .Fixed(if shows_veins(s) { room(s) } else { h }) }) { mut v =>
         if n > 0 {
@@ -176,4 +206,93 @@ test "a folder is for two apps of one name" {
     assert has_twin(s, 0) && has_twin(s, 1) && !has_twin(s, 2)
     s.rows = [listed(0, []), listed(2, [])]
     assert !has_twin(s, 0)
+}
+
+fn check_ask_row(s: State, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    let no_style = v.style(ui.Style {})
+    for i in 0..s.rows.len() {
+        if s.rows[i].target == Target.Ask { ask_row(s, i, lk, no_style, mut v); return }
+    }
+}
+
+fn contains_drawn(bytes: [u8], word: str) -> bool {
+    std.bytes.find(bytes, 0, bytes.len, std.bytes.of_str(word)) < bytes.len
+}
+
+test "calculator leaves Ask showing the shortcut that actually sends the typed sum" {
+    provide { ui.WindowHost } {
+        for key in [106u32, 118u32] {
+            let s = test_state([])
+            if key == 118u32 { s.keys[ASK_THIS] = .Some(Chord { key: .Char { ch: key }, mods: ui.Mods { cmd: true } }) }
+            set_query(mut s, "12*7", mut ui.Cmds.new<Msg>())
+            assert s.rows[0].target == Target.Sum && s.rows[s.rows.len() - 1].target == Target.Ask
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, check_ask_row)
+            let bytes = w.slab.v.decl.bytes.view_of()
+            assert contains_drawn(bytes, if key == 106u32 { "J" } else { "V" })
+            assert !contains_drawn(bytes, if key == 106u32 { "V" } else { "J" })
+            if key == 118u32 {
+                let _ = press_keys(mut s, 106, 1u32, 0)
+                assert s.view == View.Open
+            }
+            let _ = press_keys(mut s, key.to_i32(), 1u32, 0)
+            assert s.view == View.Ask && s.chat.pending == "12*7"
+        }
+    }
+}
+
+test "calculator keeps the rows below it steady as the answer changes" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        for theme in 0..THEMES.len() {
+            for window_size in 0..WINDOWS.len() {
+                for size in [13u64, 18u64] {
+                    s.worn = Worn { theme, window: window_size }
+                    s.taste.size = size
+                    set_query(mut s, "5 km in mi", mut ui.Cmds.new<Msg>())
+                    let before = list_lay(s)
+                    set_query(mut s, "5 km in mil", mut ui.Cmds.new<Msg>())
+                    let after = list_lay(s)
+                    assert before.seats[1].y == after.seats[1].y
+                    assert after.seats[0].h == sum_height(s)
+                    let sh = ui.Window.headless(.Dark)
+                    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                    let bytes = w.slab.v.decl.bytes.view_of()
+                    assert contains_drawn(bytes, "5 km in miles")
+                    assert contains_drawn(bytes, "3.106856")
+                    assert contains_drawn(bytes, " miles")
+                }
+            }
+        }
+    }
+}
+
+fn proof_sum(s: State, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    v.col("proof", ui.Box { w: .Fill, h: .Fill }) { mut v => sum_row(s, 0, lk, mut v) }
+}
+
+test "calculator renders the two result lines off-screen" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.worn = Worn { theme: 1, window: 0 }
+        s.taste.size = 18
+        set_query(mut s, "5 km in miles", mut ui.Cmds.new<Msg>())
+        let sh = ui.Window.open(win_w(s), win_h(s), "calculator off-screen proof", .Light, .Headless { scale: .Scale1x })
+        defer sh.close()
+        assert sh.is_open()
+        let _ = sh.font(FONT, FONT_SPARE, 4u8)
+        let w = ui.Scene.open<Msg>(64, win_w(s), win_h(s))
+        let kind = w.step_with(s, mut sh, ui.OutlineText {}, proof_sum)
+        assert sh.present_offscreen(mut w, kind, false) > 0
+        let size = sh.pixel_size().byte_len()
+        let pixels = Vec.filled<u8>(size, 0)
+        assert size > 0 && sh.read_pixels(mut pixels) == size
+        let painted = 0u64
+        for i in 0..size/4 { if pixels[i*4+3] > 0 { painted += 1 } }
+        assert painted > 0
+    }
 }
