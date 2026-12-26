@@ -109,7 +109,7 @@ flowchart TD
 | `links/links_page.blood`, `link_files.blood` | The links view and its form, and links from and to a file that Raycast reads too |
 | `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding, saving and pasting it, and why a name, a keyword or a text cannot stay |
 | `snippets/snippet_page.blood`, `snippet_form.blood` | The snippets view and the row in the main list, and the form with its preview. Its name and its text are edited on a pad, as a note is |
-| `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, and what it needs from the main loop. The thread of functions does the reading and writing |
+| `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, snippets from and to a file, and what they need from the main loop. The thread of functions does the reading and writing |
 | `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |
