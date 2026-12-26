@@ -11,7 +11,9 @@ What changed for people who use Muỗi, newest first. The text under a version b
 - **Calculator**: type `12*7`, `80 + 10%` or `5 km in miles`. The list shows the expression and its result. Press <kbd>↵</kbd> or use *copy result* in <kbd>⌘K</kbd> to copy what the row shows.
 - **Glass**: the screen behind Muỗi glows through it, and words stay easy to read. Pick *glass* or *solid* in settings, under *look*. With Reduce Transparency or Increase Contrast on in macOS, Muỗi is solid.
 - **Links in notes**: a task box or an earlier bracket no longer turns the words before a link into part of it.
+- **Quick links with VoiceOver**: in `/links`, each row says its name and whether it is selected.
 - **Typing in notes**: pasting or pressing Space no longer drops the word you are composing with an input method such as Telex. Undo takes back a paste without taking back the words you typed.
+- **Moving through notes**: after typing, composing or pasting, ↑ and ↓ start from the caret's new column.
 - **Google and ask as tabs**: type anything, and both stand at the end of the search bar with their shortcuts. Press <kbd>⌘G</kbd> or <kbd>⌘J</kbd>, or click a tab, and your text goes there at once. After five uses of a shortcut its tab is only an icon; hold <kbd>⌘</kbd> to see the keys again.
 - **Functions**: scripts of your own that you run by name. Muỗi asks for what they need and shows what they print. Muỗi also runs scripts made for Raycast's Script Commands. Type `new function` to make one, or read [Write a function](docs/functions.md).
 - **A key you hold counts once** where it would confirm, delete or force quit. Holding <kbd>⌘⌫</kbd> asked and said yes in one go, and deleted one clip after another.

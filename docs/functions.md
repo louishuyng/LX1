@@ -96,7 +96,7 @@ A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Mu�
 
 A function runs as you. It can read your files and go online, as any program.
 
-- Before the first run Muỗi says which file it is and asks. It asks again when the file changed, or when a link leads to a different file. It does not notice a change in a program that the script calls.
+- Before the first run of a script that Muỗi did not write, it says which file it is and asks. It asks again when the file changed, or when a link leads to a different file. It does not notice a change in a program that the script calls.
 - It gets none of Muỗi's permissions or tokens.
 - It gets only these variables: `HOME`, `PATH`, `LANG`, `USER`, `LOGNAME`, `TMPDIR`, `PYTHONUNBUFFERED` and `PYTHONDONTWRITEBYTECODE`. `PATH` holds Homebrew, `/usr/local/bin`, `~/.local/bin` and mise. For the rest of your own setup, start the script with `#!/bin/zsh -l`.
 - It gets nothing to read on standard input, so a script that waits for typing goes on with an empty line or ends.
