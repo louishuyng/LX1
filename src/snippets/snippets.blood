@@ -34,7 +34,6 @@ fn wants_of(parts: Vec<Part>) -> Vec<Want> {
     out
 }
 
-pub enum SnippetAsk { None, Import, Export }
 /// `pid`: the app that was behind the panel, while its selection is read.
 pub struct SnippetPaste { id: u64, parts: Vec<Part>, typed: Vec<str>, due: u64 = 0, pid: i32 = 0 }
 /// `off`: why nothing is saved until Muỗi starts again. The file on disk may still be good.
@@ -42,7 +41,6 @@ pub struct Snippets {
     list: Vec<Snippet> = []
     form: Option<SnippetForm> = .None
     draft: Option<SnippetForm> = .None
-    ask: SnippetAsk = .None
     paste: Option<SnippetPaste> = .None
     asking: Option<u64> = .None
     /// "Not now" to the question about pasting, until Muỗi quits.
@@ -91,8 +89,12 @@ fn snippet_caret(s: State) -> ui.Rect {
 fn shows_snippets(s: State) -> bool { s.view == View.Snippets && !is_slash(s.query) }
 
 fn snippet_place(s: State, id: u64) -> Option<u64> {
-    for k in 0..s.snips.list.len() { if s.snips.list[k].id == id { return .Some(k) } }
-    .None
+    s.snips.list.find_index(|l| l.id == id)
+}
+
+/// The text of the snippet that `{snippet name="…"}` names.
+fn snippet_named(list: Vec<Snippet>, name: str) -> Option<str> {
+    if list.find_index(|l| l.name == name) is .Some(k) { .Some(list[k].text.clone()) } else { .None }
 }
 
 fn selected_snippet(s: State) -> Option<u64> {
@@ -140,11 +142,11 @@ fn save_snippet(mut s: State, item: Snippet) -> str {
         if saved.id == std.u64.MAX { return "could not add this snippet" }
         s.snips.list.push(saved.clone())
     } else if snippet_place(s, item.id) is .Some(k) {
-        s.snips.list[k].name = saved.name.clone()
-        s.snips.list[k].keyword = saved.keyword.clone()
-        s.snips.list[k].text = saved.text.clone()
-        s.snips.list[k].wants = saved.wants.clone()
-        s.snips.list[k].changed = saved.changed
+        // The draft may be older than the last use.
+        saved.favorite = s.snips.list[k].favorite
+        saved.uses = s.snips.list[k].uses
+        saved.last = s.snips.list[k].last
+        s.snips.list[k] = saved.clone()
     } else { return "that snippet is gone" }
     relist_snippets(mut s, saved.id)
     tell(mut s, true, "saved ${cut(saved.name, 24)}", "", Cue.Done)
@@ -154,8 +156,6 @@ fn save_snippet(mut s: State, item: Snippet) -> str {
 fn do_snippet(mut s: State, action: Action) {
     if action == Action.NewSnippet { open_snippet_form(mut s, Snippet {}); return }
     if s.snips.off != "" { refuse(mut s, s.snips.off); return }
-    if action == Action.ImportSnippets { s.snips.ask = SnippetAsk.Import; return }
-    if action == Action.ExportSnippets { s.snips.ask = SnippetAsk.Export; return }
     let .Some(id) = selected_snippet(s) else { return }
     let .Some(k) = snippet_place(s, id) else { return }
     let item = s.snips.list[k].clone()
@@ -184,10 +184,7 @@ fn asked_copies(parts: Vec<Part>) -> Vec<u64> {
 fn use_snippet(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) {
     let .Some(k) = snippet_place(s, id) else { return }
     let item = s.snips.list[k].clone()
-    let .Some(parts) = snippet_parts(item.text, |name| {
-        for l in s.snips.list { if l.name == name { return .Some(l.text.clone()) } }
-        .None
-    }) else { refuse(mut s, "check the snippet inside this one"); return }
+    let .Some(parts) = snippet_parts(item.text, |name| snippet_named(s.snips.list, name)) else { refuse(mut s, "check the snippet inside this one"); return }
     let much = values_error(parts)
     if much != "" { refuse(mut s, much); return }
     let asks = part_questions(parts)
@@ -221,16 +218,12 @@ fn count_snippet(mut s: State, id: u64, at: i64) {
     }
 }
 
-pub enum SnippetJob { Save(str, Vec<Snippet>), File(Vec<Snippet>, str, bool, i64) }
-pub enum SnippetResult { Saved(bool), Read(Vec<Snippet>, str) }
+pub enum SnippetJob { Save(str, Vec<Snippet>) }
+pub enum SnippetResult { Saved(bool) }
 
 fn work_on_snippets(move job: SnippetJob) -> SnippetResult needs { std.sys.Fs, std.os.Libc } {
     match move job {
         .Save(dir, list) => .Saved(save_snippets(dir, list))
-        .File(list, path, saves, now) => {
-            let note = use_snippet_file(mut list, path, saves, now)
-            .Read(move list, move note)
-        }
     }
 }
 
@@ -241,15 +234,6 @@ fn hear_snippets(mut s: State, move reply: SnippetResult) {
             s.snips.failed = !s.snips.changed
             s.snips.changed = true
             refuse(mut s, "could not save your snippets")
-        }
-        .Read(list, note) => {
-            s.snips.say = note.clone()
-            if s.snips.changed { s.snips.say = "snippets changed, try again" } else if list.len() > s.snips.list.len() {
-                s.snips.list = move list
-                s.snips.changed = true
-            }
-            s.next = View.Snippets
-            s.wanted = true
         }
     }
 }
