@@ -4,6 +4,7 @@
 |---|---|
 | Install and use Muỗi | [README](../README.md) |
 | Know what it reads and stores | [Privacy](privacy.md) |
+| Report a security problem, or know what protects me | [Security](../SECURITY.md) |
 | See what comes next | [Roadmap](roadmap.md) |
 | Understand the code | [Architecture](architecture.md) |
 | Know why it works this way | [Decisions](adr/) |

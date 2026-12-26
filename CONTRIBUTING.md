@@ -5,6 +5,7 @@ Bug reports, fixes and new features are welcome. This page takes you from a fres
 ## Before you start
 
 - **A bug:** open an issue with the steps that cause it.
+- **A security problem:** report it in private, as [Security](SECURITY.md) says.
 - **A small fix:** send the pull request.
 - **An extension:** follow [Publish an extension](docs/publish-an-extension.md). It needs no issue.
 - **A new feature or a change in how something works:** open an issue first. We agree on what it does before you spend time on it.

@@ -279,7 +279,7 @@ Raycast does more, and most of it is free. Muỗi is for you if you want somethi
 - Text goes to an AI only when you use *improve* or *ask*: to OpenAI under your ChatGPT plan, or from *ask* to Anthropic with your API key.
 - Once a day it asks GitHub for a new version. You can turn that off. It asks GitHub for the store's list when you open the store, and once a day while you have something from it.
 
-[Everything it reads, sends and stores](docs/privacy.md) fits on one page.
+[Everything it reads, sends and stores](docs/privacy.md) fits on one page. [Security](SECURITY.md) says what Muỗi trusts and how to report a problem.
 
 ## Contribute
 
