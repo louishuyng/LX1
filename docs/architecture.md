@@ -52,7 +52,7 @@ flowchart TD
 | `suggestions.blood` | What you open most: learning it, ranking by it, forgetting it |
 | `google.blood` | The Google search and its address |
 | `tabs.blood` | The *google* and *ask* tabs in the search bar: how they fold, the blood under them, and how often their shortcuts were used |
-| `window.blood` | Placing and dragging the window |
+| `window.blood` | Placing and dragging the window, and the one function that puts the glass of macOS behind one or takes it away |
 | `access.blood` | Asking for the Accessibility permission when something needs it, and going back after |
 | `caps.blood` | Making Caps Lock a second ⌥ |
 | `sound.blood` | Which action sounds, and playing it |
@@ -64,6 +64,7 @@ flowchart TD
 | File | What it holds |
 |---|---|
 | `look.blood`, `taste.blood` | The colours, font and sizes of a frame, and the themes and sizes the user picks from |
+| `glass.blood` | Every number of the glass look, the background of a window, and the test that its words can be read over any page |
 | `scroll.blood` | How every list scrolls, and which rows show |
 | `flood.blood`, `drop.blood` | The selection every list shares, and the drop that marks a row |
 | `keycaps.blood`, `controls.blood` | The one look of a key and of a button, and the switches and choices of settings |
