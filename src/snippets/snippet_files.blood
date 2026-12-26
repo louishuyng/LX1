@@ -18,6 +18,18 @@ fn snippet_export(list: Vec<Snippet>, private_fields: bool = false) -> str {
     out
 }
 
+fn text_field(row: std.json.Cursor, key: str) -> str fails { std.json.Bad } { row.field(key)?.as_str()? }
+
+fn number_field(row: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } { row.field(key)?.as_u64()? }
+
+/// `raw` when nothing follows its first value.
+fn whole_json(raw: [u8]) -> Option<std.json.Cursor> {
+    let file = std.json.Cursor.new(raw)
+    let end = file
+    end.skip_value() catch { std.json.Bad { .. } => return .None }
+    if end.at_end() { .Some(file) } else { .None }
+}
+
 fn import_snippets(mut list: Vec<Snippet>, raw: [u8], now: i64) -> Option<(u64, u64, u64)> {
     let .Some(file) = export_rows(raw, false) else { return .None }
     take_snippets(mut list, file, now)
@@ -36,13 +48,12 @@ fn take_snippets(mut list: Vec<Snippet>, file: ExportFile, now: i64) -> Option<(
         let item = Snippet { name: row.name.clone(), text: row.body.clone(), keyword: row.keyword.clone(), changed: now }
         let rejected = row.rejected
         let checked = check_snippet(list, item)
-        if checked.0 != "" {
-            if item.keyword == "" { continue }
+        if checked.0 != "" && item.keyword != "" {
             item.keyword = ""
-            checked = check_snippet(list, item)
-            if checked.0 != "" { continue }
             rejected = true
+            checked = check_snippet(list, item)
         }
+        if checked.0 != "" { continue }
         item.id = next
         item.wants = checked.1
         list.push(move item)
@@ -56,26 +67,22 @@ fn take_snippets(mut list: Vec<Snippet>, file: ExportFile, now: i64) -> Option<(
 
 fn saved_snippet(row: std.json.Cursor) -> Snippet fails { std.json.Bad } {
     Snippet {
-        id: row.field("id")?.as_u64()?, name: row.field("name")?.as_str()?,
-        text: row.field("text")?.as_str()?, keyword: row.field("keyword")?.as_str()?,
-        favorite: row.field("favorite")?.as_bool()?, uses: row.field("uses")?.as_u64()?,
+        id: number_field(row, "id")?, name: text_field(row, "name")?,
+        text: text_field(row, "text")?, keyword: text_field(row, "keyword")?,
+        favorite: row.field("favorite")?.as_bool()?, uses: number_field(row, "uses")?,
         last: row.field("last")?.as_i64()?, changed: row.field("changed")?.as_i64()?
     }
 }
 
-fn read_snippet_index(raw: [u8]) -> Option<Vec<Snippet>> {
-    let file = std.json.Cursor.new(raw)
-    let end = file
-    end.skip_value() catch { std.json.Bad { .. } => return .None }
-    if !end.at_end() { return .None }
-    let version = file.field("version") catch { std.json.Bad { .. } => return .None }
-    if (version.as_u64() catch { std.json.Bad { .. } => return .None }) != 1 { return .None }
-    let rows = file.field("list") catch { std.json.Bad { .. } => return .None }
+fn read_snippet_index(raw: [u8]) -> Option<Vec<Snippet>> { listed_snippets(raw) catch { std.json.Bad { .. } => .None } }
+
+fn listed_snippets(raw: [u8]) -> Option<Vec<Snippet>> fails { std.json.Bad } {
+    let .Some(file) = whole_json(raw) else { return .None }
+    if number_field(file, "version")? != 1 { return .None }
+    let rows = file.field("list")?
     let list: Vec<Snippet> = []
-    while true {
-        let row = rows.next_elem() catch { std.json.Bad { .. } => return .None }
-        let .Some(value) = row else { break }
-        let item = saved_snippet(value) catch { std.json.Bad { .. } => return .None }
+    while rows.next_elem()? is .Some(value) {
+        let item = saved_snippet(value)?
         if list.len() >= SNIPPET_FILE_ROWS || item.id == 0 || item.id == std.u64.MAX || list.any(|k| k.id == item.id) { return .None }
         let (no, wants) = check_snippet(list, item)
         if no != "" { return .None }
@@ -86,16 +93,15 @@ fn read_snippet_index(raw: [u8]) -> Option<Vec<Snippet>> {
 }
 
 /// Whether the file was written by a later Muỗi, which may hold more than this one can keep.
-fn is_newer_index(raw: [u8]) -> bool {
-    let file = std.json.Cursor.new(raw)
-    let version = file.field("version") catch { std.json.Bad { .. } => return false }
-    (version.as_u64() catch { std.json.Bad { .. } => return false }) > 1
-}
+fn is_newer_index(raw: [u8]) -> bool { (number_field(std.json.Cursor.new(raw), "version") catch { std.json.Bad { .. } => 0 }) > 1 }
+
+/// No snippets, and why none are saved now.
+fn unread_snippets(why: str) -> Snippets { Snippets { off: why.clone(), say: why.clone() } }
 
 /// What was saved. Only a folder or a file that is not there means that there is nothing yet: after anything
 /// else `off` says why nothing is saved, so that a good file is never written over.
 fn load_snippets(dir: str) -> Snippets needs { std.sys.Fs } {
-    let off = Snippets { off: "could not read your snippets, so none are saved now", say: "could not read your snippets, so none are saved now" }
+    let off = unread_snippets("could not read your snippets, so none are saved now")
     if !private_dir(dir) {
         if dir.len() == 0 { return off }
         let _ = std.sys.Fs.lstat(dir) catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { Snippets {} } else { off } }
@@ -104,11 +110,7 @@ fn load_snippets(dir: str) -> Snippets needs { std.sys.Fs } {
     let path = "$dir/index.json"
     let raw = std.sys.Fs.read_regular_bounded_nofollow(path, SNIPPET_FILE_LIMIT) catch { std.sys.IoError { kind, .. } => return if kind is .NotFound { Snippets {} } else { off } }
     if read_snippet_index(raw.view_of()) is .Some(list) { return Snippets { list } }
-    if is_newer_index(raw.view_of()) {
-        off.off = "a newer Muỗi saved your snippets, update to use them"
-        off.say = off.off.clone()
-        return off
-    }
+    if is_newer_index(raw.view_of()) { return unread_snippets("a newer Muỗi saved your snippets, update to use them") }
     // Reserve the backup name without replacing a previous recovery file.
     let fd = std.sys.Fs.open("$dir/unread.json", .CreateNew) catch { std.sys.IoError { .. } => return off }
     std.sys.Fs.close_quiet(move fd)
