@@ -18,14 +18,17 @@ fn snippet_export(list: Vec<Snippet>, private_fields: bool = false) -> str {
     out
 }
 
-fn shared_snippet(row: std.json.Cursor, now: i64) -> Snippet fails { std.json.Bad } {
-    let keyword = if row.get_field("keyword")? is .Some(word) { word.as_str()? } else { "" }
+fn shared_snippet(row: std.json.Cursor, now: i64) -> (Snippet, bool) fails { std.json.Bad } {
+    let rejected = false
+    let keyword = if row.get_field("keyword")? is .Some(word) {
+        word.as_str() catch { std.json.Bad { .. } => { rejected = true; "" } }
+    } else { "" }
     let name = row.field("name")?.as_str()?
-    Snippet { name: std.text.trim(name).clone(), text: row.field("text")?.as_str()?, keyword, changed: now }
+    (Snippet { name: std.text.trim(name).clone(), text: row.field("text")?.as_str()?, keyword, changed: now }, rejected)
 }
 
 /// Check the entire array before adding anything. A bad row costs just that row.
-fn import_snippets(mut list: Vec<Snippet>, raw: [u8], now: i64) -> Option<(u64, u64)> {
+fn import_snippets(mut list: Vec<Snippet>, raw: [u8], now: i64) -> Option<(u64, u64, u64)> {
     let rows = std.json.Cursor.new(raw)
     let end = rows
     end.skip_value() catch { std.json.Bad { .. } => return .None }
@@ -35,19 +38,25 @@ fn import_snippets(mut list: Vec<Snippet>, raw: [u8], now: i64) -> Option<(u64, 
         if l.id == std.u64.MAX { return .None }
         next = std.num.max<u64>(next, l.id + 1)
     }
-    let count = (0u64, 0u64)
+    let count = (0u64, 0u64, 0u64)
     while true {
         let row = rows.next_elem() catch { std.json.Bad { .. } => return .None }
         let .Some(value) = row else { break }
         count.1 += 1
         if list.len() >= SNIPPET_FILE_ROWS || next == std.u64.MAX { continue }
-        let item = shared_snippet(value, now) catch { std.json.Bad { .. } => continue }
-        if snippet_refusal(list, item) != "" { continue }
+        let (item, rejected) = shared_snippet(value, now) catch { std.json.Bad { .. } => continue }
+        if snippet_refusal(list, item) != "" {
+            if item.keyword == "" { continue }
+            item.keyword = ""
+            if snippet_refusal(list, item) != "" { continue }
+            rejected = true
+        }
         item.id = next
         list.push(move item)
         next += 1
         count.0 += 1
         count.1 -= 1
+        if rejected { count.2 += 1 }
     }
     .Some(count)
 }
@@ -133,6 +142,7 @@ fn use_snippet_file(mut list: Vec<Snippet>, path: str, saves: bool, now: i64) ->
     let raw = std.sys.Fs.read_regular_bounded(path, SNIPPET_FILE_LIMIT) catch { std.sys.IoError { .. } => return "could not read that file" }
     let .Some(count) = import_snippets(mut list, raw.view_of(), now) else { return "that file holds no snippets" }
     let out = "${count.0} ${if count.0 == 1 { "snippet" } else { "snippets" }} added"
+    if count.2 > 0 { out = "$out, ${count.2} without their keyword" }
     if count.1 > 0 { out = "$out, ${count.1} left out" }
     out
 }
@@ -140,20 +150,28 @@ fn use_snippet_file(mut list: Vec<Snippet>, path: str, saves: bool, now: i64) ->
 test "snippet imports count bad rows and preserve templates, not private fields" {
     let list: Vec<Snippet> = []
     let json = "[{\"name\":\"hello\",\"text\":\"  {date}\\n \",\"id\":44,\"uses\":10},false,{\"name\":\"hello\",\"text\":\"again\"},{\"name\":\"bad\",\"text\":3}]"
-    assert import_snippets(mut list, std.bytes.of_str(json), 21) == .Some((1, 3))
+    assert import_snippets(mut list, std.bytes.of_str(json), 21) == .Some((1, 3, 0))
     assert list[0].id == 1 && list[0].uses == 0 && list[0].changed == 21 && list[0].text == "  {date}\n "
     assert import_snippets(mut list, std.bytes.of_str("[{\"name\":\"next\",\"text\":\"x\"}]!"), 22) is .None
     assert list.len() == 1
+}
+
+test "snippet imports recover refused keywords and count unsupported placeholders" {
+    let list: Vec<Snippet> = []
+    let json = "[{\"name\":\"first\",\"text\":\"A\",\"keyword\":\";part\"},{\"name\":\"prefix\",\"text\":\"B\",\"keyword\":\";pa\"},{\"name\":\"letters\",\"text\":\"C\",\"keyword\":\"addr\"},{\"name\":\"null\",\"text\":\"D\",\"keyword\":null},{\"name\":\"tab\",\"text\":\"{browser-tab}\"},{\"name\":\"sum\",\"text\":\"{calculator expression=1}\"}]"
+    assert import_snippets(mut list, std.bytes.of_str(json), 21) == .Some((4, 2, 3))
+    assert list[0].keyword == ";part"
+    for i in 1..4u64 { assert list[i].keyword == "" }
 }
 
 test "snippet files count UTF-8 bytes and keep private fields only in the index" {
     let body = std.text.repeat("é", 32768)
     let list: Vec<Snippet> = [Snippet { id: 19, name: "label", text: body.clone(), keyword: ";lab", favorite: true, uses: 7, last: 8, changed: 9 }]
     let back: Vec<Snippet> = []
-    assert import_snippets(mut back, std.bytes.of_str(snippet_export(list)), 10) == .Some((1, 0))
+    assert import_snippets(mut back, std.bytes.of_str(snippet_export(list)), 10) == .Some((1, 0, 0))
     assert back[0].text == body && back[0].keyword == ";lab" && !back[0].favorite && back[0].uses == 0
     let json = "[{\"name\":\"long\",\"text\":\"${body}x\"}]"
-    assert import_snippets(mut back, std.bytes.of_str(json), 10) == .Some((0, 1))
+    assert import_snippets(mut back, std.bytes.of_str(json), 10) == .Some((0, 1, 0))
     provide { std.sys.Host, std.os.Libc } {
         let tmp = std.test.TempDir.with_prefix("muoi-snippets")?
         defer std.test.TempDir.close_quiet(move tmp)
