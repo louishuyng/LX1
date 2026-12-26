@@ -15,6 +15,7 @@ fn run_job(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Mac, Board, std
             let copied = write_board(Board.general(Board.class()), std.bytes.of_str(whole_path(path, s.home)), false) is .Some(_)
             tell(mut s, copied, "path copied", "could not copy it", Cue.Done)
         }
+        .CopyResult(answer) => write_result(mut s, Board.general(Board.class()), answer)
         .Run { app, action } => match action {
             .Pin => toggle_pin(mut s, app)
             .Quit => quit_app(mut s, app, false)
@@ -25,6 +26,11 @@ fn run_job(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Mac, Board, std
     }
     s.job = Job.None
     r.invalidate(Win.Panel)
+}
+
+fn write_result(mut s: State, board: Obj, answer: str) needs { Board } {
+    let copied = write_board(board, std.bytes.of_str(answer), false) is .Some(_)
+    tell(mut s, copied, "result copied", "could not copy the result", Cue.Done)
 }
 
 /// Loads the colour icon of the selected app, or of the app a clip came from, and drops the oldest one past `COLOUR_ICONS`.
@@ -154,6 +160,7 @@ fn refresh(mut s: State) needs { Mac, Board, std.sys.Clock } {
     s.uses.front = front_path()
     mark_apps(mut s)
     s.reduced = wants_reduced_motion()
+    s.solid_for = if wants_reduced_transparency() { SolidFor.Transparency } else if wants_more_contrast() { SolidFor.Contrast } else { SolidFor.Nothing }
     open_view(mut s, View.Open)
 }
 
@@ -215,6 +222,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let icons: Vec<u64> = []
     let s = State { odo: ui.kit.Odometer.new(0, 3, 0.45), apps: scan_apps(home), rows: [], features: features_from(read_list("features")), choices: choices_from(read_list("choices")), monitor: new_monitor(), keys: chords_from(read_list("keys")), leader: leader_from(read_list("keys")), signal_fd, wanted: true }
     s.home = home.clone()
+    s.decimal_comma = decimal_is_comma()
     s.ext.allowed = read_list("extensions")
     s.ext.owned = owned_from(read_list("owned"))
     s.store.dir = own_dir("store")
@@ -253,6 +261,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     run_caps(mut s)
     s.access.later = read_list("access").contains("later=on")
     s.picks_apps = picks_apps()
+    s.liquid = has_liquid_glass()
     s.improve.dir = improve_dir()
     s.improve.last = read_last(s.improve.dir)
     for saved in read_list("chatgpt") { s.improve.saved = saved.clone() }
@@ -398,13 +407,21 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         sound(mut s, mut sounds)
         if s.caps.ask != CapsAsk.None { run_caps(mut s); r.invalidate(Win.Panel) }
         if ready { sync_hotkeys(mut s, mut r, mut hotkeys); sync_chords(mut s, mut r, LINK_HOTKEY, wanted_links(s), mut link_keys); sync_chords(mut s, mut r, EXT_HOTKEY, if s.settings.recording { [] } else { s.ext.chords.clone() }, mut ext_keys); sync_chords(mut s, mut r, FN_HOTKEY, if s.settings.recording { [] } else { s.fns.chords.clone() }, mut fn_keys) }
+        let poured = s.flow.kind != Pour.None
         if s.shown && flow_to(mut s, std.sys.Clock.now()) {
             change_look(mut s, mut r, mut icons, mut next_icon)
             // The work above took time that the blood should not skip.
             if s.flow.kind != Pour.None { s.flow.began = std.sys.Clock.now() - (FALL_MS * 1_000_000.0).to_u64() }
         }
-        if s.flow.kind != Pour.None { r.invalidate(Win.Panel) }
+        // The turn that ends it draws once more, or its last drops would stay on screen.
+        if poured || s.flow.kind != Pour.None { r.invalidate(Win.Panel) }
         if run_gulp(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel) }
+        if ready {
+            // The window keeps its height while the list is away, so the glass goes with the list.
+            let was = s.glass
+            if s.glass.turn(wants_glass(s) && !s.rolled && !is_pouring(s), is_light(paint(s)), std.sys.Clock.now(), s.reduced) { dress_window(r, Win.Panel, s.glass) }
+            if s.glass != was { r.invalidate(Win.Panel) }
+        }
         if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
         if s.taste_changed {
             s.taste_changed = false
@@ -437,13 +454,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if ready && s.shown { load_colour(mut s, mut r, mut coloured) }
         let picturing = ready && s.flow.kind == Pour.None && load_pic(mut s, mut r)
         if !ready && r.is_open(Win.Panel) {
-            // Glass that shows nothing: with it on, the window has no background of its own to draw.
-            let k = ui.GlassKnobs.glass(ui.GlassStyle.Clear, 0.0)
-            k.glass_opacity = 0.0
-            k.frost_opacity = 0.0
-            k.tint_alpha = 0.0
-            let _ = ui.WindowHost.set_glass(r.window_handle(Win.Panel), [k])
-            clear_window()
+            // The first panel is not one that turns to glass.
+            let _ = s.glass.turn(wants_glass(s) && !s.rolled, is_light(paint(s)), std.sys.Clock.now(), true)
+            dress_window(r, Win.Panel, s.glass)
             answer_macos()
             say_it_runs(s.update)
             let _ = r.send(mut s, Win.Panel, .Boot, on)
@@ -470,7 +483,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         let watching = s.shown && s.view == View.Monitor
         if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
         link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, note_wait), std.num.min<u64>(ext_wait, fn_wait))
-        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves { 4 } else if watching { until(s.monitor.due) } else if s.shown && s.gulp.next > 0 { until(s.gulp.next) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if watching { until(s.monitor.due) } else if s.shown && s.gulp.next > 0 { until(s.gulp.next) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(clip_wait, improve_wait)))
     }
     restore_input(input)
@@ -489,4 +502,23 @@ test "a panel that resizes while hidden stays open the next time" {
     on(mut s, .Focus(true), mut cmds)
     on(mut s, .Focus(false), mut cmds)
     assert s.done
+}
+
+test "calculator writes exactly the displayed result to a private pasteboard" {
+    provide { Board } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let board = Board.private_board(Board.class())
+        defer Board.release_board(board)
+        let s = test_state([])
+        s.decimal_comma = true
+        let cmds = ui.Cmds.new<Msg>()
+        set_query(mut s, "5 km in miles", mut cmds)
+        open_nth(mut s, 0, mut cmds)
+        let .CopyResult(answer) = s.job else { assert false; return }
+        write_result(mut s, board, answer)
+        let .Some(items) = Board.items(board) else { assert false; return }
+        assert text_on_board(items) == .Some(row_name(s, 0))
+        assert text_on_board(items) == .Some("3,106856 miles") && s.note == "result copied"
+    }
 }
