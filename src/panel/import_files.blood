@@ -1,0 +1,98 @@
+/// The two lists Raycast exports and Muỗi reads.
+namespace muoi
+
+const BACKUP_REFUSAL: str = "Muỗi does not open .rayconfig"
+
+struct ExportRow { name: str = "", body: str = "", app: str = "", icon: str = "", keyword: str = "", rejected: bool = false }
+struct ExportFile { rows: Vec<ExportRow> = [], why: str = "", wrong: bool = false, skipped: u64 = 0 }
+
+fn export_row(row: std.json.Cursor, links: bool) -> ExportRow fails { std.json.Bad } {
+    let item = ExportRow { name: std.text.trim(row.field("name")?.as_str()?).clone() }
+    if links {
+        item.body = std.text.trim(row.field("link")?.as_str()?).clone()
+        if row.get_field("openWith")? is .Some(app) { item.app = app.as_str() catch { std.json.Bad { .. } => "" } }
+        if row.get_field("iconName")? is .Some(icon) { item.icon = icon.as_str() catch { std.json.Bad { .. } => "" } }
+    } else {
+        item.body = row.field("text")?.as_str()?
+        if row.get_field("keyword")? is .Some(word) {
+            item.keyword = word.as_str() catch { std.json.Bad { .. } => { item.rejected = true; "" } }
+        }
+    }
+    item
+}
+
+/// Check the whole array before changing a list. A broken object costs only that row.
+fn export_rows(raw: [u8], links: bool) -> Option<ExportFile> {
+    let rows = std.json.Cursor.new(raw)
+    let end = rows
+    end.skip_value() catch { std.json.Bad { .. } => return .None }
+    if !end.at_end() { return .None }
+    let file = ExportFile {}
+    let found = false
+    while true {
+        let row = rows.next_elem() catch { std.json.Bad { .. } => return .None }
+        let .Some(value) = row else { break }
+        if file.rows.len() >= SNIPPET_FILE_ROWS { file.skipped += 1; continue }
+        let item = export_row(value, links) catch { std.json.Bad { .. } => {
+            let field = value.get_field(if links { "text" } else { "link" }) catch { std.json.Bad { .. } => .None }
+            if field is .Some(_) { file.wrong = true }
+            file.rows.push(ExportRow {})
+            continue
+        } }
+        found = true
+        file.rows.push(move item)
+    }
+    if found { file.wrong = false }
+    .Some(move file)
+}
+
+fn is_backup(path: str) -> bool { std.text.lower(path).ends_with(".rayconfig") }
+
+fn read_export(path: str, links: bool) -> ExportFile needs { std.sys.Fs } {
+    if is_backup(path) { return ExportFile { why: BACKUP_REFUSAL } }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, if links { LINKS_LIMIT } else { SNIPPET_FILE_LIMIT }) catch { std.sys.IoError { .. } => return ExportFile { why: "could not read that file" } }
+    let .Some(file) = export_rows(raw.view_of(), links) else { return ExportFile { why: if links { "that file holds no quick links" } else { "that file holds no snippets" } } }
+    file
+}
+
+test "Raycast files tell a list in the wrong row from an unrelated file" {
+    let .Some(a) = export_rows(std.bytes.of_str("[{\"name\":\"A\",\"text\":\"x\"}]"), true) else { assert false; return }
+    let .Some(b) = export_rows(std.bytes.of_str("[{\"name\":\"A\",\"link\":\"~/x\"}]"), false) else { assert false; return }
+    let .Some(c) = export_rows(std.bytes.of_str("[{\"price\":3}]"), true) else { assert false; return }
+    assert a.wrong && b.wrong && !c.wrong && is_backup("x.RAYCONFIG")
+}
+
+test "Raycast files keep good rows around a broken one and never grant trust" {
+    let links: Vec<QuickLink> = []
+    let json = "[{\"name\":\"Tìm\",\"link\":\"https://lamp.example\",\"future\":true},{\"name\":\"bad\",\"link\":3},{\"name\":\"B\",\"link\":\"~/b\",\"openWith\":null,\"iconName\":\"\"},{\"name\":\"C\",\"link\":\"~/c\",\"iconName\":null,\"openWith\":\"\"}]"
+    assert take_in(mut links, json) == .Some((3, 0, 1))
+    assert links[0].name == "Tìm" && links[1].app == "" && links[2].icon == "" && !links[0].trusted
+    assert take_in(mut links, "[{\"name\":\"Tìm\",\"link\":\"~/different\"}]") == .Some((0, 0, 1))
+    assert take_in(mut links, "[]") == .Some((0, 0, 0))
+    assert take_in(mut links, "$json!") is .None && links.len() == 3
+    let list: Vec<Snippet> = []
+    let words = "[{\"name\":\"Lời\",\"text\":\"Cảm ơn\\nBạn \",\"extra\":1},false,{\"name\":\"B\",\"text\":\"two\",\"keyword\":\"\"},{\"name\":\"C\",\"text\":\"three\",\"keyword\":null}]"
+    assert import_snippets(mut list, std.bytes.of_str(words), 1) == .Some((3, 1, 1))
+    assert list[0].text == "Cảm ơn\nBạn " && list[2].keyword == ""
+    assert import_snippets(mut list, std.bytes.of_str("[]"), 1) == .Some((0, 0, 0))
+}
+
+test "Raycast files refuse a backup by name even when unreadable and enforce size limits" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-export")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/save.rayconfig"
+        let s = test_state([])
+        assert use_file(mut s, path, false) == "Muỗi does not open .rayconfig"
+        std.sys.Fs.write(path, std.bytes.of_str("[{\"name\":\"A\",\"text\":\"x\"}]"))?
+        assert use_snippet_file(mut s.snips.list, path, false, 1) == "Muỗi does not open .rayconfig"
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.os.fchmod(fd.borrow().raw_fd(), 0)?
+        assert use_snippet_file(mut s.snips.list, path, false, 1) == "Muỗi does not open .rayconfig"
+        let big = "${tmp.path()}/large.json"
+        std.sys.Fs.write(big, std.bytes.of_str(std.text.repeat(" ", LINKS_LIMIT + 1)))?
+        assert use_file(mut s, big, false) == "could not read that file"
+        assert s.snips.list.len() == 0 && s.links.list.len() == 0
+    }
+}
