@@ -1,5 +1,4 @@
-/// The parts of a link that are filled in when it opens, written as Raycast writes them: what you
-/// type, the clipboard, the selection, the date.
+/// The parts of a quick link or snippet that are filled in when used.
 namespace muoi
 
 const MOST_ASKED: u64 = 3
@@ -8,7 +7,7 @@ const UNKNOWN_BLANKS: [str; 4] = ["snippet", "cursor", "calculator", "browser-ta
 const CHANGES: [str; 6] = ["uppercase", "lowercase", "trim", "percent-encode", "json-stringify", "raw"]
 
 @derive(Copy, Eq)
-pub enum Origin { Typed, Clipboard, Selection, Date, Time, DateTime, Day, Uuid }
+pub enum Origin { Typed, Clipboard, Selection, Date, Time, DateTime, Day, Uuid, Cursor, Snippet }
 
 /// One `{…}`. `usual` is what an argument is without an answer; `nth` counts back through what was
 /// copied. `changes` are the words after `|`.
@@ -131,7 +130,16 @@ fn split_bare(text: str, at: u8) -> Vec<str> {
     out
 }
 
-fn link_parts(link: str) -> Vec<Part> {
+fn snippet_blank(inside: str) -> Option<Blank> {
+    if inside == "cursor" { return .Some(Blank { source: Origin.Cursor }) }
+    if !inside.starts_with("snippet ") { return read_blank(inside) }
+    let at: u64 = 8
+    let .Some((key, value)) = read_setting(inside, mut at) else { return .None }
+    if key != "name" || at != inside.len() || value.len() == 0 { return .None }
+    .Some(Blank { source: Origin.Snippet, name: value })
+}
+
+fn link_parts(link: str, snippets: bool = false) -> Vec<Part> {
     let out: Vec<Part> = []
     let from: u64 = 0
     let at: u64 = 0
@@ -140,7 +148,8 @@ fn link_parts(link: str) -> Vec<Part> {
         if open == link.len() { break }
         at = open + 1
         let .Some(end) = blank_end(link, open) else { continue }
-        let .Some(blank) = read_blank(link[open + 1..end - 1]) else { continue }
+        let inside = link[open + 1..end - 1]
+        let .Some(blank) = if snippets { snippet_blank(inside) } else { read_blank(inside) } else { continue }
         if open > from { out.push(Part.Text(link[from..open].clone())) }
         out.push(Part.Fill(blank))
         from = end
@@ -148,6 +157,34 @@ fn link_parts(link: str) -> Vec<Part> {
     }
     if from < link.len() { out.push(Part.Text(link[from..link.len()].clone())) }
     out
+}
+
+fn snippet_parts_error(text: str) -> str {
+    let parts = link_parts(text, true)
+    if parts.count(|p| p is .Fill(b) && b.source == Origin.Cursor) > 1 { return "use {cursor} only once" }
+    if part_questions(parts).len() > MOST_ASKED { return "$MOST_ASKED things to type is the most" }
+    ""
+}
+
+/// Resolve templates before collecting answers. Never parse a user's answer as a template.
+fn snippet_parts(text: str, lookup: (str) -> Option<str>) -> Option<Vec<Part>> {
+    let out: Vec<Part> = []
+    let size: u64 = 0
+    for part in link_parts(text, true) {
+        if part is .Fill(b) && b.source == Origin.Snippet {
+            let .Some(body) = lookup(b.name) else { return .None }
+            size += body.len()
+            if size > 65536 { return .None }
+            for nested in link_parts(body, true) {
+                if nested is .Fill(child) {
+                    if child.source == Origin.Snippet { return .None }
+                    if child.source == Origin.Cursor { continue }
+                }
+                out.push(nested.clone())
+            }
+        } else { out.push(part.clone()) }
+    }
+    .Some(out)
 }
 
 /// The blank Raycast fills in and Muỗi cannot, if the link has one.
@@ -170,10 +207,12 @@ fn place_among(mut names: Vec<str>, blank: Blank) -> u64 {
 }
 
 /// What the link asks you to type, in order.
-fn asked(link: str) -> Vec<Blank> {
+fn asked(link: str) -> Vec<Blank> { part_questions(link_parts(link)) }
+
+fn part_questions(parts: Vec<Part>) -> Vec<Blank> {
     let out: Vec<Blank> = []
     let names: Vec<str> = []
-    for part in link_parts(link) {
+    for part in parts {
         let .Fill(blank) = part else { continue }
         if blank.source != Origin.Typed { continue }
         if place_among(mut names, blank) == out.len() { out.push(blank.clone()) }
@@ -263,12 +302,18 @@ fn escaped_text(text: str) -> str {
 
 /// `link` with its blanks filled in. `escapes`: not for a path of a file.
 fn filled(link: str, known: Known, escapes: bool) -> str needs { Dates, Board, std.sys.Random } {
+    fill_parts(link_parts(link), known, escapes).0
+}
+
+fn fill_parts(parts: Vec<Part>, known: Known, escapes: bool) -> (str, Option<u64>) needs { Dates, Board, std.sys.Random } {
     let out = ""
+    let cursor: Option<u64> = .None
     let names: Vec<str> = []
-    for part in link_parts(link) {
+    for part in parts {
         match part {
             .Text(text) => out.push(text)
             .Fill(blank) => {
+                if blank.source == Origin.Cursor { cursor = .Some(out.len()); continue }
                 let value = match blank.source {
                     .Typed => {
                         let i = place_among(mut names, blank)
@@ -283,7 +328,7 @@ fn filled(link: str, known: Known, escapes: bool) -> str needs { Dates, Board, s
             }
         }
     }
-    out
+    (out, cursor)
 }
 
 fn new_uuid() -> str needs { std.sys.Random } {
@@ -373,5 +418,20 @@ test "a date takes a format, an offset and a language" {
         assert filled("{date format=\"MMMM\" locale=\"fr-FR\"}", known, true) == "juin"
         assert filled("{day locale=\"en-US\"}", known, true) == "Wednesday"
         assert offsets("+3h -30m + 2d 5d") == [(32, 3), (64, 0 - 30)]
+    }
+}
+
+test "snippets resolve one level and keep only the outer cursor" {
+    provide { Dates, Board, std.sys.Host } {
+        let text = "Hi {who}{cursor} {snippet name=\"sign\"}"
+        let parts = snippet_parts(text, |name| if name == "sign" { .Some("🪷{cursor}{who}") } else { .None })
+        let .Some(p) = parts else { assert false; return }
+        assert part_questions(p).len() == 1
+        let answer = fill_parts(p, Known { typed: ["An"] }, false)
+        assert answer.0 == "Hi An 🪷An" && answer.1 == .Some(5)
+        assert snippet_parts(text, |_| .None) is .None
+        assert snippet_parts(text, |_| .Some("{snippet name=\"loop\"}")) is .None
+        assert snippet_parts_error("{cursor}{cursor}") != ""
+        assert unknown_blank(text) is .Some(_)
     }
 }
