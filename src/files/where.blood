@@ -1,0 +1,343 @@
+/// Where Muỗi may look for files: the one question about it, the folders the user chose, and the rows for
+/// both in settings.
+namespace muoi
+
+/// The first three are the values of `FOLDERS`; the last turns the feature off.
+const WHERE: Vec<str> = ["home, without three folders", "all of home", "only folders you choose", "nowhere"]
+const NOT_THREE: u64 = 0
+const ALL_OF_HOME: u64 = 1
+const CHOSEN: u64 = 2
+const NOWHERE: u64 = 3
+
+/// Values of `FILES_ASKED`: not yet, answered, and not yet on a Mac that never had Muỗi before.
+const UNASKED: u64 = 0
+const ANSWERED: u64 = 1
+const UNASKED_NEW: u64 = 2
+
+/// Files at most, and next to an app.
+const LEVELS: [(u64, u64); 3] = [(3, 1), (5, 3), (FILE_ROWS, FILE_ROWS)]
+const LEVEL_NAMES: Vec<str> = ["few", "usual", "all"]
+
+/// On a Mac new to Muỗi nothing is read before the answer. An older one goes on as it was.
+fn reads_files(s: State) -> bool { s.features.contains(Feature.Files) && s.choices[FILES_ASKED] != UNASKED_NEW }
+
+fn asks_where(s: State) -> bool { s.features.contains(Feature.Files) && s.choices[FILES_ASKED] != ANSWERED }
+
+/// The answer that holds now; none before the question on a new Mac.
+fn where_now(s: State) -> Option<u64> { if !s.features.contains(Feature.Files) { .Some(NOWHERE) } else if reads_files(s) { .Some(s.choices[FOLDERS]) } else { .None } }
+
+fn where_about(s: State, i: u64) -> str {
+    match i {
+        0 => "not Desktop, Documents, Downloads"
+        1 => {
+            let no: Vec<str> = []
+            for f in s.files.shut { if !f.gone && GUARDED.contains(file_name(f.path)) { no.push(file_name(f.path)) } }
+            if no.len() > 0 && s.choices[FOLDERS] == ALL_OF_HOME { "macOS said no to ${std.text.join(no, ", ")}" } else { "macOS asks once for each folder" }
+        }
+        2 => if s.choices[FOLDERS] == CHOSEN && s.files.roots.len() > 0 { "${s.files.roots.len()} chosen" } else { "you pick them next" }
+        _ => "the list has no files"
+    }
+}
+
+fn choose_where(mut s: State, i: u64) {
+    s.choices[FILES_ASKED] = ANSWERED
+    s.prefs_changed = true
+    if i == NOWHERE { s.features.retain(|f| f != Feature.Files); return }
+    if !s.features.contains(Feature.Files) { s.features.push(Feature.Files) }
+    s.choices[FOLDERS] = i
+}
+
+/// Opens the page with the question, on the answer that reads least of home.
+fn ask_where(mut s: State) {
+    open_view(mut s, View.Files)
+    s.sift = Sift { asking: true, early: .Some(0) }
+    s.rows = list_rows(s)
+    s.sel = NOT_THREE
+    drip(mut s)
+}
+
+fn answer_where(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.sift.early is .Some(_) { return }
+    choose_where(mut s, i)
+    if i == CHOSEN { show_where(mut s, mut cmds); if s.files.roots.len() == 0 { s.files.pick_folder = true }; return }
+    go(mut s, View.Open, mut cmds)
+    s.note = "set. You can change it in settings, under files"
+}
+
+/// The files page of settings, on the row that adds a folder.
+fn show_where(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let all = knobs()
+    for k in 0..all.len() { if all[k].id == "folders" { open_knob(mut s, k, mut cmds) } }
+    let items = page_items(s, Page.Of(Feature.Files))
+    for k in 0..items.len() { if items[k] == Item.AddRoot { s.settings.sel = k } }
+}
+
+fn where_rows() -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for i in 0..WHERE.len() { rows.push(Row { target: Target.Where(i), hits: [] }) }
+    rows
+}
+
+/// The question, above the suggestions until it is answered.
+fn lead_with_where(s: State, move rows: Vec<Row>) -> Vec<Row> {
+    if !asks_where(s) { return rows }
+    if rows.len() > 0 && rows[0].head.len() == 0 { rows[0].head = "apps" }
+    let out: Vec<Row> = [Row { target: Target.AskWhere, hits: [], head: "files" }]
+    for r in rows { out.push(r.clone()) }
+    out
+}
+
+const SAYS: Vec<str> = ["Where may Muỗi look for files?", "It reads their names and when they changed, keeps that in memory, and sends it nowhere."]
+/// Letters in a line at most.
+const SAYS_COLS: f32 = 50.0
+/// A letter is never wider than this part of the text size. The list needs the height before a font can be measured.
+const WIDEST: f32 = 0.66
+
+/// The question and what it means, whole at every text size.
+fn says_lines(s: State) -> Vec<(str, bool)> {
+    let cols = std.num.min<f32>(SAYS_COLS, (inner_w(s) - 28.0) / (WIDEST * text_pt(s))).to_u64()
+    let out: Vec<(str, bool)> = []
+    for i in 0..SAYS.len() { for line in wrapped(SAYS[i], cols, 9) { out.push((line.clone(), i == 0)) } }
+    out
+}
+
+fn says_h(s: State) -> f32 { says_lines(s).len().to_f32() * line_h(s) + 22.0 }
+
+/// Two lines each.
+const WHERE_ROW: f32 = 40.0
+
+/// Lower where the text is large and the window small, so that every answer is in sight.
+fn where_h(s: State) -> f32 { std.num.min<f32>(std.f32.round(WHERE_ROW * zoom(s)), std.f32.floor((room(s) - says_h(s)) / WHERE.len().to_f32())) }
+
+fn asks_files(s: State) -> bool { s.view == View.Files && !is_slash(s.query) && s.sift.asking }
+
+fn draw_where(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let tall = look(s, mut v)
+    tall.row = where_h(s)
+    let h = room(s) - says_h(s)
+    let shown = window("where", list_lay(s), s.slide, mut v)
+    v.col("where", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        v.col("says", ui.Box { w: .Fill, h: .Fixed(says_h(s)), pad: ui.Insets { left: 18.0, top: 8.0 } }) { mut v =>
+            let lines = says_lines(s)
+            for i in 0..lines.len() { v.text_box("t$i", lines[i].0, .Fill, .Fixed(line_h(s)), if lines[i].1 { lk.text } else { lk.muted }) }
+        }
+        v.stack("list", strip(h)) { mut v =>
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    selection("sel_where", shown, s.sel, ui.Size { w: inner_w(s), h: h + shown.shift }, false, tall, mut v)
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { where_row(s, seat.i, tall, mut v) } }
+                }
+            }
+        }
+    }
+}
+
+fn where_row(s: State, i: u64, lk: Look, mut v: ui.View<Msg>) {
+    v.row("w$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0, right: 10.0 } }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text("name", WHERE[i], lk.text)
+            v.text("about", cut(where_about(s, i), ((inner_w(s) - 90.0) / small_em(lk)).to_u64()), small(s, lk, mut v))
+        }
+        if where_now(s) == .Some(i) { v.text("now", "now", lk.muted) }
+    }
+}
+
+/// Whether a search of `root` reaches `path`, which is below it.
+fn reaches(root: str, path: str, home: str) -> bool {
+    if !path.starts_with("$root/") { return false }
+    let library = "$home/Library"
+    if is_heard(library, path) && !is_heard(library, root) { return false }
+    for part in std.text.split(path[root.len() + 1..path.len()].clone(), "/") { if part.starts_with(".") || FILLED.contains(part) { return false } }
+    true
+}
+
+/// The folder of `roots` that already holds `path`.
+fn holder(roots: Vec<str>, path: str, home: str) -> Option<str> {
+    for r in roots { if reaches(r, path, home) { return .Some(r.clone()) } }
+    .None
+}
+
+/// The folders to read: one inside a chosen folder is read once.
+fn read_roots(s: State) -> Vec<str> {
+    if s.choices[FOLDERS] != CHOSEN { return [s.home.clone()] }
+    let out: Vec<str> = []
+    for r in s.files.roots { if holder(s.files.roots, r, s.home) is .None { out.push(r.clone()) } }
+    out
+}
+
+fn add_root_folder(mut s: State, path: str) {
+    // `/System/Volumes/Data` is the disk once more.
+    if path == "/" || is_heard("/System", path) { s.links.say = "Muỗi cannot search the whole disk"; return }
+    if s.files.roots.contains(path) { s.links.say = "${spot_name(path, s.home)} is chosen already"; return }
+    s.files.roots.push(path.clone())
+    s.files.roots.sort()
+    s.files.roots_changed = true
+}
+
+fn root_about(s: State, k: u64) -> str {
+    let path = s.files.roots[k]
+    for f in s.files.shut { if f.path == path { return if f.gone { "not there now" } else { "macOS said no" } } }
+    if holder(s.files.roots, path, s.home) is .Some(outer) { "read with ${spot_name(outer, s.home)}" } else { "" }
+}
+
+fn level_now(s: State) -> Option<u64> {
+    for i in 0..LEVELS.len { if s.choices[FILES_MOST] == LEVELS[i].0 && s.choices[FILES_BESIDE] == LEVELS[i].1 { return .Some(i) } }
+    .None
+}
+
+fn level_text(s: State) -> str { if level_now(s) is .Some(i) { LEVEL_NAMES[i].clone() } else { "your own" } }
+
+/// Goes to the next level or the one before, and `around` starts again after the last. From a mix of the user's own, to *usual*.
+fn step_level(mut s: State, next: bool, around: bool) {
+    let i = if level_now(s) is .Some(at) { if around && next && at + 1 == LEVELS.len { 0 } else { step(at, next, LEVELS.len) } } else { 1 }
+    s.choices[FILES_MOST] = LEVELS[i].0
+    s.choices[FILES_BESIDE] = LEVELS[i].1
+    s.prefs_changed = true
+}
+
+fn files_groups(s: State) -> Vec<Group> {
+    let places: Vec<Item> = []
+    for i in 0..WHERE.len() { places.push(Item.Where(i)) }
+    let out: Vec<Group> = [Group { name: "where to look", items: places }]
+    if where_now(s) == .Some(NOWHERE) { return out }
+    if where_now(s) == .Some(CHOSEN) {
+        let mine: Vec<Item> = []
+        for k in 0..s.files.roots.len() { mine.push(Item.Root(k)) }
+        mine.push(Item.AddRoot)
+        out.push(Group { name: "your folders", items: mine })
+    }
+    out.push(Group { name: "how many", items: [Item.Level, Item.Choice(FILES_MOST), Item.Choice(FILES_BESIDE), Item.Choice(PROJECTS)] })
+    out.push(Group { name: "in the list", items: [Item.Key(ALL_FILES)] })
+    out
+}
+
+/// Whether Muỗi was used on this Mac before it could ask. Then it goes on as it did.
+fn was_used(s: State, saved: Vec<Vec<str>>) -> bool { s.uses.list.len() > 0 || saved.any(|l| l.len() > 0) }
+
+test "a new Mac reads nothing before the answer, and an older one goes on" {
+    let s = test_state([])
+    s.choices[FILES_ASKED] = UNASKED
+    assert told_of(s) != Told.Off && asks_where(s) && where_now(s) == .Some(0)
+    s.choices[FILES_ASKED] = UNASKED_NEW
+    assert told_of(s) == Told.Off && where_now(s) is .None && asks_where(s)
+    let rows = lead_with_where(s, [])
+    assert rows.len() == 1 && rows[0].target == Target.AskWhere
+    choose_where(mut s, ALL_OF_HOME)
+    assert told_of(s) != Told.Off && !asks_where(s) && s.prefs_changed && lead_with_where(s, []).len() == 0
+    choose_where(mut s, NOWHERE)
+    assert told_of(s) == Told.Off && !asks_where(s) && where_now(s) == .Some(NOWHERE)
+    assert files_groups(s).len() == 1
+}
+
+test "a second return right after the first answers nothing, and later it does" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[FILES_ASKED] = UNASKED_NEW
+    s.rows = list_rows(s)
+    assert s.rows[0].target == Target.AskWhere
+    on(mut s, .Open, mut cmds)
+    assert asks_files(s) && s.sel == NOT_THREE
+    on(mut s, .Open, mut cmds)
+    assert time_early(mut s.sift.early, 9) <= EARLY_NS / 1_000_000 + 1
+    on(mut s, .Open, mut cmds)
+    on(mut s, .OpenNth(1), mut cmds)
+    let _ = time_early(mut s.sift.early, 8 + EARLY_NS)
+    on(mut s, .Open, mut cmds)
+    assert asks_files(s) && asks_where(s) && !reads_files(s)
+    let left = s.clone()
+    on(mut left, .Escape, mut cmds)
+    assert left.view == View.Open && left.sift.early is .None && asks_where(left)
+    let _ = time_early(mut s.sift.early, 9 + EARLY_NS)
+    on(mut s, .Open, mut cmds)
+    assert !asks_where(s) && s.choices[FOLDERS] == NOT_THREE && s.view == View.Open
+}
+
+test "a held return never answers where to look, and a new press does" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.choices[FILES_ASKED] = UNASKED_NEW
+        ask_where(mut s)
+        s.sift.early = .None
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(2048, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+        for mods in [ui.engine.MOD_REPEAT, 0u32] {
+            assert asks_where(s)
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: 13, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, sent_on)
+        }
+        assert !asks_where(s)
+    }
+}
+
+test "a folder in a chosen one is read once, unless the outer one leaves it out" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.choices[FOLDERS] = CHOSEN
+    s.files.roots = ["/Users/a/code", "/Users/a/code/shop", "/Users/a/code/.config", "/Users/a/codex"]
+    assert read_roots(s) == ["/Users/a/code", "/Users/a/code/.config", "/Users/a/codex"]
+    assert root_about(s, 1) == "read with ~/code"
+    s.files.roots = ["/Users/a", "/Users/a/Library/Notes", "/Users/a/Documents"]
+    assert read_roots(s) == ["/Users/a", "/Users/a/Library/Notes"]
+    s.files.shut = [Shut { path: "/Users/a/Documents", gone: true }]
+    assert root_about(s, 2) == "not there now"
+    s.files.roots = ["/Users", "/Users/a/Library/Notes", "/Users/a/code"]
+    assert read_roots(s) == ["/Users", "/Users/a/Library/Notes"]
+}
+
+test "a folder chosen twice is there once, and the panel says so when it is back" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    for _ in 0..2 { add_root_folder(mut s, "/Users/a/code") }
+    assert s.files.roots == ["/Users/a/code"] && s.links.say == "~/code is chosen already"
+}
+
+test "the whole disk is refused, and every folder below it but the system's is taken" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.files.roots = ["/Users/a/code"]
+    for path in ["/", "/System", "/System/Library", "/System/Volumes/Data", "/System/Volumes/Data/Users/a"] {
+        s.links.say = ""
+        add_root_folder(mut s, path)
+        assert s.files.roots == ["/Users/a/code"] && !s.files.roots_changed
+        assert s.links.say == "Muỗi cannot search the whole disk"
+    }
+    for path in ["/Users/a", "/Users", "/Volumes", "/Volumes/Disk", "/Volumes/Disk/System", "/Systematic"] {
+        s.links.say = ""
+        s.files.roots_changed = false
+        add_root_folder(mut s, path)
+        assert s.files.roots.contains(path) && s.files.roots_changed && s.links.say == ""
+    }
+}
+
+test "what Muỗi reads is said in full at every size, above all four answers" {
+    let s = test_state([])
+    for window in 0..4 {
+        for size in 11..=18 {
+            s.taste.window = window
+            s.worn.window = window
+            s.taste.size = size
+            let all: Vec<str> = []
+            for (line, _) in says_lines(s) {
+                assert columns(line).to_f32() * WIDEST * text_pt(s) <= inner_w(s) - 28.0
+                all.push(line.clone())
+            }
+            assert std.text.join(all, " ") == std.text.join(SAYS, " ")
+            assert room(s) - says_h(s) >= WHERE.len().to_f32() * where_h(s) && where_h(s) >= 2.8 * text_pt(s)
+        }
+    }
+}
+
+test "a level sets two numbers, and a mix of them has its own word" {
+    let s = test_state([])
+    assert level_text(s) == "usual"
+    step_level(mut s, true, true)
+    assert level_text(s) == "all" && s.choices[FILES_MOST] == FILE_ROWS
+    step_level(mut s, true, true)
+    assert level_text(s) == "few"
+    s.choices[FILES_MOST] = 8
+    assert level_text(s) == "your own"
+    step_level(mut s, false, false)
+    assert level_text(s) == "usual"
+}

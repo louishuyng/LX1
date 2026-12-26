@@ -1,6 +1,6 @@
 # The File Search Benchmark
 
-It runs the same index and search that Muỗi ships: `index.blood`, `find.blood` and `watch.blood` are exact copies, because Blood reads no links, `plain.blood` is a copy without its tests, and `marks.blood` is the part of `src/panel/rank.blood` that the search calls. Copy them again after you change the app.
+It runs the same index and search that Muỗi ships: `index.blood`, `find.blood` and `watch.blood` are exact copies, because Blood reads no links, `plain.blood` is a copy without its tests, `sift.blood` and `paths.blood` are what the *files* page needs, and `marks.blood` is the part of `src/panel/rank.blood` that the search calls. Copy them again after you change the app.
 
 ## Run it
 
@@ -25,7 +25,7 @@ For a million files the last run used `tools DIR 1000000 1 5 LIST`: one round, a
 
 ## What the numbers are
 
-- **A key** is the search and reading the dates of the 40 best files. It leaves out drawing and the wait of up to 2 ms before the panel looks for the answer.
+- **A key** is the search for the 200 best files and reading the dates of those that could still be among the 20 shown. It leaves out drawing and the wait of up to 2 ms before the panel looks for the answer.
 - **First read** runs at low priority, as in the app. `scan_ms` is the plain read, and `all_read_ms` goes through the thread that also watches for changes, which is what the app does.
 - **Quality** counts where the wanted file stands. Near-names are there on purpose, and so are thousands of random names. Some of those match the typed words just as well, so 48 of 48 is not expected.
 - **fd** gets the words joined by `.*`. **fzf** gets `--scheme=path --filter`. Each search is a new process that also reads the list. fzf open in a terminal keeps its list in memory and would answer faster. That is not measured.
