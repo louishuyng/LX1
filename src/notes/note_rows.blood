@@ -69,6 +69,25 @@ fn closing(text: str, mark: u8, n: u64, from: u64, to: u64) -> u64 {
 
 fn starts_address(text: str, at: u64, to: u64) -> bool { at + 8 < to && std.text.byte(text, at) == 104u8 && (std.text.find_sub_in(text, at, at + 7, "http://").is_some() || std.text.find_sub_in(text, at, at + 8, "https://").is_some()) }
 
+/// A new opening bracket starts its own label. Brackets in code or after a backslash are literal.
+fn link_shut(text: str, from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to {
+        let b = std.text.byte(text, at)
+        if b == 91u8 { return to }
+        if b == 93u8 { return if at + 1 < to && std.text.byte(text, at + 1) == 40u8 { at } else { to } }
+        if b == 92u8 && at + 1 < to { at = char_end(text, at + 1); continue }
+        if b == 96u8 {
+            let n = run_of(text, at, to)
+            let end = next_mark(text, text[at..at + n], at + n, to)
+            at = if end < to { end + n } else { at + n }
+            continue
+        }
+        at = char_end(text, at)
+    }
+    to
+}
+
 fn tone_span(text: str, line: u64, from: u64, to: u64, mut out: Vec<u8>) {
     let at = from
     while at < to {
@@ -109,7 +128,7 @@ fn tone_span(text: str, line: u64, from: u64, to: u64, mut out: Vec<u8>) {
             continue
         }
         if b == 91u8 {
-            let shut = next_mark(text, "](", at, to)
+            let shut = link_shut(text, at + 1, to)
             let end = next_mark(text, ")", shut, to)
             if shut < to && end < to && shut > at + 1 {
                 add_tone(mut out, line, at, at + 1, SIGN)
@@ -495,4 +514,35 @@ test "home stops before the words first" {
     let sp = spread_note(text, set_for(60, .Some(8)))
     assert sp.home(text, 8) == 6 && sp.home(text, 6) == 0 && sp.end(text, 6) == text.len()
     assert shown_row(text, sp.rows[0]) == "milk" && sp.rows[0].indent == 3
+}
+
+test "a task box and earlier brackets stay outside a note link" {
+    let text = "- [ ] [Lamp shop](https://example.com)"
+    let sheet = Sheet { pad: new_pad(text, 0) }
+    sheet.view.sp = spread_note(text, set_for(60, .None))
+    assert shown_row(text, sheet.view.sp.rows[0]) == "Lamp shop"
+    let cmd = ui.Mods { cmd: true }
+    assert press_note(mut sheet, 4.0, 0.0, 1u32, cmd)
+    assert address_at(text, sheet.pad.caret) == .Some("https://example.com")
+    assert !press_note(mut sheet, 1.0, 0.0, 1u32, cmd)
+    assert sheet.pad.text == "- [x] [Lamp shop](https://example.com)"
+
+    for prefix in ["see [1] and ", "see [ and "] {
+        let line = "${prefix}[Lamp shop](https://example.com)"
+        assert read_line(line, 0, line.len()) == "${prefix}Lamp shop"
+        assert address_at(line, 5) is .None
+        assert address_at(line, prefix.len() + 1) == .Some("https://example.com")
+    }
+    assert read_line("see [", 0, 5) == "see ["
+}
+
+test "two marked links in a ticked task keep their own addresses" {
+    let text = "- [x] lemongrass, see [**the list**](https://a.vn) and [`prices[1]`](https://b.vn)"
+    assert read_line(text, 0, text.len()) == "lemongrass, see the list and prices[1]"
+    assert address_at(text, 3) is .None && address_at(text, 6) is .None
+    let a = place_of_words(text, "the list")
+    let b = place_of_words(text, "prices")
+    let tones = tones_of(text, 0, text.len())
+    assert tones[a] == (STRONG | LINKED) && tones[b] == (CODED | LINKED)
+    assert address_at(text, a) == .Some("https://a.vn") && address_at(text, b) == .Some("https://b.vn")
 }
