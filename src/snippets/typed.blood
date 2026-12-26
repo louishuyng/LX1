@@ -7,13 +7,13 @@ const LAST_LETTERS: u64 = 32
 /// A keyword as `Tail` compares it. `accents`: it holds letters that an input method makes.
 pub struct Keyword { id: u64, word: str, letters: Vec<u32>, accents: bool }
 
-/// `n` of the `room` are in use. `joined`: a letter stands right before the first. `made`: a program wrote
-/// some of them.
-pub struct Tail { room: Vec<u32> = [], n: u64 = 0, joined: bool = false, made: bool = false }
+/// `n` of the `room` are in use. `joined`: a letter stands right before the first. `unsure`: Muỗi did not hear
+/// what stands there. `made`: a program wrote some of them.
+pub struct Tail { room: Vec<u32> = [], n: u64 = 0, joined: bool = false, unsure: bool = false, made: bool = false }
 
-/// `heard`: the keys, which are not always what stands in the app.
+/// `heard`: the keys, which are not always what stands in the app. `unsure`: a letter may stand right before it.
 @derive(Eq, Show)
-pub struct Hit { id: u64 = 0, word: str = "", heard: str = "", made: bool = false }
+pub struct Hit { id: u64 = 0, word: str = "", heard: str = "", unsure: bool = false, made: bool = false }
 
 fn keywords(list: Vec<Snippet>) -> Vec<Keyword> {
     let out: Vec<Keyword> = []
@@ -33,23 +33,25 @@ fn Tail.wipe(mut t: Tail) {
     for i in 0..t.room.len() { t.room[i] = 0 }
     t.n = 0
     t.joined = false
+    t.unsure = false
     t.made = false
 }
 
 /// Takes what was heard; the keyword that is complete with it.
 fn Tail.take(mut t: Tail, caught: Caught, words: Vec<Keyword>) -> Option<Hit> {
     match caught {
-        .Start { joined } => { t.wipe(); t.joined = joined; return .None }
+        .Start { joined, unsure } => { t.wipe(); t.joined = joined; t.unsure = unsure; return .None }
         .Reset => { t.wipe(); return .None }
         .Erase => {
             // What stands before the first letter is gone too, and nobody knows what is there now.
-            if t.n == 0 { t.joined = true } else { t.n -= 1; t.room[t.n] = 0 }
+            if t.n == 0 { t.joined = false; t.unsure = true } else { t.n -= 1; t.room[t.n] = 0 }
             return .None
         }
         .Letter { c, made } => {
             if t.room.len() < LAST_LETTERS { t.room = Vec.filled<u32>(LAST_LETTERS, 0) }
             if t.n == LAST_LETTERS {
                 t.joined = in_word(t.room[0])
+                t.unsure = false
                 for i in 1..LAST_LETTERS { t.room[i - 1] = t.room[i] }
                 t.n -= 1
             }
@@ -65,7 +67,7 @@ fn Tail.take(mut t: Tail, caught: Caught, words: Vec<Keyword>) -> Option<Hit> {
             for word in words {
                 if word.letters[0] != t.room[from] || (if exact { !t.ends_with(from, word.letters) } else { !word.accents && t.n - from != word.letters.len() + 1 }) { continue }
                 let heard = t.text(from)
-                if exact || turned_into(heard, word.word) || undone(heard, word.word) { return .Some(Hit { id: word.id, word: word.word.clone(), heard, made: t.made }) }
+                if exact || turned_into(heard, word.word) || undone(heard, word.word) { return .Some(Hit { id: word.id, word: word.word.clone(), heard, unsure: from == 0 && t.unsure, made: t.made }) }
             }
         }
     }
@@ -139,11 +141,15 @@ test "a letter taken back counts, and what was typed before a click does not" {
     let _ = typed_in(mut e, mut t, words, " ;si")
     for caught in e.hear(.Reset) { assert t.take(caught, words) is .None }
     assert typed_in(mut e, mut t, words, "g") == ""
-    // Erased past the sign: nobody knows what stands there.
-    let _ = typed_in(mut e, mut t, words, " ;")
-    for _ in 0..2u64 { for caught in e.hear(.Erase) { assert t.take(caught, words) is .None } }
-    assert typed_in(mut e, mut t, words, ";sig") == ""
-    assert typed_in(mut e, mut t, words, " ;sig") == "1"
+    // Erased past the sign: nobody knows what stands there, until a letter or a space is typed.
+    for (then, unsure) in [(";si", true), ("-;si", false), (" ;si", false)] {
+        let _ = typed_in(mut e, mut t, words, " x;")
+        for _ in 0..2u64 { for caught in e.hear(.Erase) { assert t.take(caught, words) is .None } }
+        assert typed_in(mut e, mut t, words, then) == ""
+        let found: Option<Hit> = .None
+        for caught in hear_text(mut e, "g") { found = t.take(caught, words) }
+        assert found == .Some(Hit { id: 1, word: ";sig", heard: ";sig", unsure })
+    }
 }
 
 test "the letters are written over when they are let go" {
@@ -190,31 +196,39 @@ test "any typing agrees with a word kept whole" {
     let words = words_for_tests([";ab", "-1", "(;b"])
     let (e, t) = (Ear {}, Tail {})
     let seed: u64 = 173
-    // Every letter since the last reset; a sign that nobody knows stands for what was erased too far.
+    // Every letter since the last reset; ? stands for what nobody knows after more was erased than was heard.
+    // Before the first sign letters are only counted, so what is left of them is not known then either.
     let line = ""
+    let began: Option<u64> = .None
     for _ in 0..40000u64 {
         seed = seed * 48271 % 2147483647
         let pick = seed % 100
         let stroke = if pick < 8 { Stroke.Reset } else if pick < 20 { Stroke.Erase } else { Stroke.Letter { c: std.text.byte("ab;1(-", seed / 100 % 6).to_u32(), made: false } }
-        let found: u64 = 0
-        for caught in e.hear(stroke) { if t.take(caught, words) is .Some(hit) && hit.heard == hit.word { found = hit.id } }
+        let (found, unsure) = (0u64, false)
+        for caught in e.hear(stroke) { if t.take(caught, words) is .Some(hit) && hit.heard == hit.word { found = hit.id; unsure = hit.unsure } }
         match stroke {
-            .Reset => line = ""
-            .Erase => line = if line.len() == 0 || line == "?" { "?" } else { line[0..line.len() - 1].clone() }
-            .Letter { c, .. } => line.push(std.text.from_scalar(c))
+            .Reset => { line = ""; began = .None }
+            .Erase => if line.len() == 0 || line == "?" || began == .Some(line.len()) {
+                line = "?"
+                if began is .Some(_) { began = .Some(1) }
+            } else { line = line[0..line.len() - 1].clone() }
+            .Letter { c, .. } => {
+                if began is .None && !in_word(c) { began = .Some(line.len()) }
+                line.push(std.text.from_scalar(c))
+            }
         }
-        let want: u64 = 0
+        let (want, open) = (0u64, false)
         if stroke is .Letter { .. } {
             for word in words {
                 if !line.ends_with(word.word) { continue }
                 let from = line.len() - word.word.len()
                 let before = if from > 0 { std.text.byte(line, from - 1) } else { 32u8 }
-                if before == 63u8 || in_word(before.to_u32()) { continue }
+                if in_word(before.to_u32()) { continue }
                 // The longest wins, as (;b does over a shorter one.
-                if want == 0 || word.word.len() > words[want - 1].word.len() { want = word.id }
+                if want == 0 || word.word.len() > words[want - 1].word.len() { want = word.id; open = before == 63u8 }
             }
         }
-        assert found == want
+        assert (found, unsure) == (want, open)
         assert t.n <= LAST_LETTERS
     }
 }
