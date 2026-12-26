@@ -11,7 +11,7 @@ Select text in the app where you wrote it and press <kbd>⌥I</kbd> to review a 
 | Action | Default key |
 |---|---|
 | Try the next kind of edit | <kbd>Tab</kbd> |
-| Copy a finished rewrite | <kbd>⌘⇧C</kbd> |
+| Copy a finished rewrite | <kbd>⇧⌘C</kbd> |
 | Stop a rewrite in progress | <kbd>Esc</kbd> |
 
 ## When a rewrite fails
@@ -20,4 +20,4 @@ Select text in the app where you wrote it and press <kbd>⌥I</kbd> to review a 
 - *too long*: select a shorter passage and try again.
 - *could not save a copy of your text, so nothing was replaced*: your original is unchanged. Copy the rewrite if you need it.
 
-Muỗi saves a copy before replacing your text. If the welcome page offers *copy original*, press <kbd>⌘⇧C</kbd> to recover it. See [Privacy](privacy.md) for what is sent and saved. You can change the shortcuts in settings.
+Muỗi saves a copy before replacing your text. If the welcome page offers *copy original*, press <kbd>⇧⌘C</kbd> to recover it. See [Privacy](privacy.md) for what is sent and saved. You can change the shortcuts in settings.

@@ -26,13 +26,13 @@ Type to narrow `/links`. Press <kbd>Tab</kbd> to cycle through your tags and bac
 |---|---|---|
 | *edit* | <kbd>⌘E</kbd> | Reopens the form. To clear a link’s shortcut, select *shortcut* and press <kbd>⌫</kbd>. |
 | *add to favorites* or *remove from favorites* | <kbd>⌘P</kbd> | Moves the link into or out of *favorites*. |
-| *copy link* | <kbd>⌘⇧C</kbd> | Copies the saved address, including any unfilled fields. |
+| *copy link* | <kbd>⇧⌘C</kbd> | Copies the saved address, including any unfilled fields. |
 | *duplicate* | <kbd>⌘D</kbd> | Starts a new link with the same address, app and tags. |
-| *hide from search* or *show in search* | <kbd>⌘⇧H</kbd> | Changes whether the link appears in the main list. A hidden link stays in `/links`. |
-| *show under every search* or *hide under searches* | <kbd>⌘⇧U</kbd> | Changes whether a link that asks for text appears below the main search results. |
+| *hide from search* or *show in search* | <kbd>⇧⌘H</kbd> | Changes whether the link appears in the main list. A hidden link stays in `/links`. |
+| *show under every search* or *hide under searches* | <kbd>⇧⌘U</kbd> | Changes whether a link that asks for text appears below the main search results. |
 | *new link* | <kbd>⌘N</kbd> | Starts a blank form. |
-| *import from Raycast…* | <kbd>⌘⇧I</kbd> | Reads the file exported by Raycast. |
-| *export to a file…* | <kbd>⌘⇧E</kbd> | Saves your links in Raycast’s format. The file does not carry Muỗi’s shortcuts, aliases, tags or favorites. |
+| *import from Raycast…* | <kbd>⇧⌘I</kbd> | Reads the file exported by Raycast. |
+| *export to a file…* | <kbd>⇧⌘E</kbd> | Saves your links in Raycast’s format. The file does not carry Muỗi’s shortcuts, aliases, tags or favorites. |
 | *delete…* | <kbd>⌘⌫</kbd> | Asks you to confirm. If search words are present, use the menu instead. The shortcut clears the words. |
 
 You can change the action shortcuts in settings. Under *quick links*, *use selected text* is on by default. When a link’s own shortcut runs a link that asks for one answer, Muỗi can use the selected text as that answer. If it cannot read the selection and needs an answer, it opens the search bar and asks for it.

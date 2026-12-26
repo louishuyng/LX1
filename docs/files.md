@@ -12,7 +12,7 @@ Press <kbd>⌘F</kbd> again to enter the filters. Use the arrow keys to move, <k
 |---|---|
 | Open | <kbd>↵</kbd> |
 | Show in Finder | <kbd>⌘↵</kbd> |
-| Copy the path | <kbd>⌘⇧C</kbd> |
+| Copy the path | <kbd>⇧⌘C</kbd> |
 | See available actions | <kbd>⌘K</kbd> |
 
 ## Where Muỗi looks

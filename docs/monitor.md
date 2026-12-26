@@ -16,7 +16,7 @@ Save your work first if the app still responds. Select it and press <kbd>⌘K</k
 |---|---|
 | Add to or remove from favorites | <kbd>⌘P</kbd> |
 | Show in Finder | <kbd>⌘↵</kbd> |
-| Copy path | <kbd>⌘⇧C</kbd> |
+| Copy path | <kbd>⇧⌘C</kbd> |
 | Quit normally | <kbd>⌃Q</kbd> |
 | Force quit | <kbd>⌃⇧Q</kbd> |
 

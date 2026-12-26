@@ -16,10 +16,10 @@ Press <kbd>Tab</kbd> to cycle through all clips, text, links, colours and images
 | Action | Default key |
 |---|---|
 | Paste, or copy when automatic paste is off | <kbd>↵</kbd> |
-| Copy | <kbd>⌘⇧C</kbd> |
+| Copy | <kbd>⇧⌘C</kbd> |
 | Add to or remove from favorites | <kbd>⌘P</kbd> |
 | Delete one clip | <kbd>⌘⌫</kbd> |
-| Delete everything | <kbd>⌘⇧⌫</kbd> |
+| Delete everything | <kbd>⇧⌘⌫</kbd> |
 
 If there are words in the search field, <kbd>⌘⌫</kbd> clears those words. To delete a matching clip, select it and use *delete* from <kbd>⌘K</kbd>. Confirm *delete everything…* only if you also want to remove favorites.
 

@@ -19,9 +19,9 @@ Press <kbd>⌘K</kbd> on a row, type to filter its actions, then press <kbd>↵<
 | Complete a name | <kbd>Tab</kbd> |
 | Add or remove an app from favorites | <kbd>⌘P</kbd> |
 | Show an app or file in Finder | <kbd>⌘↵</kbd> |
-| Copy a path | <kbd>⌘⇧C</kbd> |
+| Copy a path | <kbd>⇧⌘C</kbd> |
 | Reset ranking for the selected learned result | <kbd>⌘R</kbd> |
-| Reset all rankings | <kbd>⌘⇧R</kbd> |
+| Reset all rankings | <kbd>⇧⌘R</kbd> |
 
 ## Change what comes first
 

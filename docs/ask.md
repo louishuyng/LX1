@@ -10,7 +10,7 @@ Ask can use your ChatGPT plan or your Claude API key. Follow *continue* to conne
 |---|---|
 | Send the next question | <kbd>↵</kbd> |
 | Switch AI | <kbd>Tab</kbd> |
-| Copy the answer | <kbd>⌘⇧C</kbd> |
+| Copy the answer | <kbd>⇧⌘C</kbd> |
 | Start a new question | <kbd>⌘N</kbd> |
 | Stop an answer in progress | <kbd>Esc</kbd> |
 

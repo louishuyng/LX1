@@ -13,7 +13,7 @@ In the notes list, <kbd>↵</kbd> opens the note on a page by default. Press <kb
 | New note | <kbd>⌘N</kbd> |
 | Float, or page | <kbd>⌘↵</kbd> |
 | Find a note from the floating window | <kbd>⌘P</kbd> |
-| Copy the selected note’s path | <kbd>⌘⇧C</kbd> |
+| Copy the selected note’s path | <kbd>⇧⌘C</kbd> |
 | Move a note to Trash | <kbd>⌘⌫</kbd> |
 
 Use <kbd>⌘K</kbd> on a note in the list to see its actions. Confirm before moving a note to Trash. If you have typed search words, use the menu rather than relying on the delete shortcut.
