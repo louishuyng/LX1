@@ -70,6 +70,6 @@ Try an empty and a wrong answer too, and never a real password or token. Check t
 
 ## 5. Let the user run it
 
-Ask the user to open Muỗi, type the title and press <kbd>↵</kbd>. Before the first run, and after each change, Muỗi shows the file and asks whether to run it. That answer belongs to the user. Do not give it in any way: no keys pressed in Muỗi for them, and no `defaults` command or edit on Muỗi's saved settings, where the answer is kept under `functions`. Do not read those settings either.
+Ask the user to open Muỗi, type the title and press <kbd>↵</kbd>. Before the first run, and after each change, Muỗi says which file it is and asks whether to run it. That answer belongs to the user. Do not give it in any way: no keys pressed in Muỗi for them, and no `defaults` command or edit on Muỗi's saved settings, where the answer is kept under `functions`. Do not read those settings either.
 
 Tell them what the function can change, so that they know what they say yes to. The extension store takes no functions.
