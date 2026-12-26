@@ -5,6 +5,7 @@ What changed for people who use Muỗi, newest first. The text under a version b
 ## Unreleased
 
 - **Import from Raycast**: choose a quick links or snippets file, or a folder of scripts. Check the preview before pressing <kbd>↵</kbd>. Press <kbd>⌘Z</kbd> on the result to undo. Muỗi links to scripts and leaves the originals in place.
+- **Import on the quick links page**: a link whose name Muỗi already has is now left out and counted. Before, a different address came in as a second link with that name.
 - **Linked functions**: Muỗi runs the script by its real path. It looks for relative folders and nearby files beside the script, not beside the link.
 - **Snippets**: type `/snippets` to save text you use often or import a list from a file. Find a snippet by name or keyword and press <kbd>↵</kbd> to paste it.
 - **Calculator**: type `12*7`, `80 + 10%` or `5 km in miles`. The list shows the expression and its result. Press <kbd>↵</kbd> or use *copy result* in <kbd>⌘K</kbd> to copy what the row shows.
