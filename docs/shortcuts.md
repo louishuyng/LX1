@@ -26,6 +26,7 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | <kbd>⌘↵</kbd>, <kbd>⇧⌘C</kbd> | Show in Finder, copy the selected path or the [result of a sum](calculator.md) |
 | <kbd>⌃Q</kbd>, <kbd>⌃⇧Q</kbd> | Quit, force quit the selected app |
 | <kbd>⌘⌫</kbd> | Move an eligible selection to Trash when the search is empty |
+| <kbd>⇧⌘⌫</kbd> | With [*Trash*](system-commands.md) selected, count what is in it and ask before emptying it |
 | <kbd>⌘R</kbd>, <kbd>⇧⌘R</kbd> | Reset the selected ranking, reset all rankings |
 | <kbd>⌘F</kbd> | Open all file results, then enter their filters |
 | <kbd>⌘G</kbd>, <kbd>⌘J</kbd> | Search Google, ask what you typed |
@@ -38,7 +39,7 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | Monitor | <kbd>⌃Q</kbd>, <kbd>⌃⇧Q</kbd> | Quit, force quit the selected app |
 | [Clipboard](clipboard.md) | <kbd>Tab</kbd>, <kbd>⌘P</kbd> | Next type, add or remove a favorite |
 | Clipboard | <kbd>⇧⌘C</kbd>, <kbd>⌘⌫</kbd> | Copy, delete one clip |
-| Clipboard only | <kbd>⇧⌘⌫</kbd> | Delete everything after confirmation |
+| Clipboard | <kbd>⇧⌘⌫</kbd> | Delete everything after confirmation |
 | [Emoji](emoji.md) | <kbd>↵</kbd>, <kbd>⇧⌘C</kbd>, <kbd>Tab</kbd> | Paste, copy, next group |
 | [Quick links](quick-links.md) | <kbd>Tab</kbd>, <kbd>⌘N</kbd>, <kbd>⌘E</kbd> | Next tag, new link, edit link |
 | Quick links | <kbd>⌘P</kbd>, <kbd>⌘D</kbd>, <kbd>⇧⌘C</kbd> | Add or remove a favorite, duplicate, copy link |
