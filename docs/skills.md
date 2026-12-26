@@ -1,8 +1,8 @@
 # Let your AI agent help with Muỗi
 
-[Muỗi](https://github.com/louishuyng/muoi) is a keyboard launcher for macOS. If you use Claude Code or Codex, you can give it two skills: one answers your questions about Muỗi, and one writes extensions for it. You need the app, not its source code.
+[Muỗi](https://github.com/louishuyng/muoi) is a keyboard launcher for macOS. If you use Claude Code or Codex, you can give it three skills: one answers your questions about Muỗi, one writes functions, and one writes extensions. You need the app, not its source code.
 
-A skill is a page of instructions that your agent follows with the rights you give it. Read these before you install them: [muoi-guide](../plugins/muoi/skills/muoi-guide/SKILL.md) and [muoi-extension](../plugins/muoi/skills/muoi-extension/SKILL.md). They contain no program.
+A skill is a page of instructions that your agent follows with the rights you give it. Read these before you install them: [muoi-guide](../plugins/muoi/skills/muoi-guide/SKILL.md), [muoi-function](../plugins/muoi/skills/muoi-function/SKILL.md) and [muoi-extension](../plugins/muoi/skills/muoi-extension/SKILL.md). They contain no program.
 
 ## Install
 
@@ -36,6 +36,18 @@ Ask how to do something, or why something does not work:
 
 Your agent looks up which version you have and reads the docs of that version on GitHub. It tells you what to press. It does not change your settings.
 
+## Make a function
+
+A function is one script that you run from Muỗi by its name. It can ask you for up to three answers, and Muỗi shows what it prints. Say what it should do:
+
+> Make me a Muỗi function that approves a pull request. Ask me for its number.
+
+> I have this script for Raycast. Bring it to Muỗi.
+
+Your agent writes it in `~/.config/muoi/functions`. It never tries the part that deletes, sends or approves: it only prints that command, and tells you so. Then you open Muỗi and type the name. Muỗi shows the file and asks before it runs. Read it, and answer yourself.
+
+Muỗi 1.0.0 has no functions, they come with the version after it. Your agent checks which one you have and tells you. [Write a function](functions.md) has all the details.
+
 ## Make an extension
 
 An extension shows your own list, page or form in Muỗi. Say what you want to find, and what <kbd>↵</kbd> should do:
@@ -68,4 +80,4 @@ You need a GitHub account, and [Blood](https://blood-lang.org) for the check. Yo
 | Claude Code | `claude plugin uninstall muoi@muoi`, then `claude plugin marketplace remove muoi` |
 | Codex | `codex plugin remove muoi@muoi`, then `codex plugin marketplace remove muoi` |
 
-Extensions you made stay in `~/.config/muoi/extensions`.
+What you made stays in `~/.config/muoi/functions` and `~/.config/muoi/extensions`.
