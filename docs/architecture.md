@@ -81,6 +81,7 @@ flowchart TD
 | `cut.blood`, `words.blood` | Cutting text to a number of columns, and which words are new and where lines end |
 | `markdown.blood` | The Markdown of an answer as lines of a page, also while half of it is still to come |
 | `paths.blood` | Paths with `~` for the home folder |
+| `pad.blood` | A text with a caret, a selection and undo, and the keys that need nothing else. It knows nothing of files, the clipboard or drawing |
 
 ### `system/`: what macOS gives
 
@@ -106,7 +107,7 @@ flowchart TD
 | `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed in home. Folders outside home are compared with the disk when the panel opens |
 | `links/links.blood`, `blanks.blood` | Quick links: what one holds, finding and opening it, and its `{…}` parts |
 | `links/links_page.blood`, `link_files.blood` | The links view and its form, and links from and to a file that Raycast reads too |
-| `notes/notes.blood`, `pad.blood` | Notes as files, and a text with a caret that knows nothing of files or drawing |
+| `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes |
 | `notes/note_window.blood`, `notes_run.blood` | The window that floats, the lists of notes, and what notes need from the main loop |
