@@ -1,0 +1,133 @@
+/// What happens from the moment a keyword is complete until its text stands there. Every step is a value:
+/// `Swap` takes what was seen and says what to do, and somebody else does it.
+namespace muoi
+
+/// How long the app may take to show the whole keyword, to erase it, and to take a paste. An app that says
+/// where its caret is gets longer for the paste, because Muỗi sees when it is done.
+const KEYWORD_NS: u64 = 300_000_000
+const ERASED_NS: u64 = 250_000_000
+const PASTED_NS: u64 = 800_000_000
+const LATE_NS: u64 = 3_000_000_000
+const LOOK_AGAIN_NS: u64 = 12_000_000
+
+/// What the app answered. `text`: right before `caret`, no longer than asked for. Both count in UTF-16.
+/// `Silent`: it does not say. `Closed`: a password field, or something is selected.
+@derive(Eq, Show)
+pub enum Nearby { Text { text: str, caret: u64 }, Silent, Closed }
+
+/// `from`: where the keyword began, when the app says.
+@derive(Copy, Eq, Show)
+pub enum Stage { Idle, Reading { until: u64 }, Erasing { from: Option<u64>, until: u64 }, Pasting { was: Option<u64>, from: Option<u64> }, Landing { at: Option<u64>, until: u64 } }
+
+/// `Fill`: erase so many letters and paste, in one go. `Open`: the panel, to ask for the rest.
+/// `GiveBack`: the clipboard; `landed` says whether the text arrived, as far as anybody can tell.
+@derive(Copy, Eq, Show)
+pub enum Do { Nothing, Look { serial: u64, units: u64 }, Erase(u64), Fill(u64), Open, GiveBack { landed: bool } }
+
+/// A keyword that was typed. `asks`: its snippet has a question. `composing`: an input method is on.
+pub struct Call { hit: Hit = Hit {}, asks: bool = false, composing: bool = false }
+
+pub struct Swap { stage: Stage = Stage.Idle, call: Call = Call {}, next: Option<Call> = .None, serial: u64 = 0, waits: bool = false, again: u64 = 0 }
+
+fn Swap.busy(f: Swap) -> bool { f.stage != Stage.Idle }
+
+/// Nothing changes once the paste is on its way, so the next keyword waits for the clipboard.
+fn Swap.begin(mut f: Swap, move call: Call, now: u64) -> Do {
+    if f.stage is .Landing { .. } { f.next = .Some(move call); return .Nothing }
+    f.call = move call
+    f.stage = Stage.Reading { until: now + KEYWORD_NS }
+    f.look(now)
+}
+
+fn Swap.look(mut f: Swap, now: u64) -> Do {
+    f.serial += 1
+    f.waits = true
+    f.again = now + LOOK_AGAIN_NS
+    // Only while the keyword is looked for does Muỗi read letters. After that the caret is enough.
+    .Look { serial: f.serial, units: if f.stage is .Reading { .. } { wide(f.call.hit.heard) } else { 0 } }
+}
+
+/// The user pressed another key, or another app, a password field or the panel came to the front.
+/// A paste that is on its way still arrives.
+fn Swap.disturb(mut f: Swap) {
+    f.next = .None
+    if !(f.stage is .Landing { .. }) { f.stage = Stage.Idle }
+}
+
+/// The driver did `Fill`; `units` is the length of the text. None when it could not, and then nothing was erased.
+fn Swap.filled(mut f: Swap, units: Option<u64>, now: u64) {
+    let .Pasting { was, from } = f.stage else { return }
+    let .Some(n) = units else { f.stage = Stage.Idle; return }
+    // Erasing takes the caret back over each place before the old one, so only one after it tells of the paste.
+    let at: Option<u64> = .None
+    if was is .Some(old) && from is .Some(start) && start + n > old { at = .Some(start + n) }
+    f.stage = Stage.Landing { at, until: now + (if at is .Some(_) { LATE_NS } else { PASTED_NS }) }
+}
+
+/// The answer to `Look`. An old one is dropped.
+fn Swap.told(mut f: Swap, serial: u64, told: Nearby, now: u64) -> Do {
+    if serial != f.serial { return .Nothing }
+    f.waits = false
+    match f.stage {
+        .Idle | .Pasting { .. } => .Nothing
+        .Reading { .. } => match told {
+            .Closed => { f.stage = Stage.Idle; .Nothing }
+            .Silent => {
+                let hit = f.call.hit
+                // What Muỗi heard is not surely what stands there.
+                if f.call.composing || hit.made || hit.heard != hit.word { f.stage = Stage.Idle; return .Nothing }
+                f.erase(std.text.grapheme_count(hit.heard), .None, .None, now)
+            }
+            .Text { text, caret } => {
+                let .Some(there) = standing(text, f.call.hit) else { return .Nothing }
+                let units = wide(there)
+                if units > caret { return .Nothing }
+                f.erase(std.text.grapheme_count(there), .Some(caret), .Some(caret - units), now)
+            }
+        }
+        .Erasing { from, .. } => {
+            if from is .Some(start) && told is .Text { caret, .. } && caret == start { f.erased(from) } else { .Nothing }
+        }
+        .Landing { at, .. } => {
+            // A letter typed since then stands after the text.
+            if at is .Some(end) && told is .Text { caret, .. } && caret >= end { f.land(true) } else { .Nothing }
+        }
+    }
+}
+
+/// In one go when nothing can come between. An input method may keep the erase keys for itself, and the
+/// panel would take them, so then the caret has to show that they arrived.
+fn Swap.erase(mut f: Swap, letters: u64, was: Option<u64>, from: Option<u64>, now: u64) -> Do {
+    if !f.call.asks && !f.call.composing { f.stage = Stage.Pasting { was, from }; return .Fill(letters) }
+    f.stage = Stage.Erasing { from, until: now + ERASED_NS }
+    f.again = now
+    .Erase(letters)
+}
+
+fn Swap.erased(mut f: Swap, from: Option<u64>) -> Do {
+    if f.call.asks { f.stage = Stage.Idle; return .Open }
+    f.stage = Stage.Pasting { was: from, from }
+    .Fill(0)
+}
+
+fn Swap.land(mut f: Swap, landed: bool) -> Do { f.stage = Stage.Idle; .GiveBack { landed } }
+
+/// Once for each turn of the main loop.
+fn Swap.tick(mut f: Swap, now: u64) -> Do {
+    match f.stage {
+        .Idle => if std.mem.take(mut f.next) is .Some(call) { return f.begin(move call, now) } else { return .Nothing }
+        .Pasting { .. } => return .Nothing
+        .Reading { until } => if now >= until { f.stage = Stage.Idle; return .Nothing }
+        .Erasing { from, until } => if now >= until {
+            // An app that says nothing had its time. One that does would show the caret elsewhere by now.
+            if from is .None { return f.erased(from) }
+            f.stage = Stage.Idle
+            return .Nothing
+        }
+        .Landing { at, until } => {
+            if now >= until { return f.land(at is .None) }
+            if at is .None { return .Nothing }
+        }
+    }
+    if f.waits || now < f.again || f.stage is .Erasing { from: .None, .. } { .Nothing } else { f.look(now) }
+}
