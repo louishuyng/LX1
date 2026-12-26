@@ -64,6 +64,7 @@ flowchart TD
 | File | What it holds |
 |---|---|
 | `start.blood` | Which screen is open, what was answered, what each key does, and the words |
+| `start_page.blood` | Its window over one display, what a pressed key means there, and how the words and answers look |
 
 ### `look/`: how things are drawn
 

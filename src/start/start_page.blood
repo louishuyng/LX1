@@ -1,0 +1,251 @@
+/// The window of the first start: black, over all of one display. It is no space of its own, and it lets every
+/// other app come in front.
+namespace muoi
+
+/// How often the display is measured again: it can change its size, or go.
+const START_LOOKS_NS: u64 = 1_000_000_000
+const CMD: ui.Mods = ui.Mods { cmd: true }
+
+fn start_id() -> ui.Id { ui.key("start") }
+
+/// Keeps the window over its display and the keyboard in it. Gives the milliseconds until it wants another turn.
+fn keep_start(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, ui.WindowHost } {
+    if !starts(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if r.has_open_error(Win.Start) { end_start(mut s, View.Open); return 0 }
+    if now >= s.start.looks {
+        let f = s.start.frame
+        let at = if f.w > 0.0 { ui.app.Point { x: f.x + f.w / 2.0, y: f.y + f.h / 2.0 } } else { mouse() }
+        s.start.frame = screen_at(at.x, at.y).0
+        s.start.looks = now + START_LOOKS_NS
+    }
+    let step = s.start.step
+    let wait = std.num.min<u64>(time_start(mut s, now), START_LOOKS_NS / 1_000_000)
+    if step != s.start.step { r.invalidate(Win.Start) }
+    // Somebody opens Muỗi while this runs, so it comes to the front instead of the panel.
+    let called = s.wanted
+    s.wanted = false
+    if called { s.start.seen = false }
+    if s.files.pick_folder { return wait }
+    if !r.is_open(Win.Start) { return 4 }
+    let high = start_high(s)
+    if high != s.start.high {
+        s.start.high = high
+        let _ = r.with_window(Win.Start) { mut sh => let _ = sh.set_window_level(if high { ui.WindowLevel.Status } else { ui.WindowLevel.Normal }) }
+    }
+    if called { let _ = r.with_window(Win.Start) { mut sh => sh.set_visible(true) } }
+    // A click on a row takes the keyboard from the page.
+    if focused_in(mut r, Win.Start) != start_id() { let _ = r.send(mut s, Win.Start, .Boot, on) }
+    if start_news(mut s) is .Some(news) { let _ = r.with_window(Win.Start) { mut sh => let _ = sh.a11y_announce(news, true) } }
+    wait
+}
+
+/// What VoiceOver has not read yet: a new screen with its chosen answer, or only the answer.
+fn start_news(mut s: State) -> Option<str> {
+    let w = start_words(s)
+    let rows = start_rows(s)
+    let now: Vec<str> = ["${w.title} ${w.line} ${w.note}", if rows.len() > 0 { "${rows[start_row(s)].0}, ${rows[start_row(s)].1}" } else { "" }]
+    if now == s.start.said { return .None }
+    let same = s.start.said.len() > 0 && now[0] == s.start.said[0]
+    s.start.said = now.clone()
+    .Some(if same { now[1].clone() } else { "${now[0]} ${now[1]}" })
+}
+
+/// Over the menu bar while it has the keyboard, and until it had it once. After that another app can cover it.
+fn start_high(s: State) -> bool { s.start.front || !s.start.seen }
+
+/// What a pressed key does. A key that is held counts once, apart from the arrows.
+fn start_press(step: StartStep, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> Option<StartMsg> {
+    let bare = mods == NO_KEYS
+    if bare && (step == StartStep.Lost || step == StartStep.Files || step == StartStep.Raycast) {
+        if key == ui.KeyIn.Up { return .Some(.Up) }
+        if key == ui.KeyIn.Down { return .Some(.Down) }
+    }
+    if repeat { return .None }
+    if key == ui.KeyIn.Escape { return .Some(.Back) }
+    if bare && key == ui.KeyIn.Enter { return .Some(.Next) }
+    if mods == CMD && key == char_key(115u32) { return .Some(.Skip) }
+    if mods == CMD && key == char_key(113u32) { return .Some(.Quit) }
+    .Some(.Press(Chord { key, mods }))
+}
+
+/// Sizes in points: the words, the title, the small words, and how wide they may run.
+struct StartLay { text: f32, title: f32, small: f32, wide: f32, row: f32, foot: f32 }
+
+fn start_lay(f: ui.Rect) -> StartLay { if f.w >= 900.0 && f.h >= 760.0 { StartLay { text: 17.0, title: 32.0, small: 15.0, wide: 620.0, row: 56.0, foot: 48.0 } } else { StartLay { text: 15.0, title: 24.0, small: 13.0, wide: std.num.min<f32>(560.0, f.w - 32.0), row: 48.0, foot: 16.0 } } }
+
+/// The look of the stage, which is black in every theme. The pictures of the keys belong to the panel's window.
+fn stage_look(s: State, l: StartLay, mut v: ui.View<Msg>) -> Look {
+    let lk = look(s, mut v)
+    lk.p = paint_of(0)
+    lk.p.muted = GLASS_MUTED[0]
+    lk.low = lk.p.bg
+    lk.mid = lk.p.bg
+    let f = ui.Font.sized(l.small, FONT)
+    lk.text = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: f })
+    lk.muted = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: f })
+    lk.em = v.measure_text("0", f)
+    lk.k = 1.0
+    let none = ui.ImageId.none()
+    lk.sign = none
+    lk.signs = [none, none, none, none, none, none, none]
+    lk
+}
+
+fn draw_start(s: State, mut v: ui.View<Msg>) {
+    // They work too when a row has the keyboard.
+    for (key, mods, m) in [(ui.KeyIn.Escape, NO_KEYS, StartMsg.Back), (ui.KeyIn.Enter, NO_KEYS, StartMsg.Next), (char_key(115u32), CMD, StartMsg.Skip), (char_key(113u32), CMD, StartMsg.Quit)] { v.key(key, mods, .Start(m)) }
+    let step = s.start.step
+    let l = start_lay(s.start.frame)
+    let lk = stage_look(s, l, mut v)
+    v.stack("start", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)) }), w: .Fill, h: .Fill }) { mut v =>
+        let dark = step == StartStep.Dark
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: l.foot } }) { mut v =>
+            v.col("talk", ui.Box { w: .Fixed(l.wide), h: .Hug, gap: 8.0 }) { mut v =>
+                let words = start_words(s)
+                let titled = words.title.len() > 0
+                start_say("title", words.title, l.title, c(if dark { lk.p.bg } else { lk.p.ink }), mut v)
+                start_say("line", words.line, l.text, if dark { c(lk.p.bg) } else if titled { lk.tint(lk.p.ink, 0.85) } else { c(lk.p.ink) }, mut v)
+                if dark { return }
+                start_say("note", words.note, l.text, c(lk.p.muted), mut v)
+                start_answers(s, l, lk, mut v)
+                v.row("foot", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
+                    if step != StartStep.Intro { foot_key("back", ["esc"], .Back, lk, mut v) }
+                    foot_key("skip", ["⌘", "S"], .Skip, lk, mut v)
+                    v.spacer("sp", .Fill, .Fixed(1.0))
+                    foot_key("Next", ["↵"], .Next, lk, mut v)
+                }
+            }
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Key { key, repeat } => if start_press(step, key, ev.mods, repeat) is .Some(m) { .Send(Msg.Start(m)) } else { .Take }
+            .Text { text } => if text.len() == 1 { .Send(Msg.Start(.Press(Chord { key: char_key(std.text.byte(text, 0).to_u32()), mods: ev.mods }))) } else { .Take }
+            .Mods => .Send(Msg.Start(.Hold(ev.mods)))
+            _ => .Pass
+        }
+    }
+}
+
+fn start_say(id: str, words: str, size: f32, color: ui.Color, mut v: ui.View<Msg>) {
+    if words.len() > 0 { v.text_box(id, words, .Fill, .Hug, v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(size, FONT, ui.TextAlign.Center) })) }
+}
+
+fn start_answers(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
+    let rows = start_rows(s)
+    let sel = start_row(s)
+    let name = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(l.text, FONT) })
+    for i in 0..rows.len() {
+        let on = i == sel
+        let face = v.style(ui.Style { bg: .Some(if on { lk.tint(lk.p.accent, 0.15) } else { c(lk.p.bg) }), radius: 8.0 })
+        let mark = v.style(if on { ui.Style { bg: .Some(c(lk.p.accent)) } } else { ui.Style { border: .Some(c(lk.p.muted)), border_w: 1.5 } })
+        v.row("r$i", ui.Box { style: face, w: .Fill, h: .Fixed(l.row), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.on_click(.Start(.Pick(i)))
+            v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "")
+            v.rect("m", ui.Box { style: mark, w: .Fixed(12.0), h: .Fixed(12.0) })
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.text("name", rows[i].0, name)
+                v.text("about", rows[i].1, lk.muted)
+            }
+        }
+    }
+}
+
+/// A key with its word. The one that goes on is red, at the right edge, with its key last.
+fn foot_key(word: str, keys: Vec<str>, m: StartMsg, lk: Look, mut v: ui.View<Msg>) {
+    let main = m == StartMsg.Next
+    v.row(word, ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.on_click(.Start(m))
+        if main { v.text("t", word, lk.text) }
+        v.row("keys", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: CAP_GAP }) { mut v => for i in 0..keys.len() { raised("k$i", keys[i], cap_w(keys[i], lk), cap_side(lk), if main { Cap.Main } else { Cap.Plain }, lk, mut v) } }
+        if !main { v.text("t", word, lk.muted) }
+    }
+}
+
+/// Presses keys on the window as macOS sends them.
+fn press_stage(mut s: State, keys: Vec<(i32, u32)>) needs { ui.WindowHost } {
+    s.start.frame = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(1024, 1440.0, 900.0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_start)
+    w.input_with(mut s, .Focus { id: start_id() }, draw_start, sent_on)
+    let t: u64 = 5
+    for (key, mods) in keys {
+        t += 1
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_start)
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: key, b: 0, t_ns: t }, mut w, mut s, draw_start, sent_on)
+    }
+}
+
+test "the keys walk through the window, and a held one counts once" {
+    provide { ui.WindowHost } {
+        let s = new_start(["Raycast"])
+        press_stage(mut s, [(13, 0u32), (13, ui.engine.MOD_REPEAT), (13, ui.engine.MOD_REPEAT)])
+        assert s.start.step == StartStep.Key
+        // ⌃⌥J, pressed on the window.
+        press_stage(mut s, [(106, 12u32)])
+        assert start_key(start_chord(s)) == "⌃⌥J" && s.start.step == StartStep.Key
+        press_stage(mut s, [(13, 0u32)])
+        assert s.start.step == StartStep.Dark
+    }
+}
+
+test "esc, skip and quit work on every screen, in the dark too" {
+    provide { ui.WindowHost } {
+        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Files, StartStep.Raycast] {
+            let s = new_start(["Raycast"])
+            s.start.step = step
+            let (skipped, quit) = (s.clone(), s.clone())
+            press_stage(mut s, [(27, 0u32)])
+            assert s.start.step != step
+            press_stage(mut skipped, [(115, 1u32)])
+            assert !starts(skipped) && skipped.wanted
+            press_stage(mut quit, [(113, 1u32)])
+            assert quit.start.quits
+        }
+    }
+}
+
+test "it lies over the menu bar until another app has the keyboard" {
+    let s = new_start([])
+    assert start_high(s)
+    send_start(mut s, [.Front(true)])
+    assert start_high(s)
+    send_start(mut s, [.Front(false)])
+    assert !start_high(s) && starts(s)
+}
+
+test "VoiceOver hears every screen and every answer once, in the dark too" {
+    let s = new_start([])
+    send_start(mut s, [.Next])
+    assert start_news(mut s) == .Some("Your shortcut ⌥Space opens Muỗi from any app. Press any keys to change it. Next makes the screen dark. ⌥Space brings it back. ") && start_news(mut s) is .None
+    send_start(mut s, [.Next])
+    assert start_news(mut s) == .Some("The screen is dark Press ⌥Space and it comes back.  ")
+    start_missed(mut s)
+    let _ = start_news(mut s)
+    send_start(mut s, [.Down])
+    assert start_news(mut s) == .Some("try once more, the screen goes dark again")
+    provide { ui.WindowHost } {
+        let talk = start_id().child("page").child("talk")
+        assert spoken(s, talk.child("r1")) == "try once more the screen goes dark again, button, selected"
+        send_start(mut s, [.Next])
+        assert spoken(s, talk.child("title")).starts_with("The screen is dark")
+        assert spoken(s, talk.child("foot").child("skip")) == ""
+    }
+}
+
+/// What VoiceOver says on reaching `id`.
+fn spoken(s: State, id: ui.Id) -> str needs { ui.WindowHost } {
+    let s = s.clone()
+    s.start.frame = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(1024, 1440.0, 900.0)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_start)
+    w.a11y.speak(id)
+}
+
+test "the arrows choose an answer, and on the other screens they are keys" {
+    assert start_press(StartStep.Files, ui.KeyIn.Down, NO_KEYS, true) == .Some(StartMsg.Down)
+    assert start_press(StartStep.Key, ui.KeyIn.Down, NO_KEYS, false) is .Some(.Press(_)) && start_press(StartStep.Key, ui.KeyIn.Down, NO_KEYS, true) is .None
+}
