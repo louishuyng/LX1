@@ -8,6 +8,9 @@ A snippet is a text you use again and again, such as an address, a signature or 
 2. Under *name*, type what you will search for.
 3. Under *keyword*, type a short word that starts with a sign, such as `;ty`. This is optional.
 4. Under *text*, write or paste the text. The preview below shows an example of what it pastes.
+
+   ![An unsaved Thanks snippet has the keyword ;ty and a Thank you! preview.](media/steps/snippets-form.webp "An unsaved snippet named Thanks uses the keyword ;ty and previews ‘Thank you!’")
+
 5. Press <kbd>⌘↵</kbd> to save.
 
 Move between the fields with <kbd>Tab</kbd>. In *text*, <kbd>↵</kbd> starts a new line. Muỗi keeps the text exactly as you write it. If you press <kbd>esc</kbd> with changes in the form, Muỗi asks you to press it again before it drops them.
@@ -15,6 +18,8 @@ Move between the fields with <kbd>Tab</kbd>. In *text*, <kbd>↵</kbd> starts a 
 ## Use a snippet
 
 Type its name or its keyword in the main list, then press <kbd>↵</kbd>. To use the keyword in the app you are writing in, turn on [*fill in while you type*](#fill-in-while-you-type). It is off at first.
+
+![The main list shows Thanks selected for the keyword ;ty.](media/steps/snippets-find.webp "In this example, searching for ;ty shows Thanks as the selected match.")
 
 The first time you paste, Muỗi asks for the Accessibility permission. If you choose *not now*, <kbd>↵</kbd> copies the snippet until you quit Muỗi, and you paste it with <kbd>⌘V</kbd>. The text of a snippet that you pasted with <kbd>↵</kbd> stays on the clipboard.
 
@@ -86,6 +91,6 @@ After an import, Muỗi says how many snippets it added, how many lost their key
 
 If a snippet uses `{selection}` and a different app comes to the front before Muỗi has read it, Muỗi pastes nothing and says so.
 
-If Muỗi says *could not read your snippets, so none are saved now*, it leaves the file alone, so nothing in it is lost. If the file is damaged, Muỗi puts it aside as `unread.json` in the same folder and starts with an empty list.
+If Muỗi says *could not read your snippets, they are in unread.json*, it moved the original to `unread.json` in the same folder and starts with an empty list. If it says *could not read your snippets, so none are saved now*, it leaves the original alone and does not save snippets.
 
 Muỗi keeps your snippets on this Mac, with how often and when you used each. It does not save what you fill in. The file is not encrypted, so keep passwords out of it. You can change the shortcuts in settings. See [Privacy](privacy.md) for where the file is.

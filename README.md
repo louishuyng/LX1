@@ -6,30 +6,29 @@
   </picture>
 </p>
 
-https://github.com/user-attachments/assets/83de4dc1-f3ac-42cf-8327-7f8953a931c4
-
-<p align="center"><sub>The film, 18 seconds. It has sound and starts muted. No player here? <a href="docs/media/muoi-film.mp4">Open the file</a>.</sub></p>
-
 <h1 align="center">Muỗi: a keyboard launcher for macOS</h1>
 
 <p align="center"><b>A mosquito for your Mac. It opens your apps, and kills the one eating your CPU.</b></p>
-
-<p align="center">Open source, written in <a href="https://blood-lang.org">Blood</a>. A small Raycast alternative.<br><i>Muỗi</i>, or Muoi without the accents, is Vietnamese for mosquito.</p>
-
-<p align="center"><a href="https://muoi.app"><b>muoi.app</b></a> · <a href="https://muoi.app/docs/">Docs</a> · <a href="https://muoi.app/store/">Extension store</a> · <a href="https://github.com/louishuyng/muoi/releases/latest">Download</a></p>
 
 ```sh
 brew install --cask louishuyng/muoi/muoi
 ```
 
+<!-- App frames rendered from 85afb3b539ce740baed814e880f48c03b215dcdd. -->
+<p align="center">
+  <picture>
+    <source media="(max-width: 600px) and (prefers-reduced-motion: reduce)" srcset="docs/media/readme-app-s-still.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/readme-app-still.webp">
+    <source media="(max-width: 600px)" srcset="docs/media/readme-app-s.webp">
+    <img src="docs/media/readme-app.webp" alt="Muỗi lists the Notes app, note titles and settings together as you type 'not'." width="560">
+  </picture>
+</p>
+
 <p align="center">Or take the <code>.dmg</code> from the <a href="https://github.com/louishuyng/muoi/releases/latest">latest release</a>. Apple silicon, macOS 15 or later.</p>
 
-<p align="center">
-  <a href="docs/media/muoi-film.mp4"><picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/muoi-teaser-still.webp">
-    <img src="docs/media/muoi-teaser.webp" alt="From the Muỗi film: a fist comes down, misses, and the mosquito drinks from the hand" width="800">
-  </picture></a>
-</p>
+<p align="center">Open source, written in <a href="https://blood-lang.org">Blood</a>. A small Raycast alternative.<br><i>Muỗi</i>, or Muoi without the accents, is Vietnamese for mosquito.</p>
+
+<p align="center"><a href="https://muoi.app"><b>muoi.app</b></a> · <a href="https://muoi.app/docs/">Docs</a> · <a href="https://muoi.app/store/">Extension store</a> · <a href="https://github.com/louishuyng/muoi/releases/latest">Download</a></p>
 
 Press a key, type a few letters, and open an app, a file, a note or a link. Muỗi draws its own interface on the GPU, and has no server and no analytics.
 
@@ -200,6 +199,12 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Updates** | Installs a new version while nobody uses Muỗi, and shows what it brought | On its own, or off in settings |
 
 </details>
+
+## The film
+
+https://github.com/user-attachments/assets/83de4dc1-f3ac-42cf-8327-7f8953a931c4
+
+<p align="center"><sub>18 seconds. The film has sound and starts muted. No player here? <a href="docs/media/muoi-film.mp4">Open the file</a>.</sub></p>
 
 <p align="center"><img src="docs/media/divider-2.svg" alt="" width="100%"></p>
 

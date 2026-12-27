@@ -16,7 +16,7 @@ class Look(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.links, self.loads, self.eager, self.ids, self.meta, self.wrong = [], [], [], [], {}, []
         self.title, self.canonical, self.h1, self.lang, self.alternate, self.data = "", "", 0, "", "", []
-        self.inside = None
+        self.inside, self.before = None, ""
         self.feed(text)
 
     def handle_starttag(self, tag, attrs):
@@ -64,10 +64,12 @@ class Look(HTMLParser):
                     self.loads.append(part.split()[0])
             if tag == "img" and "alt" not in a:
                 self.wrong.append("a picture without alt: %s" % a.get("src"))
-            if tag == "video" and (a.get("preload") != "none" or "poster" not in a or "width" not in a):
-                self.wrong.append("a film needs a poster, width, height and preload=\"none\": %s" % a.get("src"))
+            still = "poster" in a and "width" in a or self.before == "img"
+            if tag == "video" and (a.get("preload") != "none" or not still):
+                self.wrong.append("a film needs preload=\"none\", and a poster, width and height or a picture right before it: %s" % a.get("src"))
         elif tag in ("iframe", "object", "embed", "form") and (tag != "form" or "action" in a):
             self.wrong.append("<%s> does not belong here" % tag)
+        self.before = tag
 
     def handle_data(self, text):
         if self.inside == "title":

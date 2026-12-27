@@ -17,7 +17,13 @@ Muỗi reads only the file or folder you choose. It does not open a `.rayconfig`
 ## Bring them over
 
 1. Select *quick links*, *snippets* or *scripts* and press <kbd>↵</kbd>. Choose the file or folder.
+
+   ![The import screen offers quick links and snippets.](media/steps/import-kind.webp "Choose what to bring over.")
+
 2. Look through the list. Rows under *comes over* are ticked. Rows under *does not come over* say why.
+
+   ![The import preview shows Greeting and Thanks ticked.](media/steps/import-review.webp "Review what will come over before you continue.")
+
 3. Press <kbd>Space</kbd> to untick a row you do not want, or <kbd>⌘A</kbd> to untick or tick all.
 4. Press <kbd>↵</kbd> to bring over what is ticked.
 

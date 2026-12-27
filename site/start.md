@@ -2,6 +2,8 @@
 
 A mosquito for your Mac. It opens your apps, and kills the one eating your CPU. You can also teach it tricks of your own.
 
+![Muỗi finds Music in the main list.](../docs/media/steps/list-find.webp "Type a few letters to find an app.")
+
 ## Use Muỗi
 
 :::/docs/install/ /docs/list/ /docs/monitor/ /docs/clipboard/ /docs/snippets/ /docs/import/ /docs/shortcuts/ /docs/privacy/

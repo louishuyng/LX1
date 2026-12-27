@@ -2,6 +2,8 @@
 
 Type a few letters to find an app, file, note or command. Move with the arrow keys and press <kbd>↵</kbd> to use the selected row.
 
+![The main list finds Music from the letters mus.](media/steps/list-find.webp "The selected row opens with ↵.")
+
 ## Find and use a row
 
 - Search by name, or type a quick link’s alias or a [snippet’s](snippets.md) keyword to find it first. Try without accents if you do not have the right keyboard. A typo can still match some items.
@@ -14,6 +16,8 @@ Type a few letters to find an app, file, note or command. Move with the arrow ke
 ## Choose an action
 
 Press <kbd>⌘K</kbd> on a row, type to filter its actions, then press <kbd>↵</kbd>. Use any shortcut shown beside an action without opening the menu.
+
+![The action menu for Music shows actions and shortcuts.](media/steps/list-actions.webp "⌘K shows the actions for this row.")
 
 | Action | Default key |
 |---|---|

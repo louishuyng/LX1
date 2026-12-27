@@ -4,9 +4,13 @@ Type `/emoji` and press <kbd>↵</kbd> to find an emoji or a symbol by name. Pre
 
 ## Find one
 
-Search in English or Vietnamese, with or without accents. `mosquito`, `muỗi` and `muoi` all find 🦟, and `lì xì` finds 🧧. When you type the accents, Muỗi puts the names with the same accents first and leaves out the rest: `muỗi` does not show 🧂, which is *muối*.
+Type `muỗi` and use the arrow keys to select 🦟.
 
-Move with the arrow keys, or click an emoji to select it. Its English and Vietnamese names stand below the grid. The list holds about 2,300 emoji and symbols, including arrows, currency signs such as ₫, and signs used in maths.
+![The Emoji picker shows the mosquito selected for the query muỗi.](media/steps/emoji-search.webp "The Emoji page shows ‘mosquito’ and ‘con muỗi’ for the selected emoji.")
+
+Search in English or Vietnamese, with or without accents. `mosquito` and `muoi` also find 🦟, and `lì xì` finds 🧧. When you type the accents, Muỗi puts the names with the same accents first and leaves out the rest: `muỗi` does not show 🧂, which is *muối*.
+
+Move with the arrow keys, or click an emoji to select it. Its English and Vietnamese names stand below the grid. The catalogue holds about 2,300 emoji and symbols, including arrows, currency signs such as ₫, and signs used in maths. Which ones appear depends on your macOS version.
 
 Press <kbd>Tab</kbd> to see one group at a time: smileys, people, animals, food, travel, activities, objects, signs, flags and symbols. After the last group, <kbd>Tab</kbd> shows all of them again.
 

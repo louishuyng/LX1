@@ -5,13 +5,26 @@ Press <kbd>⌥V</kbd>, type part of the clip, select it and press <kbd>↵</kbd>
 ## Save and paste a clip
 
 1. Clipboard history starts off. Press <kbd>↵</kbd> on *start saving* to turn it on or <kbd>Esc</kbd> to leave it off.
-2. Copy a test line, such as `tea at four`, then copy a second line.
+
+   ![Muỗi asks before saving clipboard history.](media/steps/clipboard-start.webp "Nothing is saved before you press ↵ here.")
+
+2. Copy `tea at four`, then copy `Bring the good biscuits`.
+
+   ![Clipboard history with Bring the good biscuits above tea at four.](media/steps/clipboard-list.webp "Both lines are under today, the newest first.")
+
 3. Put the cursor where the first line belongs. Press <kbd>⌥V</kbd>, type `tea`, select the clip and press <kbd>↵</kbd>.
+
+   ![Clipboard history filtered by tea, with tea at four selected.](media/steps/clipboard-search.webp "The bottom line says where ↵ pastes it.")
+
 4. When Muỗi asks for Accessibility, open System Settings to allow automatic paste, or choose *not now*. With *not now*, Muỗi copies the item and you paste it with <kbd>⌘V</kbd>.
+
+   ![Muỗi explains Accessibility and offers Open System Settings or not now.](media/steps/clipboard-access.webp "↵ opens System Settings. Esc is not now.")
 
 ## Find or remove a clip
 
 Press <kbd>Tab</kbd> to cycle through all clips, text, links, colours and images. Favorites stay at the top and do not count against the recent-items limit.
+
+![The images filter shows only the sunset image.](media/steps/clipboard-images.webp "Tab goes on to the next type.")
 
 | Action | Default key |
 |---|---|
@@ -22,6 +35,8 @@ Press <kbd>Tab</kbd> to cycle through all clips, text, links, colours and images
 | Delete everything | <kbd>⇧⌘⌫</kbd> |
 
 If there are words in the search field, <kbd>⌘⌫</kbd> clears those words. To delete a matching clip, select it and use *delete* from <kbd>⌘K</kbd>. Confirm *delete everything…* only if you also want to remove favorites.
+
+![The actions for tea at four, each with its shortcut.](media/steps/clipboard-menu.webp "⌘K shows every action with its key.")
 
 ## Limits and problems
 

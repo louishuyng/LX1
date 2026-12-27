@@ -1,6 +1,8 @@
 # System commands
 
-Lock the screen, put the Mac to sleep or empty the Trash from the main list. Type `lock screen`, `sleep` or `empty trash`.
+Lock the screen, put the Mac to sleep or empty the Trash from the main list. Type `lock screen`, `sleep` or `empty trash`. To find the Trash without deleting anything, type `trash` and select the *Trash* row.
+
+![The Trash row is selected in Muỗi’s results for “trash”.](media/steps/system-commands-trash.webp "Trash is selected in the launcher.")
 
 ## Lock or sleep
 
@@ -9,7 +11,7 @@ Lock the screen, put the Mac to sleep or empty the Trash from the main list. Typ
 | `lock screen` | Locks the screen at once |
 | `sleep` | Puts the Mac to sleep at once |
 
-Neither asks first. To lock, Muỗi presses macOS’s own shortcut, <kbd>⌃⌘Q</kbd>, and needs the Accessibility permission for that. The first time, press <kbd>↵</kbd> to open System Settings and allow it. Muỗi does not lock the screen by itself afterwards: press <kbd>↵</kbd> on *lock screen* again.
+Sleep runs without confirmation. To lock, Muỗi presses macOS’s own shortcut, <kbd>⌃⌘Q</kbd>, and needs the Accessibility permission for that. If Muỗi asks for permission, press <kbd>↵</kbd> to open System Settings and allow it. Muỗi does not lock the screen by itself afterwards: press <kbd>↵</kbd> on *lock screen* again.
 
 ## Open or empty the Trash
 
@@ -17,7 +19,10 @@ Type `trash`. <kbd>↵</kbd> opens the Trash in Finder and deletes nothing. To e
 
 1. Press <kbd>⇧⌘⌫</kbd> on *Trash*, or choose *empty…* from <kbd>⌘K</kbd>. The first time, macOS asks whether Muỗi may control Finder.
 2. Muỗi counts what is there and asks, for example, *Delete 12 items for good?* Read the number.
-3. Press <kbd>⇧⌘⌫</kbd> again to delete them, or <kbd>esc</kbd> to keep them.
+
+   ![Muỗi asks whether to delete 12 items for good and offers Esc to keep them.](media/steps/system-commands-confirm.webp "The confirmation shows an example count of 12. Esc keeps the items.")
+
+3. Press <kbd>⇧⌘⌫</kbd> again to delete them, or <kbd>Esc</kbd> to keep them.
 
 **There is no undo.** Deleted items leave the Trash and this Mac. <kbd>↵</kbd> does nothing on the question, and holding <kbd>⇧⌘⌫</kbd> does not answer it. If the number has changed by then, Muỗi deletes nothing and asks again with the new one.
 
@@ -30,7 +35,7 @@ Type `trash`. <kbd>↵</kbd> opens the Trash in Finder and deletes nothing. To e
 | *could not run the command* | Try again. If it stays, open the Trash in Finder |
 | *the Trash is empty* | Nothing |
 
-Closing Muỗi after you confirmed does not stop Finder.
+Once Finder starts deleting, closing Muỗi does not cancel it.
 
 ## Limits
 

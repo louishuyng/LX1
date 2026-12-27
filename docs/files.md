@@ -2,11 +2,15 @@
 
 Type part of a file or folder name in Muỗi, then select a result and press <kbd>↵</kbd>. If the main list does not show the one you want, press <kbd>⌘F</kbd> for the file results and their filters.
 
+![File results for hop dong include hợp đồng.](media/steps/files-results.webp "A name can match without its accents.")
+
 ## Search by name
 
 You do not need the accents: `hop dong` can find a name containing `hợp đồng`. Muỗi ranks matches by how closely the name fits and looks for similar names when an exact search falls short. It looks at names and modification dates, not the text inside files. In the main list, matching apps and links stay above matching files. Guesses for similar app or link names come below matching files.
 
 Press <kbd>⌘F</kbd> again to enter the filters. Use the arrow keys to move, <kbd>↵</kbd> to tick a filter and <kbd>Esc</kbd> to return to the list. Narrow by modification date, file type, folder or *starts a word*. Type and folder boxes can include or exclude matches. Use *clear all* to start over.
+
+![File filters with documents selected.](media/steps/files-filters.webp "⌘F moves into the filters.")
 
 | On a file result | Default key |
 |---|---|
