@@ -108,12 +108,12 @@ flowchart TD
 | `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed in home. Folders outside home are compared with the disk when the panel opens |
 | `links/links.blood` | Quick links: what one holds, finding and opening it |
 | `links/links_page.blood`, `link_files.blood` | The links view and its form, and links from and to a file that Raycast reads too |
-| `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding and pasting it, and why a name, a keyword or a text cannot stay |
-| `snippets/snippet_page.blood` | The snippets view and the row in the main list |
+| `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding, saving and pasting it, and why a name, a keyword or a text cannot stay |
+| `snippets/snippet_page.blood`, `snippet_form.blood` | The snippets view and the row in the main list, and the form with its preview. Its name and its text are edited on a pad, as a note is |
 | `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, snippets from and to a file, and what they need from the main loop. The thread of functions does the reading and writing |
 | `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
-| `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes |
+| `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |
 | `notes/note_window.blood`, `notes_run.blood` | The window that floats, the lists of notes, and what notes need from the main loop |
 | `ai/ai.blood`, `task.blood`, `worker.blood` | One question at a time to either AI, answered by a thread of its own so that the panel never waits |
 | `ai/chat.blood`, `chat_page.blood` | Asking the AI: the talk, what each key does, and how the page is drawn |

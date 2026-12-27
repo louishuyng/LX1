@@ -4,7 +4,7 @@ What changed for people who use Muỗi, newest first. The text under a version b
 
 ## Unreleased
 
-- **Snippets**: texts you use often. Type `/snippets` and press <kbd>⇧⌘I</kbd> to import them from a file, such as the one Raycast exports. Find a snippet by name or keyword and press <kbd>↵</kbd> to paste it.
+- **Snippets**: type `/snippets` to save text you use often or import a list from a file. Find a snippet by name or keyword and press <kbd>↵</kbd> to paste it.
 - **Calculator**: type `12*7`, `80 + 10%` or `5 km in miles`. The list shows the expression and its result. Press <kbd>↵</kbd> or use *copy result* in <kbd>⌘K</kbd> to copy what the row shows.
 - **Emoji and symbols**: type `/emoji`, then search in English or Vietnamese, with or without accents. Press <kbd>↵</kbd> to paste or <kbd>⇧⌘C</kbd> to copy. The last 16 you pasted appear first. Choose a skin tone in settings.
 - **Glass**: the screen behind Muỗi glows through it, and words stay easy to read. Pick *glass* or *solid* in settings, under *look*. With Reduce Transparency or Increase Contrast on in macOS, Muỗi is solid.

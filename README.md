@@ -151,7 +151,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
-| **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from. Imports the file Raycast exports | Type `/snippets`, then <kbd>⇧⌘I</kbd> |
+| **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from | Type `/snippets`, then <kbd>⌘N</kbd> |
 | **Extensions** | Lists, pages and forms from small programs in any language. Install one from the store with <kbd>↵</kbd>, or write your own. Each can have its own shortcut, and can be turned off in settings | Type its name, `/extensions` or `/store` |
 | **Functions** | Runs a script of your own by its name, asks for what it needs and shows what it prints. Reads the same header as Raycast's Script Commands. [Write a function](docs/functions.md) | Type its name, `new function` or `/functions` |
 | **Google** | Searches what you typed in your default browser | Type, then <kbd>⌘G</kbd> or click its tab |
@@ -265,7 +265,7 @@ Raycast does more, and most of it is free. Muỗi is for you if you want somethi
 | **Extensions** | Three in the store on day one, or your own in any language | [More than 3,000](https://www.raycast.com/pricing), in the free plan |
 | **File search** | By name, in your home folder or only in folders you choose | [By name or by content](https://manual.raycast.com/file-search) |
 | **Calculator** | Type a sum or unit conversion, then press <kbd>↵</kbd> to copy the result | [In the free plan](https://www.raycast.com/pricing) |
-| **Snippets** | Built in, from a file you import | [In the free plan](https://www.raycast.com/pricing) |
+| **Snippets** | Built in | [In the free plan](https://www.raycast.com/pricing) |
 | **Window management** | No | [In the free plan](https://www.raycast.com/pricing) |
 | **Quick links** | Built in, with import from Raycast | [Built in](https://manual.raycast.com/quicklinks) |
 | **Notes** | Markdown files in your own folder | [Free, with no limit on how many](https://manual.raycast.com/notes). Sync needs Pro |
