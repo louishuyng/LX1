@@ -8,6 +8,8 @@ Select text in the app where you wrote it and press <kbd>⌥I</kbd> to review a 
 2. Press <kbd>Tab</kbd> to try *improve writing*, *fix spelling*, *make shorter* or *make friendlier*. For a specific change, type what you want and press <kbd>↵</kbd> when the footer says *change it*.
 3. Press <kbd>↵</kbd> when the footer says *replace in* and names the app. If it says *copy*, paste the result yourself. Press <kbd>Esc</kbd> to leave without replacing the original.
 
+![Muỗi highlights “are” in “The lanterns are ready for dusk.”](media/steps/improve-review.webp "In this example, only one word changes. Press ↵ to replace the selection in TextEdit.")
+
 | Action | Default key |
 |---|---|
 | Try the next kind of edit | <kbd>Tab</kbd> |

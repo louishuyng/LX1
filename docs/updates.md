@@ -2,6 +2,8 @@
 
 Open settings with <kbd>⌘,</kbd>, choose *general* and turn off *update on its own* to stop automatic checks. It is on by default.
 
+![General settings showing this version selected and 1.1.2 beside the check button.](media/steps/version-now.webp "Select this version to see the installed version and check for an update.")
+
 ## Check or install manually
 
 1. In *general*, select *this version*.

@@ -6,6 +6,8 @@ Press <kbd>⌘,</kbd> and choose *look* to change Muỗi’s theme, background, 
 
 *Glass* is the default background. It lets what is behind the panel glow through a tint while the text stays opaque. Menus, dialogs, code and charts stay solid.
 
+![Look settings with glass selected under background.](media/steps/look-native.webp "The blue behind this window shows through the glass. Choose solid to hide it.")
+
 1. In settings, select *look* and press <kbd>↵</kbd>.
 2. Under *colour*, select *background*.
 3. Use the Left or Right arrow key to choose *solid* to turn glass off, or *glass* to turn it back on. Press <kbd>⌫</kbd> on that row to restore the default.
