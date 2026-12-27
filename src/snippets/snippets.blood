@@ -40,16 +40,52 @@ pub struct SnippetPaste { id: u64, parts: Vec<Part>, typed: Vec<str>, due: u64 =
 /// `off`: why nothing is saved until Muỗi starts again. The file on disk may still be good.
 pub struct Snippets {
     list: Vec<Snippet> = []
+    form: Option<SnippetForm> = .None
+    draft: Option<SnippetForm> = .None
     ask: SnippetAsk = .None
     paste: Option<SnippetPaste> = .None
     asking: Option<u64> = .None
     /// "Not now" to the question about pasting, until Muỗi quits.
     later: bool = false
+    /// The letter of ⌘C, ⌘X or ⌘V in the form that waits for the clipboard, 0 for none.
+    board: u32 = 0
     busy: bool = false
     failed: bool = false
     changed: bool = false
     off: str = ""
     say: str = ""
+}
+
+fn snippet_bar(s: State) -> str {
+    let .Some(f) = s.snips.form else { return s.query.clone() }
+    match f.sel { 0 => f.name.pad.text.clone(), 1 => f.keyword.clone(), _ => "" }
+}
+
+/// Whether the keys go to the name or the text of a snippet, which take whatever the user writes with. A keyword is
+/// found by plain letters.
+fn writes_snippet(s: State) -> bool { s.snips.form is .Some(f) && f.sel != 1 }
+
+/// Whether something else than the input method ended a word in the form since this was asked last.
+fn snippet_broke(mut s: State) -> bool {
+    let .Some(f) = std.mem.replace<Option<SnippetForm>>(mut s.snips.form, .None) else { return false }
+    let broke = f.name.pad.broke || f.text.pad.broke
+    f.name.pad.broke = false
+    f.text.pad.broke = false
+    s.snips.form = .Some(move f)
+    broke
+}
+
+/// Where the caret of the form stands in the panel.
+fn snippet_caret(s: State) -> ui.Rect {
+    let em = text_pt(s) * 0.605
+    let (left, top) = (PAD, head_h(s) + 19.0)
+    let .Some(f) = s.snips.form else { return ui.Rect { x: left, y: top, w: 1.5, h: text_pt(s) } }
+    let b = if f.sel == 0 { f.name } else { f.text }
+    let at = if b.pad.mark is .Some(m) { m.0 } else { b.pad.caret }
+    if f.sel == 0 { return ui.Rect { x: left + 35.0 + 6.0 * em + snip_x(b.pad.text, name_sight(s, b).0, at, (text_pt(s) + 2.0) * 0.605), y: 10.0, w: 1.5, h: head_h(s) } }
+    let lines = snip_near(s, b.pad.text, b.top, 0.0)
+    let row = snip_line(lines, at)
+    ui.Rect { x: left + TEXT_X + snip_x(b.pad.text, lines[row].0, at, em), y: top + snip_room(s).1 + TEXT_Y + (row.to_f32() - snip_line(lines, b.top).to_f32()) * line_h(s) - b.over, w: 1.5, h: line_h(s) }
 }
 
 fn shows_snippets(s: State) -> bool { s.view == View.Snippets && !is_slash(s.query) }
@@ -93,7 +129,34 @@ fn relist_snippets(mut s: State, id: u64) {
     select(mut s, at)
 }
 
+/// Why `item` was not saved, empty when it was.
+fn save_snippet(mut s: State, item: Snippet) -> str {
+    let (no, wants) = check_snippet(s.snips.list, item)
+    if no != "" { return no }
+    let saved = item.clone()
+    saved.name = std.text.trim(item.name)
+    saved.changed = s.uses.now
+    saved.wants = wants
+    if item.id == 0 {
+        if s.snips.list.len() >= SNIPPET_FILE_ROWS { return "up to 1,000 snippets" }
+        saved.id = 1
+        for l in s.snips.list { saved.id = std.num.max<u64>(saved.id, l.id + 1) }
+        if saved.id == std.u64.MAX { return "could not add this snippet" }
+        s.snips.list.push(saved.clone())
+    } else if snippet_place(s, item.id) is .Some(k) {
+        // The draft may be older than the last use.
+        saved.favorite = s.snips.list[k].favorite
+        saved.uses = s.snips.list[k].uses
+        saved.last = s.snips.list[k].last
+        s.snips.list[k] = saved.clone()
+    } else { return "that snippet is gone" }
+    relist_snippets(mut s, saved.id)
+    tell(mut s, true, "saved ${cut(saved.name, 24)}", "", Cue.Done)
+    ""
+}
+
 fn do_snippet(mut s: State, action: Action) {
+    if action == Action.NewSnippet { open_snippet_form(mut s, Snippet {}); return }
     if s.snips.off != "" { refuse(mut s, s.snips.off); return }
     if action == Action.ImportSnippets { s.snips.ask = SnippetAsk.Import; return }
     if action == Action.ExportSnippets { s.snips.ask = SnippetAsk.Export; return }
@@ -101,6 +164,8 @@ fn do_snippet(mut s: State, action: Action) {
     let .Some(k) = snippet_place(s, id) else { return }
     let item = s.snips.list[k].clone()
     match action {
+        .EditSnippet => open_snippet_form(mut s, item)
+        .DuplicateSnippet => open_snippet_form(mut s, Snippet { name: "${item.name} copy", text: item.text.clone() })
         .FavoriteSnippet => { s.snips.list[k].favorite = !item.favorite; relist_snippets(mut s, id) }
         .DeleteSnippet => { s.uses.list.retain(|u| u.id != "snippet:$id"); s.uses.changed = true; s.snips.list.retain(|l| l.id != id); relist_snippets(mut s, 0); tell(mut s, true, "deleted ${cut(item.name, 24)}", "", Cue.Delete) }
         _ => {}
@@ -237,4 +302,13 @@ fn paste_snippet(mut s: State, board: Obj, front: i32, now: u64) -> u64 needs { 
         s.cue = .Some(Cue.Done)
     } else { not_pasted(mut s, "could not copy this snippet") }
     4
+}
+
+test "saving a snippet draft keeps current usage and favorite" {
+    let s = test_state([])
+    s.snips.list = [Snippet { id: 1, name: "Letter", text: "Old", favorite: true, uses: 4, last: 7 }]
+    assert save_snippet(mut s, Snippet { id: 1, name: "Reply", text: "New", keyword: ";reply" }) == ""
+    let item = s.snips.list[0]
+    assert item.name == "Reply" && item.text == "New" && item.keyword == ";reply"
+    assert item.favorite && item.uses == 4 && item.last == 7
 }
