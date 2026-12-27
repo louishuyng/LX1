@@ -1,13 +1,10 @@
-/// The list leaves the compact bar as one heavy mouthful of blood, and the bar swallows it again.
+/// Typing lets the list out of the compact bar as one heavy mouthful of blood.
 /// What clings behind it, the threads, and what hangs under it, the drops, follow on springs.
 namespace muoi
 
 /// Points of the panel's lower edge that stay under the drops at rest.
 const FILM: f32 = 1.5
 const STEP_S: f32 = 1.0 / 240.0
-/// At rest the heaviest drops swell now and then.
-const SWELL_WAIT_NS: u64 = 5_200_000_000
-const SWELL_S: f32 = 3.2
 const DROP_STEPS: u64 = 18
 const THREAD_BEADS: u64 = 20
 
@@ -39,10 +36,8 @@ pub struct Gulp {
     rush: f32 = 0.0
     drops: Vec<Hanger> = []
     threads: Vec<Cling> = []
-    /// Clock time of the last step, and of the next swell.
+    /// Clock time of the last step.
     last: u64 = 0
-    next: u64 = 0
-    swell: Option<f32> = .None
     moves: bool = false
 }
 
@@ -153,16 +148,10 @@ fn Gulp.step(mut g: Gulp, dt: f32) {
     g.rush = toward(g.rush, speed, dt, if speed > g.rush { 0.028 } else { 0.12 })
     g.shape()
     let closing = g.fall.goal < 0.5
-    let swollen: f32 = 0.0
-    if g.swell is .Some(t) {
-        let (wave, _) = std.f32.sin_cos(std.f32.PI * ui.clamp01(t / SWELL_S))
-        swollen = wave * wave
-        g.swell = if t > SWELL_S { .None } else { .Some(t + dt) }
-    }
     let free = ui.clamp01(1.0 - g.fall.x * 1.15)
     for i in 0..g.drops.len() {
         let d = g.drops[i]
-        d.len.goal = d.rest * free + (if d.rest > 15.0 { 9.0 * swollen * free } else { 0.0 }) + g.rush * d.lead * (if closing { 0.45 } else { 1.0 })
+        d.len.goal = d.rest * free + g.rush * d.lead * (if closing { 0.45 } else { 1.0 })
         d.len.step(dt)
         g.drops[i] = d
     }
@@ -202,7 +191,7 @@ fn Cling.follow(mut t: Cling, behind: f32, rush: f32, closing: bool, h: f32, dt:
 }
 
 fn Gulp.rests(g: Gulp) -> bool {
-    if g.swell is .Some(_) || !g.fall.rests(0.0015) || g.rush > 0.004 { return false }
+    if !g.fall.rests(0.0015) || g.rush > 0.004 { return false }
     for d in g.drops { if !d.len.rests(0.15) { return false } }
     if g.fall.goal > 0.5 { for t in g.threads { if t.joined || t.up.x > 0.2 || t.tail.x > 0.2 { return false } } }
     true
@@ -213,7 +202,6 @@ fn Gulp.land(mut g: Gulp) {
     let open = g.fall.goal > 0.5
     g.fall = Spring { x: g.fall.goal, goal: g.fall.goal, stiff: g.fall.stiff, damp: 1.0 }
     g.rush = 0.0
-    g.swell = .None
     g.moves = false
     for i in 0..g.drops.len() { let d = g.drops[i]; d.len.x = if open { 0.0 } else { d.rest }; d.len.goal = d.len.x; d.len.v = 0.0; g.drops[i] = d }
     for i in 0..g.threads.len() { let t = g.threads[i]; t.joined = !open; t.thin = 0.0; t.up.x = 0.0; t.up.v = 0.0; t.tail.x = 0.0; t.tail.v = 0.0; g.threads[i] = t }
@@ -229,9 +217,8 @@ fn run_gulp(mut s: State, now: u64) -> bool {
         s.gulp.fall.goal = goal
         s.gulp.land()
     }
-    if !s.shown || s.reduced || is_box(s) {
+    if !s.shown || s.reduced || is_box(s) || s.query.len() == 0 {
         s.gulp.last = 0
-        s.gulp.next = 0
         if s.gulp.fall.goal == goal && !s.gulp.moves { return false }
         s.gulp.fall.goal = goal
         s.gulp.land()
@@ -240,16 +227,9 @@ fn run_gulp(mut s: State, now: u64) -> bool {
     if s.gulp.fall.goal != goal {
         s.gulp.fall.goal = goal
         s.gulp.fall.stiff = if goal > 0.5 { 23.0 } else { 19.0 }
-        s.gulp.swell = .None
-        s.gulp.moves = true
-    } else if !s.gulp.moves && s.rolled {
-        if s.gulp.next == 0 { s.gulp.next = now + SWELL_WAIT_NS }
-        if now < s.gulp.next { return false }
-        s.gulp.swell = .Some(0.0)
         s.gulp.moves = true
     }
     if !s.gulp.moves { return false }
-    s.gulp.next = 0
     let left = if s.gulp.last == 0 { STEP_S } else { std.num.min<f32>(0.05, (now - s.gulp.last).to_f32() / 1_000_000_000.0) }
     s.gulp.last = now
     while left > 0.0 {
@@ -264,7 +244,7 @@ fn run_gulp(mut s: State, now: u64) -> bool {
 }
 
 /// The list is on its way out or in.
-fn is_pouring(s: State) -> bool { s.gulp.moves && (s.gulp.fall.goal > 0.5 || s.gulp.fall.x > 0.0001) }
+fn is_pouring(s: State) -> bool { s.gulp.moves && s.query.len() > 0 }
 
 /// How far down the panel its words show: the blood has passed there.
 fn bared(s: State) -> f32 {
@@ -293,7 +273,7 @@ fn draw_ground(s: State, lk: Look, mut v: ui.View<Msg>) {
 }
 
 fn draw_gulp(s: State, lk: Look, mut v: ui.View<Msg>) {
-    if s.gulp.xs.len() == 0 || is_box(s) || !s.rolled && !is_pouring(s) { return }
+    if !is_pouring(s) { return }
     let g = s.gulp
     let dy = bar_h(s)
     let red = c(lk.p.accent)
@@ -310,10 +290,10 @@ fn draw_gulp(s: State, lk: Look, mut v: ui.View<Msg>) {
         mid.push((f + b) / 2.0)
     }
     let mesh = Mesh {}
-    if is_pouring(s) { for t in g.threads { draw_cling(g, t, back, dy, red, wine, mut mesh) } }
+    for t in g.threads { draw_cling(g, t, back, dy, red, wine, mut mesh) }
     mesh.band(g.xs, back, mid, dy, wine, half_way, (false, true))
     mesh.band(g.xs, mid, front, dy, half_way, red, (true, false))
-    if is_pouring(s) { engrave_gulp(g, front, back, dy, faint_ink(c(darker(lk.p.accent, 0.18)), 0.75), mut mesh) }
+    engrave_gulp(g, front, back, dy, faint_ink(c(darker(lk.p.accent, 0.18)), 0.75), mut mesh)
     for d in g.drops {
         let y = g.at(front, d.x)
         let h = d.flare * 0.8
@@ -408,6 +388,26 @@ fn draw_cling(g: Gulp, t: Cling, back: Vec<f32>, dy: f32, red: ui.Color, wine: u
 
 /// Lets `g` run for `ms`, a frame at a time.
 fn let_run(mut g: Gulp, ms: u64) { for _ in 0..ms * 240 / 1000 { g.step(STEP_S) } }
+
+test "compact stays still until typing and clears the drops immediately" {
+    let s = test_state([])
+    s.taste.compact = true
+    s.shown = true
+    open_view(mut s, View.Open)
+    let cmds = ui.Cmds.new<Msg>()
+    let _ = run_gulp(mut s, 1)
+    assert s.rolled && !run_gulp(mut s, 8_000_000_000) && !is_pouring(s)
+    on(mut s, .Query("a"), mut cmds)
+    assert run_gulp(mut s, 8_100_000_000) && is_pouring(s)
+    on(mut s, .Query(""), mut cmds)
+    let _ = run_gulp(mut s, 8_200_000_000)
+    assert s.rolled && !s.gulp.moves && !is_pouring(s)
+    for view in [View.Settings, View.Monitor, View.Links] {
+        on(mut s, .Go(view), mut cmds)
+        let _ = run_gulp(mut s, 9_000_000_000)
+        assert !s.rolled && !s.gulp.moves && s.flow.kind != Pour.Drip
+    }
+}
 
 test "the blood opens the list, never leaves the panel, and comes to rest" {
     let g = new_gulp(680.0, 560.0)

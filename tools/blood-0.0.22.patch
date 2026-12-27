@@ -1,0 +1,126 @@
+--- a/pkg/ui/mac/metal_mac.m
++++ b/pkg/ui/mac/metal_mac.m
+@@ -5350,6 +5350,20 @@
+     return m;
+ }
+
++void ui_metal_replace_layer(UiMetal *m, void *layer) {
++    CAMetalLayer *fresh = (__bridge CAMetalLayer *)layer;
++    CAMetalLayer *old = m->layer;
++    fresh.device = old.device;
++    fresh.pixelFormat = old.pixelFormat;
++    fresh.framebufferOnly = old.framebufferOnly;
++    fresh.opaque = old.opaque;
++    fresh.colorspace = old.colorspace;
++    fresh.contentsScale = old.contentsScale;
++    fresh.drawableSize = old.drawableSize;
++    fresh.maximumDrawableCount = old.maximumDrawableCount;
++    m->layer = fresh;
++}
++
+ void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale) {
+     if (!m) return;
+     float next_scale = (isfinite(scale) && scale > 0.0f) ? scale : m->scale;
+--- a/pkg/ui/mac/shell_mac.m
++++ b/pkg/ui/mac/shell_mac.m
+@@ -2357,6 +2357,7 @@
+             if (s->activating) mask &= ~NSWindowStyleMaskNonactivatingPanel;
+             UiPanel *panel = [[UiPanel alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+             panel.floatingPanel = YES;
++            panel.animationBehavior = NSWindowAnimationBehaviorNone;
+             panel.allowsKey = !s->no_key;
+             panel.level = NSFloatingWindowLevel;
+             panel.hidesOnDeactivate = NO;
+@@ -2368,7 +2369,6 @@
+                 panel.collectionBehavior |= NSWindowCollectionBehaviorIgnoresCycle;
+                 panel.canHide = NO;
+                 panel.hasShadow = NO;
+-                panel.animationBehavior = NSWindowAnimationBehaviorNone;
+             }
+             win = panel;
+         } else {
+@@ -2514,6 +2514,15 @@
+             shell_clear_pointer_latch(s);
+             set_display_link_active(s, false);
+             [s->window orderOut:nil];
++            if (s->is_panel && s->metal && s->metal_view) {
++                CAMetalLayer *fresh = [CAMetalLayer layer];
++                [CATransaction begin];
++                [CATransaction setDisableActions:YES];
++                fresh.frame = s->metal_view.layer.frame;
++                ui_metal_replace_layer(s->metal, (__bridge void *)fresh);
++                s->metal_view.layer = fresh;
++                [CATransaction commit];
++            }
+         } else if (s->no_key) {
+             [s->window orderFrontRegardless];
+         } else if (s->is_panel && !s->activating) {
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -76,6 +76,7 @@
+ // Metal renderer internal C interface (metal_mac.m -> shell_mac.m).
+ typedef struct UiMetal UiMetal;
+ UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32_t height_pt, float scale, bool headless);
++void     ui_metal_replace_layer(UiMetal *m, void *layer);
+ void     ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale);
+ uint64_t ui_metal_render(
+     UiMetal *m,
+--- a/pkg/ui/app/runner.blood
++++ b/pkg/ui/app/runner.blood
+@@ -170,6 +170,10 @@
+ @budget(max_heap_allocs: 0)
+ priv fn slot_needs_disarm<WinId, Msg>(lw: ui.app.WindowSlot<WinId, Msg>) -> bool {
+     lw.sh.needs_active_disarm(slot_wants_display_link(lw.session))
++}
++
++priv fn can_present<WinId, Msg>(lw: ui.app.WindowSlot<WinId, Msg>, headless: bool) -> bool {
++    std.os.target_os() != OS_MACOS || headless || lw.pending_reveal || lw.host_vis is .Visible
+ }
+
+ priv fn present_slot<WinId, Msg>(mut lw: ui.app.WindowSlot<WinId, Msg>, kind: ui.engine.FrameKind) needs { ui.WindowHost } {
+@@ -963,8 +967,9 @@
+ priv fn advance_step<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.TurnPump<Msg> needs { ui.WindowHost } {
+     while r.cur_slot < r.live.len() {
+         let ix = r.cur_slot
+-        if !r.live[ix].session.has_work() && !r.live[ix].opened_this_turn && !r.live[ix].sh.has_pending_submit() {
+-            if slot_needs_disarm(r.live[ix]) {
++        let present = can_present(r.live[ix], r.headless)
++        if !r.live[ix].session.has_work() && !r.live[ix].opened_this_turn && !(present && r.live[ix].sh.has_pending_submit()) {
++            if present && slot_needs_disarm(r.live[ix]) {
+                 present_slot(mut r.live[ix], ui.engine.FrameKind.Idle)
+             }
+             r.cur_slot += 1u64
+@@ -986,7 +991,7 @@
+         r.live[ix].session.scene.slab.laid.end_host()
+         r.live[ix].session.dirty = false
+         r.live[ix].opened_this_turn = false
+-        present_slot(mut r.live[ix], kind)
++        if present { present_slot(mut r.live[ix], kind) }
+         if r.live[ix].session.quit() { r.quit_flag = true }
+         r.cur_slot += 1u64
+     }
+@@ -1020,7 +1025,7 @@
+     r.live[ix].session.scene.slab.laid.end_host()
+     r.live[ix].session.dirty = false
+     r.live[ix].opened_this_turn = false
+-    present_slot(mut r.live[ix], kind)
++    if can_present(r.live[ix], r.headless) { present_slot(mut r.live[ix], kind) }
+     if r.live[ix].session.quit() { r.quit_flag = true }
+     r.cur_slot += 1u64
+     r.phase = .Stepping
+@@ -1242,12 +1247,13 @@
+     let best = ui.Wakeup.wait_ms(r.sh.wakeup(), r.now_ns(), cap)
+     let i: u64 = 0u64
+     while i < r.live.len() {
+-        if r.live[i].session.has_work() || r.live[i].sh.has_pending_submit() {
++        let present = can_present(r.live[i], r.headless)
++        if r.live[i].session.has_work() || (present && r.live[i].sh.has_pending_submit()) {
+             return 0u64
+         }
+         // Active animations/scrolls/drift wait for the next host display-link EV_TICK; do not
+         // busy-spin with wait_ms = 0 when the session itself has no pending work.
+-        if (r.live[i].session.scene.wants_frame_now() || slot_needs_disarm(r.live[i])) && ui.app.ACTIVE_WAIT_MS < best {
++        if present && (r.live[i].session.scene.wants_frame_now() || slot_needs_disarm(r.live[i])) && ui.app.ACTIVE_WAIT_MS < best {
+             best = ui.app.ACTIVE_WAIT_MS
+         }
+         if r.live[i].session.scene.next_deadline_ns() is .Some(deadline_ns) {

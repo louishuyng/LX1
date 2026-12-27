@@ -22,6 +22,12 @@ make check
 
 `make check` runs the type checker, the rules of the folders, a proof of the update and every test. The first run takes longer because it fetches the packages.
 
+With Blood 0.0.22, `make app` builds a temporary copy of the locked packages with [a panel fix](tools/blood-0.0.22.patch) for [Blood #3631](https://github.com/anomalyco/blood/issues/3631). It leaves the package cache untouched. The next compiler version skips this step. When upgrading, repeat the rapid close and reopen test with Glass and Solid, then remove the patch and build helper.
+
+Run `MUOI_PERF_GATE=1 MUOI_SAMPLE_PROCESSES=1 BLOOD_NO_VERDICT_CACHE=1 blood test . -k performance --release --show-output` on an idle Mac. The launcher handlers and batched Monitor sampler must each finish 95% of turns in under 5 ms. Neither test measures the time to display a frame.
+
+Run `python3 tools/panel-trial.py` separately. It opens real windows with synthetic input and private profiles for Glass and Solid. Leave the Mac alone while it runs. It flags warm opens or closes at 1 second, p95 at 100 ms, or an 8 MiB rise in median RSS between cycles 16–30 and 76–90. These are regression thresholds, not proof that the app never leaks.
+
 | Command | What it does |
 |---|---|
 | `make check` | Checks types, ownership, the rules and the proof, then runs the tests |

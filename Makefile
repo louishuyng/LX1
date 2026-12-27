@@ -61,7 +61,11 @@ check:
 app:
 	$(BLOOD) pkg fetch
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
+ifeq ($(BLOOD_VERSION),0.0.22)
+	sh tools/build-panel.sh "$(BLOOD)" "$(CURDIR)/$(APP)/Contents/MacOS/Muoi"
+else
 	$(BLOOD) build muoi.main -o $(APP)/Contents/MacOS/Muoi
+endif
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	cp app/emoji.tsv app/Unicode-LICENSE.txt $(APP)/Contents/Resources/
