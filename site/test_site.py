@@ -208,6 +208,17 @@ class WholeSite(unittest.TestCase):
         for name in ("sitemap.xml", "llms.txt", "search.json", "docs/index.html"):
             self.assertIn("omorrow", self.built(name))
 
+    def test_a_clip_loads_nothing_before_it_is_seen(self):
+        self.assertEqual(self.build()[1], [])
+        clip = [a for tag, a in Tags(self.built("docs/extensions/index.html")).tags if tag == "video"]
+        self.assertEqual(len(clip), 1)
+        self.assertEqual({k: clip[0].get(k, "") for k in ("preload", "autoplay", "width", "height")}, {"preload": "none", "autoplay": "", "width": "800", "height": "500"})
+        self.assertTrue({"muted", "controls", "playsinline"} <= set(clip[0]))
+        self.assertRegex(clip[0]["src"], r"^/muoi/assets/clips/extensions\.mp4\?v=")
+        self.assertNotIn("<video", self.built("docs/privacy/index.html"))
+        os.remove(self.path("site/clips/extensions.mp4"))
+        self.stops("site/clips/extensions.mp4: this file is missing")
+
     def test_no_section_stands_on_two_pages(self):
         self.build()
         words = "Each argument is one JSON object on one line."

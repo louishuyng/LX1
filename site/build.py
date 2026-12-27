@@ -125,7 +125,7 @@ class Page:
         self.title, self.about, self.group, self.file = fields["title"], fields["about"], group, file
         self.start, self.level, _, self.anchor = file.heads[k]
         self.end = next((i for i, level, _, _ in file.heads[k + 1:] if level <= self.level), len(file.lines))
-        self.toc = []
+        self.toc, self.clip = [], fields.get("clip")
 
 
 class Docs:
@@ -294,9 +294,19 @@ class Docs:
         store = example and self.site.store.at.get(example[1])
         shown = '<p class="also"><a href="/store/%s/">%s in the store</a></p>' % (store["id"], esc(store["title"])) if store else ""
         name = 'Muỗi d<span class="bit">o</span>cs' if page.at == "/docs/" else esc(page.name)
-        return self.site.fill("docs.html", NAV=self.nav(page), PATH=path, MD=self.md(page), NAME=name, ASKS=esc(page.asks), TOC=toc,
+        return self.site.fill("docs.html", NAV=self.nav(page), PATH=path, MD=self.md(page), NAME=name, ASKS=esc(page.asks), TOC=toc, CLIP=self.clip(page),
                               BODY=body + shown, NEAR="".join(near), EDIT="%s/edit/main/%s" % (REPO, page.file.path),
                               FULL=self.site.art("belly-full.webp"), ASLEEP=self.site.art("blink-2.webp"))
+
+    def clip(self, page):
+        """The clip of a page. Without a script, or with Reduce Motion, it is a still picture with controls."""
+        if not page.clip:
+            return ""
+        (name, words), path = page.clip, "site/clips/%s" % page.clip[0]
+        wide, high = size(read(path + ".webp", raw=True), path + ".webp")
+        film, still = (self.site.asset("clips/" + name + end, read(path + end, raw=True)) for end in (".mp4", ".webp"))
+        return ('<figure class="clip"><video src="%s" poster="%s" width="%d" height="%d" muted playsinline controls preload="none" '
+                'aria-labelledby="x-clip"></video><figcaption id="x-clip">%s</figcaption></figure>') % (film, still, wide, high, esc(words))
 
     def parent(self, page):
         over = self.at.get(re.sub(r"[^/]+/$", "", page.at))
