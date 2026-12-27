@@ -15,7 +15,7 @@ pub struct Menu { open: bool = false, sel: u64 = 0, armed: bool = false, typed: 
 pub enum Job { None, Run { app: u64, action: Action }, Reveal(str), CopyPath(str), CopyResult(str) }
 
 @derive(Copy, Eq)
-pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult, EmptyTrash, Bring(BringAction) }
+pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult, EmptyTrash, EmojiPaste, EmojiCopy, Bring(BringAction) }
 
 /// `live`: the app has a process. Menu bar apps have one without being marked as running.
 fn actions_for(app: App, live: bool, on: Vec<Feature>) -> Vec<Action> {
@@ -40,8 +40,8 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Quit => "quit"
         .ForceQuit => if armed { "again, unsaved work is lost" } else { "force quit…" }
         .Trash | .DropNote | .DropFn => if armed { "again to move it" } else { "move to Trash…" }
-        .Paste => "paste"
-        .Copy | .CopyOutput => "copy"
+        .Paste | .EmojiPaste => "paste"
+        .Copy | .CopyOutput | .EmojiCopy => "copy"
         .CopyResult => "copy result"
         .Bring(a) => bring_text(s, a)
         .PinClip => if selected_clip(s) is .Some(id) && clip_at(s, id) is .Some(i) && s.clip.clips.list[i].pinned { "remove from favorites" } else { "add to favorites" }
@@ -73,7 +73,8 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
 fn action_key(a: Action) -> Option<u64> {
     match a {
         .Finder => .Some(FINDER)
-        .CopyPath | .Copy | .CopyLink | .CopyOutput | .CopyResult => .Some(COPY_ITEM)
+        .CopyPath | .Copy | .CopyLink | .CopyOutput | .CopyResult | .EmojiCopy => .Some(COPY_ITEM)
+        .EmojiPaste => .Some(EMOJI_PASTE)
         .EditFn => .Some(EDIT_FUNCTION)
         .FnKey => .Some(SETTINGS)
         .HideFn => .Some(HIDE_FUNCTION)
@@ -124,6 +125,9 @@ fn can_act(s: State) -> bool { !in_settings(s) && !holds_note(s) && !is_box(s) &
 /// What ⌘K offers for the selected row; empty when it offers nothing.
 fn selected_actions(s: State) -> Vec<Action> {
     if s.view == View.Import { return bring_actions(s) }
+    if shows_emoji(s) {
+        return if s.access.step != AccessStep.Asking && picked_emoji(s.emoji) is .Some(_) { [Action.EmojiPaste, Action.EmojiCopy] } else { [] }
+    }
     if ext_pane(s) is .Some(pane) {
         let deeds: Vec<Action> = []
         if s.rows.len() > 0 || !(pane.screen is .List { .. }) { for i in 0..ext_actions(pane.screen).len() { deeds.push(Action.Deed(i)) } }
@@ -247,6 +251,7 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
     match action {
         .EmptyTrash => { let _ = act_trash(mut s, .EmptyTrash, mut cmds); return }
         .EditSnippet | .FavoriteSnippet | .DuplicateSnippet | .NewSnippet | .ImportSnippets | .ExportSnippets | .DeleteSnippet => { do_snippet(mut s, action); cmds.focus(bar_id(s)); return }
+        .EmojiPaste | .EmojiCopy => { ask_emoji_output(mut s, action == Action.EmojiPaste); return }
         .OpenIt => { if holds_fn(s) { enter_fn(mut s) } else { open_nth(mut s, s.sel, mut cmds) }; return }
         .EditFn => { on_fn(mut s, .Edit, mut cmds); return }
         .FnKey => { if fn_in_hand(s) is .Some(k) { set_up_fn(mut s, k, mut cmds) }; return }
@@ -328,7 +333,7 @@ fn needs_press(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
         .Escape => s.fns.sure || s.snips.form is .Some(f) && f.sure || s.links.form is .Some(form) && form.sure || ext_form(s) is .Some(pane) && pane.sure
         _ => false
     }
-    counts_once || bindings(s).any(|b| s.keys[b.0] == .Some(Chord { key, mods }) && (loses(b.1) || b.1 is .Complete && ext_type(s) is .Some(_)))
+    counts_once || bindings(s).any(|b| s.keys[b.0] == .Some(Chord { key, mods }) && (loses(b.1) || b.1 is .Act(.EmojiPaste) || b.1 is .Act(.EmojiCopy) || b.1 is .Complete && ext_type(s) is .Some(_)))
 }
 
 /// Shows a file or an app in its folder.
@@ -407,6 +412,7 @@ fn find_id() -> ui.Id { ui.key("root").child("menuw").child("menu").child("find"
 
 fn menu_title(s: State) -> str {
     if s.view == View.Import { return if s.sel < s.bring.batch.items.len() { s.bring.batch.items[bring_index(s, s.sel)].name.clone() } else { view_word(View.Import) } }
+    if shows_emoji(s) && picked_emoji(s.emoji) is .Some(i) { return emoji_display(s.emoji, i, 3) }
     if ext_pane(s) is .Some(pane) && !(pane.screen is .List { .. }) { return ext_title(pane.screen) }
     if holds_fn(s) { return fn_word(s) }
     if s.sel >= s.rows.len() { return "" }

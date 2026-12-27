@@ -1,0 +1,98 @@
+namespace muoi
+
+
+struct EmojiTurnTrial { clock: u64 = 0 }
+
+fn trial_turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<Vec<str>>, replies: std.sync.Channel<Vec<str>>, move event: Msg, mut result: EmojiTurnTrial)
+    needs { ui.WindowHost, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    if r.is_open(Win.Panel) { let _ = r.send(mut s, Win.Panel, move event, on) }
+    r.wake_now()
+    let _ = r.next(mut s, { _s, mut sh => sh.window(Win.Panel, "Emoji trial", 720.0, 520.0) }, draw, on)
+    let _ = run_emoji(mut s, mut r, ask, replies)
+    result.clock = std.num.max<u64>(result.clock, std.sys.Clock.now() - began)
+}
+
+test "emoji headless launcher turns" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.reduced = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let tmp = std.test.TempDir.with_prefix("muoi-emoji-trial")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let app = tmp.path()
+        let path = "$app/Contents/Resources"
+        std.sys.Fs.make_dir_all(path)?
+        let row = "🦟\tanimals\t\tmosquito\tinsect\tcon muỗi\t\t11.0\n"
+        let data = ""
+        for _ in 0..192 { data = "$data$row" }
+        std.sys.write_text("$path/emoji.tsv", data)?
+        let asks = std.sync.Channel.new<Vec<str>>(1)
+        let replies = std.sync.Channel.new<Vec<str>>(1)
+        let ask = asks.sink()
+        let sender = replies.sink()
+        scope {
+            let worker = fork { load_emoji(app, asks, sender) }
+            let opening = EmojiTurnTrial {}
+            trial_turn(mut s, mut r, ask, replies, .Boot, mut opening)
+            assert r.is_open(Win.Panel)
+            opening.clock = 0
+            trial_turn(mut s, mut r, ask, replies, .Go(View.Emoji), mut opening)
+            for _ in 0..300 {
+                trial_turn(mut s, mut r, ask, replies, .Tick, mut opening)
+                if s.emoji.loaded && s.emoji.applied == s.emoji.serial { break }
+            }
+            assert emoji_display_count(s.emoji) == 192 && s.emoji.lines.len() > 1
+            let typing = EmojiTurnTrial {}
+            for q in ["m", "mu", "muỗ", "muỗi", "muỗ", "mu", "m", ""] {
+                trial_turn(mut s, mut r, ask, replies, .Query(q.clone()), mut typing)
+            }
+            for _ in 0..300 {
+                trial_turn(mut s, mut r, ask, replies, .Tick, mut typing)
+                if s.emoji.applied == s.emoji.serial { break }
+            }
+            assert s.emoji.applied == s.emoji.serial && s.emoji.lines.len() > 1
+            let scrolling = EmojiTurnTrial {}
+            for _ in 0..s.emoji.lines.len() + 1 {
+                trial_turn(mut s, mut r, ask, replies, .Wheel(0.0, 42.0, true), mut scrolling)
+            }
+            assert s.emoji.slide.at == emoji_lay(s).last_stop() && s.emoji.slide.at > 0.0
+            std.sys.Stdio.eprintln("slowest wall ns: opening ${opening.clock}, typing and deleting ${typing.clock}, scrolling ${scrolling.clock}")
+            let picked = picked_emoji(s.emoji) ?? emoji_display_count(s.emoji)
+            assert picked < emoji_display_count(s.emoji)
+            let remapped = Chord { key: char_key(106u32), mods: ui.Mods { cmd: true, shift: true } }
+            s.keys[COPY_ITEM] = .Some(remapped)
+            assert chord_of(s, .EmojiCopy) == .Some(remapped)
+            assert bindings(s).contains((COPY_ITEM, Msg.Act(.EmojiCopy)))
+            assert needs_press(s, remapped.key, remapped.mods)
+            let _ = r.send(mut s, Win.Panel, .Open, on)
+            assert s.emoji.output == .Some((picked, true))
+            let _ = r.send(mut s, Win.Panel, .Act(.EmojiCopy), on)
+            assert s.emoji.output == .Some((picked, true))
+            s.emoji.output = .None
+            let _ = r.send(mut s, Win.Panel, .Menu, on)
+            assert s.menu.open && menu_rows(s).len() == 2
+            let _ = r.send(mut s, Win.Panel, .MenuPick(1), on)
+            assert s.emoji.output == .Some((picked, false))
+            s.emoji.output = .None
+            s.reduced = false
+            r.invalidate(Win.Panel)
+            let motion = EmojiTurnTrial {}
+            trial_turn(mut s, mut r, ask, replies, .Tick, mut motion)
+            trial_turn(mut s, mut r, ask, replies, .Right, mut motion)
+            assert picked_emoji(s.emoji) != .Some(picked)
+            s.reduced = true
+            r.invalidate(Win.Panel)
+            trial_turn(mut s, mut r, ask, replies, .Left, mut motion)
+            assert picked_emoji(s.emoji) == .Some(picked)
+            ask.close()
+            worker.join_ok()
+        }
+        sender.release()
+        ask.release()
+        asks.release()
+        replies.release()
+    }
+}

@@ -9,6 +9,7 @@ What changed for people who use Muỗi, newest first. The text under a version b
 - **Linked functions**: Muỗi runs the script by its real path. It looks for relative folders and nearby files beside the script, not beside the link.
 - **Snippets**: type `/snippets` to save text you use often or import a list from a file. Find a snippet by name or keyword and press <kbd>↵</kbd> to paste it.
 - **Calculator**: type `12*7`, `80 + 10%` or `5 km in miles`. The list shows the expression and its result. Press <kbd>↵</kbd> or use *copy result* in <kbd>⌘K</kbd> to copy what the row shows.
+- **Emoji and symbols**: type `/emoji`, then search in English or Vietnamese, with or without accents. Press <kbd>↵</kbd> to paste or <kbd>⇧⌘C</kbd> to copy. The last 16 you pasted appear first. Choose a skin tone in settings.
 - **Glass**: the screen behind Muỗi glows through it, and words stay easy to read. Pick *glass* or *solid* in settings, under *look*. With Reduce Transparency or Increase Contrast on in macOS, Muỗi is solid.
 - **Links in notes**: a task box or an earlier bracket no longer turns the words before a link into part of it.
 - **Quick links with VoiceOver**: in `/links`, each row says its name and whether it is selected.

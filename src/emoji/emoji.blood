@@ -1,0 +1,356 @@
+/// The bundled emoji catalogue and its bilingual search.
+namespace muoi
+
+const EMOJI_MARK_BONUS: u64 = 20
+
+fn mac_emoji_major(version: str) -> u64 {
+    let parts = version.trim().split(".")
+    if parts.len() < 2 || parts.len() > 3 { return 15 }
+    for part in parts { if (std.num.parse_u64(part) ?? 1_000_000) >= 1_000_000 { return 15 } }
+    let major = std.num.parse_u64(parts[0]) ?? 0
+    let minor = std.num.parse_u64(parts[1]) ?? 0
+    if major > 26 || major == 26 && minor >= 4 { 17 }
+    else if major > 15 || major == 15 && minor >= 4 { 16 }
+    else { 15 }
+}
+
+fn emoji_available(version: str, major_limit: u64) -> bool {
+    let parts = version.split(".")
+    if parts.len() != 2 { return false }
+    let major = std.num.parse_u64(parts[0]) ?? 99
+    let minor = std.num.parse_u64(parts[1]) ?? 99
+    major < 15 || major == 15 && minor <= 1 || major > 15 && major <= major_limit && minor == 0
+}
+
+fn emoji_field(row: str, n: u64) -> str {
+    let from: u64 = 0
+    for k in 0..n + 1 {
+        let rest = row[from..row.len()]
+        let end = std.text.find(rest, "\t") ?? rest.len()
+        if k == n { return rest[0..end].clone() }
+        if end == rest.len() { return "" }
+        from += end + 1
+    }
+    ""
+}
+
+fn add_emoji_word(mut packed: str, text: str) {
+    let raw = std.text.lower(text)
+    let folded = plain(raw)
+    packed = "$packed$raw\t$folded\t"
+}
+
+fn parse_emoji(text: str, major_limit: u64) -> Vec<str> {
+    let rows: Vec<str> = []
+    for line in text.split("\n") {
+        let cols = line.split("\t")
+        if cols.len() != 8 || cols[0].len() == 0 || cols[3].len() == 0 || cols[5].len() == 0 || !emoji_available(cols[7], major_limit) { continue }
+        rows.push(line.clone())
+    }
+    rows
+}
+
+fn emoji_search_words(line: str) -> str {
+    let cols = line.split("\t")
+    let packed = ""
+    add_emoji_word(mut packed, cols[3])
+    let name = cols[5]
+    add_emoji_word(mut packed, name)
+    let alias = name.clone()
+    for article in ["con ", "quả ", "cây ", "bao ", "bông ", "cái "] {
+        if name.starts_with(article) { alias = name[article.len()..name.len()].clone(); break }
+    }
+    add_emoji_word(mut packed, alias)
+    for k in [4u64, 6] {
+        for word in cols[k].split(",") {
+            if word.len() != 0 { add_emoji_word(mut packed, word) }
+        }
+    }
+    packed
+}
+
+fn emoji_word_index(rows: Vec<str>) -> Vec<str> {
+    let words: Vec<str> = []
+    for row in rows { words.push(emoji_search_words(row)) }
+    words
+}
+
+fn emoji_in_group(entry: str, group: str) -> bool {
+    if group == "" { return true }
+    let kind = emoji_field(entry, 1)
+    if kind == group { return true }
+    group == "symbols" && (kind == "arrows" || kind == "maths" || kind == "currency" || kind == "shapes" || kind == "marks")
+}
+
+fn emoji_rank(packed: str, raw: str, q: str, inside: str, marked: bool) -> u64 {
+    let best: u64 = 0
+    let words = packed.split("\t")
+    for i in 0..words.len() / 2 {
+        let w = words[2 * i + 1]
+        let points: u64 = if w == q { 12 }
+            else if i == 0 && w.ends_with(inside) && !w.contains(" with ") && !w.contains(" and ") { 11 }
+            else if w.starts_with(q) { 8 }
+            else if w.contains(inside) { 4 }
+            else { 0 }
+        if points == 0 { continue }
+        let name: u64 = if i < 2 || i == 2 && points == 12 { 2 } else { 0 }
+        let accent: u64 = if marked && words[2 * i].contains(raw) { EMOJI_MARK_BONUS } else { 0 }
+        let rank = points + name + accent
+        if rank > best { best = rank }
+    }
+    best
+}
+
+fn find_indexed_emoji(rows: Vec<str>, words: Vec<str>, query: str, group: str, recent: Vec<u64>) -> Vec<u64> {
+    let raw = std.text.lower(query.trim())
+    let q = plain(raw)
+    let inside = " $q"
+    let marked = raw != q
+    let out: Vec<u64> = []
+    let ranked: Vec<Vec<u64>> = []
+    for _ in 0..35 { ranked.push([]) }
+    if q.len() != 0 {
+        for i in recent {
+            if i < rows.len() && emoji_in_group(rows[i], group) {
+                let rank = emoji_rank(words[i], raw, q, inside, marked)
+                if rank > 0 { ranked[rank].push(i) }
+            }
+        }
+    }
+    for i in 0..rows.len() {
+        if !emoji_in_group(rows[i], group) { continue }
+        if q.len() == 0 { out.push(i); continue }
+        if recent.contains(i) { continue }
+        let rank = emoji_rank(words[i], raw, q, inside, marked)
+        if rank > 0 { ranked[rank].push(i) }
+    }
+    for n in 1..35 {
+        let score = 35 - n
+        if marked && score == EMOJI_MARK_BONUS && out.len() > 0 { break }
+        for i in ranked[score] { out.push(i) }
+    }
+    out
+}
+
+fn find_emoji(rows: Vec<str>, query: str, group: str, recent: Vec<u64>) -> Vec<u64> {
+    find_indexed_emoji(rows, emoji_word_index(rows), query, group, recent)
+}
+
+fn read_emoji(app: str, major_limit: u64) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if app.len() == 0 { return .None }
+    let text = std.sys.Fs.read_text("$app/Contents/Resources/emoji.tsv") catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    let rows = parse_emoji(text, major_limit)
+    if rows.len() == 0 { .None } else { .Some(move rows) }
+}
+
+const EMOJI_TONES: [str; 6] = ["", "🏻", "🏼", "🏽", "🏾", "🏿"]
+const EMOJI_DISPLAY_STRIDE: u64 = 6
+
+// The worker sends glyph, group, tone flag, English, Vietnamese, and version in a flat vector.
+fn emoji_display_fields(rows: Vec<str>) -> Vec<str> {
+    let fields: Vec<str> = Vec.with_capacity(rows.len() * EMOJI_DISPLAY_STRIDE)
+    for row in rows {
+        let cells = row.split("\t")
+        for i in [0u64, 1, 2, 3, 5, 7] { fields.push(cells[i].clone()) }
+    }
+    fields
+}
+
+fn emoji_glyph(entry: str, tone: u64) -> str {
+    let glyph = emoji_field(entry, 0)
+    if tone == 0 || emoji_field(entry, 2) != "1" { return glyph }
+    toned_emoji(glyph, tone)
+}
+
+fn toned_emoji(glyph: str, tone: u64) -> str {
+    if tone == 0 || tone >= EMOJI_TONES.len() { return glyph.clone() }
+    let lead = std.text.byte(glyph, 0)
+    let at: u64 = if lead < 128u8 { 1 } else if lead < 224u8 { 2 } else if lead < 240u8 { 3 } else { 4 }
+    if at > glyph.len() { return glyph.clone() }
+    let tail = glyph[at..glyph.len()]
+    let skip = if tail.starts_with("\u{fe0f}") { 3 } else { 0 }
+    let second = if tail.starts_with("‍❤️‍") && (tail.ends_with("👩") || tail.ends_with("👨")) { EMOJI_TONES[tone] } else { "" }
+    "${glyph[0..at]}${EMOJI_TONES[tone]}${tail[skip..tail.len()]}$second"
+}
+
+fn emoji_recent_indices(rows: Vec<str>, recent: Vec<str>) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for glyph in recent {
+        let tone: u64 = 0
+        for k in 1..EMOJI_TONES.len() { if glyph.contains(EMOJI_TONES[k]) { tone = k; break } }
+        for i in 0..rows.len() {
+            if emoji_field(rows[i], 0) == glyph || tone > 0 && emoji_glyph(rows[i], tone) == glyph {
+                if !ids.contains(i) { ids.push(i) }
+                break
+            }
+        }
+    }
+    ids
+}
+
+test "emoji skin tone keeps the joiner and recent variants resolve to their base" {
+    let rows = parse_emoji("✌️\tpeople\t1\tvictory hand\t\ttay chiến thắng\t\t1.0\n🧑‍💻\tpeople\t1\ttechnologist\t\tkỹ sư\t\t12.1\n🦟\tanimals\t\tmosquito\t\tmuỗi\t\t11.0", 15)
+    assert emoji_glyph(rows[0], 3) == "✌🏽"
+    assert emoji_glyph(rows[1], 3) == "🧑🏽‍💻"
+    assert emoji_glyph(rows[2], 3) == "🦟"
+    assert emoji_recent_indices(rows, ["✌🏽", "✌🏻", "🧑🏽‍💻", "🦟", "unknown"]) == [0, 1, 2]
+}
+
+test "emoji skin tone applies to both people in a kiss or couple" {
+    let rows = parse_emoji("👩‍❤️‍💋‍👨\tpeople\t1\tkiss\t\thôn\t\t2.0\n👨‍❤️‍👨\tpeople\t1\tcouple\t\tcặp đôi\t\t2.0", 15)
+    assert emoji_glyph(rows[0], 3) == "👩🏽‍❤️‍💋‍👨🏽"
+    assert emoji_glyph(rows[1], 3) == "👨🏽‍❤️‍👨🏽"
+    assert emoji_recent_indices(rows, ["👨🏽‍❤️‍👨🏽"]) == [1]
+}
+
+// On the reused string channel, each result row packs indices as three ASCII bytes.
+fn pack_emoji_rows(serial: str, recent_lines: u64, lines: Vec<Vec<u64>>) -> Vec<str> {
+    let packet: Vec<str> = [serial.clone(), "$recent_lines"]
+    for line in lines {
+        let bytes = std.bytes.Bytes.new()
+        for i in line {
+            bytes.push_byte((i / 16384 % 128).to_u8())
+            bytes.push_byte((i / 128 % 128).to_u8())
+            bytes.push_byte((i % 128).to_u8())
+        }
+        packet.push(std.bytes.to_str(bytes.view_of()) ?? "")
+    }
+    packet
+}
+
+fn unpack_emoji_rows(packet: Vec<str>) -> Vec<Vec<u64>> {
+    let lines: Vec<Vec<u64>> = []
+    for k in 2..packet.len() {
+        let packed = packet[k]
+        let line: Vec<u64> = []
+        for j in 0..packed.len() / 3 {
+            let i = 3 * j
+            line.push(std.text.byte(packed, i).to_u64() * 16384 + std.text.byte(packed, i + 1).to_u64() * 128 + std.text.byte(packed, i + 2).to_u64())
+        }
+        if line.len() > 0 { lines.push(move line) }
+    }
+    lines
+}
+
+test "emoji wire packs split rows without losing large indices" {
+    let packet = pack_emoji_rows("7", 1, [[0, 127, 128], [2302, 16384]])
+    assert packet[0] == "7" && packet[1] == "1"
+    assert unpack_emoji_rows(packet) == [[0, 127, 128], [2302, 16384]]
+}
+
+fn load_emoji(app: str, asks: std.sync.Channel<Vec<str>>, replies: std.sync.Sink<Vec<str>>)
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let _ = asks.recv() catch { std.sync.ChannelClosed => return }
+    let mac = run_tool(["/usr/bin/sw_vers", "-productVersion"]) ?? ""
+    let rows = read_emoji(app, mac_emoji_major(mac)) ?? []
+    let words = emoji_word_index(rows)
+    let _ = replies.try_send(emoji_display_fields(rows))
+    loop {
+        let ask = asks.recv() catch { std.sync.ChannelClosed => return }
+        if ask.len() < 4 { continue }
+        let wide = std.num.parse_u64(ask[3]) ?? 16
+        if wide == 0 { continue }
+        let recent: Vec<str> = []
+        for i in 4..ask.len() { recent.push(ask[i].clone()) }
+        let (lines, recent_lines) = emoji_lines(rows, words, ask[1], ask[2], emoji_recent_indices(rows, recent), wide)
+        let _ = replies.try_send(pack_emoji_rows(ask[0], recent_lines, lines))
+    }
+}
+
+test "emoji search ranks bilingual names and finds currency symbols" {
+    let rows = parse_emoji("🦟\tanimals\t\tmosquito\tinsect\tcon muỗi\t\t11.0\n🧧\tobjects\t\tred envelope\tgift\tbao lì xì\t\t11.0\n₫\tcurrency\t\tdong sign\tvnd\tký hiệu đồng\t\t0.0\ninvalid", 15)
+    assert rows.len() == 3
+    assert find_emoji(rows, "muoi", "", []) == [0]
+    assert find_emoji(rows, "MUO\u{302}\u{303}I", "", []) == [0]
+    assert find_emoji(rows, "LÌ XÌ", "", []) == [1]
+    assert find_emoji(rows, "red env", "", []) == [1]
+    assert find_emoji(rows, "gift", "animals", []) == []
+    assert find_emoji(rows, "vnd", "symbols", []) == [2]
+}
+
+test "emoji search puts exact names first and breaks ties by recency" {
+    let rows = parse_emoji("🐈\tanimals\t\tcat\tpet\tmèo\t\t0.7\n🐕\tanimals\t\tdog\tpet\tchó\t\t0.7\n😀\tsmileys\t\tgrinning face\tcat\tmặt cười\t\t1.0", 15)
+    assert find_emoji(rows, "cat", "", [2]) == [0, 2]
+    assert find_emoji(rows, "pet", "", [1]) == [1, 0]
+    assert find_emoji(rows, "", "", [1]) == [0, 1, 2]
+}
+
+test "emoji search keeps matching accents and folds only when needed" {
+    let rows = parse_emoji("🦟\tanimals\t\tmosquito\tinsect\tcon muỗi\t\t11.0\n🧂\tfood\t\tsalt\t\tmuối\t\t11.0\n🕙\ttravel\t\tten o’clock\t\tmười giờ\t\t0.6\n😀\tsmileys\t\tgrinning face\t\tmặt cười\t\t1.0", 15)
+    assert find_emoji(rows, "muỗi", "", []) == [0]
+    assert find_emoji(rows, "muối", "", []) == [1]
+    assert find_emoji(rows, "muoi", "", [2]) == [0, 1, 2]
+    assert find_emoji(rows, "cuoi", "", []) == find_emoji(rows, "cười", "", [])
+    assert find_emoji(rows, "muô", "", []).len() > 0
+    assert find_emoji(rows, "muổi", "", []).len() == 3
+}
+
+test "emoji search keeps Vietnamese accent rules in the shipped catalogue" {
+    provide { std.sys.Host } {
+        let rows = parse_emoji(std.sys.Fs.read_text("app/emoji.tsv")?, 17)
+        assert rows.len() == 2303
+        let words = emoji_word_index(rows)
+        let mosquito = find_indexed_emoji(rows, words, "muỗi", "", [])
+        assert mosquito.len() > 0 && emoji_field(rows[mosquito[0]], 0) == "🦟"
+        for i in mosquito { assert emoji_field(rows[i], 0) != "🧂" && emoji_field(rows[i], 1) != "travel" }
+        let salt = find_indexed_emoji(rows, words, "muối", "", [])
+        assert salt.len() > 0 && emoji_field(rows[salt[0]], 0) == "🧂"
+        for i in salt { assert emoji_field(rows[i], 0) != "🦟" }
+        let folded = find_indexed_emoji(rows, words, "muoi", "", [])
+        assert folded.len() > 0 && emoji_field(rows[folded[0]], 0) == "🦟"
+        for i in salt { assert folded.contains(i) }
+        let laugh = find_indexed_emoji(rows, words, "cười", "", [])
+        let unmarked = find_indexed_emoji(rows, words, "cuoi", "", [])
+        assert laugh.len() > 0
+        for i in laugh { assert unmarked.contains(i) }
+        assert find_indexed_emoji(rows, words, "muô", "", []).len() > 0
+    }
+}
+
+test "emoji catalogue is requested before the worker reads it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("muoi-emoji")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        assert read_emoji(dir, 15).is_none()
+        let path = "$dir/Contents/Resources"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.write_text("$path/emoji.tsv", "🦟\tanimals\t\tmosquito\tinsect\tcon muỗi\t\t11.0\n🫩\tsmileys\t\ttired face\t\tmặt mệt mỏi\t\t18.0\n")?
+        scope {
+            let asks = std.sync.Channel.new<Vec<str>>(1)
+            let replies = std.sync.Channel.new<Vec<str>>(1)
+            let sender = replies.sink()
+            let request = asks.sink()
+            let job = fork { load_emoji(dir, asks, sender) }
+            assert replies.try_recv() is .Err(.Empty)
+            let _ = request.try_send([])
+            let loaded = replies.recv() catch { std.sync.ChannelClosed => [] }
+            assert loaded == ["🦟", "animals", "", "mosquito", "con muỗi", "11.0"]
+            let _ = request.try_send(["3", "tired", "", "16"])
+            let absent = replies.recv() catch { std.sync.ChannelClosed => [] }
+            assert absent == ["3", "0"]
+            let _ = request.try_send(["4", "muỗi", "", "16"])
+            let found = replies.recv() catch { std.sync.ChannelClosed => [] }
+            assert found[0] == "4" && unpack_emoji_rows(found) == [[0]]
+            request.close()
+            job.join_ok()
+            request.release()
+            sender.release()
+            asks.release()
+            replies.release()
+        }
+    }
+}
+
+test "emoji catalogue follows macOS version support and hides unknown releases" {
+    for (mac, limit) in [("15.0", 15u64), ("15.3", 15), ("15.4", 16), ("15.10", 16), ("26.0", 16), ("26.3", 16), ("26.4", 17), ("27.0", 17), ("unreadable", 15), ("26.4.bad", 15)] {
+        assert mac_emoji_major(mac) == limit
+        assert emoji_available("15.1", limit)
+        assert emoji_available("16.0", limit) == (limit >= 16)
+        assert emoji_available("17.0", limit) == (limit >= 17)
+        assert !emoji_available("18.0", limit)
+    }
+}

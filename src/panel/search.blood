@@ -77,24 +77,32 @@ fn put(mut all: Everything, known: Learned, target: Target, id: str, kind: Kind,
     all.targets.push(target)
 }
 
-fn everything(s: State, query: str, known: Learned) -> Everything {
+fn everything(s: State, query: str, key: [u8], known: Learned) -> Everything {
     let all = Everything { things: [], targets: [] }
     for i in 0..s.apps.len() {
         let app = s.apps[i]
         if app.gone { continue }
         put(mut all, known, Target.App(i), app.path, Kind.App, findable(app.name, app_words(app.name)), (if app.running { 10 } else { 0 }) + (if app.pinned { 15 } else { 0 }))
     }
+    let exact_feature = false
     for p in places(s.features, "/") {
         let word = view_word(p.view)
-        put(mut all, known, Target.Place(p), "view:$word", Kind.Feature, findable(place_name(p), search_words("feature:$word")), 0)
+        let name = findable(place_name(p), search_words("feature:$word"))
+        if name.name.view_of() == key { exact_feature = true }
+        put(mut all, known, Target.Place(p), "view:$word", Kind.Feature, move name, 0)
     }
     if s.features.contains(Feature.Extensions) {
         let store = Place { view: View.Store, feature: .None }
-        put(mut all, known, Target.Place(store), "view:store", Kind.Feature, findable(place_name(store), search_words("feature:store")), 0)
+        let name = findable(place_name(store), search_words("feature:store"))
+        if name.name.view_of() == key { exact_feature = true }
+        put(mut all, known, Target.Place(store), "view:store", Kind.Feature, move name, 0)
     }
     for i in 0..s.ext.list.len() {
         if !s.features.contains(Feature.Extensions) || !is_ext_on(s, s.ext.list[i].id) { continue }
-        put(mut all, known, Target.Extension(i), "ext:${s.ext.list[i].id}", Kind.Extension, findable(s.ext.list[i].title, s.ext.list[i].words), 0)
+        let name = findable(s.ext.list[i].title, s.ext.list[i].words)
+        // Preserve installed names over built-in names, without overriding a learned choice.
+        let extra = if exact_feature && name.name.view_of() == key { kind_points(Kind.Feature) - kind_points(Kind.Extension) + 16 } else { 0 }
+        put(mut all, known, Target.Extension(i), "ext:${s.ext.list[i].id}", Kind.Extension, move name, extra)
     }
     if s.features.contains(Feature.Functions) {
         for i in 0..s.fns.list.len() { if !s.fns.hidden.contains(s.fns.list[i].id) { put(mut all, known, Target.Function(i), "fn:${s.fns.list[i].id}", Kind.Extension, findable(s.fns.list[i].title, []), 0) } }
@@ -148,7 +156,7 @@ fn put_links(mut all: Everything, s: State, query: str, known: Learned) {
 fn search_all(s: State, query: str) -> Vec<Row> {
     let key = query_key(query)
     let known = known_for(s, key.view_of())
-    let all = everything(s, query, known)
+    let all = everything(s, query, key.view_of(), known)
     let (ranked, guess) = best_of(all.things, query, known.chosen)
     let rows: Vec<Row> = []
     let sum: Option<Calculation> = if s.features.contains(Feature.Calculator) { calculate(query, s.decimal_comma) } else { .None }
@@ -241,6 +249,21 @@ test "a setting, an action and a note open from a search, and a setting changes 
     set_query(mut s, "new link", mut cmds)
     open_nth(mut s, 0, mut cmds)
     assert s.view == View.Links && s.links.form is .Some(_)
+}
+
+test "an exact installed emoji name wins unless the built-in page was chosen" {
+    let s = test_state([])
+    let rows = search_all(s, "emoji")
+    assert target_id(s, rows[0].target) == .Some("view:emoji")
+    s.ext.list.push(Extension { id: "emoji", title: "Emoji", dir: "" })
+    let rows = search_all(s, "emoji")
+    assert rows[0].target == Target.Extension(0)
+    assert target_id(s, rows[1].target) == .Some("view:emoji")
+    s.uses.now = 1
+    note_use(mut s.uses.list, "view:emoji", "emoji", s.uses.now)
+    let rows = search_all(s, "emoji")
+    assert target_id(s, rows[0].target) == .Some("view:emoji")
+    assert rows[1].target == Target.Extension(0)
 }
 
 test "files that fit go above rows that are only near, and return waits for them" {

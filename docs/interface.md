@@ -49,6 +49,8 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | What takes files out of the list on the *files* page | filter; you *tick* it |
 | A folder that holds a `package.json`, a `go.mod` or the like | project |
 | More than the limit in settings | high cpu, high memory |
+| Emoji and symbols you pasted most recently | last used |
+| The colour chosen for emoji that support it | skin tone |
 
 ## Rows
 
