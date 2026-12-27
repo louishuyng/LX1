@@ -2,6 +2,14 @@
 
 What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
 
+## 1.1.3
+
+- **Reopening Muỗi:** Fixed a pause of up to a second when you closed the panel and immediately opened it again.
+- **Monitor:** Muỗi now checks processes in small batches so you can keep using the panel while it collects a reading.
+- **Settings:** A slim scrollbar shows when there's more to read. Long pages such as General and Shortcuts start at the top when you switch pages.
+- **Compact mode:** Glass now covers the search bar. The drops stay hidden until you type and disappear when you clear the search.
+- **Memory:** Muỗi releases temporary strings after reading preferences and loading icons and images.
+
 ## 1.1.2
 
 - **Updates:** Muỗi checks for new versions every 15 minutes instead of once a day.

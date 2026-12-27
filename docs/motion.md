@@ -55,14 +55,13 @@ With Reduce Motion the line is red while the function runs, and nothing moves.
 
 ## The compact bar
 
-[`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). The list leaves the bar as one mouthful of blood, and the bar swallows it again.
+[`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). Typing the first character lets the list out of the compact bar. Clearing the field stops the effect immediately. An empty bar stays still, even when a shortcut opens a feature.
 
 | Number | Value | Why |
 |---|---|---|
-| `fall.stiff` | 23 out, 19 back, damping 1 | It opens faster than it closes, and never swings past its goal |
+| `fall.stiff` | 23 out, damping 1 | The list opens without swinging past its goal |
 | `STEP_S` | 1/240 s | The springs behave the same at 60 and 120 Hz |
 | Longest turn | 0.05 s | After a pause the blood goes on. It does not jump |
-| `SWELL_WAIT_NS`, `SWELL_S` | 5.2 s, 3.2 s | At rest, the heavy drops swell now and then |
 
 - Words show only where the blood has passed (`bared`).
 - The blood never leaves the panel: near the lower edge it spreads (`within`).
@@ -70,12 +69,12 @@ With Reduce Motion the line is red while the function runs, and nothing moves.
 
 ### Glass and the bar
 
-The window keeps its height while the list is away, so its glass goes and comes with the list.
+The window shrinks to the compact bar without moving its top edge. Glass covers only the bar. While typing reveals the list, the panel stays solid until the blood has passed.
 
 | Number | Value | Why |
 |---|---|---|
 | `GLASS_IN_NS` | 0.2 s | The background grows thin once the list is out. In one frame it would flash |
-| Going | at once | The bar starts to swallow a solid list, so no empty glass is left under it |
+| Going | at once | No empty glass shows below the moving edge |
 
 ## A new theme or window size
 
@@ -92,7 +91,7 @@ The window keeps its height while the list is away, so its glass goes and comes 
 - Until the blood is gone, Muỗi loads only the first 12 app icons.
 - A new choice while the blood still falls joins the same bath. After that, it starts a new one.
 - The turn that ends it draws one more frame, or the last drops would stay on screen.
-- A new view gets short drips instead: 460 ms out and back, and nothing waits for them.
+- A new view gets short drips instead, except when the compact search field is empty: 460 ms out and back, and nothing waits for them.
 
 ## The intro
 

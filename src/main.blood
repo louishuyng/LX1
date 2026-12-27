@@ -350,14 +350,14 @@ fn rescan(mut s: State, home: str, mut icons: Vec<u64>) -> bool needs { std.sys.
 }
 
 /// Takes a reading when one is due, and loads the mosquito's picture for it.
-fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter) needs { Proc, std.sys.Clock, ui.WindowHost } {
+fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut pending: Option<Round>) needs { Proc, std.sys.Clock, ui.WindowHost } {
     let now = std.sys.Clock.now()
     if now >= s.monitor.due {
-        if s.monitor.readings == 0 { meter = new_meter() }
-        let usage = read_usage(mut meter, s.apps)
+        if s.monitor.readings == 0 && pending.is_none() { meter = new_meter() }
+        let .Some(usage) = read_usage(mut meter, s.apps, mut pending) else { return }
         let totals = read_totals(mut meter)
         take_reading(mut s, move usage, totals)
-        s.monitor.due = now + (if s.monitor.readings == 1 { FIRST_GAP_NS } else { s.choices[EVERY] * 1_000_000_000 })
+        s.monitor.due = meter.at + (if s.monitor.readings == 1 { FIRST_GAP_NS } else { s.choices[EVERY] * 1_000_000_000 })
         r.invalidate(Win.Panel)
     }
     let level = bug_level(s)
@@ -479,6 +479,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let hotkeys: Vec<Option<Chord>> = []
     for _ in 0..ACTION_COUNT { hotkeys.push(.None) }
     let meter = new_meter()
+    let monitor_round: Option<Round> = .None
     let vein_meter = new_meter()
     let vein_round: Option<Round> = .None
     let scan_due = false
@@ -630,9 +631,8 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if poured || s.flow.kind != Pour.None { r.invalidate(Win.Panel) }
         if run_gulp(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel) }
         if ready {
-            // The window keeps its height while the list is away, so the glass goes with the list.
             let was = s.glass
-            if s.glass.turn(wants_glass(s) && !s.rolled && !is_pouring(s), is_light(paint(s)), std.sys.Clock.now(), s.reduced) { dress_window(r, Win.Panel, s.glass) }
+            if s.glass.turn(wants_glass(s) && !is_pouring(s), is_light(paint(s)), std.sys.Clock.now(), s.reduced) { dress_window(r, Win.Panel, s.glass) }
             if s.glass != was { r.invalidate(Win.Panel) }
         }
         if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
@@ -665,14 +665,14 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             write_list("features", feature_lines(s.features))
             write_list("choices", choice_lines(s.choices))
         }
-        if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter) }
+        if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter, mut monitor_round) } else { monitor_round = .None }
         let vein_wait = if ready { run_veins(mut s, mut r, mut vein_meter, mut vein_round) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         if ready && s.flow.kind == Pour.None && !s.gulp.moves { run_icons(mut s, mut r) }
         if ready && s.shown { load_colour(mut s, mut r, mut coloured) }
         let picturing = ready && s.flow.kind == Pour.None && load_pic(mut s, mut r)
         if !ready && r.is_open(Win.Panel) {
             // The first panel is not one that turns to glass.
-            let _ = s.glass.turn(wants_glass(s) && !s.rolled, is_light(paint(s)), std.sys.Clock.now(), true)
+            let _ = s.glass.turn(wants_glass(s), is_light(paint(s)), std.sys.Clock.now(), true)
             dress_window(r, Win.Panel, s.glass)
             answer_macos()
             // The hidden panel is ready even while the intro still has to draw its own window.
@@ -700,8 +700,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         let busy = scan_due || !ready || wants_icons(s, next_icon, icons.len()) || reading || looking || picturing
         let watching = s.shown && s.view == View.Monitor
         if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
+        if monitor_round is .Some(_) { link_wait = std.num.min<u64>(link_wait, 1) }
         link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(ext_wait, fn_wait))
-        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else if s.shown && s.gulp.next > 0 { until(s.gulp.next) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(clip_wait, improve_wait), emoji_wait)))
     }
     restore_input(input)
