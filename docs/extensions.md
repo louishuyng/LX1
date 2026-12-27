@@ -6,7 +6,7 @@ Three complete ones are in [extensions](../extensions), all in Ruby: *Ports*, *H
 
 ## Start with one file
 
-1. In Muỗi, open settings, then *extensions*, and press <kbd>↵</kbd> on *folder*. Muỗi makes the folder `~/.config/muoi/extensions` and opens it.
+1. In Muỗi, open settings, select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*. Muỗi makes the folder `~/.config/muoi/extensions` and opens it.
 2. Make a folder named `hello` in it, with this `muoi.json`:
 
    ```json

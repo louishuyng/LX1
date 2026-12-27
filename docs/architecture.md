@@ -18,7 +18,7 @@ flowchart LR
 flowchart TD
   main --> panel
   main --> features
-  panel <--> features["features: clipboard, monitor, files, links, snippets, notes, ai, functions, extensions, settings, update"]
+  panel <--> features["features: clipboard, monitor, files, links, snippets, notes, ai, functions, extensions, settings, update, start, emoji"]
   panel --> shared["shared: look, text, system"]
   features --> shared
 ```
@@ -61,6 +61,16 @@ flowchart TD
 | `veins.blood` | The veins on the first screen: one line for each part of an open app's memory, and a pulse for its CPU |
 | `pour.blood`, `gulp.blood` | The blood that covers a change of theme or window size, and the blood that lets the list out of the compact bar |
 
+### `start/`: the guided first start
+
+| File | What it holds |
+|---|---|
+| `start.blood` | Which screen is open, what was answered, what each key does, and the words |
+| `start_page.blood` | Its window over one display, what a pressed key means there, how the words and answers look, and the window of the flight into the panel |
+| `start_shapes.blood` | What the cells become: the word, key caps, folders, blocks and the panel, each as a list of lit cells |
+| `start_letters.blood` | The signs of the keys on a cap, as a table |
+| `start_cells.blood` | The points that leave one shape and form the next, the picture they make, and the thread that draws it |
+
 ### `look/`: how things are drawn
 
 | File | What it holds |
@@ -85,6 +95,7 @@ flowchart TD
 | `paths.blood` | Paths with `~` for the home folder |
 | `blanks.blood` | The `{…}` parts of a quick link or a snippet: reading them, what they ask for, and filling them in |
 | `pad.blood` | A text with a caret, a selection and undo, and the keys that need nothing else. It knows nothing of files, the clipboard or drawing |
+| `heard.blood`, `telex.blood` | A key pressed in a different app as a plain value, and how little of it is kept; what Telex and VNI make of a word |
 
 ### `system/`: what macOS gives
 
@@ -95,12 +106,14 @@ flowchart TD
 | `keychain.blood`, `transport.blood` | Keeping tokens, and HTTPS through `curl` |
 | `own_files.blood` | The folders Muỗi keeps its own files in, which only this user can open |
 | `web.blood`, `signed.blood` | Downloads through `curl`, and what a key of the maker signed |
+| `heard_keys.blood` | The one file that hears keys pressed in other apps, only while filling in is on. It listens and cannot hold a key back |
 
 ### Features
 
 | File | What it holds |
 |---|---|
 | `clipboard/clipboard.blood`, `clips.blood` | The clipboard view, and its history on disk |
+| `emoji/emoji.blood`, `emoji_page.blood`, `emoji_motion.blood` | A worker loads the bundled catalogue, filters it by macOS version, and searches it in English and Vietnamese. The page keeps the grid, admits one new glyph per turn, and queues clipboard work for the main loop |
 | `monitor/monitor.blood`, `usage.blood` | The activity monitor, and reading CPU, memory and disk |
 | `files/files.blood` | File results in the main list: asking for them, how many stay, where they go, what a row says |
 | `files/where.blood` | The question where Muỗi may look, the folders the user chose, and the *files* page in settings |
@@ -112,6 +125,9 @@ flowchart TD
 | `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding, saving and pasting it, and why a name, a keyword or a text cannot stay |
 | `snippets/snippet_page.blood`, `snippet_form.blood` | The snippets view and the row in the main list, and the form with its preview. Its name and its text are edited on a pad, as a note is |
 | `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, snippets from and to a file, and what they need from the main loop. The thread of functions does the reading and writing |
+| `snippets/typed.blood`, `fill.blood` | Filling in while you type: finding a keyword in the last letters, and each step until its text stands there. Both only take values and give values |
+| `snippets/fill_page.blood` | The one question about filling in, the apps where Muỗi does not listen, and how both are saved |
+| `snippets/fill_run.blood` | When Muỗi may listen, and doing with macOS what `fill.blood` says. A thread of its own asks an app what stands before the caret |
 | `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |

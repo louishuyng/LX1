@@ -1,0 +1,25 @@
+# Monitor and force quit
+
+Press <kbd>⌥M</kbd> from any app, or type `/monitor`, to see which running apps are using CPU, memory or disk. Type the app’s name to find it.
+
+## Read the list
+
+CPU shows how much processor time the app is using. Memory shows how much memory it holds. Disk shows the rate of reads and writes, not the space the app occupies. A CPU value of *…* means Muỗi needs another reading. The veins on the main screen are lines that represent app memory and pulse with CPU activity.
+
+CPU is the initial sort. Press <kbd>⌃S</kbd> to cycle through CPU, memory and disk. Press <kbd>Tab</kbd> to cycle through *all apps*, *high cpu*, *high memory*, *using disk* and *idle*. Muỗi does not reorder the list while the action menu is open.
+
+## Stop an app
+
+Save your work first if the app still responds. Select it and press <kbd>⌘K</kbd> to see its available actions.
+
+| Action | Default key |
+|---|---|
+| Add to or remove from favorites | <kbd>⌘P</kbd> |
+| Show in Finder | <kbd>⌘↵</kbd> |
+| Copy path | <kbd>⇧⌘C</kbd> |
+| Quit normally | <kbd>⌃Q</kbd> |
+| Force quit | <kbd>⌃⇧Q</kbd> |
+
+If normal quit fails, press <kbd>⌃⇧Q</kbd> once. When Muỗi says *again, unsaved work is lost*, check the app name before pressing it again. The second press is confirmation. If *force quit* is missing, check that the selected app is still running and that *force quit* is enabled.
+
+Monitor’s defaults are 20% for *high cpu from*, 1 GB for *high memory from* and 1 second for *update every*. You can change these and the shortcuts in settings.

@@ -1,0 +1,626 @@
+/// The guided first start: which screen is open, what was answered, and what each key does. It has a window of
+/// its own. The panel stays away until it is over.
+namespace muoi
+
+@derive(Copy, Eq) pub enum StartStep { Off, Intro, Key, Dark, Works, Lost, Files, Raycast }
+
+@derive(Copy, Eq) pub enum StartMsg { Next, Back, Skip, Quit, Up, Down, Pick(u64), Press(Chord), Hold(ui.Mods), Front(bool), Ring(f32, f32) }
+
+/// `one`: opened from the list for one question, and back to the list after it. `chord`: what the user pressed
+/// or said yes to, saved once it came back or the rest is skipped. `why`: why the last press cannot be it.
+/// `until`: when the dark screen ends without the key. `waits`: the files are read when the window is gone,
+/// because the questions of macOS would open behind it. `over`: a step was finished here, now or before.
+/// `changed`: set to save that. `frame`: the display it covers, looked at again at `looks`. `front`: it has the
+/// keyboard. `seen`: it had it once. `high`: it lies over the menu bar. `said`: what VoiceOver read last.
+/// `flow`: which way the cells go to the next screen. `stands`: the cells have their shape. `drew`: the window was
+/// there for a turn, so its words can come, and the thread of the cells may have memory to give back. `ring`: a
+/// click, in points. `flies`: 1 when the cells are to leave for the panel, then the time they left. `hurry`: a key
+/// was pressed meanwhile. `aloft`: seconds since. `brings`: the page where things from Raycast come in. While that
+/// is none, nobody is asked about Raycast.
+pub struct Start { step: StartStep = StartStep.Off, one: bool = false, chord: Option<Chord> = .None, works: bool = false, lost: bool = false, tried: Vec<str> = [], held: ui.Mods = ui.Mods {}, why: str = "", until: Option<u64> = .None, row_lost: u64 = 0, row_files: u64 = 0, row_bring: u64 = 0, waits: bool = false, quits: bool = false, over: bool = false, changed: bool = false, frame: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, looks: u64 = 0, front: bool = false, seen: bool = false, high: bool = false, said: Vec<str> = [], flow: Way = Way.On, stands: bool = false, drew: bool = false, ring: Option<(f32, f32)> = .None, flies: u64 = 0, hurry: bool = false, aloft: f32 = 0.0, brings: Option<View> = .Some(View.Import) }
+
+/// The dark screen waits this long for the key.
+const DARK_NS: u64 = 5_000_000_000
+const START_OVER: str = "over"
+
+const BRING: [(str, str); 2] = [("bring things over", "you choose what at the end"), ("later", "type import from Raycast to find it")]
+
+fn starts(s: State) -> bool { s.start.step != StartStep.Off }
+
+/// Whether this Mac never had Muỗi, and nobody finished a step here.
+fn starts_new(s: State) -> bool { !s.start.over && s.choices[FILES_ASKED] == UNASKED_NEW && s.uses.list.len() == 0 && s.keys[OPEN] is .None }
+
+fn begin_start(mut s: State) { s.start = Start { step: StartStep.Intro, over: s.start.over } }
+
+/// Shows all of it again, with what holds now already chosen.
+fn start_again(mut s: State) {
+    s.start = Start { step: StartStep.Intro, over: true, row_files: where_now(s) ?? NOT_THREE }
+    s.done = true
+}
+
+/// Whether the shortcut waits in the list: only where the first start ran, so nobody who had Muỗi before is asked.
+fn asks_key(s: State) -> bool { s.start.over && s.keys[OPEN] is .None }
+
+/// Asks the one question that still waits in the list.
+fn start_one(mut s: State, step: StartStep) {
+    s.start = Start { step, one: true, over: true }
+    s.done = true
+}
+
+fn has_app(s: State, file: str) -> bool { s.apps.any(|a| !a.gone && file_name(a.path) == file) }
+
+fn has_raycast(s: State) -> bool { has_app(s, "Raycast.app") }
+
+fn asks_raycast(s: State) -> bool { s.start.brings is .Some(_) && has_raycast(s) }
+
+/// Raycast and Alfred use ⌥Space unless told otherwise.
+fn start_offers(s: State) -> Vec<Chord> {
+    let alt = Chord { key: ui.KeyIn.Space, mods: ui.Mods { opt: true } }
+    let shift = Chord { key: ui.KeyIn.Space, mods: ui.Mods { opt: true, shift: true } }
+    let ctrl = Chord { key: ui.KeyIn.Space, mods: ui.Mods { ctrl: true, opt: true } }
+    if has_raycast(s) || has_app(s, "Alfred.app") || has_app(s, "Alfred 5.app") { [shift, ctrl, Chord { key: char_key(109u32), mods: ui.Mods { opt: true, cmd: true } }] } else { [alt, shift, ctrl] }
+}
+
+/// The first suggestion that was not tried and that nothing here uses.
+fn start_offer(s: State) -> Chord {
+    let all = start_offers(s)
+    for c in all { if !s.start.tried.contains(start_key(c)) && start_refusal(s, c) is .None { return c } }
+    all[0]
+}
+
+/// The shortcut on the key caps.
+fn start_chord(s: State) -> Chord {
+    if s.start.chord is .Some(c) { return c }
+    if s.keys[OPEN] is .Some(c) && !s.start.tried.contains(start_key(c)) { return c }
+    start_offer(s)
+}
+
+/// Every modifier key by its sign, and the space bar as it is called.
+fn start_key(c: Chord) -> str { if c.key == ui.KeyIn.Space { "${mods_text(c.mods)}Space" } else { chord_text(c, ui.Mods {}) } }
+
+/// Why `c` cannot open Muỗi, as a sentence; none when it can.
+fn start_refusal(s: State, c: Chord) -> Option<str> {
+    let m = c.mods
+    let why = refusal(live_keys(s.keys, s.features), OPEN, c)
+    if why is .Some(_) && !m.ctrl && !m.opt && !m.cmd { return .Some("Hold ⌃, ⌥ or ⌘ and press one more key.") }
+    if why is .Some(text) { return .Some(if text.starts_with("used by") { "${start_key(c)} is $text." } else { "$text." }) }
+    if link_with(s, c, 0) is .Some(name) { .Some("${start_key(c)} is used by ${cut(name, 24)}.") } else { .None }
+}
+
+/// The words of a screen: its title, its line, and a quieter one.
+struct StartWords { title: str = "", line: str = "", note: str = "" }
+
+fn start_words(s: State) -> StartWords {
+    let key = start_key(start_chord(s))
+    match s.start.step {
+        .Off => StartWords {}
+        .Intro => StartWords { line: "One shortcut opens your apps, files and notes." }
+        .Key => StartWords { title: "Your shortcut", line: if s.start.why.len() > 0 { s.start.why.clone() } else { "$key opens Muỗi from any app. Press any keys to change it." }, note: if s.start.works { "$key works." } else { "Next makes the screen dark. $key brings it back." } }
+        // Black on black: VoiceOver reads them, and nobody sees them.
+        .Dark => StartWords { title: "The screen is dark", line: "Press $key and it comes back." }
+        .Works => StartWords { title: "$key works", line: "It opens Muỗi from any app. You can change it in settings." }
+        .Lost => StartWords { title: "$key did not reach Muỗi", line: "Another app may use it." }
+        .Files => StartWords { title: SAYS[0].clone(), line: SAYS[1].clone() }
+        .Raycast => StartWords { title: "Bring things over from Raycast?", line: "Quick links, snippets and scripts can come. Nothing has moved yet." }
+    }
+}
+
+/// The answers of a screen, each with what it means.
+fn start_rows(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    match s.start.step {
+        .Lost => {
+            out.push(("record a new one", "Muỗi suggests ${start_key(start_offer(s))}"))
+            out.push(("try once more", "the screen goes dark again"))
+        }
+        .Files => for i in 0..WHERE.len() { out.push((WHERE[i].clone(), where_about(s, i))) }
+        .Raycast => for i in 0..BRING.len { out.push((BRING[i].0.clone(), BRING[i].1.clone())) }
+        _ => {}
+    }
+    out
+}
+
+fn start_row(s: State) -> u64 {
+    match s.start.step {
+        .Lost => s.start.row_lost
+        .Files => s.start.row_files
+        .Raycast => s.start.row_bring
+        _ => 0
+    }
+}
+
+fn pick_start(mut s: State, i: u64) {
+    if i >= start_rows(s).len() { return }
+    match s.start.step {
+        .Lost => s.start.row_lost = i
+        .Files => s.start.row_files = i
+        .Raycast => s.start.row_bring = i
+        _ => {}
+    }
+}
+
+fn start_to(mut s: State, step: StartStep, flow: Way) {
+    s.start.step = step
+    s.start.flow = flow
+    s.start.held = ui.Mods {}
+    s.start.why = ""
+    s.start.until = .None
+    s.start.stands = false
+}
+
+/// One step is finished, so the next start of Muỗi does not begin again.
+fn finish_step(mut s: State) {
+    if s.start.over { return }
+    s.start.over = true
+    s.start.changed = true
+}
+
+/// Ends it, and the panel opens on `next`, under the cells that fly there. A folder is asked for without them.
+fn end_start(mut s: State, next: View) {
+    finish_step(mut s)
+    let flies = if s.start.frame.w > 0.0 && !s.files.pick_folder { 1 } else { 0 }
+    s.start = Start { over: true, changed: s.start.changed, frame: s.start.frame, flies, drew: s.start.drew }
+    s.next = next
+    if s.keys[OPEN] is .None { s.links.say = "Open Muỗi from Applications." }
+    s.wanted = true
+}
+
+fn save_start_key(mut s: State) {
+    let .Some(c) = s.start.chord else { return }
+    if s.start.lost || s.keys[OPEN] == .Some(c) { return }
+    give_key(mut s, OPEN, c)
+}
+
+/// Leaves all of it. What was not answered waits in the list.
+fn skip_start(mut s: State) {
+    save_start_key(mut s)
+    end_start(mut s, View.Open)
+}
+
+/// The shortcut came back through macOS, which proves that it works.
+fn start_arrived(mut s: State) {
+    s.start.works = true
+    s.start.lost = false
+    save_start_key(mut s)
+    finish_step(mut s)
+    start_to(mut s, StartStep.Works, Way.On)
+}
+
+/// The dark screen ended without the shortcut, or macOS refused it.
+fn start_missed(mut s: State) {
+    let c = start_key(start_chord(s))
+    if !s.start.tried.contains(c) { s.start.tried.push(c) }
+    s.start.works = false
+    s.start.lost = true
+    s.start.row_lost = 0
+    start_to(mut s, StartStep.Lost, Way.On)
+}
+
+fn next_start(mut s: State) {
+    match s.start.step {
+        .Off | .Dark => {}
+        .Intro => start_to(mut s, StartStep.Key, Way.On)
+        .Key => {
+            s.start.chord = .Some(start_chord(s))
+            start_to(mut s, if s.start.works { StartStep.Files } else { StartStep.Dark }, Way.On)
+        }
+        .Works => if s.start.one { end_start(mut s, View.Open) } else { start_to(mut s, StartStep.Files, Way.On) }
+        .Lost => if s.start.row_lost == 1 { start_to(mut s, StartStep.Dark, Way.On) } else {
+            s.start.chord = .None
+            start_to(mut s, StartStep.Key, Way.On)
+        }
+        .Files => {
+            if where_now(s) != .Some(s.start.row_files) { s.start.waits = true }
+            choose_where(mut s, s.start.row_files)
+            if s.start.row_files == CHOSEN && s.files.roots.len() == 0 { s.files.pick_folder = true }
+            finish_step(mut s)
+            if s.start.one || !asks_raycast(s) { end_start(mut s, View.Open) } else { start_to(mut s, StartStep.Raycast, Way.On) }
+        }
+        .Raycast => end_start(mut s, if s.start.row_bring == 0 { s.start.brings ?? View.Open } else { View.Open })
+    }
+}
+
+fn back_start(mut s: State) {
+    match s.start.step {
+        .Off => {}
+        .Intro => skip_start(mut s)
+        .Key => if s.start.one { skip_start(mut s) } else { start_to(mut s, StartStep.Intro, Way.Back) }
+        .Dark | .Works | .Lost => start_to(mut s, StartStep.Key, Way.Back)
+        .Files => if s.start.one { skip_start(mut s) } else { start_to(mut s, StartStep.Key, Way.Back) }
+        .Raycast => start_to(mut s, StartStep.Files, Way.Back)
+    }
+}
+
+/// A pressed shortcut, on the screens that are about it.
+fn press_start(mut s: State, c: Chord) {
+    let step = s.start.step
+    if step != StartStep.Key && step != StartStep.Works && step != StartStep.Lost { return }
+    // Pressing the one that works once more is no wish to change it.
+    if step == StartStep.Works && c == start_chord(s) { return }
+    if start_refusal(s, c) is .Some(why) {
+        if step == StartStep.Key { s.start.why = why }
+        s.cue = .Some(Cue.No)
+        return
+    }
+    s.start.chord = .Some(c)
+    s.start.works = false
+    s.start.lost = false
+    start_to(mut s, StartStep.Key, Way.Soft)
+}
+
+fn on_start(mut s: State, m: StartMsg) {
+    let i = start_row(s)
+    match m {
+        .Next => next_start(mut s)
+        .Back => back_start(mut s)
+        .Skip => skip_start(mut s)
+        .Quit => s.start.quits = true
+        .Up => if i > 0 { pick_start(mut s, i - 1) }
+        .Down => pick_start(mut s, i + 1)
+        .Pick(k) => pick_start(mut s, k)
+        .Press(c) => press_start(mut s, c)
+        .Hold(mods) => if s.start.step == StartStep.Key { s.start.held = mods }
+        .Ring(x, y) => if s.start.step != StartStep.Dark { s.start.ring = .Some((x, y)) }
+        .Front(on) => { s.start.front = on; if on { s.start.seen = true } }
+    }
+}
+
+/// Whether the first start took `msg`. Nothing else may open the panel meanwhile.
+fn in_start(mut s: State, msg: Msg) -> bool {
+    if !starts(s) {
+        // All of these come by themselves, and the rest are keys and clicks.
+        let itself = msg is .Boot || msg is .Focus(_) || msg is .Tick || msg is .Settle(_) || msg is .Signal || msg is .Start(_) 
+        if msg is .Hold(mods) && mods == NO_KEYS { itself = true }
+        if s.start.flies > 0 && !itself { s.start.hurry = true }
+        return false
+    }
+    match msg {
+        .Start(m) => on_start(mut s, m)
+        .Toggle => if s.start.step == StartStep.Dark { start_arrived(mut s) }
+        .Summon(_) | .EmptyTrash => {}
+        _ => return false
+    }
+    true
+}
+
+/// Ends the dark screen when its time is up. Gives the milliseconds until then.
+fn time_start(mut s: State, now: u64) -> u64 {
+    if s.start.step != StartStep.Dark { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let end = s.start.until ?? now + DARK_NS
+    s.start.until = .Some(end)
+    if now >= end { start_missed(mut s); return 0 }
+    (end - now) / 1_000_000 + 1
+}
+
+/// The system-wide shortcut to hold: only the one on trial, only in the dark. On the screens before, a press
+/// has to reach the window.
+fn start_hotkey(s: State, key: u64) -> Option<Chord> { if key == OPEN && s.start.step == StartStep.Dark { .Some(start_chord(s)) } else { .None } }
+
+/// A Mac that never had Muỗi, with `names` among its apps. Its window had its first turn.
+fn new_start(names: Vec<str>) -> State {
+    let s = test_state(names)
+    s.choices[FILES_ASKED] = UNASKED_NEW
+    begin_start(mut s)
+    s.start.drew = true
+    s
+}
+
+fn send_start(mut s: State, all: Vec<StartMsg>) {
+    let cmds = ui.Cmds.new<Msg>()
+    for m in all { on(mut s, .Start(m), mut cmds) }
+}
+
+fn call_start(mut s: State) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Toggle, mut cmds)
+}
+
+test "a new Mac goes through every screen, and the panel opens at the end" {
+    let s = new_start(["Clock", "Raycast"])
+    assert start_words(s).title == "" && start_words(s).line == "One shortcut opens your apps, files and notes."
+    send_start(mut s, [.Next])
+    assert start_words(s).line == "⌥⇧Space opens Muỗi from any app. Press any keys to change it."
+    assert start_words(s).note == "Next makes the screen dark. ⌥⇧Space brings it back."
+    send_start(mut s, [.Next])
+    assert s.start.step == StartStep.Dark && s.keys[OPEN] is .None && !s.start.over
+    call_start(mut s)
+    assert s.start.step == StartStep.Works && start_words(s).title == "⌥⇧Space works"
+    assert s.keys[OPEN] == .Some(start_chord(s)) && s.keys_changed && s.start.over && s.start.changed
+    send_start(mut s, [.Next])
+    assert start_rows(s)[0] == ("home, without three folders", "not Desktop, Documents, Downloads") && start_rows(s).len() == 4
+    send_start(mut s, [.Next])
+    assert s.start.step == StartStep.Raycast && s.choices[FILES_ASKED] == ANSWERED && s.prefs_changed && !s.wanted
+    send_start(mut s, [.Down, .Next])
+    assert !starts(s) && s.wanted && s.next == View.Open && s.links.say == "" && s.start.changed
+}
+
+test "without Raycast there is no question about it, and with it the panel can open where things come in" {
+    let s = new_start(["Clock"])
+    assert start_key(start_chord(s)) == "⌥Space"
+    s.start.step = StartStep.Files
+    send_start(mut s, [.Next])
+    assert !starts(s) && s.wanted
+    let r = new_start(["Raycast"])
+    r.start.step = StartStep.Raycast
+    send_start(mut r, [.Next])
+    assert !starts(r) && r.wanted && r.next == View.Import
+    // While no page takes things in, the question does not come.
+    let none = new_start(["Raycast"])
+    none.start.brings = .None
+    none.start.step = StartStep.Files
+    send_start(mut none, [.Next])
+    assert !starts(none) && none.wanted && none.next == View.Open
+}
+
+test "back goes to the screen before, and on the first one it skips" {
+    let s = new_start(["Raycast"])
+    for (from, to) in [(StartStep.Raycast, StartStep.Files), (StartStep.Files, StartStep.Key), (StartStep.Lost, StartStep.Key), (StartStep.Works, StartStep.Key), (StartStep.Dark, StartStep.Key), (StartStep.Key, StartStep.Intro), (StartStep.Intro, StartStep.Off)] {
+        s.start.step = from
+        send_start(mut s, [.Back])
+        assert s.start.step == to
+    }
+    assert s.wanted && s.start.over
+}
+
+test "skip leaves from every screen and answers nothing" {
+    for step in [StartStep.Intro, StartStep.Key, StartStep.Lost, StartStep.Files, StartStep.Raycast] {
+        let s = new_start(["Raycast"])
+        s.start.step = step
+        send_start(mut s, [.Skip])
+        assert !starts(s) && s.wanted && s.next == View.Open && s.start.over && s.start.changed
+        assert s.keys[OPEN] is .None && s.choices[FILES_ASKED] == UNASKED_NEW && s.links.say == "Open Muỗi from Applications."
+    }
+}
+
+test "a shortcut that was chosen is kept when the rest is skipped, and one that failed is not" {
+    let s = new_start([])
+    let mine = Chord { key: ui.KeyIn.Space, mods: ui.Mods { ctrl: true, opt: true } }
+    send_start(mut s, [.Next, .Press(mine), .Next])
+    assert s.start.step == StartStep.Dark
+    let lost = s.clone()
+    send_start(mut s, [.Skip])
+    assert s.keys[OPEN] == .Some(mine) && s.links.say == ""
+    let _ = time_start(mut lost, 7)
+    assert time_start(mut lost, 7 + DARK_NS) == 0 && lost.start.step == StartStep.Lost
+    send_start(mut lost, [.Skip])
+    assert lost.keys[OPEN] is .None && !lost.keys_changed
+}
+
+test "the dark ends by itself after five seconds, and says what happened" {
+    let s = new_start([])
+    send_start(mut s, [.Next, .Next])
+    assert time_start(mut s, 100) == DARK_NS / 1_000_000 + 1
+    assert time_start(mut s, 99 + DARK_NS) == 1 && s.start.step == StartStep.Dark
+    assert time_start(mut s, 100 + DARK_NS) == 0
+    assert start_words(s).title == "⌥Space did not reach Muỗi" && start_rows(s)[0].1 == "Muỗi suggests ⌥⇧Space"
+    // Once more, with a new five seconds.
+    send_start(mut s, [.Down, .Next])
+    assert s.start.step == StartStep.Dark && time_start(mut s, 9 + 2 * DARK_NS) == DARK_NS / 1_000_000 + 1
+    call_start(mut s)
+    assert s.start.step == StartStep.Works && !s.start.lost && s.keys[OPEN] is .Some(_)
+}
+
+test "a new one is another than the one that failed" {
+    let s = new_start([])
+    let seen: Vec<str> = []
+    send_start(mut s, [.Next])
+    for _ in 0..3 {
+        seen.push(start_key(start_chord(s)))
+        send_start(mut s, [.Next])
+        start_missed(mut s)
+        send_start(mut s, [.Next])
+        assert s.start.step == StartStep.Key
+    }
+    assert seen == ["⌥Space", "⌥⇧Space", "⌃⌥Space"]
+}
+
+test "only the shortcut on trial is held, only in the dark, and nothing else opens the panel" {
+    let s = new_start([])
+    let cmds = ui.Cmds.new<Msg>()
+    for step in [StartStep.Intro, StartStep.Key, StartStep.Works, StartStep.Lost, StartStep.Files] {
+        s.start.step = step
+        for key in 0..ACTION_COUNT { assert global_chord(s, bindings(s), key) is .None }
+        call_start(mut s)
+        on(mut s, .Summon(View.Monitor), mut cmds)
+        assert s.start.step == step && !s.wanted && !s.shown
+    }
+    s.start.step = StartStep.Dark
+    assert global_chord(s, bindings(s), OPEN) == .Some(start_chord(s)) && global_chord(s, bindings(s), MONITOR) is .None
+}
+
+test "no system command starts while the first start shows" {
+    let s = new_start([])
+    s.keys[OPEN] = .Some(start_offer(s))
+    let cmds = ui.Cmds.new<Msg>()
+    // Asked for from a panel that is still there for a turn, with a command chosen in it.
+    s.shown = true
+    for query in ["empty trash", "lock screen", "sleep"] {
+        s.start.step = StartStep.Off
+        set_query(mut s, query.clone(), mut cmds)
+        assert system_selected(s) is .Some(_)
+        start_again(mut s)
+        on(mut s, .EmptyTrash, mut cmds)
+        on(mut s, .Open, mut cmds)
+        assert starts(s) && !s.trash.request_count && s.trash.count is .None && s.note != "counting…"
+        assert !system_session_accepts(s, s.trash.epoch) && take_system_row(mut s) is .None
+        hide_system_commands(mut s)
+        assert s.system_request is .None
+        s.done = false
+        // Nor on any of its screens, in the dark too.
+        s.shown = false
+        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Files, StartStep.Raycast] {
+            s.start.step = step
+            on(mut s, .EmptyTrash, mut cmds)
+            assert !s.trash.request_count && !system_session_accepts(s, s.trash.epoch)
+            for key in 0..ACTION_COUNT { assert key == OPEN || global_chord(s, bindings(s), key) is .None }
+        }
+        s.shown = true
+    }
+}
+
+test "a press is taken when settings would take it, and says why when not" {
+    let s = new_start([])
+    send_start(mut s, [.Next, .Press(Chord { key: char_key(97u32), mods: ui.Mods { shift: true } })])
+    assert start_words(s).line == "Hold ⌃, ⌥ or ⌘ and press one more key." && s.start.chord is .None && s.cue == .Some(Cue.No)
+    send_start(mut s, [.Press(Chord { key: char_key(109u32), mods: ui.Mods { opt: true } })])
+    assert start_words(s).line == "⌥M is used by monitor."
+    send_start(mut s, [.Press(Chord { key: ui.KeyIn.F { n: 6u8 }, mods: ui.Mods {} })])
+    assert start_words(s).line.starts_with("F6 opens Muỗi")
+    s.links.list = [QuickLink { id: 4, name: "shop", link: "https://shop.example" }]
+    s.links.chords = [(4, Chord { key: char_key(106u32), mods: ui.Mods { ctrl: true, opt: true } })]
+    send_start(mut s, [.Press(Chord { key: char_key(106u32), mods: ui.Mods { ctrl: true, opt: true } })])
+    assert start_words(s).line == "⌃⌥J is used by shop."
+}
+
+test "pressing the shortcut that works changes nothing, and a new one has to prove itself" {
+    let s = new_start([])
+    send_start(mut s, [.Next, .Next])
+    call_start(mut s)
+    let good = start_chord(s)
+    send_start(mut s, [.Press(good)])
+    assert s.start.step == StartStep.Works
+    send_start(mut s, [.Back])
+    assert start_words(s).note == "⌥Space works."
+    send_start(mut s, [.Press(Chord { key: ui.KeyIn.Space, mods: ui.Mods { ctrl: true, opt: true } })])
+    assert !s.start.works && s.keys[OPEN] == .Some(good)
+    send_start(mut s, [.Press(good), .Next])
+    assert s.start.step == StartStep.Dark
+}
+
+test "quitting in the middle keeps what was finished, and begins again only when nothing was" {
+    let s = new_start(["Raycast"])
+    assert starts_new(s)
+    send_start(mut s, [.Next, .Next, .Quit])
+    assert s.start.quits && !s.start.changed && s.keys[OPEN] is .None && starts_new(s)
+    call_start(mut s)
+    send_start(mut s, [.Quit])
+    assert s.start.changed && s.keys_changed && !starts_new(s)
+    // The files alone are a finished step too.
+    let f = new_start([])
+    f.start.step = StartStep.Files
+    send_start(mut f, [.Next])
+    assert f.start.changed && f.choices[FILES_ASKED] == ANSWERED
+}
+
+test "a Mac that had Muỗi never sees it by itself" {
+    let s = test_state([])
+    for asked in [UNASKED, ANSWERED] {
+        s.choices[FILES_ASKED] = asked
+        assert !starts_new(s)
+    }
+    s.choices[FILES_ASKED] = UNASKED_NEW
+    assert starts_new(s)
+    s.start.over = true
+    assert !starts_new(s)
+    s.start.over = false
+    s.keys[OPEN] = .Some(start_offer(s))
+    assert !starts_new(s)
+}
+
+test "shown again it starts from what holds now, and walking through changes nothing" {
+    let s = test_state(["Raycast"])
+    let mine = Chord { key: char_key(106u32), mods: ui.Mods { ctrl: true, opt: true } }
+    s.keys[OPEN] = .Some(mine)
+    s.choices[FOLDERS] = ALL_OF_HOME
+    let (keys, choices, features) = (s.keys.clone(), s.choices.clone(), s.features.clone())
+    start_again(mut s)
+    assert s.done && s.start.step == StartStep.Intro
+    let left = s.clone()
+    send_start(mut s, [.Next, .Next])
+    assert start_chord(s) == mine
+    call_start(mut s)
+    send_start(mut s, [.Next, .Next, .Next])
+    assert !starts(s) && s.keys == keys && s.choices == choices && s.features == features && !s.keys_changed && !s.start.changed
+    send_start(mut left, [.Next, .Skip])
+    assert left.keys == keys && left.choices == choices && !left.keys_changed
+    // One that fails stays the user's, and the screen offers another.
+    start_again(mut s)
+    send_start(mut s, [.Next, .Next])
+    start_missed(mut s)
+    send_start(mut s, [.Next])
+    assert start_chord(s) != mine && s.keys == keys
+}
+
+test "a question that waited goes back to the list after its answer" {
+    let s = new_start(["Raycast"])
+    send_start(mut s, [.Skip])
+    start_one(mut s, StartStep.Files)
+    send_start(mut s, [.Next])
+    assert !starts(s) && s.choices[FILES_ASKED] == ANSWERED
+    start_one(mut s, StartStep.Key)
+    send_start(mut s, [.Next])
+    call_start(mut s)
+    send_start(mut s, [.Next])
+    assert !starts(s) && s.keys[OPEN] is .Some(_)
+    start_one(mut s, StartStep.Key)
+    send_start(mut s, [.Back])
+    assert !starts(s) && s.wanted
+}
+
+test "macOS is asked for no folder while the window is in front" {
+    let s = new_start(["Raycast"])
+    s.start.step = StartStep.Files
+    send_start(mut s, [.Down, .Next])
+    assert s.start.step == StartStep.Raycast && s.choices[FOLDERS] == ALL_OF_HOME && told_of(s) == Told.Off
+    send_start(mut s, [.Next])
+    assert told_of(s) != Told.Off
+    // Shown again, a wider answer waits too.
+    start_again(mut s)
+    s.start.step = StartStep.Files
+    s.start.row_files = NOT_THREE
+    send_start(mut s, [.Next])
+    assert starts(s) && told_of(s) == Told.Off
+    let c = new_start([])
+    c.start.step = StartStep.Files
+    send_start(mut c, [.Down, .Down, .Down, .Down, .Up, .Next])
+    assert c.choices[FOLDERS] == CHOSEN && c.files.pick_folder
+}
+
+test "what was skipped waits above the apps, and goes once it has an answer" {
+    let s = new_start(["Clock"])
+    assert !list_rows(s).any(|r| r.target == Target.AskKey)
+    send_start(mut s, [.Skip])
+    let rows = list_rows(s)
+    assert rows[0].target == Target.AskKey && rows[0].head == "not set yet"
+    assert rows[1].target == Target.AskWhere && rows[1].head == ""
+    s.rows = rows.clone()
+    let cmds = ui.Cmds.new<Msg>()
+    open_nth(mut s, 0, mut cmds)
+    assert s.start.step == StartStep.Key && s.start.one && s.done
+    s.keys[OPEN] = .Some(start_offer(s))
+    assert list_rows(s)[0].target == Target.AskWhere && list_rows(s)[0].head == "not set yet"
+    // Without a shortcut, but from a version that had no first start.
+    let old = test_state(["Clock"])
+    assert !list_rows(old).any(|r| r.target == Target.AskKey)
+}
+
+test "settings show the first start again and keep every answer" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    s.keys[OPEN] = .Some(start_offer(s))
+    let (keys, choices) = (s.keys.clone(), s.choices.clone())
+    set_query(mut s, "first start", mut cmds)
+    let at: u64 = 99
+    for i in 0..s.rows.len() { if s.rows[i].target is .Knob(k) && knobs()[k].id == "first-start" { at = i } }
+    open_nth(mut s, at, mut cmds)
+    assert open_item(s) == .Some(Item.Start) && !starts(s)
+    change_setting(mut s, mut cmds)
+    assert s.start.step == StartStep.Intro && s.done && s.keys == keys && s.choices == choices
+}
+
+test "with Raycast on the Mac the last question comes by itself, and its first answer opens the import" {
+    for again in [false, true] {
+        let s = test_state(["Raycast"])
+        s.choices[FILES_ASKED] = UNASKED_NEW
+        if again { start_again(mut s) } else { begin_start(mut s) }
+        assert asks_raycast(s)
+        s.start.step = StartStep.Files
+        send_start(mut s, [.Next])
+        assert s.start.step == StartStep.Raycast && s.start.row_bring == 0
+        send_start(mut s, [.Next])
+        assert !starts(s) && s.wanted && s.next == View.Import
+        // What the main loop does with it.
+        open_view(mut s, s.next)
+        assert s.view == View.Import && s.rows.len() == 3
+    }
+}

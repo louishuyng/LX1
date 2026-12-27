@@ -1,0 +1,36 @@
+# Emoji and symbols
+
+Type `/emoji` and press <kbd>↵</kbd> to find an emoji or a symbol by name. Press <kbd>↵</kbd> again to paste it where you were working.
+
+## Find one
+
+Search in English or Vietnamese, with or without accents. `mosquito`, `muỗi` and `muoi` all find 🦟, and `lì xì` finds 🧧. When you type the accents, Muỗi puts the names with the same accents first and leaves out the rest: `muỗi` does not show 🧂, which is *muối*.
+
+Move with the arrow keys, or click an emoji to select it. Its English and Vietnamese names stand below the grid. The list holds about 2,300 emoji and symbols, including arrows, currency signs such as ₫, and signs used in maths.
+
+Press <kbd>Tab</kbd> to see one group at a time: smileys, people, animals, food, travel, activities, objects, signs, flags and symbols. After the last group, <kbd>Tab</kbd> shows all of them again.
+
+## Paste or copy
+
+| Action | Default key |
+|---|---|
+| Paste into the app you came from | <kbd>↵</kbd> |
+| Copy | <kbd>⇧⌘C</kbd> |
+| Show the next group | <kbd>Tab</kbd> |
+| See both actions | <kbd>⌘K</kbd> |
+
+The first time you paste, Muỗi asks for the Accessibility permission. You can copy without it. A pasted emoji also stays on the clipboard, but does not go into Muỗi’s clipboard history.
+
+Before you search, *last used* shows the last 16 emoji you pasted. Emoji that you only copied do not count.
+
+## Choose a skin tone
+
+In settings, under *emoji*, set *skin tone* to *yellow*, *light*, *medium light*, *medium*, *medium dark* or *dark*. It applies to every emoji that comes in skin tones. An emoji with two people gets the same tone for both.
+
+## Limits and problems
+
+- **An emoji is missing:** Muỗi leaves out emoji that your version of macOS cannot draw. The newest ones it knows, Emoji 17, need macOS 26.4.
+- ***no match*:** try a shorter word, or press <kbd>Tab</kbd> until the header says *all*. A search looks only in the group that is open.
+- **The main list shows no single emoji.** Open `/emoji` first. To open it from any app, record a shortcut for *emoji* in settings.
+
+Everything comes with the app, so a search sends nothing. Muỗi keeps the last 16 emoji you pasted and your skin tone on this Mac. You can change the shortcuts in settings. See [Privacy](privacy.md) for what Muỗi reads and stores.

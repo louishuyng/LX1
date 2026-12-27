@@ -30,11 +30,15 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | The files in `~/.config/muoi/extensions` | For *extensions*: the name of each one when the panel opens, and all its files right before it runs, to see whether they changed |
 | The files in `~/.config/muoi/functions`, up to 1 MB each, and the files that links there lead to | For *functions*: when Muỗi starts, each time the panel opens, when you make, import or remove one, and when a script turns out to have changed, to list them, and again right before one runs, to see whether it changed |
 | The clipboard, or the text you selected | For a quick link or a snippet that asks for `{clipboard}` or `{selection}`, and for a quick link that you run by its own shortcut. Only at that moment |
+| The keys you press, in every app | Only after you turn on "fill in while you type" for snippets. It is off until then. Muỗi compares the last letters, 32 at most, with your keywords. They stay in memory until the next space, click or change of app, and are never saved or sent. Muỗi hears nothing in password fields, and stops listening in 1Password, Passwords, Keychain Access, Bitwarden and the apps you add |
+| The letters right before the caret, as many as the keyword has | Only when a keyword fits, to erase exactly what stands there |
+| Where the caret stands, as a number | Only when a keyword fits, until its text stands there |
 | What you copy, and the app you copied it from. For an image file, the image and its name | For the clipboard history, only after you choose *start saving* |
 
 | It stores | Where |
 |---|---|
-| Favorites, shortcuts, options, the look you chose and the window position | macOS defaults, `dev.louishuyng.muoi` |
+| Favorites, shortcuts, options, the look you chose and the window position, and that the first start is over | macOS defaults, `dev.louishuyng.muoi` |
+| The last 16 emoji you pasted, and the skin tone you chose | macOS defaults, `dev.louishuyng.muoi` |
 | The clipboard history: the last 300 items, or the number you chose, and your favorites | `~/Library/Application Support/dev.louishuyng.muoi/clipboard`, readable by your account only |
 | Your notes, as Markdown files | `~/Notes`, or the folder you chose. Muỗi makes it when you write the first note |
 | Where the floating note stood, its size, and the name of its file | macOS defaults, `dev.louishuyng.muoi` |
@@ -45,6 +49,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | Your functions | `~/.config/muoi/functions`. *New function* writes a script there and never replaces one |
 | Your quick links, how often and when each was opened | `links/index.json` in the same folder. Not what you filled in |
 | Your snippets, how often and when each was used. Not what you filled in | `snippets/index.json` in the same folder |
+| Whether snippets fill in while you type, and the apps where Muỗi does not listen | macOS defaults, `dev.louishuyng.muoi` |
 | What it learned for suggestions: at most 200 apps, features, settings, actions, extensions, functions, quick links, snippets, notes and files you opened from the panel. A note or a function goes by the name of its file. A single use fades within a month | `suggestions` in the same folder |
 | The last text you replaced, before and after, and the app it was in, until Muỗi sees that the new one arrived | `improve/last.json` in the same folder |
 | Your ChatGPT sign-in | macOS Keychain, `dev.louishuyng.muoi.chatgpt` |
@@ -65,7 +70,7 @@ The clipboard history is not encrypted. Muỗi skips what an app marks as secret
 
 To empty the Trash, Muỗi asks Finder to count what is in it and to empty it. macOS asks you first. Muỗi does not see the names.
 
-Muỗi needs the Accessibility permission to read the text you selected, to press <kbd>⌘V</kbd> for you, and to press <kbd>⌃⌘Q</kbd> when you lock the screen. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip or a snippet, improve a text, or lock the screen. *Not now* is remembered for clips, and *improve* asks again. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work.
+Muỗi needs the Accessibility permission to read the text you selected, to press <kbd>⌘V</kbd> for you, and to press <kbd>⌃⌘Q</kbd> when you lock the screen. With "fill in while you type" on, Muỗi also uses it to hear the keys and to write the snippet. An app that does not mark a field as a password gives Muỗi no way to know. Add that app to the ones where Muỗi does not listen. It pastes the snippet through your clipboard, and puts back what was there. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip, a snippet or an emoji, improve a text, or lock the screen. *Not now* is remembered for clips, and *improve* asks again. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work.
 
 *Files* asks once where it may look: in your home folder without Desktop, Documents and Downloads, in all of it, only in folders you choose, or nowhere. A new Muỗi reads no names before you answer. If you had 1.0.0, it goes on as before until you do. For Desktop, Documents and Downloads, macOS asks you too. Muỗi reads the names and when files changed, keeps them in memory, and sends them nowhere. A folder you chose is named in macOS defaults, `dev.louishuyng.muoi`. You can change the answer in settings. Muỗi never needs Full Disk Access. Turning *files* off drops every name from memory.
 

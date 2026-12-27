@@ -20,7 +20,7 @@ codex plugin marketplace add louishuyng/muoi
 codex plugin add muoi@muoi
 ```
 
-Each agent keeps a copy of Muỗi's repository, about 55 MB. For less than 1 MB, add `--sparse .claude-plugin plugins` to the first line in Claude Code, or `--sparse .claude-plugin --sparse plugins` in Codex.
+Each agent keeps a copy of Muỗi's repository, about 100 MB in Claude Code and 135 MB in Codex. For less than 1 MB, add `--sparse .claude-plugin plugins` to the first line in Claude Code, or `--sparse .claude-plugin --sparse plugins` in Codex.
 
 Then start a new session. The skills work in every folder, and your agent picks the right one from what you ask.
 
@@ -46,7 +46,7 @@ A function is one script that you run from Muỗi by its name. It can ask you fo
 
 Your agent writes it in `~/.config/muoi/functions`. It never tries the part that deletes, sends or approves: it only prints that command, and tells you so. Then you open Muỗi and type the name. Muỗi says which file it is and asks before it runs. Press <kbd>⌘E</kbd> there to read it in your text editor, then open it again and answer yourself.
 
-Muỗi 1.0.0 has no functions, they come with the version after it. Your agent checks which one you have and tells you. [Write a function](functions.md) has all the details.
+Functions need Muỗi 1.1.0 or newer. Your agent checks which one you have and tells you. [Write a function](functions.md) has all the details.
 
 ## Make an extension
 

@@ -2,24 +2,29 @@
 
 What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
 
-## Unreleased
+## 1.1.0
 
+- **A guided first start** on a new Mac: Muỗi shows its name, you choose the shortcut that opens it and try it in the dark, and you say where it may look for files. Skip any of it with <kbd>⌘S</kbd>. Nothing is lost: what you skipped waits on top of the list.
 - **Import from Raycast**: choose a quick links or snippets file, or a folder of scripts. Check the preview before pressing <kbd>↵</kbd>. Press <kbd>⌘Z</kbd> on the result to undo. Muỗi links to scripts and leaves the originals in place.
 - **Import on the quick links page**: a link whose name Muỗi already has is now left out and counted. Before, a different address came in as a second link with that name.
 - **Linked functions**: Muỗi runs the script by its real path. It looks for relative folders and nearby files beside the script, not beside the link.
 - **Snippets**: type `/snippets` to save text you use often or import a list from a file. Find a snippet by name or keyword and press <kbd>↵</kbd> to paste it.
+- **Fill in while you type**: type a keyword such as `;ty` in any app, and the text of its snippet takes its place. It is off until you turn it on, because Muỗi then hears the keys you press in every app. It never saves or sends them.
 - **Calculator**: type `12*7`, `80 + 10%` or `5 km in miles`. The list shows the expression and its result. Press <kbd>↵</kbd> or use *copy result* in <kbd>⌘K</kbd> to copy what the row shows.
+- **Emoji and symbols**: type `/emoji`, then search in English or Vietnamese, with or without accents. Press <kbd>↵</kbd> to paste or <kbd>⇧⌘C</kbd> to copy. The last 16 you pasted appear first. Choose a skin tone in settings.
+- **System commands**: lock the screen, sleep or empty the Trash. Muỗi asks before it empties anything.
 - **Glass**: the screen behind Muỗi glows through it, and words stay easy to read. Pick *glass* or *solid* in settings, under *look*. With Reduce Transparency or Increase Contrast on in macOS, Muỗi is solid.
 - **Links in notes**: a task box or an earlier bracket no longer turns the words before a link into part of it.
 - **Quick links with VoiceOver**: in `/links`, each row says its name and whether it is selected.
 - **Typing in notes**: pasting or pressing Space no longer drops the word you are composing with an input method such as Telex. Undo takes back a paste without taking back the words you typed.
 - **Moving through notes**: after typing, composing or pasting, ↑ and ↓ start from the caret's new column.
 - **Google and ask as tabs**: type anything, and both stand at the end of the search bar with their shortcuts. Press <kbd>⌘G</kbd> or <kbd>⌘J</kbd>, or click a tab, and your text goes there at once. After five uses of a shortcut its tab is only an icon; hold <kbd>⌘</kbd> to see the keys again.
-- **Functions**: scripts of your own that you run by name. Muỗi asks for what they need and shows what they print. Muỗi also runs scripts made for Raycast's Script Commands. Type `new function` to make one, or read [Write a function](docs/functions.md).
+- **Functions**: scripts of your own that you run by name. Muỗi asks for what they need and shows what they print. Muỗi also runs scripts made for Raycast's Script Commands. The first line must say what runs the file, and Muỗi skips `icon` and `refreshTime`. Type `new function` to make one, or read [Write a function](docs/functions.md).
 - **A key you hold counts once** where it would confirm, delete or force quit. Holding <kbd>⌘⌫</kbd> asked and said yes in one go, and deleted one clip after another.
 - **Fewer files in the list**: the five best stay, and three when apps, links or notes fit too. Files inside a code project come after your own, unless you changed them this week, and so do folders, unless you type the name of one. Pick *few*, *usual* or *all* in settings, under *files*.
 - **All files on one page**: press <kbd>⌘F</kbd>, then tick what you want by date, type or folder. Tick a folder or a type twice to leave it out.
 - **You say where Muỗi looks for files**: your home folder without Desktop, Documents and Downloads, all of it, only folders you choose, or nowhere. Muỗi asks once. Until you answer, it goes on as before. A folder outside your home is compared with the disk each time you open Muỗi.
+- **Settings find a page by its name first**: type `notes`, and the page of notes stands above the pages that only mention it.
 
 ## 1.0.0
 
