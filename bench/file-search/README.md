@@ -33,7 +33,7 @@ For a million files the last run used `tools DIR 1000000 1 5 LIST`: one round, a
 
 ## The machine
 
-Apple M3 Pro, 6 fast and 6 slow cores, 36 GB, macOS 26.6.2 (25G83), APFS, on power. Measured on 26 December 2026 in one session, except the two `home` files, which are from 25 December and the search of that day. The Mac was in use, with a load of 13 to 14 when the first runs began. It went between 6 and 27 while fd, fzf and find ran, and a part of that is their own work. Endpoint security software runs on it and may slow every tool that opens folders. The disk cache was warm. A run right after a restart is not measured.
+Apple M3 Pro, 6 fast and 6 slow cores, 36 GB, macOS 26.6.2 (25G83), APFS, on power. Measured on 26 December 2026 with version 1.0.0, in one session, except the two `home` files, which are from 25 December and the search of that day. The Mac was in use, with a load of 13 to 14 when the first runs began. It went between 6 and 27 while fd, fzf and find ran, and a part of that is their own work. Endpoint security software runs on it and may slow every tool that opens folders. The disk cache was warm. A run right after a restart is not measured.
 
 On 25 December the load was 4 to 7 and every tool was faster: a key took 0.9 ms in the middle, fzf 693 ms and fd 1,025 ms. The search changed since then, so both versions ran in turns on 26 December. They took 1.2 and 1.5 ms, and 1.4 and 1.4 ms, so most of the difference is the busy Mac.
 

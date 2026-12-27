@@ -1,6 +1,6 @@
 # The Search Cases
 
-`cases.json` holds one made-up Mac (apps, links, notes, files, extensions) and 206 searches on it, each with the row that a person would expect first. The project's own tester wrote them. No real search, file or note was read, so they show whether the order makes sense, not how people really search.
+`cases.json` holds one made-up Mac (apps, links, notes, files, extensions) and 215 searches on it, 206 of them from version 1.0.0, each with the row that a person would expect first. The project's own tester wrote those 206. No real search, file or note was read, so they show whether the order makes sense, not how people really search.
 
 | Set | Searches | Used for |
 |---|---|---|
@@ -22,14 +22,14 @@ build/cases time bench/search/cases.json medium
 
 ## Results
 
-26 December 2026, Apple M3 Pro, 36 GB, macOS 26.6.2, while other work ran on the Mac:
+Version 1.0.0, 26 December 2026, Apple M3 Pro, 36 GB, macOS 26.6.2, while other work ran on the Mac:
 
 | | Middle | 95 of 100 keys | Slowest |
 |---|---|---|---|
 | `medium` | 0.26 ms | 0.33 ms | 0.81 ms |
 | `full` | 0.97 ms | 1.45 ms | 14.1 ms |
 
-All 206 searches have the right first row.
+All 206 searches of that version have the right first row.
 
 ## Add a case
 

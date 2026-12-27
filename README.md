@@ -216,7 +216,7 @@ Muỗi keeps the names of your files in memory and searches them on every key. O
 
 It pays for that: about 104 MB of memory for a million files, and a first read that took between 3 and 25 s. fd and fzf are made for the terminal, need no index, and start a new process for each search here. So this compares ways to answer while you type, not the tools. Spotlight, Raycast and Alfred are not measured.
 
-<sub>Apple M3 Pro, 36 GB, macOS 26.6.2, on power, 26 December 2026. The Mac was busy, which slows every tool here. Made-up files from a fixed seed. Muỗi: 12,420 keys, the search and the file dates, without drawing. fd 10.5.2 and fzf 0.76.0: 48 runs, warm disk cache. <a href="bench/file-search/README.md">Method, commands and raw results</a>.</sub>
+<sub>Muỗi 1.0.0, Apple M3 Pro, 36 GB, macOS 26.6.2, on power, 26 December 2026. The Mac was busy, which slows every tool here. Made-up files from a fixed seed. Muỗi: 12,420 keys, the search and the file dates, without drawing. fd 10.5.2 and fzf 0.76.0: 48 runs, warm disk cache. <a href="bench/file-search/README.md">Method, commands and raw results</a>.</sub>
 
 <details>
 <summary><b>All the numbers</b></summary>
@@ -232,9 +232,9 @@ It pays for that: about 104 MB of memory for a million files, and a first read t
 
 find: 5 runs, because one takes a minute.
 
-**The list of everything else** is a different test. The right row comes first in all [206 searches](bench/search/README.md), with typos and Vietnamese among them. 36 of the 206 were written after the order was done, before anyone saw a result. The project's own tester wrote them all, so they are not real use.
+**The list of everything else** is a different test. In Muỗi 1.0.0 the right row came first in all [206 searches](bench/search/README.md), with typos and Vietnamese among them. 36 of the 206 were written after the order was done, before anyone saw a result. The project's own tester wrote them all, so they are not real use.
 
-With 250 apps, 50 links and 500 notes, the list is ready in about 0.3 ms in the middle, and in under 0.5 ms for 95 of 100 keys. Apple M3 Pro, 26 December 2026, in use while it was measured, without drawing and without files.
+With 250 apps, 50 links and 500 notes, the list is ready in about 0.3 ms in the middle, and in under 0.5 ms for 95 of 100 keys. Muỗi 1.0.0, Apple M3 Pro, 26 December 2026, in use while it was measured, without drawing and without files.
 
 </details>
 
