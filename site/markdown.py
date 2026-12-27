@@ -1,0 +1,346 @@
+"""Reads the Markdown that our docs use and writes HTML. Anything else stops the build with file and line.
+A text by a stranger, such as an extension's README, is read `loose`: what is not understood stays plain text."""
+import html
+import json
+import re
+
+LANGUAGES = {"": "text", "text": "files", "sh": "terminal", "json": "JSON", "python": "Python", "ruby": "Ruby"}
+KEYWORDS = {
+    "python": "import from for in if elif else print def return while with as not and or None True False",
+    "ruby": "require while do end case when then puts if elsif else def return each",
+    "sh": "brew make claude codex mkdir ln echo git defaults rm chmod cd",
+}
+ITEM = re.compile(r"([-*]|\d+\.) +(?=\S)")
+BLOCK = re.compile(r"```|#{1,6} |\||> ?|[-*] |\d+\. |:::")
+
+
+class Stop(Exception):
+    pass
+
+
+def esc(text):
+    return html.escape(text, quote=True)
+
+
+def plain(text):
+    """The words of a heading, without marks."""
+    text = re.sub(r"</?(kbd|sub)>", "", text)
+    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    return re.sub(r"[`*]", "", text).strip()
+
+
+def slug(text):
+    """The anchor that GitHub gives a heading, so that a link works in both places."""
+    return re.sub(r"[^\w\- ]", "", plain(text).lower()).replace(" ", "-")
+
+
+def headings(lines):
+    """[(index, level, words, anchor)] of a file, without looking into code."""
+    found, seen, fenced = [], {}, False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        m = None if fenced else re.match(r"(#{1,6}) +(.+?) *$", line)
+        if m:
+            name = slug(m[2])
+            seen[name] = seen.get(name, -1) + 1
+            found.append((i, len(m[1]), plain(m[2]), name if not seen[name] else "%s-%d" % (name, seen[name])))
+    return found
+
+
+def paint(code, lang):
+    """White, two greys, and one red for strings."""
+    if lang == "text":
+        return re.sub(r"(  +)(\S.*)$", r"\1<i>\2</i>", esc(code), flags=re.M)
+    if lang == "":
+        return esc(code)
+    strings = r'"(?:\\.|[^"\\\n])*"' + ("" if lang == "json" else r"|'(?:\\.|[^'\\\n])*'")
+    out, at = [], 0
+    for m in re.finditer(r"(?P<s>%s)|(?P<c>(?<!\S)#.*$)|(?P<w>[^\W\d][\w-]*)|(?P<p>[^\w\s])" % strings, code, re.M):
+        out.append(esc(code[at:m.start()]))
+        at, text = m.end(), m[0]
+        if m["s"] and lang != "json" and text[1:3] == '{"':
+            out.append("<i>%s</i>%s<i>%s</i>" % (esc(text[0]), paint(text[1:-1], "json"), esc(text[-1])))
+        elif m["s"]:
+            key = lang == "json" and re.match(r"\s*:", code[at:])
+            out.append(esc(text) if key else "<s>%s</s>" % esc(text))
+        elif m["c"] or m["p"]:
+            out.append("<i>%s</i>" % esc(text))
+        else:
+            out.append("<b>%s</b>" % text if text in KEYWORDS.get(lang, "").split() else esc(text))
+    return "".join(out) + esc(code[at:])
+
+
+class Reader:
+    """One text on one page. `link(address, line, words)` gives the HTML of a link and `picture(...)` that of a picture."""
+
+    def __init__(self, file, link, picture=None, screen=None, ways=None, loose=False, shift=0, still=False, names=None):
+        self.file, self.link, self.picture, self.screen, self.ways = file, link, picture, screen, ways
+        self.loose, self.shift, self.still = loose, shift, still
+        self.names = names or {}  # line number: the anchor of the heading there
+        self.heads = []
+
+    def stop(self, line, why):
+        raise Stop("%s:%d: %s" % (self.file, line, why))
+
+    # ---- Blocks. A line is (its number in the file, its text).
+    def read(self, lines):
+        out, i = [], 0
+        while i < len(lines):
+            n, s = lines[i]
+            if not s.strip():
+                i += 1
+            elif s.startswith("```"):
+                i = self.code(lines, i, out)
+            elif s.startswith("#") and re.match(r"#{1,6} ", s):
+                out.append(self.heading(n, s))
+                i += 1
+            elif s.startswith("|"):
+                i = self.table(lines, i, out)
+            elif s.startswith(">"):
+                i = self.quote(lines, i, out)
+            elif ITEM.match(s):
+                i = self.items(lines, i, out)
+            elif s.startswith(":::") and self.ways:
+                out.append(self.ways(s[3:].split(), n))
+                i += 1
+            elif self.loose:
+                i = self.paragraph(lines, i, out)
+            elif s[0] in " \t":
+                self.stop(n, "text that starts with a space belongs to nothing above it")
+            elif re.match(r"(-{3,}|={3,}|\*{3,}|_{3,}) *$", s):
+                self.stop(n, "a line of %s is not used in our docs" % s[:3])
+            elif s.startswith("<") and not re.match(r"<(kbd|sub)>", s):
+                self.stop(n, "raw HTML is not used in our docs, apart from <kbd> and <sub>")
+            else:
+                i = self.paragraph(lines, i, out)
+        return "\n".join(out)
+
+    def paragraph(self, lines, i, out):
+        n, text = lines[i][0], [lines[i][1].strip()]
+        i += 1
+        while i < len(lines) and lines[i][1].strip() and not BLOCK.match(lines[i][1]):
+            text.append(lines[i][1].strip())
+            i += 1
+        out.append("<p>%s</p>" % self.inline(" ".join(text), n))
+        return i
+
+    def heading(self, n, s):
+        mark, words = s.split(" ", 1)
+        level = len(mark) + self.shift
+        inner = self.inline(words.strip(), n)
+        if self.still:
+            return "<h4>%s</h4>" % inner
+        if not 2 <= level <= 6:
+            if not self.loose:
+                self.stop(n, "a heading of this size does not fit here")
+            level = min(6, max(2, level))
+        if self.loose:
+            return "<h%d>%s</h%d>" % (level, inner, level)
+        name = self.names.get(n) or slug(words)
+        self.heads.append((level, name, plain(words)))
+        return '<h%d id="%s" tabindex="-1">%s<a class="anchor" href="#%s" aria-label="Link to this heading">#</a></h%d>' % (
+            level, name, inner, name, level)
+
+    def code(self, lines, i, out):
+        n, lang = lines[i][0], lines[i][1][3:].strip()
+        body, i = [], i + 1
+        while i < len(lines) and not lines[i][1].startswith("```"):
+            body.append(lines[i][1])
+            i += 1
+        if i == len(lines) and not self.loose:
+            self.stop(n, "this code has no end")
+        code = "\n".join(body)
+        if lang not in LANGUAGES:
+            if not self.loose:
+                self.stop(n, "code in “%s”: known are %s" % (lang, ", ".join(k for k in LANGUAGES if k)))
+            lang = ""
+        if self.still:
+            out.append("<pre>%s</pre>" % esc(code))
+            return i + 1
+        shown = self.json(code, n) if lang == "json" and not self.loose else None
+        if shown and self.screen:
+            out.append('<figure class="shot">%s<figcaption>Drawn from the line below.</figcaption></figure>' % self.screen(shown))
+        out.append('<div class="code"><div class="cap"><span class="file">%s</span><button type="button" class="wrap" '
+                   'aria-pressed="false" hidden>wrap</button><button type="button" class="copy">copy</button></div>'
+                   "<pre><code>%s</code></pre></div>" % (LANGUAGES[lang], paint(code, lang)))
+        return i + 1
+
+    def json(self, code, n):
+        """Every JSON in our docs has to be right. One that is a screen gets its picture."""
+        try:
+            value = json.loads(code)
+        except ValueError as e:
+            self.stop(n, "this JSON is wrong: %s" % e)
+        return value if isinstance(value, dict) and "show" in value else None
+
+    def table(self, lines, i, out):
+        rows = []
+        while i < len(lines) and lines[i][1].startswith("|"):
+            n, s = lines[i]
+            cells = re.split(r"(?<!\\)\|", s.strip().strip("|") if self.loose else s.strip()[1:-1])
+            rows.append((n, [c.strip().replace("\\|", "|") for c in cells]))
+            i += 1
+        n, head = rows[0]
+        good = len(rows) > 2 and all(re.match(r":?-+:?$", c) for c in rows[1][1]) and all(len(r) == len(head) for _, r in rows)
+        if not good:
+            if not self.loose:
+                self.stop(next((k for k, r in rows if len(r) != len(head)), n), "this table needs a line of dashes and the same number of cells in each row")
+            out.append("<p>%s</p>" % "<br>".join(self.inline(" | ".join(r), k) for k, r in rows))
+            return i
+        o = ['<table role="table" class="%s"><thead role="rowgroup"><tr role="row">' % ("fields" if len(head) > 2 else "two")]
+        o += ['<th role="columnheader" scope="col">%s</th>' % self.inline(c, n) for c in head]
+        o.append('</tr></thead><tbody role="rowgroup">')
+        for n, row in rows[2:]:
+            o.append('<tr role="row"><th role="rowheader" scope="row">%s</th>' % self.inline(row[0], n))
+            for name, c in zip(head[1:], row[1:]):
+                o.append('<td role="cell" data-of="%s"%s><div>%s</div></td>' % (
+                    esc(plain(name)), "" if c else ' class="nil"', self.inline(c, n) or "none"))
+            o.append("</tr>")
+        out.append("".join(o) + "</tbody></table>")
+        return i
+
+    def quote(self, lines, i, out):
+        inner, start = [], lines[i][0]
+        while i < len(lines) and lines[i][1].startswith(">"):
+            inner.append((lines[i][0], re.sub(r"^> ?", "", lines[i][1])))
+            i += 1
+        kind = re.match(r"\[!(\w+)\] *$", inner[0][1])
+        if not kind:
+            out.append("<blockquote>%s</blockquote>" % self.read(inner))
+            return i
+        name = {"NOTE": "note", "WARNING": "careful"}.get(kind[1])
+        if not name:
+            if not self.loose:
+                self.stop(start, "[!%s]: known are [!NOTE] and [!WARNING]" % kind[1])
+            name = "note"
+        out.append('<aside class="%s"><b>%s</b>%s</aside>' % (name, name, self.read(inner[1:])))
+        return i
+
+    def items(self, lines, i, out):
+        tag = "ul" if lines[i][1][0] in "-*" else "ol"
+        first = re.match(r"\d+", lines[i][1])
+        o = ["<ol start=\"%s\">" % first[0] if first and first[0] != "1" else "<%s>" % tag]
+        while i < len(lines):
+            m = ITEM.match(lines[i][1])
+            if not m or ("ul" if m[1] in "-*" else "ol") != tag:
+                break
+            wide, inner = len(m[0]), [(lines[i][0], lines[i][1][len(m[0]):])]
+            i += 1
+            while i < len(lines):
+                n, s = lines[i]
+                if not s.strip():
+                    after = next((t for _, t in lines[i:] if t.strip()), "")
+                    if not after.startswith(" " * wide):
+                        break
+                    inner.append((n, ""))
+                elif s.startswith(" " * wide):
+                    inner.append((n, s[wide:]))
+                elif ITEM.match(s) or BLOCK.match(s):
+                    break
+                elif self.loose:
+                    inner.append((n, s.strip()))
+                else:
+                    self.stop(n, "start this line with %d spaces, so that it belongs to the item above" % wide)
+                i += 1
+            one = len(inner) == 1 or not any(BLOCK.match(s) or not s.strip() for _, s in inner[1:])
+            text = " ".join(s.strip() for _, s in inner)
+            o.append("<li>%s</li>" % (self.inline(text, inner[0][0]) if one else self.read(inner)))
+            while i < len(lines) and not lines[i][1].strip() and ITEM.match(next((t for _, t in lines[i:] if t.strip()), "")):
+                i += 1
+        out.append("".join(o) + "</%s>" % tag)
+        return i
+
+    # ---- Inside a line
+    TOKEN = re.compile(r"\\(?P<esc>[\\`*_\[\]<>|#~.!-])|(?P<tick>`+)|<(?P<tag>kbd|sub)>|(?P<html></?[A-Za-z!][^>]*>)|(?P<pic>!\[)"
+                       r"|(?P<open>\[)|(?P<star>\*\*|\*)|(?P<bare>https?://[^\s<>)]+)|(?P<odd>~~|(?<!\w)__?(?=[^\s_][^_]*__?(?!\w)))"
+                       r"|(?P<key>[⌃⌥⇧⌘]+[A-Z0-9,.⌫↵]|[↵⇥⌫])")
+    LINK = re.compile(r"\[((?:[^\[\]`]|`[^`]*`|\[[^\]]*\])*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)")
+
+    def inline(self, s, n):
+        out, at = [], 0
+        while True:
+            m = self.TOKEN.search(s, at)
+            if not m:
+                return "".join(out) + self.words(s[at:])
+            out.append(self.words(s[at:m.start()]))
+            at = m.end()
+            if m["esc"]:
+                out.append(esc(m["esc"]))
+            elif m["tick"]:
+                end = s.find(m["tick"], at)
+                if end < 0:
+                    out.append(self.unknown(n, m[0], "this ` has no end"))
+                else:
+                    out.append("<code>%s</code>" % esc(s[at:end].strip() if len(m["tick"]) > 1 else s[at:end]))
+                    at = end + len(m["tick"])
+            elif m["tag"]:
+                close = "</%s>" % m["tag"]
+                end = s.find(close, at)
+                if end < 0:
+                    out.append(self.unknown(n, m[0], "%s has no end" % m[0]))
+                else:
+                    inner = esc(s[at:end]) if m["tag"] == "kbd" else self.inline(s[at:end], n)
+                    out.append("<kbd>%s</kbd>" % inner if m["tag"] == "kbd" else '<span class="small">%s</span>' % inner)
+                    at = end + len(close)
+            elif m["key"]:
+                out.append("<kbd>%s</kbd>" % m["key"])
+            elif m["pic"] or m["open"]:
+                hit = self.LINK.match(s, m.end() - 1)
+                if not hit:
+                    if m["pic"] or s[at:at + 1] == "^" or re.match(r"\[[^\]]*\](\[|:)", s[m.start():]):
+                        out.append(self.unknown(n, m[0], "write a link as [words](address)"))
+                    else:
+                        out.append(esc(m[0]))
+                    continue
+                at = hit.end()
+                if m["pic"]:
+                    out.append(self.picture(hit[2], n, hit[1]) if self.picture else esc(hit[1]))
+                else:
+                    out.append("<u>%s</u>" % self.inline(hit[1], n) if self.still else self.link(hit[2], n, self.inline(hit[1], n)))
+            elif m["star"]:
+                end = self.close(s, at, m["star"])
+                if end is None:
+                    lonely = s[at:at + 1].isspace() or at == len(s)
+                    out.append(esc(m[0]) if lonely else self.unknown(n, m[0], "this %s has no end" % m["star"]))
+                else:
+                    tag = "strong" if m["star"] == "**" else "em"
+                    out.append("<%s>%s</%s>" % (tag, self.inline(s[at:end], n), tag))
+                    at = end + len(m["star"])
+            elif m["bare"]:
+                out.append(self.unknown(n, m[0], "write a link as [words](address)"))
+            elif m["html"]:
+                out.append(self.unknown(n, m[0], "raw HTML is not used in our docs, apart from <kbd> and <sub>"))
+            else:
+                out.append(self.unknown(n, m[0], "“%s” is not used in our docs: write *this* or **this**" % m[0]))
+
+    def unknown(self, n, text, why):
+        if not self.loose:
+            self.stop(n, why)
+        return esc(text)
+
+    @staticmethod
+    def words(s):
+        return esc(s.replace("'", "’"))
+
+    @staticmethod
+    def close(s, at, star):
+        """Where the emphasis ends, not counting stars in code."""
+        if s[at:at + 1].isspace():
+            return None
+        i = at
+        while i < len(s):
+            if s[i] == "`":
+                end = s.find("`", i + 1)
+                i = end + 1 if end > 0 else i + 1
+            elif s[i] == "\\":
+                i += 2
+            elif star == "*" and s.startswith("**", i):
+                i = s.find("**", i + 2) + 2
+                if i == 1:
+                    return None
+            elif s.startswith(star, i) and i > at and not s[i - 1].isspace():
+                return i
+            else:
+                i += 1
+        return None
