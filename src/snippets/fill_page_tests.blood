@@ -1,0 +1,180 @@
+namespace muoi
+
+fn fill_state() -> State {
+    let s = test_state(["Slack", "Notes", "Passwords"])
+    s.shown = true
+    set_typing(mut s.snips, [])
+    s
+}
+
+fn in_fill_settings(sel: Item) -> State {
+    let s = fill_state()
+    open_view(mut s, View.Settings)
+    show_folder(mut s, Page.Of(Feature.Snippets), sel)
+    assert open_item(s) == .Some(sel)
+    s
+}
+
+test "what is saved about filling in comes back, and a list from before has the four password apps" {
+    let n = Snippets {}
+    set_typing(mut n, [])
+    assert !n.fills && !n.asked && n.quiet == password_apps() && typing_lines(n).len() == 0
+    set_typing(mut n, ["fill=on", "hears=com.apple.Passwords", "quiet=com.example.bank My Bank", "quiet=", "quiet=x", "quiet=com.example.bank Twice", "later=1"])
+    assert n.fills && n.asked && n.quiet.len() == 4 && n.quiet[3] == QuietApp { id: "com.example.bank", name: "My Bank" }
+    let lines = typing_lines(n)
+    assert lines == ["fill=on", "asked=on", "hears=com.apple.Passwords", "quiet=com.example.bank My Bank"]
+    let again = Snippets {}
+    set_typing(mut again, lines)
+    assert again.fills && again.quiet == n.quiet
+}
+
+test "the first keyword that is saved brings the question, once" {
+    let cmds = ui.Cmds.new<Msg>()
+    for (trusted, answer) in [(true, true), (false, true), (true, false)] {
+        let s = fill_state()
+        s.clip.trusted = trusted
+        open_snippet_form(mut s, Snippet { name: "Letter", text: "Dear Mai" })
+        on(mut s, .Snip(.Save), mut cmds)
+        assert !s.snips.question && !s.snips.asked && s.snips.list.len() == 1
+        open_snippet_form(mut s, Snippet { name: "Address", text: "12 Lantern Lane", keyword: ";home" })
+        on(mut s, .Snip(.Save), mut cmds)
+        assert s.snips.question && s.snips.asked && s.snips.typing_changed && !s.snips.fills && s.note == "" && s.snips.after == 2
+        assert footer_hint(s) == "" && snippet_label(s) == "asked once. settings can change it"
+        // Only its two answers count.
+        for msg in [Msg.Query("a"), Msg.Down, Msg.Menu, Msg.Snip(.Save), Msg.OpenNth(0)] { on(mut s, msg.clone(), mut cmds) }
+        assert s.snips.question && s.query == "" && !s.menu.open && !s.done
+        // A second ↵ right after the one that saved is no yes.
+        on(mut s, .Open, mut cmds)
+        let _ = time_early(mut s.snips.early, 9)
+        on(mut s, .Open, mut cmds)
+        assert s.snips.question && !s.snips.fills && !s.snips.waits
+        let _ = time_early(mut s.snips.early, 9 + EARLY_NS)
+        on(mut s, if answer { Msg.Open } else { Msg.Escape }, mut cmds)
+        assert !s.snips.question && s.snips.fills == (trusted && answer) && s.snips.waits == (answer && !trusted)
+        assert (s.access.step == AccessStep.Leaving) == (answer && !trusted)
+        if trusted { assert s.note == fill_note(answer) && s.shown && s.view == View.Snippets }
+        if trusted && !answer {
+            open_snippet_form(mut s, Snippet { name: "Name", text: "Mai", keyword: ";mai" })
+            on(mut s, .Snip(.Save), mut cmds)
+            assert !s.snips.question && s.snips.form is .None
+        }
+    }
+}
+
+test "a yes of macOS turns filling in on and goes back, and stopping leaves it off" {
+    let cmds = ui.Cmds.new<Msg>()
+    for yes in [true, false] {
+        let s = in_fill_settings(Item.FillIn)
+        on(mut s, .Open, mut cmds)
+        assert s.snips.waits && !s.snips.fills && s.access.step == AccessStep.Leaving && s.access.view == View.Settings
+        s.shown = false
+        s.access.step = AccessStep.Waiting
+        if yes { s.access.step = AccessStep.Idle; end_wait(mut s, true) } else { on(mut s, .Access(.Stop), mut cmds) }
+        assert !s.snips.waits && s.snips.fills == yes && s.wanted && s.next == View.Settings && s.snips.say == fill_note(yes)
+        open_view(mut s, s.next)
+        land_fill(mut s)
+        assert open_item(s) == .Some(Item.FillIn) && !s.snips.lands
+    }
+}
+
+test "the switch works at once, both ways" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = in_fill_settings(Item.FillIn)
+    s.clip.trusted = true
+    on(mut s, .Open, mut cmds)
+    assert s.snips.fills && s.snips.asked && s.snips.typing_changed && s.note == "fill in while you type is on" && fills_now(s)
+    assert fill_about(s) == "hears keys in every app, saves none"
+    s.clip.trusted = false
+    assert !fills_now(s) && fill_about(s) == "waits for Accessibility in macOS"
+    on(mut s, .Open, mut cmds)
+    assert !s.snips.fills && s.access.step == AccessStep.Idle && s.note == "fill in while you type is off"
+}
+
+test "a password app leaves the list only with a second press, one that was added at once" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = in_fill_settings(Item.Quiet(1))
+    on(mut s, .Open, mut cmds)
+    assert s.snips.quiet.len() == 4 && quiet_about(s, 1) == "again, Muỗi will hear keys there" && quiet_about(s, 0) == ""
+    // Going away takes the first press back.
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Up, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.snips.quiet.len() == 4
+    on(mut s, .Open, mut cmds)
+    assert s.snips.quiet.len() == 3 && !s.snips.quiet.any(|q| q.name == "Passwords") && s.note == "removed Passwords" && s.snips.typing_changed
+    add_quiet(mut s, "com.example.bank", "My Bank")
+    assert s.snips.quiet[3].name == "My Bank" && s.note == "added My Bank"
+    show_folder(mut s, Page.Of(Feature.Snippets), Item.Quiet(3))
+    on(mut s, .Open, mut cmds)
+    assert s.snips.quiet.len() == 3
+    // Back under its own name, whatever the file is called.
+    add_quiet(mut s, "com.apple.Passwords", "Password 2")
+    add_quiet(mut s, "com.apple.Passwords", "Passwords")
+    assert s.snips.quiet.len() == 4 && s.snips.quiet[3].name == "Passwords"
+    add_quiet(mut s, "", "Broken")
+    assert s.snips.quiet.len() == 4 && s.note == "could not add Broken"
+}
+
+test "an app is picked from a menu that finds it by name" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = in_fill_settings(Item.AddQuiet)
+    // An app that was deleted since is not offered.
+    s.apps.push(App { name: "Old", path: "/Applications/Old.app", folder: "/Applications", gone: true })
+    on(mut s, .Open, mut cmds)
+    assert s.menu.open && s.menu.apps == [1, 0] && menu_title(s) == "add an app…"
+    // ← belongs to the menu now.
+    assert settings_hint(s) == "↵ add · esc back"
+    on(mut s, .Down, mut cmds)
+    assert s.menu.sel == 1 && open_item(s) == .Some(Item.AddQuiet)
+    on(mut s, .Find("sla"), mut cmds)
+    assert menu_rows(s).len() == 1 && s.menu.sel == 0
+    // Nothing fits, so there is nothing to add.
+    on(mut s, .Find("zzz"), mut cmds)
+    assert menu_rows(s).len() == 0 && settings_hint(s) == "esc back"
+    on(mut s, .Open, mut cmds)
+    assert s.menu.open && s.snips.adds is .None
+    on(mut s, .Find("sla"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert !s.menu.open && s.snips.adds == .Some(("Slack", s.apps[0].path.clone())) && in_settings(s)
+    s.snips.adds = .None
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Escape, mut cmds)
+    assert !s.menu.open && open_item(s) == .Some(Item.AddQuiet) && s.snips.adds is .None
+}
+
+test "what the switch says about the keys is never cut" {
+    let s = in_fill_settings(Item.FillIn)
+    s.snips.fills = true
+    let (one, two) = (false, false)
+    for trusted in [true, false] { for window in 0..WINDOWS.len() { for size in SIZES {
+        s.clip.trusted = trusted
+        s.worn.window = window
+        s.taste.size = size
+        let lines = whole_lines(s, whole_words(s, Item.FillIn))
+        let whole = lines[0].clone()
+        for i in 1..lines.len() { whole = "$whole ${lines[i]}" }
+        assert whole == (if trusted { "hears keys in every app, saves none" } else { "waits for Accessibility in macOS" })
+        for line in lines { assert columns(line).to_f32() * 0.6 * std.f32.round(text_pt(s) * 11.0 / 13.0) + 44.0 + SWITCH_W < page_w(s) }
+        // The row is as high as its lines, and the next one starts below it.
+        let l = item_lay(s)
+        assert l.row_end(s.settings.sel) - l.seats[s.settings.sel].y >= (24.0 + 15.0 * lines.len().to_f32()) * zoom(s)
+        assert l.seats[s.settings.sel + 1].y >= l.row_end(s.settings.sel)
+        if lines.len() == 1 { one = true } else { two = true }
+    } } }
+    assert one && two
+}
+
+test "the warning before a password app leaves the list is never cut" {
+    let s = in_fill_settings(Item.Quiet(1))
+    let before = item_lay(s)
+    s.snips.sure = s.snips.quiet[1].id.clone()
+    for window in 0..WINDOWS.len() { for size in SIZES {
+        s.worn.window = window
+        s.taste.size = size
+        let lines = whole_lines(s, whole_words(s, Item.Quiet(1)))
+        let whole = lines[0].clone()
+        for i in 1..lines.len() { whole = "$whole ${lines[i]}" }
+        assert whole == "again, Muỗi will hear keys there"
+    } }
+    assert whole_words(s, Item.Quiet(0)) == "" && before.seats.len() == item_lay(s).seats.len()
+}

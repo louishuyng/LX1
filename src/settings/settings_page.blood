@@ -28,10 +28,30 @@ fn page_lay(s: State) -> Lay {
 fn item_lay(s: State) -> Lay {
     let titles: Vec<str> = []
     if open_page(s) is .Some(page) { for g in page_groups(s, page) { for _ in g.items { titles.push(g.name.clone()) } } }
-    let l = lay_out(first_titles(titles), std.f32.round(ITEM_H * zoom(s)), CAPTION_H * zoom(s), CARD_GAP, page_room(s) - TITLE_H * zoom(s))
+    let l = lay_rows(first_titles(titles), std.f32.round(ITEM_H * zoom(s)), CAPTION_H * zoom(s), CARD_GAP, page_room(s) - TITLE_H * zoom(s), tall_rows(s))
     // The line under a card moves the cards below it.
     if open_page(s) == .Some(Page.Look) && s.solid_for != SolidFor.Nothing { for i in taste_row(s, BACKGROUND) + 1..l.seats.len() { l.seats[i].y += reason_h(s) } }
     l
+}
+
+/// Words that say whether Muỗi hears keys are never cut. They take a second line when they need it.
+fn whole_words(s: State, item: Item) -> str {
+    match item { .FillIn => fill_about(s), .Quiet(k) => quiet_about(s, k), _ => "" }
+}
+
+/// Each letter counts as wide as in the widest font for code, because the layout cannot measure.
+fn whole_lines(s: State, words: str) -> Vec<str> { wrapped(words, ((page_w(s) - 44.0 - 84.0 * zoom(s)) / (std.f32.round(text_pt(s) * 11.0 / 13.0) * 0.66)).to_u64(), 4) }
+
+/// The rows with more than one such line, and their heights.
+fn tall_rows(s: State) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
+    let .Some(page) = open_page(s) else { return out }
+    let items = page_items(s, page)
+    for i in 0..items.len() {
+        let n = whole_lines(s, whole_words(s, items[i])).len()
+        if n > 1 { out.push((i, std.f32.round((ITEM_H + 15.0 * (n - 1).to_f32()) * zoom(s)))) }
+    }
+    out
 }
 
 /// Two small lines, and their distance to the card above.
@@ -93,7 +113,7 @@ fn draw_page(s: State, page: Page, lk: Look, mut v: ui.View<Msg>) {
     tall.row = std.f32.round(ITEM_H * lk.k)
     let shown = window("items", item_lay(s), s.settings.items, mut v)
     let list = shown.seats
-    let used = std.num.min<f32>(space, if list.len() > 0 { list[list.len() - 1].y + tall.row } else { 0.0 })
+    let used = std.num.min<f32>(space, if list.len() > 0 { seat_end(list[list.len() - 1], tall) } else { 0.0 })
     v.stack("items", ui.Box { w: .Fill, h: .Fixed(used) }) { mut v =>
         v.list("over", strip(used), slid(shown)) { mut v =>
             v.stack("in", strip(used + shown.shift)) { mut v =>
@@ -102,7 +122,7 @@ fn draw_page(s: State, page: Page, lk: Look, mut v: ui.View<Msg>) {
                 v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     for seat in list {
                         if seat.head.len() > 0 { caption(seat, lk, mut v) }
-                        item_row(s, page, seat.i, items[seat.i], tall.on_row(s.settings.pane && seat.i == s.settings.sel), mut v)
+                        item_row(s, page, seat, items[seat.i], tall.on_row(s.settings.pane && seat.i == s.settings.sel), mut v)
                         if items[seat.i] == Item.Taste(BACKGROUND) && s.solid_for != SolidFor.Nothing { draw_reason(s, lk, mut v) }
                     }
                 }
@@ -142,6 +162,8 @@ fn caption(seat: Seat, lk: Look, mut v: ui.View<Msg>) {
     v.row("c_${seat.head}", ui.Box { w: .Fill, h: .Fixed(CAPTION_H * lk.k), align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v => v.text("t", seat.head, lk.muted) }
 }
 
+fn seat_end(seat: Seat, lk: Look) -> f32 { seat.y + (if seat.h > 0.0 { seat.h } else { lk.row }) }
+
 /// A card under each group of rows, and a line between two rows of one. On glass a card is only its outline.
 fn draw_cards(list: Vec<Seat>, lk: Look, mut v: ui.View<Msg>) {
     let ink = lk.line(0.1, LINE)
@@ -155,7 +177,7 @@ fn draw_cards(list: Vec<Seat>, lk: Look, mut v: ui.View<Msg>) {
         }
         let n: u64 = 1
         while a + n < list.len() && list[a + n].head.len() == 0 { n += 1 }
-        v.col("b$a", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: seat.y } }) { mut v => v.rect("r", ui.Box { style: card, w: .Fill, h: .Fixed(n.to_f32() * lk.row) }) }
+        v.col("b$a", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: seat.y } }) { mut v => v.rect("r", ui.Box { style: card, w: .Fill, h: .Fixed(seat_end(list[a + n - 1], lk) - seat.y) }) }
     }
 }
 
@@ -165,14 +187,19 @@ fn page_room(s: State) -> f32 { room(s) - (if shows_keyboard(s) { keyboard_h(s) 
 /// The leader is a modifier key, which the keyboard under the page has no cap for.
 fn shows_keyboard(s: State) -> bool { s.settings.recording && !(open_item(s) is .Some(.Leader)) }
 
-fn item_row(s: State, page: Page, i: u64, item: Item, lk: Look, mut v: ui.View<Msg>) {
+fn item_row(s: State, page: Page, seat: Seat, item: Item, lk: Look, mut v: ui.View<Msg>) {
+    let i = seat.i
     let mine = s.settings.pane && i == s.settings.sel
     let about = item_about(s, page, item)
-    v.row("i$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 22.0, right: 12.0 } }) { mut v =>
+    v.row("i$i", ui.Box { w: .Fill, h: .Fixed(seat_end(seat, lk) - seat.y), align: .Center, pad: ui.Insets { left: 22.0, right: 12.0 } }) { mut v =>
         v.on_click(.PickItem(i))
         v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             v.text("label", if item is .Root(k) { tail(spot_name(s.files.roots[k], s.home), ((page_w(s) - 130.0 * lk.k) / lk.em).to_u64()) } else { item_label(s, page, item) }, lk.text)
-            if about.len() > 0 { v.text("about", cut(about, about_room(s, item, lk)), small(s, lk, mut v)) }
+            let lines = whole_lines(s, whole_words(s, item))
+            if lines.len() > 0 {
+                for n in 0..lines.len() { v.text("about$n", lines[n], small(s, lk, mut v)) }
+            } else if item == Item.Choice(EMOJI_TONE) { v.text("about", choice_text(EMOJI_TONE, s.choices[EMOJI_TONE]), small(s, lk, mut v)) }
+            else if about.len() > 0 { v.text("about", cut(about, about_room(s, item, lk)), small(s, lk, mut v)) }
         }
         if mine && s.settings.recording { recording(if item is .Leader { "hold it, let go" } else { "press keys" }, lk, mut v); return }
         item_control(s, item, lk, mut v)
@@ -204,7 +231,7 @@ fn item_control(s: State, item: Item, lk: Look, mut v: ui.View<Msg>) {
         .Leader => key_caps("caps", if is_long(s.leader) { LEADER_SIGN.clone() } else { mods_text(s.leader) }, NO_KEYS, false, lk, mut v)
         .Caps => switch("caps", s.caps.on, lk, mut v)
         .Key(k) => if s.keys[k] is .Some(chord) { key_caps("caps", chord_text(chord, s.leader), NO_KEYS, false, lk, mut v) } else { v.text("none", "none", lk.muted) }
-        .Choice(k) => stepper(choice_text(k, s.choices[k]), lk, mut v)
+        .Choice(k) => if k == EMOJI_TONE { emoji_hands(s, lk, mut v) } else { stepper(choice_text(k, s.choices[k]), lk, mut v) }
         .Level => stepper(level_text(s), lk, mut v)
         .Where(k) => tick_mark("where$k", where_now(s) == .Some(k), false, true, lk, mut v)
         .Root(_) => button("btn", "remove", Cap.Main, lk, mut v)
@@ -224,7 +251,10 @@ fn item_control(s: State, item: Item, lk: Look, mut v: ui.View<Msg>) {
         }
         .StoreOpen | .StoreLook | .ExtKey | .ExtVersion | .ExtAuto | .ExtFolder | .ExtRemove => ext_item_control(s, item, lk, mut v)
         .FnFolder | .FnNew | .FnKey(_) => fn_item_control(s, item, lk, mut v)
-        .Usage | .Programs | .News | .Start => button("btn", "open", Cap.Main, lk, mut v)
+        .FillIn => switch("fill", s.snips.fills, lk, mut v)
+        .Quiet(_) => button("btn", "remove", Cap.Main, lk, mut v)
+        .AddQuiet => button("btn", "add", Cap.Main, lk, mut v)
+        .Usage | .Programs | .News | .Start | .Import => button("btn", "open", Cap.Main, lk, mut v)
         .ApiKey => button("btn", if s.chat.keyed { "delete" } else { "connect" }, Cap.Main, lk, mut v)
         .Folder => v.row("folder", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
             let path = folder_text(s, lk)
@@ -233,6 +263,23 @@ fn item_control(s: State, item: Item, lk: Look, mut v: ui.View<Msg>) {
         }
         .Access => if s.clip.trusted { v.text("on", "allowed", lk.text) } else { button("btn", "allow", Cap.Main, lk, mut v) }
     }
+}
+
+fn emoji_hands(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let face = v.style(ui.Style { font: ui.Font.sized(20.0 * lk.k, 0u8), text_trim: .Cap })
+    let w = std.num.min<f32>(32.0 * lk.k, page_w(s) / 9.0)
+    let row = v.open_row("hands", ui.Box { w: .Hug, h: .Hug, align: .Start })
+    for i in 0..EMOJI_TONES.len() {
+        let hand = v.open_col_at("hand", i, ui.Box { w: .Fixed(w), h: .Fixed(36.0 * lk.k), align: .Center })
+        v.on_click(.Emoji(.Tone(i)))
+        v.describe(0u8, choice_text(EMOJI_TONE, i))
+        v.text("face", "✋${EMOJI_TONES[i]}", face)
+        if s.choices[EMOJI_TONE] == i {
+            v.canvas_static("tone-drop", ui.Size { w: 2.0 * DROP_X, h: 10.0 }) { mut cx => draw_drop(mut cx, 5.0, 0.0, 10.0, c(lk.p.accent)) }
+        }
+        v.end(move hand)
+    }
+    v.end(move row)
 }
 
 /// What the page has no row for, when `left` has the height for it.

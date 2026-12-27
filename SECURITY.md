@@ -31,6 +31,7 @@ Tokens and API keys are in the macOS Keychain. HTTPS goes through the `curl` of 
 
 - **The programs of macOS**, such as `curl`, `codesign` and `open`. Muỗi starts them by their full path and passes each argument on its own, never through a shell.
 - **Extensions and functions you said yes to.** They run as you: they can read your files and go online. They do not get the permissions of Muỗi, such as Accessibility. A person reads each extension before it is in the store, and can miss something.
+- **Itself, with your keys, if you say so.** With "fill in while you type" on, Muỗi receives every key you press outside password fields and the apps you exclude. It only listens and cannot hold a key back. The code that does this is one file, so that you can read it.
 - **Your account on this Mac.** A program that already runs as you can read what Muỗi stores in files. The clipboard history is not encrypted.
 
 [Privacy](docs/privacy.md) lists what Muỗi reads, sends and stores.

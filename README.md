@@ -146,12 +146,14 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Monitor** | CPU, memory and disk by app, with filters | <kbd>⌥M</kbd> from any app, or type `/monitor` |
 | **Force quit** | Ends an app that hangs, after asking twice | <kbd>⌃⇧Q</kbd>, twice |
 | **Clipboard** | Finds text, links, colours and images you copied, and pastes them into the app you came from. Off until you say yes | <kbd>⌥V</kbd> from any app, or type `/clipboard` |
+| **Emoji** | Finds emoji and symbols in English or Vietnamese, with or without accents. Keeps the last 16 you pasted and lets you choose a skin tone in settings | Type `/emoji`, then <kbd>↵</kbd> to paste, <kbd>⇧⌘C</kbd> to copy, or <kbd>Tab</kbd> to change groups |
 | **Improve** | Rewrites the text you selected in any app with your own ChatGPT plan, shows what changed, and replaces it when you agree | Select text, then <kbd>⌥I</kbd> |
 | **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
 | **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from | Type `/snippets`, then <kbd>⌘N</kbd> |
 | **Extensions** | Lists, pages and forms from small programs in any language. Install one from the store with <kbd>↵</kbd>, or write your own. Each can have its own shortcut, and can be turned off in settings | Type its name, `/extensions` or `/store` |
+| **Import from Raycast** | Preview quick links, snippets or a folder of scripts. Press <kbd>↵</kbd> to bring over what you ticked. Undo with <kbd>⌘Z</kbd> before leaving the result. Scripts stay where they are | Type `import from Raycast` or open *general* in settings |
 | **Functions** | Runs a script of your own by its name, asks for what it needs and shows what it prints. Reads the same header as Raycast's Script Commands. [Write a function](docs/functions.md) | Type its name, `new function` or `/functions` |
 | **Google** | Searches what you typed in your default browser | Type, then <kbd>⌘G</kbd> or click its tab |
 | **Look and sound** | Five themes, a full or compact window, any font on your Mac, and short sounds or none | <kbd>⌘,</kbd> |
@@ -282,6 +284,7 @@ Raycast does more, and most of it is free. Muỗi is for you if you want somethi
 - Muỗi has no server, no account of its own and no analytics.
 - The search list never shows what is in your clipboard or your notes, or an action that deletes.
 - Your notes, clipboard history and what Muỗi learns stay on your Mac. Clipboard history is off until you turn it on, and it is not encrypted.
+- Muỗi hears the keys you press in other apps only if you let snippets fill in while you type. That is off by default, stays in memory, and is never saved or sent.
 - Text goes to an AI only when you use *improve* or *ask*: to OpenAI under your ChatGPT plan, or from *ask* to Anthropic with your API key.
 - Once a day it asks GitHub for a new version. You can turn that off. It asks GitHub for the store's list when you open the store, and once a day while you have something from it.
 
