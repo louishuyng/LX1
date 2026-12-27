@@ -236,6 +236,13 @@ class WholeSite(unittest.TestCase):
                 for word in json.loads(self.text("extensions/%s/muoi.json" % name)).get("words", []):
                     self.assertIn(fold(word), pages["/store/%s/" % name])
 
+    def test_the_search_can_tell_a_title_from_a_description(self):
+        self.assertEqual(self.build()[1], [])
+        pages = {page[0]: page for page in json.loads(self.built("search.json"))}
+        for word, at, title in (("cpu", "/docs/monitor/", True), ("cpu", "/raycast/", False), ("brew", "/docs/install/", True)):
+            self.assertEqual(word in fold(pages[at][5]), title, at)
+        self.assertIn("cpu", fold(pages["/raycast/"][6]))
+
     def test_words_for_the_search_are_a_list(self):
         pages = json.loads(self.text("site/pages.json"))
         pages["groups"][0]["pages"][0]["words"] = "telex"

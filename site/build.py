@@ -126,7 +126,7 @@ class Page:
         self.start, self.level, _, self.anchor = file.heads[k]
         self.end = next((i for i, level, _, _ in file.heads[k + 1:] if level <= self.level), len(file.lines))
         self.toc, self.clip = [], fields.get("clip")
-        self.words = " ".join([self.title, self.about] + fields.get("words", []))
+        self.words = " ".join([self.title] + fields.get("words", []))
 
 
 class Docs:
@@ -563,7 +563,7 @@ class Site:
                   data={"@context": "https://schema.org", "@graph": [site, app]})
 
     def lists(self):
-        index = [[p.at, p.name, p.asks, p.group, [[name, text] for _, name, text in p.toc], p.words] for p in self.docs.pages]
+        index = [[p.at, p.name, p.asks, p.group, [[name, text] for _, name, text in p.toc], p.words, p.about] for p in self.docs.pages]
         index += [["/store/", "Extension store", "Every extension, and what it touches.", "Store", []]]
         index += [["/store/%s/" % d["id"], d["title"], d["about"], "Store", [], " ".join(d["words"])] for d in self.store.items]
         self.write("search.json", json.dumps(index, ensure_ascii=False, separators=(",", ":")))
