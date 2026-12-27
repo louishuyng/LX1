@@ -1,0 +1,288 @@
+/// Decisions for system commands, before the main loop calls macOS.
+namespace muoi
+
+@derive(Copy, Eq)
+pub enum SystemRow { LockScreen, Sleep, Trash }
+
+@derive(Copy, Eq)
+pub enum TrashResult { Deleted, Denied, TimedOut, Failed }
+
+fn system_row_id(row: SystemRow) -> str {
+    match row { .LockScreen => "lock-screen", .Sleep => "sleep", .Trash => "trash" }
+}
+
+fn system_row_name(row: SystemRow) -> str {
+    match row { .LockScreen => "lock screen", .Sleep => "sleep", .Trash => "Trash" }
+}
+
+pub struct TrashQuestion {
+    count: Option<u64> = .None
+    request_count: bool = false
+    request_empty: bool = false
+    deleting: u64 = 0
+    ready: bool = false
+    round: u64 = 0
+    epoch: u64 = 0
+}
+
+fn hide_system_commands(mut s: State) {
+    s.system_request = .None
+    if s.note == "counting…" { s.note = "" }
+    s.trash = TrashQuestion { round: s.trash.round, epoch: s.trash.epoch + 1 }
+}
+
+fn system_session_accepts(s: State, epoch: u64) -> bool {
+    s.shown && !s.done && s.features.contains(Feature.System) && epoch == s.trash.epoch
+}
+
+fn trash_selected(s: State) -> bool {
+    system_selected(s) == .Some(SystemRow.Trash)
+}
+
+fn system_deed(ways: [Deed], i: u64) -> Option<SystemRow> {
+    if i >= ways.len || ways[i].feature != Feature.System { return .None }
+    for row in [SystemRow.LockScreen, SystemRow.Sleep, SystemRow.Trash] {
+        if ways[i].id == system_row_id(row) { return .Some(row) }
+    }
+    .None
+}
+
+fn system_selected(s: State) -> Option<SystemRow> {
+    if s.view != View.Open || !s.features.contains(Feature.System) || s.sel >= s.rows.len() { return .None }
+    if s.rows[s.sel].target is .Deed(i) { system_deed(DEEDS, i) } else { .None }
+}
+
+fn trash_shortcut(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    key == ui.KeyIn.Backspace && mods == ui.Mods { cmd: true, shift: true }
+}
+
+fn ask_trash(mut s: State, count: u64, mut cmds: ui.Cmds<Msg>) {
+    if !s.trash.request_count { return }
+    s.trash.request_count = false
+    if s.note == "counting…" { s.note = "" }
+    if !trash_selected(s) || !s.shown { return }
+    if count == 0 { s.note = "the Trash is empty"; return }
+    s.note = ""
+    s.trash.count = .Some(count)
+    s.trash.ready = false
+    s.trash.round += 1
+    cmds.after(std.time.millis(400), .TrashReady(s.trash.round))
+    cmds.focus(trash_question_id())
+}
+
+fn act_trash(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(count) = s.trash.count else {
+        if msg == Msg.EmptyTrash && trash_selected(s) && s.shown && !s.trash.request_count && s.trash.deleting == 0 {
+            s.trash.request_count = true
+            s.note = "counting…"
+            return true
+        }
+        return msg is .TrashReady(_)
+    }
+    match msg {
+        .TrashReady(round) => if round == s.trash.round { s.trash.ready = true }
+        .Escape | .Focus(false) | .Toggle => {
+            s.trash.count = .None
+            focus_view(s, mut cmds)
+            if msg != Msg.Escape { return false }
+        }
+        .EmptyTrash => if s.trash.ready && s.shown {
+            s.trash.count = .None
+            s.trash.request_empty = true
+            s.trash.deleting = count
+            s.note = "deleting ${trash_items(count)}…"
+            focus_view(s, mut cmds)
+        }
+        .Open => s.note = "↵ does nothing here. esc keeps them"
+        .Query(_) | .Up | .Down | .Left | .Right | .OpenNth(_) | .Complete | .Erase | .Select(_) |
+        .Wheel(_, _, _) | .Menu | .MenuPick(_) | .Find(_) | .Act(_) | .Fire | .Press(_) |
+        .Go(_) | .Summon(_) | .Force | .Google | .Send(_) | .Filter | .Sort | .PickPage(_) |
+        .PickItem(_) | .PickFont(_) | .Wear(_, _) | .Flip(_) | .Record(_) => {}
+        _ => return false
+    }
+    true
+}
+
+fn finish_trash(mut s: State, result: TrashResult) {
+    if s.trash.deleting == 0 && !s.trash.request_count { return }
+    s.note = match result {
+        .Deleted => "deleted ${trash_items(s.trash.deleting)}"
+        .Denied => "not allowed. see System Settings"
+        .TimedOut => "Finder took too long"
+        .Failed => "could not empty the Trash"
+    }
+    s.trash.deleting = 0
+    s.trash.request_count = false
+    s.trash.request_empty = false
+}
+
+fn draw_trash_question(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(count) = s.trash.count else { return }
+    v.col("trash-question", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.on_input { move ev =>
+            match ev.kind {
+                .Key { key, repeat } => if trash_shortcut(key, ev.mods) {
+                    if repeat { .Take } else { .Send(Msg.EmptyTrash) }
+                } else if key == ui.KeyIn.Escape { .Send(Msg.Escape) } else if key == ui.KeyIn.Enter { .Send(Msg.Open) } else { .Take }
+                _ => .Pass
+            }
+        }
+        header(s, lk, mut v)
+        head_line(lk, mut v, "top")
+        v.col("question", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, gap: 12.0 }) { mut v =>
+            let title = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(20.0 * lk.k, FONT) })
+            v.text("title", "Delete ${trash_items(count)} for good?", title)
+            v.text("warning", "They leave the Trash and this Mac. There is no undo.", lk.muted)
+            v.row("choices", ui.Box { w: .Hug, h: .Hug, gap: 14.0 }) { mut v =>
+                button("delete", "⇧⌘⌫ delete ${trash_items(count)}", .Lit, lk, mut v)
+                v.on_click(.EmptyTrash)
+                button("keep", "esc keep them", .Plain, lk, mut v)
+                v.on_click(.Escape)
+            }
+        }
+        hairline(lk, mut v, "bottom")
+        footer(s, lk, mut v)
+    }
+}
+
+fn trash_items(count: u64) -> str { "$count ${if count == 1 { "item" } else { "items" }}" }
+
+fn trash_question_id() -> ui.Id { ui.key("root").child("main").child("in").child("trash-question") }
+
+test "the three system command rows keep their saved words" {
+    assert system_row_id(SystemRow.LockScreen) == "lock-screen"
+    assert system_row_id(SystemRow.Sleep) == "sleep"
+    assert system_row_id(SystemRow.Trash) == "trash"
+    assert system_row_name(SystemRow.Trash) == "Trash"
+}
+
+test "emptying Trash needs a fresh shortcut after the guard" {
+    let s = test_state([])
+    s.shown = true
+    s.trash = TrashQuestion { count: .Some(12), round: 4 }
+    let cmds = ui.Cmds.new<Msg>()
+    act(mut s, .TrashReady(3), mut cmds)
+    act(mut s, .EmptyTrash, mut cmds)
+    assert !s.trash.request_empty
+    act(mut s, .Escape, mut cmds)
+    assert s.trash.count.is_none() && !s.trash.request_empty
+}
+
+test "system command search opens rows but never learns them or lists deletion" {
+    let s = test_state([])
+    s.features = [Feature.System, Feature.Suggestions]
+    let cmds = ui.Cmds.new<Msg>()
+    for (query, row) in [("lock screen", SystemRow.LockScreen), ("sleep", SystemRow.Sleep), ("empty trash", SystemRow.Trash)] {
+        set_query(mut s, query.clone(), mut cmds)
+        assert row_name(s, 0) == system_row_name(row)
+        open_nth(mut s, 0, mut cmds)
+        assert s.system_request == .Some(row)
+        assert s.uses.list.len() == 0 && !s.trash.request_empty
+    }
+}
+
+test "system command Trash confirmation stops at the request" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    let cmds = ui.Cmds.new<Msg>()
+    set_query(mut s, "empty trash", mut cmds)
+    act(mut s, .EmptyTrash, mut cmds)
+    assert s.trash.request_count
+    ask_trash(mut s, 12, mut cmds)
+    assert s.trash.count == .Some(12)
+    act(mut s, .Open, mut cmds)
+    act(mut s, .EmptyTrash, mut cmds)
+    assert !s.trash.request_empty && !s.done
+    act(mut s, .TrashReady(s.trash.round), mut cmds)
+    act(mut s, .Open, mut cmds)
+    assert !s.trash.request_empty && !s.done
+    act(mut s, .EmptyTrash, mut cmds)
+    assert s.trash.request_empty && !s.done && s.note == "deleting 12 items…"
+    act(mut s, .TrashFinished(.Deleted), mut cmds)
+    assert s.note == "deleted 12 items" && s.trash.deleting == 0
+}
+
+test "a Trash recount asks again for fewer or more items and stops at zero" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    let cmds = ui.Cmds.new<Msg>()
+    set_query(mut s, "empty trash", mut cmds)
+    for count in [1u64, 13u64, 0u64] {
+        s.trash = TrashQuestion { deleting: 12, ready: true, round: 4 }
+        act(mut s, .TrashCount(count, true), mut cmds)
+        assert s.trash.deleting == 0 && !s.trash.request_count && !s.trash.request_empty
+        if count == 0 {
+            assert s.trash.count.is_none() && s.note == "the Trash is empty"
+        } else {
+            assert s.trash.count == .Some(count) && !s.trash.ready && s.trash.round == 5
+            act(mut s, .TrashReady(4), mut cmds)
+            act(mut s, .EmptyTrash, mut cmds)
+            assert !s.trash.request_empty
+            act(mut s, .TrashReady(5), mut cmds)
+            act(mut s, .EmptyTrash, mut cmds)
+            assert s.trash.request_empty && s.trash.deleting == count
+        }
+    }
+}
+
+test "system command lookup is independent of deed order" {
+    let ways = [Deed { id: "new-note", name: "new note", feature: Feature.Notes },
+        Deed { id: "trash", name: "Trash", feature: Feature.System },
+        Deed { id: "sleep", name: "sleep", feature: Feature.System },
+        Deed { id: "lock-screen", name: "lock screen", feature: Feature.System }]
+    assert system_deed(ways, 0).is_none()
+    assert system_deed(ways, 1) == .Some(SystemRow.Trash)
+    assert system_deed(ways, 2) == .Some(SystemRow.Sleep)
+    assert system_deed(ways, 3) == .Some(SystemRow.LockScreen)
+}
+
+test "system command question lets signals, ticks, and worker replies through" {
+    let s = test_state([])
+    s.trash = TrashQuestion { count: .Some(12), deleting: 3 }
+    let cmds = ui.Cmds.new<Msg>()
+    act(mut s, .Signal, mut cmds)
+    assert s.signalled && s.trash.count == .Some(12)
+    assert !act_trash(mut s, .Tick, mut cmds)
+    act(mut s, .Tick, mut cmds)
+    act(mut s, .TrashFinished(.TimedOut), mut cmds)
+    assert s.note == "Finder took too long" && s.trash.deleting == 0
+    assert s.trash.count == .Some(12)
+}
+
+test "system command Trash menu filters the empty action" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    let cmds = ui.Cmds.new<Msg>()
+    set_query(mut s, "empty trash", mut cmds)
+    assert selected_actions(s) == [Action.OpenIt, Action.EmptyTrash]
+    assert action_hits(action_text(s, Action.OpenIt, false), "empty").is_none()
+    assert action_hits(action_text(s, Action.EmptyTrash, false), "empty").is_some()
+}
+
+test "system command drops a count that comes back to a hidden panel" {
+    let s = test_state([])
+    s.trash.request_count = true
+    s.note = "counting…"
+    ask_trash(mut s, 12, mut ui.Cmds.new<Msg>())
+    assert !s.trash.request_count && s.trash.count.is_none() && s.note == ""
+}
+
+test "system bridge rejects replies and requests from a previous panel session" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    s.system_request = .Some(SystemRow.Sleep)
+    s.trash.request_count = true
+    s.note = "counting…"
+    let epoch = s.trash.epoch
+    assert system_session_accepts(s, epoch)
+    s.done = true
+    assert !system_session_accepts(s, epoch)
+    hide_system_commands(mut s)
+    s.done = false
+    assert !system_session_accepts(s, epoch)
+    assert s.system_request.is_none() && !s.trash.request_count && s.note == ""
+}

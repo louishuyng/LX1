@@ -18,7 +18,7 @@ flowchart LR
 flowchart TD
   main --> panel
   main --> features
-  panel <--> features["features: clipboard, monitor, files, links, notes, ai, extensions, settings, update"]
+  panel <--> features["features: clipboard, monitor, files, links, snippets, notes, ai, functions, extensions, settings, update"]
   panel --> shared["shared: look, text, system"]
   features --> shared
 ```
@@ -81,6 +81,7 @@ flowchart TD
 | `cut.blood`, `words.blood` | Cutting text to a number of columns, and which words are new and where lines end |
 | `markdown.blood` | The Markdown of an answer as lines of a page, also while half of it is still to come |
 | `paths.blood` | Paths with `~` for the home folder |
+| `blanks.blood` | The `{…}` parts of a quick link or a snippet: reading them, what they ask for, and filling them in |
 | `pad.blood` | A text with a caret, a selection and undo, and the keys that need nothing else. It knows nothing of files, the clipboard or drawing |
 
 ### `system/`: what macOS gives
@@ -105,8 +106,11 @@ flowchart TD
 | `files/all_files.blood`, `sift.blood` | The page with every file that fits and its filters, and what each filter stands for |
 | `files/index.blood`, `find.blood` | The names of the files on this Mac, packed in memory, and finding and ranking them on several cores |
 | `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed in home. Folders outside home are compared with the disk when the panel opens |
-| `links/links.blood`, `blanks.blood` | Quick links: what one holds, finding and opening it, and its `{…}` parts |
+| `links/links.blood` | Quick links: what one holds, finding and opening it |
 | `links/links_page.blood`, `link_files.blood` | The links view and its form, and links from and to a file that Raycast reads too |
+| `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding and pasting it, and why a name, a keyword or a text cannot stay |
+| `snippets/snippet_page.blood` | The snippets view and the row in the main list |
+| `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, snippets from and to a file, and what they need from the main loop. The thread of functions does the reading and writing |
 | `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes |
@@ -144,8 +148,8 @@ flowchart TD
 - **The store has a key of its own.** Its list is signed, only ever gets newer, and names the SHA-256 of each zip and of the files in it. Files are proven in a hidden folder, then trade places with the old ones. What the user changed or made is never replaced without a second yes.
 - **An extension is updated on its own only when it reaches no further.** A new command or a new word in `uses` waits for the user.
 - **One sound for one action.** `cue_of` finds it from what the action changed. Set `s.cue` only for what that cannot see, and use `refuse` and `tell` for messages.
-- **Muỗi starts a program with a list of arguments, never through a shell.** From macOS, each by its full path: `open`, `curl`, `trash`, `defaults`, `hidutil`, `tccutil`, `ditto`, `sw_vers`, `codesign`, `spctl` and `pkill`. Apart from those, only Muỗi itself, and the extensions and functions that the user said yes to.
-- **Muỗi's own code calls native functions only from macOS.** `package.blood` lists each in `ffi`, and an `extern service` declares it where it is used. `ui` and `ui.app`, which come with Blood, call their own. `std.Unsafe` stands for one thing: `image_rgba` in `system/mac.blood` reads the pixels that AppKit drew.
+- **Muỗi starts a program with a list of arguments, never through a shell.** From macOS, each by its full path: `open`, `curl`, `trash`, `defaults`, `hidutil`, `tccutil`, `ditto`, `sw_vers`, `codesign`, `spctl`, `pkill`, `pmset` and `osascript`. Apart from those, only Muỗi itself, and the extensions and functions that the user said yes to.
+- **Muỗi's own code calls native functions only from macOS.** `package.blood` lists each in `ffi`, and an `extern service` declares it where it is used. `ui` and `ui.app`, which come with Blood, call their own. None of it uses `std.Unsafe`: `image_rgba` in `system/mac.blood` copies the pixels that AppKit drew before it reads them.
 - **An update needs two signatures.** The release file is signed with Muỗi's own key, and the app with Apple's Developer ID. Muỗi checks both, then asks Gatekeeper, and checks the app again right before the trade.
 - **The old version stays until the new one runs.** Muỗi starts itself with `--trade-update`, and that process trades the two apps in one step. It puts the old one back when the new one does not say within 15 seconds that it runs.
 - **A quit from macOS is a SIGTERM.** `answer_macos` sees to it, because the answer of pkg/ui would stop a log out.
@@ -155,6 +159,10 @@ flowchart TD
 - **A date is read only when it can change the list.** `dated` skips a file that no date could bring in. Only the *files* page reads them all, on the thread of the index.
 - **The index of file names is never written to disk.** It is read again at each start and dropped when *files* is off.
 - **A note belongs to the user.** `Shelf.save` compares the file with what it last read, and never writes over an edit made elsewhere. A text that could not be saved stays in memory and is tried again.
+- **A snippet file that cannot be read is never written over.** `load_snippets` then sets `off`, and nothing is saved until Muỗi starts again. Only a damaged file is set aside, as `unread.json`.
+- **All snippets together hold up to 8 MB.** The main loop copies them for each save, so `SNIPPETS_SIZE` is what keeps that turn short.
+- **A snippet looks up at most 20 different values.** Each copy, date or id is work in the turn that pastes, so `MOST_VALUES` limits them, and the same date is written once.
+- **A paste that waits is for one app.** A snippet with `{selection}` is dropped when the panel opens again or another app comes to the front.
 - **A picture belongs to one window.** The floating note has its own copies of the key signs, uploaded with `upload_to`.
 - **A talk with the AI is never written to disk.** `forget_chat` drops it when the panel closes.
 - **The original text is on disk before Muỗi pastes over it.** See `keep_last` in `improve.blood`.

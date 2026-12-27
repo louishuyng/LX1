@@ -28,7 +28,7 @@ For a million files the last run used `tools DIR 1000000 1 5 LIST`: one round, a
 - **A key** is the search for the 200 best files and reading the dates of those that could still be among the 20 shown. It leaves out drawing and the wait of up to 2 ms before the panel looks for the answer.
 - **First read** runs at low priority, as in the app. `scan_ms` is the plain read, and `all_read_ms` goes through the thread that also watches for changes, which is what the app does.
 - **Quality** counts where the wanted file stands. Near-names are there on purpose, and so are thousands of random names. Some of those match the typed words just as well, so 48 of 48 is not expected.
-- **fd** gets the words joined by `.*`. **fzf** gets `--scheme=path --filter`. Each search is a new process that also reads the list. fzf open in a terminal keeps its list in memory and would answer faster. That is not measured.
+- **fd** gets the words joined by `.*`. **fzf** gets `--scheme=path --filter`. Each search is a new process that also reads the list. It reads the ready list as its input, or what fd writes through a pipe, and the bench sets up both itself. The runs in `results` used `/bin/sh` for that. fzf open in a terminal keeps its list in memory and would answer faster. That is not measured.
 - **p99 of fewer than 100 runs is the slowest run.**
 
 ## The machine

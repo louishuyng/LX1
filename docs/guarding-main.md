@@ -38,7 +38,7 @@ Measured on 26 December 2026 with version 1.0.0, on GitHub's `macos-15` machine 
 | One key in the main list | 0.38 to 0.40 ms | 4% in 6 runs |
 | Memory after 8 seconds | 30 to 32 MB | 7% in 5 starts |
 
-- **Sizes** hardly move, so 2% is a real change. That is about 118 KB.
+- **Sizes:** the program and the update ZIP can each grow by at most 2% per change. The disk image and update ZIP each have an 8,000,000-byte cap. In [#32](https://github.com/louishuyng/muoi/pull/32), GitHub measured the disk image at [104,210 bytes over main with the full emoji list](https://github.com/louishuyng/muoi/actions/runs/51996278005) and [135,261 bytes over main with a shorter list](https://github.com/louishuyng/muoi/actions/runs/52004046881/job/160790773495). The image did not track the size of the added content. We do not know why, so the table still shows the difference but it no longer blocks a change.
 - **Time** on a shared machine says little alone. The job therefore builds both trees, lets them take turns five times on the same machine, and compares the best run of each. The 20% is five times what we saw with no change.
 - **Work** is the number of allocations. It is the same in every run, so it shows a small loss that time hides. Counting instructions would be better, as [rustls does](https://github.com/rustls/rustls/blob/main/ci-bench/README.md), but GitHub's Macs do not offer the counter.
 - **Not in the budget:** how long the app takes to show. Nothing in the app says when it is ready, and its processor time in the first seconds went from 0.37 to 0.63 s with no change.

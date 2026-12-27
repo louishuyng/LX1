@@ -67,7 +67,7 @@ app:
 	cp app/emoji.tsv app/Unicode-LICENSE.txt $(APP)/Contents/Resources/
 	rm -rf $(APP)/Contents/Resources/sounds
 	cp -R app/sounds $(APP)/Contents/Resources/sounds
-	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)
+	codesign --force --options runtime --entitlements app/Entitlements.plist $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)
 
 install: app
 	-pkill -x Muoi

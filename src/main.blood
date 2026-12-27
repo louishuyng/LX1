@@ -7,6 +7,126 @@ const ICONS_PER_TURN: u64 = 12
 /// pkg/ui holds 256 images per window, so only recently selected apps keep a colour icon.
 const COLOUR_ICONS: u64 = 16
 
+linear struct SystemWire { finder: std.sync.Sink<SystemRequest>, quick: std.sync.Sink<SystemRequest>, news: std.sync.Channel<SystemNews> }
+
+fn take_system_row(mut s: State) -> Option<SystemRow> {
+    if !system_session_accepts(s, s.trash.epoch) { return .None }
+    let row = s.system_request
+    s.system_request = .None
+    row
+}
+
+fn run_system_commands(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: SystemWire, mut finder_busy: bool, mut quick_pending: u64) needs { Board, ui.WindowHost } {
+    let chosen = take_system_row(mut s)
+    if chosen == .Some(SystemRow.LockScreen) {
+        if lock_or_ask(mut s, can_paste()) { press_lock(); s.done = true }
+        r.invalidate(Win.Panel)
+        return
+    }
+    if wire.news.try_recv() is .Ok(news) {
+        if news.finder { finder_busy = false } else if quick_pending > 0 { quick_pending -= 1 }
+        if system_session_accepts(s, news.epoch) {
+            match news.reply {
+                .Count(n) => { let _ = r.send(mut s, Win.Panel, .TrashCount(n, false), on) }
+                .Changed(n) => { let _ = r.send(mut s, Win.Panel, .TrashCount(n, true), on) }
+                .Deleted => finish_trash(mut s, .Deleted)
+                .Done => s.done = true
+                .Failed(note) => {
+                    if news.finder {
+                        s.trash.request_count = false
+                        s.trash.request_empty = false
+                        s.trash.deleting = 0
+                    }
+                    s.note = note.clone()
+                }
+            }
+            r.invalidate(Win.Panel)
+        }
+    }
+    if chosen is .Some(row) && system_session_accepts(s, s.trash.epoch) {
+        let work = if row == SystemRow.Sleep { SystemWork.Sleep } else { SystemWork.Open("${s.home}/.Trash") }
+        if wire.quick.try_send(SystemRequest { epoch: s.trash.epoch, work: move work }) is .Ok(_) { quick_pending += 1 } else {
+            s.note = "could not run the command"
+            r.invalidate(Win.Panel)
+        }
+    }
+    if finder_busy || !system_session_accepts(s, s.trash.epoch) { return }
+    let work = if s.trash.request_empty {
+        s.trash.request_empty = false
+        SystemWork.Empty(s.trash.deleting)
+    } else if s.trash.request_count { SystemWork.Count } else { return }
+    if wire.finder.try_send(SystemRequest { epoch: s.trash.epoch, work: move work }) is .Ok(_) { finder_busy = true } else {
+        s.trash.request_count = false
+        s.trash.deleting = 0
+        s.note = "could not run the command"
+        r.invalidate(Win.Panel)
+    }
+}
+
+priv layer IndependentSystemLanes(started: std.sync.Sink<u64>): SystemRunner needs { std.sys.Clock } {
+    fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "/usr/bin/osascript" {
+            assert cmd.args.len() == 2 && cmd.args[0] == "-e"
+            let _ = started.send(1)
+            while !stop.is_cancelled() { std.sys.Clock.sleep(std.time.millis(100)) }
+            fail std.sys.IoError { kind: .Other { code: std.os.EINTR }, path: cmd.program.clone() }
+        }
+        assert cmd.args.len() == 1
+        if cmd.program == "/usr/bin/pmset" { assert cmd.args[0] == "sleepnow" }
+        else { assert cmd.program == "/usr/bin/open" && cmd.args[0] == "/fake/home/.Trash" }
+        std.sys.Output { status: .Code(0), stdout: "", stderr: "" }
+    }
+}
+
+test "system bridge launches lock sleep and open independently of a hanging count" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let finder = std.sync.Channel.new<SystemRequest>(1)
+        let quick = std.sync.Channel.new<SystemRequest>(2)
+        let results = std.sync.Channel.new<SystemNews>(3)
+        let started = std.sync.Channel.new<u64>(1)
+        let ask_finder = finder.sink()
+        let ask_quick = quick.sink()
+        let reply = results.sink()
+        let starting = started.sink()
+        let stop = std.tasks.CancelSource.new()
+        provide { IndependentSystemLanes(starting) } {
+            scope {
+                let counting = fork { system_worker(finder, reply, stop, true) }
+                let launching = fork { system_worker(quick, reply, stop, false) }
+                let _ = ask_finder.try_send(SystemRequest { epoch: 1, work: .Count })
+                let began = started.recv_timeout(1_000_000_000)
+                let s = test_state([])
+                s.shown = true
+                s.features = [Feature.System]
+                s.trash.request_count = true
+                s.system_request = .Some(.LockScreen)
+                let lock = take_system_row(mut s)
+                let _ = ask_quick.try_send(SystemRequest { epoch: 1, work: .Sleep })
+                let _ = ask_quick.try_send(SystemRequest { epoch: 1, work: .Open("/fake/home/.Trash") })
+                let sleep = results.recv_timeout(500_000_000)
+                let open = results.recv_timeout(500_000_000)
+                stop.cancel()
+                ask_finder.close()
+                ask_quick.close()
+                counting.join_ok()
+                launching.join_ok()
+                assert began is .Ok(_) && lock == .Some(SystemRow.LockScreen)
+                assert sleep is .Ok(a) && !a.finder && a.reply is .Done
+                assert open is .Ok(b) && !b.finder && b.reply is .Done
+            }
+        }
+        stop.close()
+        starting.release()
+        started.release()
+        reply.release()
+        results.release()
+        ask_finder.release()
+        ask_quick.release()
+        finder.release()
+        quick.release()
+    }
+}
+
 fn run_job(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Mac, Board, std.sys.Process } {
     match s.job {
         .None => return
@@ -34,7 +154,7 @@ fn write_result(mut s: State, board: Obj, answer: str) needs { Board } {
 }
 
 /// Loads the colour icon of the selected app, or of the app a clip came from, and drops the oldest one past `COLOUR_ICONS`.
-fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>) needs { ui.WindowHost, Mac, std.Unsafe } {
+fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>) needs { ui.WindowHost, Mac } {
     let .Some(a) = shown_app(s) else { return }
     if !s.apps[a].icon.is_none() || loaded.contains(a) { return }
     if loaded.len() >= COLOUR_ICONS {
@@ -52,7 +172,7 @@ fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
     if std.sys.Env.arg(0) == .Some(ALONE_FLAG) { provide { Alone, std.sys.ProcSys } { return run_alone() } }
     if std.sys.Env.arg(0) == .Some(TRADE_FLAG) { provide { Trade, std.sys.FsSys } { return trade_update() } }
-    provide { Speaker, Threads, Flags, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, std.Unsafe, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+    provide { Speaker, Threads, Flags, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost, LiveSystemRunner } {
         let home = std.sys.Env.var("HOME") ?? ""
         scope {
             let (wire, worker) = ai_wire("$home/Library/Application Support/dev.louishuyng.muoi-chatgpt.lock")
@@ -78,10 +198,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let want = wants.sink()
             let printing = prints.sink()
             let own_env = env.clone()
-            let own_name = me.clone()
+            let own_name: Option<str> = .Some(me.clone())
+            let extension_name = own_name.clone()
             let doer = fork { run_functions(home, own_env, own_name, wants, printing) }
             let functions = FnWire { ask: move want, news: move prints }
-            let runner = fork { run_programs(home, env, me, orders, telling) }
+            let runner = fork { run_programs(home, env, extension_name, orders, telling) }
             let programs = ExtWire { ask: move order, news: move told }
             let looks = std.sync.Channel.new<UpdateAsk>(8)
             let found = std.sync.Channel.new<UpdateNews>(64)
@@ -98,19 +219,43 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let store_dir = own_dir("store")
             let keeper_of_store = fork { run_store(home, store_dir, gets, bringing) }
             let store = StoreWire { ask: move get, news: move brought }
+            let system_orders = std.sync.Channel.new<SystemRequest>(1)
+            let quick_orders = std.sync.Channel.new<SystemRequest>(4)
+            let system_news = std.sync.Channel.new<SystemNews>(8)
+            let system_send = system_orders.sink()
+            let quick_send = quick_orders.sink()
+            let system_reply = system_news.sink()
+            let system_stop = std.tasks.CancelSource.new()
+            let system_thread = fork { system_worker(system_orders, system_reply, system_stop, true) }
+            let quick_thread = fork { system_worker(quick_orders, system_reply, system_stop, false) }
+            let system = SystemWire { finder: move system_send, quick: move quick_send, news: move system_news }
             let current: Option<Task> = .Some(move wire)
             let emoji_asks = std.sync.Channel.new<Vec<str>>(1)
             let emoji_replies = std.sync.Channel.new<Vec<str>>(1)
             let emoji_ask = emoji_asks.sink()
             let emoji_reply = emoji_replies.sink()
             let emoji_loader = fork { load_emoji(app, emoji_asks, emoji_reply) }
-            let code = run(mut current, files, programs, functions, updates, store, emoji_ask, emoji_replies)
+            let code = run(mut current, files, programs, functions, updates, store, system, emoji_ask, emoji_replies)
             emoji_ask.close()
             emoji_loader.join_ok()
             emoji_reply.release()
             emoji_ask.release()
             emoji_asks.release()
             emoji_replies.release()
+            let SystemWire { finder: stop_system, quick: stop_quick, news: system_results } = move system
+            system_stop.cancel()
+            stop_system.close()
+            stop_quick.close()
+            system_thread.join_ok()
+            quick_thread.join_ok()
+            system_stop.close()
+            system_results.close()
+            system_results.release()
+            stop_system.release()
+            stop_quick.release()
+            system_reply.release()
+            system_orders.release()
+            quick_orders.release()
             close_store_wire(move store)
             keeper_of_store.join_ok()
             bringing.release()
@@ -222,7 +367,7 @@ fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>
     next_icon = 0
 }
 
-fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>) -> u8 needs { Speaker, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, std.Unsafe, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, system: SystemWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>) -> u8 needs { Speaker, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
     // What Muỗi writes is for this user alone.
     let _ = Mac.umask(0o077u16)
     stay_out_of_dock()
@@ -262,6 +407,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let link_dir = links_dir()
     close_dir(link_dir)
     s.links.list = load_links(link_dir)
+    let snippet_dir = own_dir("snippets")
+    close_dir(snippet_dir)
+    s.snips = load_snippets(snippet_dir)
     rechord(mut s)
     let box_turns: u64 = 0
     let link_keys: Vec<(u64, Chord)> = []
@@ -311,10 +459,13 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let start_mouse = ui.app.Point { x: 0.0, y: 0.0 }
     let start_origin = s.origin
     let sounds = load_sounds(sounds_dir())
+    let system_busy = false
+    let quick_pending = 0u64
     while r.next(mut s, shell, draw, on) {
         let pool = Mac.push_pool()
         defer Mac.pop_pool(pool)
-        if take_signals(mut s, signals) { r.request_quit() }
+        let quitting = take_signals(mut s, signals)
+        if quitting { r.request_quit() }
         if s.drag_begin {
             s.drag_begin = false
             start_mouse = mouse()
@@ -352,7 +503,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         hold_update(mut s, std.sys.Clock.now())
         if ready && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) { r.request_quit() }
         sound(mut s, mut sounds)
+        if !quitting { run_system_commands(mut s, mut r, system, mut system_busy, mut quick_pending) }
         if s.done && s.shown {
+            hide_system_commands(mut s)
             s.shown = false
             leave_access(mut s)
             s.had_focus = false
@@ -369,12 +522,15 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             r.invalidate(Win.Panel)
         }
         s.done = false
-        box_turns = run_file_box(mut s, box_turns)
+        if s.snips.ask is .None { box_turns = run_file_box(mut s, box_turns) }
         folder_turns = run_folder_box(mut s, folder_turns)
         let link_wait = run_links(mut s, mut r, link_dir, home)
+        link_wait = std.num.min<u64>(link_wait, run_snippets(mut s, functions, snippet_dir, mut box_turns))
         if s.shown && is_box(s) && !s.dragging && !s.improve.bite.moved { s.origin = place(s, center) }
-        if s.wanted && r.is_open(Win.Panel) && (s.next != View.Improve || s.improve.back || lift_text(mut s, std.sys.Clock.now())) {
+        // While ⌘C is on its way for a link or a snippet, the app behind has to stay in front.
+        if s.wanted && !s.links.copying && r.is_open(Win.Panel) && (s.next != View.Improve || s.improve.back || lift_text(mut s, std.sys.Clock.now())) {
             s.wanted = false
+            s.clip.paste_at = 0
             if ready { refresh(mut s) }
             open_files(mut s, files)
             if s.next != View.Open { open_view(mut s, s.next) }
@@ -401,6 +557,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             if ready { let _ = r.send(mut s, Win.Panel, .Boot, on) }
             if take_landing(mut s) is .Some(k) { let _ = r.send(mut s, Win.Panel, .Ext(.Call(k)), on) }
             if s.links.prefill.len() > 0 { let _ = r.send(mut s, Win.Panel, .Query(s.links.prefill.clone()), on) }
+            if s.snips.say.len() > 0 { s.note = s.snips.say.clone(); s.snips.say = "" }
             if s.links.say.len() > 0 { s.note = s.links.say.clone() }
             s.links.prefill = ""
             s.links.say = ""
@@ -496,11 +653,12 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         let watching = s.shown && s.view == View.Monitor
         if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
         link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, note_wait), std.num.min<u64>(ext_wait, fn_wait))
-        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if watching { until(s.monitor.due) } else if s.shown && s.gulp.next > 0 { until(s.gulp.next) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else if s.shown && s.gulp.next > 0 { until(s.gulp.next) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(clip_wait, improve_wait), emoji_wait)))
     }
     restore_input(input)
     keep_notes(mut s)
+    keep_snippets(s, functions, snippet_dir)
     if s.caps.on { give_caps_back() }
     0
 }
@@ -521,7 +679,7 @@ test "calculator writes exactly the displayed result to a private pasteboard" {
     provide { Board } {
         let pool = Board.push_pool()
         defer Board.pop_pool(pool)
-        let board = Board.private_board(Board.class())
+        let .Some(board) = test_board("calculator") else { assert false; return }
         defer Board.release_board(board)
         let s = test_state([])
         s.decimal_comma = true

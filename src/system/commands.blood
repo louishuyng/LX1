@@ -1,0 +1,197 @@
+/// The system-command worker returns only counts and outcomes.
+namespace muoi
+
+pub enum SystemWork { Count, Empty(u64), Open(str), Sleep }
+pub enum SystemReply { Count(u64), Changed(u64), Deleted, Done, Failed(str) }
+pub struct SystemRequest { epoch: u64, work: SystemWork }
+pub struct SystemNews { epoch: u64, finder: bool, reply: SystemReply }
+
+const TRASH_COUNT_SCRIPT: str = "try\n tell application id \"com.apple.finder\" to return count of items of trash\non error number n\n if n is -1743 then return \"denied\"\n error number n\nend try"
+const TRASH_EMPTY_SCRIPT: str = "on run argv\n set agreed to (item 1 of argv) as integer\n try\n  tell application id \"com.apple.finder\"\n   set actual to count of items of trash\n   if actual is not agreed then return actual\n   if actual > 0 then empty trash\n  end tell\n  return \"deleted\"\n on error number n\n  if n is -1743 then return \"denied\"\n  error number n\n end try\nend run"
+const SYSTEM_POLL_NS: u64 = 100_000_000
+
+shareable service SystemRunner {
+    fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError }
+}
+
+layer LiveSystemRunner: SystemRunner needs { std.sys.Process } {
+    fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        if stop.is_cancelled() { fail std.sys.IoError { kind: .Other { code: std.os.EINTR }, path: cmd.program.clone() } }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true,
+        })?
+        loop {
+            if stop.is_cancelled() {
+                // Finder is not a child of this process, so its work is not cancelled.
+                child.abort()
+                fail std.sys.IoError { kind: .Other { code: std.os.EINTR }, path: cmd.program.clone() }
+            }
+            let done = child.wait_within(SYSTEM_POLL_NS) catch {
+                err => { child.abort(); fail err }
+            }
+            if done.is_some() { return child.close()? }
+        }
+    }
+}
+
+fn system_program(work: SystemWork) -> str {
+    match work { .Open(_) => "/usr/bin/open", .Sleep => "/usr/bin/pmset", .Count | .Empty(_) => "/usr/bin/osascript" }
+}
+
+fn run_system_work(work: SystemWork, stop: std.tasks.CancelSource) -> SystemReply needs { SystemRunner } {
+    let cmd = std.sys.command(system_program(work))
+    cmd.env = .Some([])
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    cmd.timeout_ns = 10_000_000_000
+    match work {
+        .Count => cmd.args = ["-e", TRASH_COUNT_SCRIPT]
+        .Empty(count) => { cmd.args = ["-e", TRASH_EMPTY_SCRIPT, "$count"]; cmd.timeout_ns = 120_000_000_000 }
+        .Open(path) => cmd.args = [path.clone()]
+        .Sleep => cmd.args = ["sleepnow"]
+    }
+    let out = SystemRunner.run(cmd, stop) catch {
+        std.sys.IoError { kind, .. } => return .Failed(if kind is .TimedOut && (work is .Count || work is .Empty(_)) { "Finder took too long" } else { "could not run the command" })
+    }
+    if out.timed_out && (work is .Count || work is .Empty(_)) { return .Failed("Finder took too long") }
+    if !(out.status is .Code(0)) { return .Failed("could not run the command") }
+    if work is .Open(_) || work is .Sleep { return .Done }
+    let answer = out.stdout.trim()
+    if answer == "denied" { return .Failed("not allowed. see System Settings") }
+    if work is .Empty(_) && answer == "deleted" { return .Deleted }
+    let count = std.num.parse_u64(answer) ?? std.u64.MAX
+    if count == std.u64.MAX { return .Failed("Finder did not give an item count") }
+    if work is .Count { .Count(count) } else { .Changed(count) }
+}
+
+fn system_worker(inbox: std.sync.Channel<SystemRequest>, out: std.sync.Sink<SystemNews>, stop: std.tasks.CancelSource, finder: bool) needs { SystemRunner } {
+    loop {
+        let request = inbox.recv() catch { std.sync.ChannelClosed => break }
+        if stop.is_cancelled() { break }
+        let reply = run_system_work(request.work, stop)
+        if stop.is_cancelled() { break }
+        let _ = out.try_send(SystemNews { epoch: request.epoch, finder, reply })
+    }
+}
+
+fn run_fake_system_work(work: SystemWork) -> SystemReply needs { SystemRunner } {
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    run_system_work(work, stop)
+}
+
+priv layer FakeSystemRunner(output: str, code: u8): SystemRunner {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output {
+        assert cmd.program == "/usr/bin/osascript"
+        assert cmd.args.len() == 3 && cmd.args[0] == "-e" && cmd.args[1] == TRASH_EMPTY_SCRIPT && cmd.args[2] == "12"
+        assert std.text.contains(cmd.args[1], "if actual is not agreed then return actual\n   if actual > 0 then empty trash")
+        assert cmd.timeout_ns == 120_000_000_000
+        std.sys.Output { status: .Code(code), stdout: output.clone(), stderr: "" }
+    }
+}
+
+test "system bridge returns any changed Trash count before emptying" {
+    provide { FakeSystemRunner("0\n", 0) } { assert run_fake_system_work(.Empty(12)) is .Changed(0) }
+    provide { FakeSystemRunner("1\n", 0) } { assert run_fake_system_work(.Empty(12)) is .Changed(1) }
+    provide { FakeSystemRunner("13\n", 0) } {
+        let reply = run_fake_system_work(.Empty(12))
+        assert reply is .Changed(13)
+    }
+}
+
+test "system bridge accepts the stand-in deletion reply for an unchanged count of 12" {
+    provide { FakeSystemRunner("deleted\n", 0) } {
+        assert run_fake_system_work(.Empty(12)) is .Deleted
+    }
+}
+
+test "system bridge never mistakes empty unknown or failed output for deletion" {
+    provide { FakeSystemRunner("", 0) } { assert run_fake_system_work(.Empty(12)) is .Failed(_) }
+    provide { FakeSystemRunner("unknown\n", 0) } { assert run_fake_system_work(.Empty(12)) is .Failed(_) }
+    provide { FakeSystemRunner("deleted\n", 1) } { assert run_fake_system_work(.Empty(12)) is .Failed(_) }
+}
+
+priv layer FakeCountRunner(mode: u64): SystemRunner {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.program == "/usr/bin/osascript"
+        assert cmd.args.len() == 2 && cmd.args[0] == "-e" && cmd.args[1] == TRASH_COUNT_SCRIPT
+        assert cmd.timeout_ns == 10_000_000_000
+        if mode == 2 { fail std.sys.IoError { kind: .TimedOut, path: cmd.program.clone() } }
+        std.sys.Output { status: .Code(0), stdout: if mode == 1 { "denied\n" } else { "12\n" }, stderr: "" }
+    }
+}
+
+test "system bridge handles fake counts permission refusals and deadlines" {
+    provide { FakeCountRunner(0) } { assert run_fake_system_work(.Count) is .Count(12) }
+    provide { FakeCountRunner(1) } {
+        let .Failed(note) = run_fake_system_work(.Count) else { assert false; return }
+        assert note == "not allowed. see System Settings"
+    }
+    provide { FakeCountRunner(2) } {
+        let .Failed(note) = run_fake_system_work(.Count) else { assert false; return }
+        assert note == "Finder took too long"
+    }
+}
+
+priv layer FakeLaunchRunner(program: str, arg: str): SystemRunner {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output {
+        assert cmd.program == program
+        assert cmd.args.len() == 1 && cmd.args[0] == arg
+        std.sys.Output { status: .Code(0), stdout: "", stderr: "" }
+    }
+}
+
+test "system bridge sends sleep and open as argument lists to the fake runner" {
+    provide { FakeLaunchRunner("/usr/bin/pmset", "sleepnow") } {
+        assert run_fake_system_work(.Sleep) is .Done
+    }
+    provide { FakeLaunchRunner("/usr/bin/open", "/fake/home/.Trash") } {
+        assert run_fake_system_work(.Open("/fake/home/.Trash")) is .Done
+    }
+}
+
+priv layer NeverFinishesSystemRunner(started: std.sync.Sink<u64>): SystemRunner needs { std.sys.Clock } {
+    fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.program == "/usr/bin/osascript"
+        let _ = started.send(cmd.timeout_ns)
+        while !stop.is_cancelled() { std.sys.Clock.sleep(std.time.millis(100)) }
+        fail std.sys.IoError { kind: .Other { code: std.os.EINTR }, path: cmd.program.clone() }
+    }
+}
+
+test "system bridge quits during a count or empty even when the fake process never finishes" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        for empty in [false, true] {
+            let orders = std.sync.Channel.new<SystemRequest>(1)
+            let answers = std.sync.Channel.new<SystemNews>(1)
+            let started = std.sync.Channel.new<u64>(1)
+            let ask = orders.sink()
+            let reply = answers.sink()
+            let starting = started.sink()
+            let stop = std.tasks.CancelSource.new()
+            provide { NeverFinishesSystemRunner(starting) } {
+                scope {
+                    let task = fork { system_worker(orders, reply, stop, true) }
+                    let work = if empty { SystemWork.Empty(12) } else { SystemWork.Count }
+                    let _ = ask.try_send(SystemRequest { epoch: 1, work: move work })
+                    let began = started.recv_timeout(1_000_000_000)
+                    let at = std.sys.Clock.now()
+                    stop.cancel()
+                    ask.close()
+                    task.join_ok()
+                    let elapsed = std.sys.Clock.now() - at
+                    assert began is .Ok(ns) && ns == (if empty { 120_000_000_000 } else { 10_000_000_000 })
+                    assert elapsed < 250_000_000
+                    assert !(answers.try_recv() is .Ok(_))
+                }
+            }
+            stop.close()
+            starting.release()
+            started.release()
+            reply.release()
+            answers.release()
+            ask.release()
+            orders.release()
+        }
+    }
+}
