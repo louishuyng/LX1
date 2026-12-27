@@ -135,9 +135,10 @@ const seek = id('search'), q = id('q'), hits = id('hits');
 let entries, pick = 0, found = [];
 async function load() {
   const index = await (await fetch(base + 'search.json')).json();
-  entries = index.flatMap(([at, title, asks, group, heads]) => [
-    { to: at, title, sub: asks, group, T: fold(title), S: fold(asks + ' ' + group) },
-    ...heads.map(([part, text]) => ({ to: `${at}#${part}`, title: text, sub: 'in ' + title, head: true, T: fold(text), S: fold(title) })),
+  // A browser may still keep a list from before `more` and `about` were in it.
+  entries = index.flatMap(([at, title, asks, group, heads, more = '', about = '']) => [
+    { to: at, title, sub: asks, group, T: fold(title), S: fold(asks + ' ' + group), W: fold(more), D: fold(about) },
+    ...heads.map(([part, text]) => ({ to: `${at}#${part}`, title: text, sub: 'in ' + title, head: true, T: fold(text), S: fold(title), W: '', D: '' })),
   ]);
 }
 function look() {
@@ -155,6 +156,8 @@ function score(e, words) {
     if (at === 0) sum += 9;
     else if (at > 0) sum += 6;
     else if (starts(e.S, w) >= 0 && (!e.head || sum)) sum += e.head ? 1 : 2;
+    else if (starts(e.W, w) >= 0) sum += 1;
+    else if (starts(e.D, w) >= 0) sum += .5;
     else return 0;
   }
   return sum + (e.T === words.join(' ') ? 9 : 0);

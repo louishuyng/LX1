@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 import unittest
 from html.parser import HTMLParser
 
@@ -19,6 +20,11 @@ from screen import draw  # noqa: E402
 
 REAL = build.ROOT
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def fold(text):
+    """As the script of the site does: no accents, no capitals."""
+    return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)).replace("đ", "d").replace("Đ", "d").lower()
 
 
 def ours(text):
@@ -207,6 +213,41 @@ class WholeSite(unittest.TestCase):
         self.assertEqual(self.build()[1], [])
         for name in ("sitemap.xml", "llms.txt", "search.json", "docs/index.html"):
             self.assertIn("omorrow", self.built(name))
+
+    def test_the_search_finds_what_people_type(self):
+        self.assertEqual(self.build()[1], [])
+        pages = {}
+        for at, name, asks, group, heads, *more in json.loads(self.built("search.json")):
+            pages[at] = fold(" ".join([name, asks, group] + [text for _, text in heads] + more))
+        for typed, at in (
+            ("clipboard", "/docs/clipboard/"), ("clipboard history", "/docs/clipboard/"), ("monitor", "/docs/monitor/"), ("cpu", "/docs/monitor/"),
+            ("force quit", "/docs/monitor/"), ("kill", "/docs/monitor/"), ("files", "/docs/files/"), ("notes", "/docs/notes/"), ("markdown", "/docs/notes/"),
+            ("improve text", "/docs/improve/"), ("ask", "/docs/ask/"), ("chatgpt", "/docs/ask/"), ("google", "/docs/google/"), ("quick links", "/docs/quick-links/"),
+            ("snippets", "/docs/snippets/"), ("telex", "/docs/snippets/"), ("calculator", "/docs/calculator/"), ("emoji", "/docs/emoji/"),
+            ("lock screen", "/docs/system-commands/"), ("empty trash", "/docs/system-commands/"), ("theme", "/docs/look-and-sound/"),
+            ("settings", "/docs/settings/"), ("shortcut", "/docs/shortcuts/"), ("update", "/docs/updates/"), ("brew", "/docs/install/"),
+            ("import", "/docs/import/"), ("function", "/docs/functions/"), ("extension", "/docs/extensions/"), ("uninstall", "/docs/privacy/"),
+            ("password", "/docs/privacy/"), ("caps lock", "/docs/privacy/"), ("accessibility", "/docs/clipboard/"), ("permission", "/docs/clipboard/"),
+        ):
+            found = [page for page, text in pages.items() if all(re.search(r"(?<![a-z0-9])" + w, text) for w in typed.split())]
+            self.assertIn(at, found, typed)
+        for name in os.listdir(self.path("extensions")):
+            if os.path.isfile(self.path("extensions/%s/muoi.json" % name)):
+                for word in json.loads(self.text("extensions/%s/muoi.json" % name)).get("words", []):
+                    self.assertIn(fold(word), pages["/store/%s/" % name])
+
+    def test_the_search_can_tell_a_title_from_a_description(self):
+        self.assertEqual(self.build()[1], [])
+        pages = {page[0]: page for page in json.loads(self.built("search.json"))}
+        for word, at, title in (("cpu", "/docs/monitor/", True), ("cpu", "/raycast/", False), ("brew", "/docs/install/", True)):
+            self.assertEqual(word in fold(pages[at][5]), title, at)
+        self.assertIn("cpu", fold(pages["/raycast/"][6]))
+
+    def test_words_for_the_search_are_a_list(self):
+        pages = json.loads(self.text("site/pages.json"))
+        pages["groups"][0]["pages"][0]["words"] = "telex"
+        self.put("site/pages.json", json.dumps(pages))
+        self.stops('site/pages.json: /docs/: "words" is a list of words')
 
     def test_a_clip_loads_nothing_before_it_is_seen(self):
         self.assertEqual(self.build()[1], [])
