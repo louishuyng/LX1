@@ -28,7 +28,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | The Markdown files in your notes folder, `~/Notes` until you choose another one | For *notes*: when Muỗi starts, each time the panel closes, and while a note or the list of notes is on screen. The text stays in memory for the search. The main list finds a note by its title only |
 | The files in `~/.config/muoi/extensions` | For *extensions*: the name of each one when the panel opens, and all its files right before it runs, to see whether they changed |
 | The files in `~/.config/muoi/functions`, up to 1 MB each, and the files that links there lead to | For *functions*: when Muỗi starts and each time the panel opens, to list them, and again right before one runs, to see whether it changed |
-| The clipboard, or the text you selected | For a quick link that asks for `{clipboard}` or `{selection}`, and for one that you run by its own shortcut. Only at that moment |
+| The clipboard, or the text you selected | For a quick link or a snippet that asks for `{clipboard}` or `{selection}`, and for a quick link that you run by its own shortcut. Only at that moment |
 | What you copy, and the app you copied it from. For an image file, the image and its name | For the clipboard history, only after you choose *start saving* |
 
 | It stores | Where |
@@ -43,7 +43,8 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | The extensions, and what each one saves for itself | `~/.config/muoi/extensions` and `~/.config/muoi/extension-data` |
 | Your functions | `~/.config/muoi/functions`. *New function* writes a script there and never replaces one |
 | Your quick links, how often and when each was opened | `links/index.json` in the same folder. Not what you filled in |
-| What it learned for suggestions: at most 200 apps, features, settings, actions, extensions, functions, quick links, notes and files you opened from the panel. A note or a function goes by the name of its file. A single use fades within a month | `suggestions` in the same folder |
+| Your snippets, how often and when each was used. Not what you filled in | `snippets/index.json` in the same folder |
+| What it learned for suggestions: at most 200 apps, features, settings, actions, extensions, functions, quick links, snippets, notes and files you opened from the panel. A note or a function goes by the name of its file. A single use fades within a month | `suggestions` in the same folder |
 | The last text you replaced, before and after, and the app it was in, until Muỗi sees that the new one arrived | `improve/last.json` in the same folder |
 | Your ChatGPT sign-in | macOS Keychain, `dev.louishuyng.muoi.chatgpt` |
 | Your Claude API key | macOS Keychain, `dev.louishuyng.muoi.claude` |
@@ -63,7 +64,7 @@ The clipboard history is not encrypted. Muỗi skips what an app marks as secret
 
 To empty the Trash, Muỗi asks Finder to count what is in it and to empty it. macOS asks you first. Muỗi does not see the names.
 
-Muỗi needs the Accessibility permission to read the text you selected, to press <kbd>⌘V</kbd> for you, and to press <kbd>⌃⌘Q</kbd> when you lock the screen. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip, improve a text, or lock the screen. *Not now* is remembered for clips, and *improve* asks again. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work.
+Muỗi needs the Accessibility permission to read the text you selected, to press <kbd>⌘V</kbd> for you, and to press <kbd>⌃⌘Q</kbd> when you lock the screen. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip or a snippet, improve a text, or lock the screen. *Not now* is remembered for clips, and *improve* asks again. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work.
 
 *Files* asks once where it may look: in your home folder without Desktop, Documents and Downloads, in all of it, only in folders you choose, or nowhere. A new Muỗi reads no names before you answer. If you had 1.0.0, it goes on as before until you do. For Desktop, Documents and Downloads, macOS asks you too. Muỗi reads the names and when files changed, keeps them in memory, and sends them nowhere. A folder you chose is named in macOS defaults, `dev.louishuyng.muoi`. You can change the answer in settings. Muỗi never needs Full Disk Access. Turning *files* off drops every name from memory.
 

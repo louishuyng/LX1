@@ -1,0 +1,240 @@
+/// Names and keywords find a snippet. Only the chosen snippet is filled in.
+namespace muoi
+
+pub struct Snippet {
+    id: u64 = 0
+    name: str = ""
+    text: str = ""
+    keyword: str = ""
+    favorite: bool = false
+    uses: u64 = 0
+    last: i64 = 0
+    changed: i64 = 0
+    /// From `check_snippet` whenever the text changes, never saved: the main list shows it in each frame.
+    wants: Vec<Want> = []
+}
+
+/// What a text asks for: something to type, something to type that has a usual answer, and what another snippet asks.
+@derive(Eq)
+pub enum Want { Asks(str), Usual(str), From(str) }
+/// More than a row can show.
+const MOST_WANTS: u64 = 24
+
+fn wants_of(parts: Vec<Part>) -> Vec<Want> {
+    let out: Vec<Want> = []
+    for part in parts {
+        let .Fill(b) = part else { continue }
+        if b.source != Origin.Typed && b.source != Origin.Snippet { continue }
+        let want = if b.source == Origin.Snippet { Want.From(b.name.clone()) } else if b.usual is .None { Want.Asks(b.name.clone()) } else { Want.Usual(b.name.clone()) }
+        // Each blank without a name is a question of its own.
+        if b.name != "" && out.contains(want) { continue }
+        out.push(want)
+        if out.len() == MOST_WANTS { break }
+    }
+    out
+}
+
+pub enum SnippetAsk { None, Import, Export }
+/// `pid`: the app that was behind the panel, while its selection is read.
+pub struct SnippetPaste { id: u64, parts: Vec<Part>, typed: Vec<str>, due: u64 = 0, pid: i32 = 0 }
+/// `off`: why nothing is saved until Muỗi starts again. The file on disk may still be good.
+pub struct Snippets {
+    list: Vec<Snippet> = []
+    ask: SnippetAsk = .None
+    paste: Option<SnippetPaste> = .None
+    asking: Option<u64> = .None
+    /// "Not now" to the question about pasting, until Muỗi quits.
+    later: bool = false
+    busy: bool = false
+    failed: bool = false
+    changed: bool = false
+    off: str = ""
+    say: str = ""
+}
+
+fn shows_snippets(s: State) -> bool { s.view == View.Snippets && !is_slash(s.query) }
+
+fn snippet_place(s: State, id: u64) -> Option<u64> {
+    s.snips.list.find_index(|l| l.id == id)
+}
+
+/// The text of the snippet that `{snippet name="…"}` names.
+fn snippet_named(list: Vec<Snippet>, name: str) -> Option<str> {
+    if list.find_index(|l| l.name == name) is .Some(k) { .Some(list[k].text.clone()) } else { .None }
+}
+
+fn selected_snippet(s: State) -> Option<u64> {
+    if s.sel < s.rows.len() && s.rows[s.sel].target is .Snippet(id) { .Some(id) } else { .None }
+}
+
+fn snippet_rows(s: State) -> Vec<Row> {
+    let key = query_key(s.query)
+    let found: Vec<(i64, str, u64)> = []
+    let rows: Vec<Row> = []
+    for item in s.snips.list {
+        let hits: Vec<u64> = []
+        if s.query.len() > 0 && !item.keyword.starts_with(s.query) && (key.len() == 0 || score(item.name, key, 0, mut hits) is .None) { continue }
+        found.push((if item.favorite { 0 } else { 1 }, plain(item.name), rows.len()))
+        rows.push(Row { target: Target.Snippet(item.id), hits, head: if item.favorite { "favorites" } else { "my snippets" } })
+    }
+    found.sort()
+    let ordered: Vec<Row> = []
+    for (_, _, i) in found { ordered.push(rows[i].clone()) }
+    ordered
+}
+
+fn relist_snippets(mut s: State, id: u64) {
+    s.snips.failed = false
+    s.snips.changed = true
+    s.rows = list_rows(s)
+    count_to(mut s, counted(s), true)
+    let at = s.sel
+    for i in 0..s.rows.len() { if s.rows[i].target == Target.Snippet(id) { at = i; break } }
+    select(mut s, at)
+}
+
+fn do_snippet(mut s: State, action: Action) {
+    if s.snips.off != "" { refuse(mut s, s.snips.off); return }
+    if action == Action.ImportSnippets { s.snips.ask = SnippetAsk.Import; return }
+    if action == Action.ExportSnippets { s.snips.ask = SnippetAsk.Export; return }
+    let .Some(id) = selected_snippet(s) else { return }
+    let .Some(k) = snippet_place(s, id) else { return }
+    let item = s.snips.list[k].clone()
+    match action {
+        .FavoriteSnippet => { s.snips.list[k].favorite = !item.favorite; relist_snippets(mut s, id) }
+        .DeleteSnippet => { s.uses.list.retain(|u| u.id != "snippet:$id"); s.uses.changed = true; s.snips.list.retain(|l| l.id != id); relist_snippets(mut s, 0); tell(mut s, true, "deleted ${cut(item.name, 24)}", "", Cue.Delete) }
+        _ => {}
+    }
+}
+
+fn snippet_head(item: Snippet, query: str) -> Option<u64> {
+    if !std.text.contains(query, " ") { return .None }
+    let end = if item.keyword != "" && query.starts_with("${item.keyword} ") { item.keyword.len() } else if query.starts_with("${item.name} ") { item.name.len() } else { return .None }
+    if std.text.contains(item.text, "{") { .Some(end) } else { .None }
+}
+
+/// Which earlier copies the parts ask for, each once; 0 is the newest.
+fn asked_copies(parts: Vec<Part>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in parts { if part is .Fill(b) && b.source == Origin.Clipboard && !out.contains(b.nth) { out.push(b.nth) } }
+    out
+}
+
+fn use_snippet(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(k) = snippet_place(s, id) else { return }
+    let item = s.snips.list[k].clone()
+    let .Some(parts) = snippet_parts(item.text, |name| snippet_named(s.snips.list, name)) else { refuse(mut s, "check the snippet inside this one"); return }
+    let much = values_error(parts)
+    if much != "" { refuse(mut s, much); return }
+    let asks = part_questions(parts)
+    let head = snippet_head(item, s.query)
+    let typed = answers(asks, if head is .Some(end) { s.query[end + 1..s.query.len()].clone() } else { "" })
+    if unanswered(asks, typed) is .Some(i) {
+        if head is .None {
+            if s.view != View.Open { open_view(mut s, View.Open) }
+            let word = if item.keyword != "" { item.keyword.clone() } else { item.name.clone() }
+            set_query(mut s, "$word ", mut cmds)
+            for at in 0..s.rows.len() { if s.rows[at].target == Target.Snippet(id) { select(mut s, at); break } }
+        }
+        s.note = question(asks[i])
+        return
+    }
+    if !s.clip.trusted && !s.access.later && !s.snips.later { s.snips.asking = .Some(id); need_access(mut s, View.Snippets, .None); return }
+    s.snips.paste = .Some(SnippetPaste { id, parts, typed })
+    s.done = true
+}
+
+fn count_snippet(mut s: State, id: u64, at: i64) {
+    if snippet_place(s, id) is .Some(k) {
+        if s.snips.list[k].uses < std.u64.MAX { s.snips.list[k].uses += 1 }
+        s.snips.list[k].last = at
+        s.snips.failed = false
+        s.snips.changed = true
+    }
+    if s.features.contains(Feature.Suggestions) {
+        note_use(mut s.uses.list, "snippet:$id", "", at)
+        s.uses.changed = true
+    }
+}
+
+pub enum SnippetJob { Save(str, Vec<Snippet>), File(Vec<Snippet>, str, bool, i64) }
+pub enum SnippetResult { Saved(bool), Read(Vec<Snippet>, str) }
+
+fn work_on_snippets(move job: SnippetJob) -> SnippetResult needs { std.sys.Fs, std.os.Libc } {
+    match move job {
+        .Save(dir, list) => .Saved(save_snippets(dir, list))
+        .File(list, path, saves, now) => {
+            let note = use_snippet_file(mut list, path, saves, now)
+            .Read(move list, move note)
+        }
+    }
+}
+
+fn hear_snippets(mut s: State, move reply: SnippetResult) {
+    s.snips.busy = false
+    match move reply {
+        .Saved(ok) => if !ok {
+            s.snips.failed = !s.snips.changed
+            s.snips.changed = true
+            refuse(mut s, "could not save your snippets")
+        }
+        .Read(list, note) => {
+            s.snips.say = note.clone()
+            if s.snips.changed { s.snips.say = "snippets changed, try again" } else if list.len() > s.snips.list.len() {
+                s.snips.list = move list
+                s.snips.changed = true
+            }
+            s.next = View.Snippets
+            s.wanted = true
+        }
+    }
+}
+
+fn not_pasted(mut s: State, why: str) {
+    s.snips.say = why.clone()
+    s.next = View.Snippets
+    s.wanted = true
+}
+
+/// Fills the snippet in and puts it on `board` once the panel is away. `front`: the app in front, 0 for Muỗi itself.
+fn paste_snippet(mut s: State, board: Obj, front: i32, now: u64) -> u64 needs { Board, Mac, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let .Some(paste) = s.snips.paste.clone() else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.wanted || s.shown {
+        // The panel is back, so this paste is over. The user's clipboard is given back first.
+        if s.links.copying && behind_text(mut s, now) is .None { return 4 }
+        s.snips.paste = .None
+        return 4
+    }
+    let known = Known { typed: paste.typed.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }
+    let clips = asked_copies(paste.parts)
+    let selection = paste.parts.any(|p| p is .Fill(b) && b.source == Origin.Selection)
+    if selection {
+        if paste.due == 0 { paste.due = now + BEHIND_NS; paste.pid = front; s.snips.paste = .Some(paste); return 4 }
+        if now < paste.due { return 4 }
+        if paste.pid == 0 { paste.pid = front; s.snips.paste = .Some(paste.clone()) }
+        if front == paste.pid || s.links.copying {
+            let .Some(text) = behind_text(mut s, now) else { return 4 }
+            known.selection = text.clone()
+        }
+        if front != paste.pid {
+            s.snips.paste = .None
+            not_pasted(mut s, "another app came to the front, nothing was pasted")
+            return 4
+        }
+    }
+    s.snips.paste = .None
+    if clips.len() > 0 {
+        let most = 0u64
+        for nth in clips { most = std.num.max<u64>(most, nth + 1) }
+        known.clips = copied_texts(s, most, clips)
+    }
+    let (body, _) = fill_parts(paste.parts, known, false)
+    if body.len() > MOST_FILLED { not_pasted(mut s, "filled in, it is over 1 MB. Nothing was pasted"); return 4 }
+    if body.len() > 0 && write_board(board, std.bytes.of_str(body), false) is .Some(change) {
+        own_change(mut s, change)
+        if s.clip.trusted { s.clip.paste_at = now + PASTE_NS; s.clip.paste_to = front }
+        count_snippet(mut s, paste.id, known.at)
+        s.cue = .Some(Cue.Done)
+    } else { not_pasted(mut s, "could not copy this snippet") }
+    4
+}
