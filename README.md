@@ -16,6 +16,8 @@ https://github.com/user-attachments/assets/83de4dc1-f3ac-42cf-8327-7f8953a931c4
 
 <p align="center">Open source, written in <a href="https://blood-lang.org">Blood</a>. A small Raycast alternative.<br><i>Muỗi</i>, or Muoi without the accents, is Vietnamese for mosquito.</p>
 
+<p align="center"><a href="https://muoi.app"><b>muoi.app</b></a> · <a href="https://muoi.app/docs/">Docs</a> · <a href="https://muoi.app/store/">Extension store</a> · <a href="https://github.com/louishuyng/muoi/releases/latest">Download</a></p>
+
 ```sh
 brew install --cask louishuyng/muoi/muoi
 ```
@@ -33,7 +35,7 @@ Press a key, type a few letters, and open an app, a file, a note or a link. Mu�
 
 **First start:** Muỗi guides you through it: your shortcut, where it looks for files, and what to bring over from Raycast if you have it. To change the shortcut later, press <kbd>⌘,</kbd>, choose *general*, then *open Muỗi*.
 
-[Features](#what-it-does) · [Speed](#a-million-files-one-key) · [Extensions](#a-store-and-your-own-in-20-lines) · [Compared with Raycast](#compared-with-raycast) · [Privacy](#privacy) · [Docs](docs/README.md)
+[Features](#what-it-does) · [Speed](#a-million-files-one-key) · [Extensions](#a-store-and-your-own-in-20-lines) · [Compared with Raycast](#compared-with-raycast) · [Privacy](#privacy) · [Docs](https://muoi.app/docs/)
 
 <p align="center"><img src="docs/media/divider-1.svg" alt="" width="100%"></p>
 
