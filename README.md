@@ -31,7 +31,7 @@ brew install --cask louishuyng/muoi/muoi
 
 Press a key, type a few letters, and open an app, a file, a note or a link. Muỗi draws its own interface on the GPU, and has no server and no analytics.
 
-**First start:** press <kbd>⌘,</kbd>, choose *general*, then *open Muỗi*, and record the shortcut you want.
+**First start:** Muỗi guides you through it: your shortcut, where it looks for files, and what to bring over from Raycast if you have it. To change the shortcut later, press <kbd>⌘,</kbd>, choose *general*, then *open Muỗi*.
 
 [Features](#what-it-does) · [Speed](#a-million-files-one-key) · [Extensions](#a-store-and-your-own-in-20-lines) · [Compared with Raycast](#compared-with-raycast) · [Privacy](#privacy) · [Docs](docs/README.md)
 
@@ -188,7 +188,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
-| **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from | Type `/snippets`, then <kbd>⌘N</kbd> |
+| **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from. Turn on *fill in while you type*, and typing its keyword in any app becomes the text | Type `/snippets`, then <kbd>⌘N</kbd> |
 | **Extensions** | Lists, pages and forms from small programs in any language. Install one from the store with <kbd>↵</kbd>, or write your own. Each can have its own shortcut, and can be turned off in settings | Type its name, `/extensions` or `/store` |
 | **Import from Raycast** | Preview quick links, snippets or a folder of scripts. Press <kbd>↵</kbd> to bring over what you ticked. Undo with <kbd>⌘Z</kbd> before leaving the result. Scripts stay where they are | Type `import from Raycast` or open *general* in settings |
 | **Functions** | Runs a script of your own by its name, asks for what it needs and shows what it prints. Reads the same header as Raycast's Script Commands. [Write a function](docs/functions.md) | Type its name, `new function` or `/functions` |
@@ -296,7 +296,7 @@ An extension runs as you, so it can read your files and go online. Installing fr
 
 Raycast does more, and most of it is free. Muỗi is for you if you want something smaller that you can read and change. You can run both.
 
-| | Muỗi 1.0 | Raycast |
+| | Muỗi 1.1 | Raycast |
 |---|---|---|
 | **Price** | Free | [Free, or Pro at $10 a month or $96 a year](https://www.raycast.com/pricing) |
 | **Source code** | Open, MIT | [Extensions are open](https://github.com/raycast/extensions) |
