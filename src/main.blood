@@ -172,7 +172,7 @@ fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
     if std.sys.Env.arg(0) == .Some(ALONE_FLAG) { provide { Alone, std.sys.ProcSys } { return run_alone() } }
     if std.sys.Env.arg(0) == .Some(TRADE_FLAG) { provide { Trade, std.sys.FsSys } { return trade_update() } }
-    provide { Speaker, Threads, Flags, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost, LiveSystemRunner } {
+    provide { Speaker, Threads, Near, Keys, Ender.Live, Flags, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost, LiveSystemRunner } {
         let home = std.sys.Env.var("HOME") ?? ""
         scope {
             let (wire, worker) = ai_wire("$home/Library/Application Support/dev.louishuyng.muoi-chatgpt.lock")
@@ -219,6 +219,12 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let store_dir = own_dir("store")
             let keeper_of_store = fork { run_store(home, store_dir, gets, bringing) }
             let store = StoreWire { ask: move get, news: move brought }
+            let looks_near = std.sync.Channel.new<NearAsk>(8)
+            let stands = std.sync.Channel.new<NearNews>(8)
+            let look_there = looks_near.sink()
+            let standing_there = stands.sink()
+            let reader = fork { look_near(looks_near, standing_there) }
+            let near = NearWire { ask: move look_there, news: move stands }
             let system_orders = std.sync.Channel.new<SystemRequest>(1)
             let quick_orders = std.sync.Channel.new<SystemRequest>(4)
             let system_news = std.sync.Channel.new<SystemNews>(8)
@@ -235,13 +241,17 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let emoji_ask = emoji_asks.sink()
             let emoji_reply = emoji_replies.sink()
             let emoji_loader = fork { load_emoji(app, emoji_asks, emoji_reply) }
-            let code = run(mut current, files, programs, functions, updates, store, system, emoji_ask, emoji_replies)
+            let code = run(mut current, files, programs, functions, updates, store, near, system, emoji_ask, emoji_replies)
             emoji_ask.close()
             emoji_loader.join_ok()
             emoji_reply.release()
             emoji_ask.release()
             emoji_asks.release()
             emoji_replies.release()
+            close_near_wire(move near)
+            reader.join_ok()
+            standing_there.release()
+            looks_near.release()
             let SystemWire { finder: stop_system, quick: stop_quick, news: system_results } = move system
             system_stop.cancel()
             stop_system.close()
@@ -367,7 +377,7 @@ fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>
     next_icon = 0
 }
 
-fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, system: SystemWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>) -> u8 needs { Speaker, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>) -> u8 needs { Speaker, Keys, Ender, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
     // What Muỗi writes is for this user alone.
     let _ = Mac.umask(0o077u16)
     stay_out_of_dock()
@@ -410,6 +420,8 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let snippet_dir = own_dir("snippets")
     close_dir(snippet_dir)
     s.snips = load_snippets(snippet_dir)
+    set_typing(mut s.snips, read_list("typing"))
+    let typing = Typing {}
     rechord(mut s)
     let box_turns: u64 = 0
     let bring_turns: u64 = 0
@@ -528,7 +540,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         let link_wait = run_links(mut s, mut r, link_dir, home)
         link_wait = std.num.min<u64>(link_wait, run_import(mut s, mut r, functions, link_dir, snippet_dir, mut bring_turns))
         link_wait = std.num.min<u64>(link_wait, run_snippets(mut s, mut r, functions, snippet_dir, mut box_turns))
+        link_wait = std.num.min<u64>(link_wait, run_typing(mut s, mut typing, near, std.sys.Clock.now()))
         if s.shown && is_box(s) && !s.dragging && !s.improve.bite.moved { s.origin = place(s, center) }
+        run_fill_page(mut s)
         // While ⌘C is on its way for a link or a snippet, the app behind has to stay in front.
         if s.wanted && !s.bring.apply && !s.links.copying && r.is_open(Win.Panel) && (s.next != View.Improve || s.improve.back || lift_text(mut s, std.sys.Clock.now())) {
             s.wanted = false
@@ -539,6 +553,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             if s.notes.landing.id != 0 { let sheet = s.notes.landing.clone(); s.notes.landing = Sheet {}; show_page(mut s, sheet); s.notes.boot_page = AIMS }
             if s.notes.chosen { s.notes.chosen = false; show_folder(mut s, Page.Of(Feature.Notes), Item.Folder) }
             if s.files.picked { s.files.picked = false; show_folder(mut s, Page.Of(Feature.Files), Item.AddRoot) }
+            land_fill(mut s)
             if s.improve.back { s.note = s.improve.back_note.clone() }
             s.improve.back = false
             s.next = View.Open
@@ -660,6 +675,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     }
     restore_input(input)
     keep_notes(mut s)
+    end_typing(mut s, mut typing, near)
     keep_snippets(s, functions, snippet_dir)
     if s.caps.on { give_caps_back() }
     0
