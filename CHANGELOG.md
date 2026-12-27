@@ -2,6 +2,13 @@
 
 What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
 
+## 1.1.4
+
+- **Settings search:** Find settings by section, description or option. Search for “sound”, “volume” or “âm thanh” to see the sound setting in General. Press → to focus the result without changing it.
+- **Safer clicks:** Clicking a label or the gap between options now selects the row without changing a setting. Click the control to make a change. The left and right arrows now step in the direction you click.
+- **Clearer selections:** Full and Compact layouts and window sizes keep a brighter, thicker outline on Glass and Solid. Unselected themes and emoji skin tones are dimmer.
+- **Fonts:** After a Settings search, the font arrows work through the font list. Closing the font picker keeps you on the Look page.
+
 ## 1.1.3
 
 - **Reopening Muỗi:** Fixed a pause of up to a second when you closed the panel and immediately opened it again.
