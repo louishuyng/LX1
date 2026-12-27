@@ -1,0 +1,413 @@
+/// The only file that hears keys pressed in other apps. macOS gives Muỗi copies, so nothing here can hold a key
+/// back or change it. It starts, stops, and turns a key into a plain value. Nothing is logged, saved or sent.
+namespace muoi
+
+/// Four letters as macOS counts them: `keyb`, `mous`, `appl`, `macs`.
+const OF_KEYS: u32 = 0x6b657962
+const OF_MOUSE: u32 = 0x6d6f7573
+const OF_APPS: u32 = 0x6170706c
+const OF_SYSTEM: u32 = 0x6d616373
+/// A key goes down, is held, and a mouse button goes down.
+const HEARS: [u32; 6] = [0x6b657962, 1, 0x6b657962, 2, 0x6d6f7573, 1]
+/// Another app comes to the front, the displays sleep and wake, and this user's session comes and goes.
+const WATCHES: [u32; 10] = [0x6170706c, 7, 0x6d616373, 3, 0x6d616373, 4, 0x6d616373, 10, 0x6d616373, 11]
+/// Every handler of macOS gets the event as well.
+const NOT_HANDLED: i32 = -9874
+const FIELD_CODE: u32 = 9
+/// The process that made a key; 0 for the keyboard.
+const FIELD_MAKER: u32 = 41
+const WAKE_KIND: u64 = 15
+
+/// The ear in one number, how many values wait, and the values. Two letters are the most a key gives to `Start`.
+const SLOTS: u64 = 66
+const SLOT_BYTES: u64 = 528
+/// How long Muỗi waits before it asks macOS again to end a handler.
+const REFUSED_NS: u64 = 1_000_000_000
+
+@derive(Copy)
+@repr(C)
+pub struct NsRange { at: u64, len: u64 }
+
+extern service Keys {
+    fn everywhere() -> Obj = "GetEventMonitorTarget"
+    fn here() -> Obj = "GetApplicationEventTarget"
+    fn install(target: Obj, code: std.ffi.CFn<fn(Option<Obj>, Obj, Obj) -> i32>, count: u64, @ptr kinds: [u32], store: Obj, @ptr mut out: [u64]) -> i32 = "InstallEventHandler"
+    fn remove(handler: Obj) -> i32 = "RemoveEventHandler"
+    @c_symbol("muoi_heard") fn heard_fn() -> std.ffi.CFn<fn(Option<Obj>, Obj, Obj) -> i32>
+    fn family(event: Obj) -> u32 = "GetEventClass"
+    fn kind(event: Obj) -> u32 = "GetEventKind"
+    fn key_of(event: Obj) -> Option<Obj> = "CopyEventCGEvent"
+    fn number(key: Obj, field: u32) -> i64 = "CGEventGetIntegerValueField"
+    fn flags(key: Obj) -> u64 = "CGEventGetFlags"
+    fn letters(key: Obj, most: u64, @ptr mut n: [u64], @ptr mut out: [u16]) = "CGEventKeyboardGetUnicodeString"
+    fn let_go(object: Obj) = "CFRelease"
+    fn own_pid() -> i32 = "getpid"
+    @objc_class("NSMutableData") fn store_class() -> Obj
+    @objc("alloc") fn alloc(class: Obj) -> Obj
+    @objc("initWithLength:") fn new_store(allocated: Obj, length: u64) -> Obj
+    @objc("release") fn release(object: Obj)
+    @objc("getBytes:length:") fn read(store: Obj, @ptr mut out: [u64], length: u64)
+    @objc("replaceBytesInRange:withBytes:") fn write(store: Obj, move range: NsRange, @ptr bytes: [u64])
+    @objc_class("NSApplication") fn app_class() -> Obj
+    @objc("sharedApplication") fn app(class: Obj) -> Obj
+    @objc_class("NSEvent") fn event_class() -> Obj
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+    fn new_event(class: Obj, kind: u64, move at: NsPoint, flags: u64, time: f64, window: i64, context: Option<Obj>, subtype: i16, a: i64, b: i64) -> Option<Obj>
+    @objc("postEvent:atStart:") fn post(app: Obj, event: Obj, first: bool)
+    @objc("bundleIdentifier") fn bundle_id(app: Obj) -> Option<Obj>
+    @objc_class("NSBundle") fn bundles() -> Obj
+    @objc("bundleWithPath:") fn bundle(class: Obj, path: Obj) -> Option<Obj>
+    fn input() -> Option<Obj> = "TISCopyCurrentKeyboardInputSource"
+    fn test_event(allocator: Option<Obj>, key: Obj, attributes: u32, @ptr mut out: [u64]) -> i32 = "CreateEventWithCGEvent"
+    fn test_let_go(event: Obj) = "ReleaseEvent"
+    fn test_number(key: Obj, field: u32, value: i64) = "CGEventSetIntegerValueField"
+    fn about_input(source: Obj, key: Obj) -> Option<Obj> = "TISGetInputSourceProperty"
+}
+
+/// Ends a handler, and says whether macOS did. A service of its own, so that a test can say no in place of macOS.
+service Ender { fn ends(handler: Obj) -> bool }
+
+layer Ender.Live: Ender needs { Keys } {
+    fn ends(handler: Obj) -> bool { Keys.remove(handler) == 0 }
+}
+
+/// `hears`: Muỗi takes keys. `keys`: the handler that macOS calls for them, known until macOS says that it ended.
+/// `watch` hears that another app came to the front, and is there while filling in is on. `again`: when macOS may
+/// be asked once more to end one.
+pub struct Ears { store: Option<Obj> = .None, keys: Option<Obj> = .None, watch: Option<Obj> = .None, hears: bool = false, again: u64 = 0 }
+
+/// `shut`: another app came to the front since the ear opened, so no key counts until it opens again.
+/// `away`: the displays sleep, or another user has the screen. `off`: Muỗi stopped listening, and what macOS
+/// still hands over is dropped.
+@derive(Copy, Eq)
+struct EarState { ear: Ear = Ear {}, shut: bool = false, away: bool = false, off: bool = false }
+
+fn pack_ear(e: EarState) -> u64 {
+    let bits = [e.ear.live, e.ear.unsure, e.shut, e.away, e.off]
+    let out = e.ear.letters.to_u64() << 8
+    for i in 0..5u64 { if bits[i] { out = out | (1u64 << i) } }
+    out
+}
+
+fn unpack_ear(n: u64) -> EarState {
+    EarState { ear: Ear { live: (n & 1) != 0, letters: (n >> 8).to_u32(), unsure: (n & 2) != 0 }, shut: (n & 4) != 0, away: (n & 8) != 0, off: (n & 16) != 0 }
+}
+
+fn pack_caught(c: Caught) -> u64 {
+    match c {
+        .Reset => 1
+        .Erase => 2
+        .Start { joined, unsure } => if joined { 4 } else if unsure { 5 } else { 3 }
+        .Letter { c, made } => 8 + (if made { 1 } else { 0 }) + (c.to_u64() << 8)
+    }
+}
+
+fn unpack_caught(n: u64) -> Caught {
+    match n & 255 {
+        2 => Caught.Erase
+        3 => Caught.Start { joined: false, unsure: false }
+        4 => Caught.Start { joined: true, unsure: false }
+        5 => Caught.Start { joined: false, unsure: true }
+        8 | 9 => Caught.Letter { c: (n >> 8).to_u32(), made: (n & 1) != 0 }
+        _ => Caught.Reset
+    }
+}
+
+/// Puts what was caught behind what waits. When nobody took it for too long, only a new start is left.
+fn keep_caught(mut slots: [u64], caught: Vec<Caught>) {
+    for c in caught {
+        if slots[1] >= SLOTS - 2 {
+            for i in 1..SLOTS { slots[i] = 0 }
+            slots[1] = 1
+            slots[2] = pack_caught(Caught.Reset)
+            let state = unpack_ear(slots[0])
+            state.ear = Ear {}
+            slots[0] = pack_ear(state)
+            return
+        }
+        slots[2 + slots[1]] = pack_caught(c)
+        slots[1] += 1
+    }
+}
+
+/// macOS calls this on the main thread, between two turns of the main loop.
+@c_fn("muoi_heard")
+pub fn heard(_next: Option<Obj>, event: Obj, store: Obj) -> i32 {
+    provide { Keys } { hear_event(event, store) }
+    NOT_HANDLED
+}
+
+fn hear_event(event: Obj, store: Obj) needs { Keys } {
+    let slots = Vec.filled<u64>(SLOTS, 0)
+    Keys.read(store, mut slots, SLOT_BYTES)
+    let state = unpack_ear(slots[0])
+    let (family, kind) = (Keys.family(event), Keys.kind(event))
+    let pressed: Vec<Stroke> = []
+    if family == OF_KEYS || family == OF_MOUSE {
+        if state.off || state.shut || state.away {
+            for i in 0..SLOTS { slots[i] = 0 }
+            return
+        }
+        pressed = if family == OF_MOUSE { [Stroke.Reset] } else { key_strokes(event) }
+    } else {
+        if family == OF_SYSTEM && (kind == 4u32 || kind == 10u32) { state.away = false } else if family == OF_SYSTEM { state.away = true }
+        state.shut = true
+        pressed = [Stroke.Reset]
+    }
+    let caught: Vec<Caught> = []
+    for stroke in pressed { for c in state.ear.hear(stroke) { caught.push(c) } }
+    slots[0] = pack_ear(state)
+    keep_caught(mut slots, caught)
+    Keys.write(store, NsRange { at: 0, len: SLOT_BYTES }, slots)
+    for i in 0..SLOTS { slots[i] = 0 }
+    if caught.len() > 0 || family == OF_APPS || family == OF_SYSTEM { wake() }
+}
+
+/// Nothing for a key that Muỗi pressed itself.
+fn key_strokes(event: Obj) -> Vec<Stroke> needs { Keys } {
+    let .Some(key) = Keys.key_of(event) else { return [Stroke.Reset] }
+    defer Keys.let_go(key)
+    let maker = Keys.number(key, FIELD_MAKER)
+    if maker == Keys.own_pid().to_i64() { return [] }
+    let units = Vec.filled<u16>(32, 0)
+    let n = [0u64]
+    Keys.letters(key, 32, mut n, mut units)
+    units.truncate(std.num.min<u64>(n[0], 32))
+    strokes(Keys.number(key, FIELD_CODE).to_u16(), Keys.flags(key), units.view_of(), maker != 0)
+}
+
+/// Ends the wait of the main loop, which can last a minute.
+fn wake() needs { Keys } {
+    let .Some(event) = Keys.new_event(Keys.event_class(), WAKE_KIND, NsPoint { x: 0.0, y: 0.0 }, 0, 0.0, 0, .None, 0i16, 0, 0) else { return }
+    Keys.post(Keys.app(Keys.app_class()), event, false)
+}
+
+fn install(target: Obj, kinds: [u32], store: Obj) -> Option<Obj> needs { Keys } {
+    let out = [0u64]
+    if Keys.install(target, Keys.heard_fn(), kinds.len() / 2, kinds, store, mut out) != 0 || out[0] == 0 { return .None }
+    .Some(Obj { raw: out[0] })
+}
+
+/// Filling in is on: hears which app is in front, and no key yet.
+fn Ears.watch_apps(mut e: Ears) needs { Keys } {
+    if e.store is .None { e.store = .Some(Keys.new_store(Keys.alloc(Keys.store_class()), SLOT_BYTES)) }
+    if e.watch is .None && e.store is .Some(store) { e.watch = install(Keys.here(), WATCHES, store) }
+}
+
+/// Starts to hear keys, from nothing. False when macOS does not let Muỗi, or does not tell it of another app.
+fn Ears.open(mut e: Ears) -> bool needs { Keys } {
+    let .Some(store) = e.store else { return false }
+    if e.watch is .None { return false }
+    if e.hears { return true }
+    Keys.write(store, NsRange { at: 0, len: SLOT_BYTES }, Vec.filled<u64>(SLOTS, 0))
+    // One that macOS did not end is used again, so there are never two.
+    if e.keys is .None { e.keys = install(Keys.everywhere(), HEARS, store) }
+    e.hears = e.keys is .Some(_)
+    e.hears
+}
+
+/// Nothing hears keys after this, and what was heard is written over. If macOS does not end the handler, it drops
+/// all it gets, and the next call a second later tries again.
+fn Ears.close(mut e: Ears, now: u64) needs { Keys, Ender } {
+    e.hears = false
+    e.forget()
+    if e.keys is .Some(handler) && e.ended(handler, now) { e.keys = .None }
+}
+
+fn Ears.ended(mut e: Ears, handler: Obj, now: u64) -> bool needs { Ender } {
+    if now < e.again { return false }
+    if Ender.ends(handler) { return true }
+    e.again = now + REFUSED_NS
+    false
+}
+
+/// Filling in is off: nothing is left. The memory stays for as long as macOS may still write to it.
+fn Ears.end(mut e: Ears, now: u64) needs { Keys, Ender } {
+    e.close(now)
+    if e.keys is .Some(_) { return }
+    if e.watch is .Some(handler) && !e.ended(handler, now) { return }
+    if e.store is .Some(store) { Keys.release(store) }
+    e = Ears {}
+}
+
+/// The milliseconds until `close` or `end` should be called again. `on`: filling in is on.
+fn Ears.wait(e: Ears, on: bool) -> u64 {
+    if !e.hears && e.keys is .Some(_) || !on && e.store is .Some(_) { REFUSED_NS / 1_000_000 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
+/// Writes over all letters, and starts as after a space.
+fn Ears.forget(mut e: Ears) needs { Keys } {
+    let .Some(store) = e.store else { return }
+    let slots = Vec.filled<u64>(SLOTS, 0)
+    Keys.read(store, mut slots, SLOT_BYTES)
+    let state = unpack_ear(slots[0])
+    for i in 0..SLOTS { slots[i] = 0 }
+    slots[0] = pack_ear(EarState { shut: state.shut, away: state.away, off: !e.hears })
+    Keys.write(store, NsRange { at: 0, len: SLOT_BYTES }, slots)
+}
+
+/// What was heard since the last call, whether another app came to the front, and whether nobody is here.
+fn Ears.take(mut e: Ears) -> (Vec<Caught>, bool, bool) needs { Keys } {
+    let out: Vec<Caught> = []
+    let .Some(store) = e.store else { return (out, false, false) }
+    let slots = Vec.filled<u64>(SLOTS, 0)
+    Keys.read(store, mut slots, SLOT_BYTES)
+    let state = unpack_ear(slots[0])
+    if slots[1] == 0 && !state.shut { return (out, false, state.away) }
+    for i in 0..slots[1] { out.push(unpack_caught(slots[2 + i])) }
+    for i in 1..SLOTS { slots[i] = 0 }
+    let shut = state.shut
+    state.shut = false
+    slots[0] = pack_ear(state)
+    Keys.write(store, NsRange { at: 0, len: SLOT_BYTES }, slots)
+    (out, shut, state.away)
+}
+
+/// The bundle id of the app in front, "" for none.
+fn front_id() -> str needs { Board, Keys } {
+    let .Some(app) = Board.frontmost(Board.workspace(Board.workspace_class())) else { return "" }
+    let .Some(id) = Keys.bundle_id(app) else { return "" }
+    Board.utf8(id) ?? ""
+}
+
+/// The bundle id of the app at `path`, "" when it has none.
+fn bundle_at(path: str) -> str needs { Board, Keys, Mac } {
+    let .Some(name) = ns(path) else { return "" }
+    let .Some(app) = Keys.bundle(Keys.bundles(), name) else { return "" }
+    let .Some(id) = Keys.bundle_id(app) else { return "" }
+    Board.utf8(id) ?? ""
+}
+
+/// Whether an input method such as Telex writes, not a plain layout. Yes when macOS does not say.
+fn input_composes() -> bool needs { Board, Keys } {
+    let .Some(source) = Keys.input() else { return true }
+    defer Keys.let_go(source)
+    let .Some(key) = framework_text(c"kTISPropertyInputSourceType") else { return true }
+    let .Some(plain_kind) = framework_text(c"kTISTypeKeyboardLayout") else { return true }
+    let .Some(kind) = Keys.about_input(source, key) else { return true }
+    Board.utf8(kind) != Board.utf8(plain_kind)
+}
+
+test "the ear and what it caught fit in numbers" {
+    for live in [true, false] { for shut in [true, false] { for away in [true, false] { for off in [true, false] {
+        let e = EarState { ear: Ear { live, letters: 1000, unsure: !live }, shut, away, off }
+        assert unpack_ear(pack_ear(e)) == e
+    } } } }
+    for c in [Caught.Reset, Caught.Erase, Caught.Start { joined: true, unsure: false }, Caught.Start { joined: false, unsure: true }, Caught.Start { joined: false, unsure: false }, Caught.Letter { c: 0x1F99F, made: true }, Caught.Letter { c: 59, made: false }] { assert unpack_caught(pack_caught(c)) == c }
+    assert unpack_ear(0) == EarState {} && SLOT_BYTES == SLOTS * 8
+}
+
+test "letters that nobody takes are written over, not piled up" {
+    let slots = Vec.filled<u64>(SLOTS, 0)
+    slots[0] = pack_ear(EarState { ear: Ear { live: true } })
+    for _ in 0..64u64 { keep_caught(mut slots, [Caught.Letter { c: 97, made: false }]) }
+    assert slots[1] == 64
+    keep_caught(mut slots, [Caught.Letter { c: 98, made: false }])
+    assert slots[1] == 1 && unpack_caught(slots[2]) == Caught.Reset && !unpack_ear(slots[0]).ear.live
+    for i in 3..SLOTS { assert slots[i] == 0 }
+}
+
+/// Hands a made-up key to the handler as macOS would. It is never posted, so no app sees it. `maker`: the
+/// process it is said to come from, or none for Muỗi, which is what macOS writes in by itself.
+fn hear_made_up(code: u16, flags: u64, maker: Option<i64>, store: Obj) needs { Keys, Board } {
+    let .Some(key) = Board.key_event(.None, code, true) else { assert false; return }
+    defer Board.cf_release(key)
+    Board.event_flags(key, flags)
+    if maker is .Some(pid) { Keys.test_number(key, FIELD_MAKER, pid) }
+    let out = [0u64]
+    assert Keys.test_event(.None, key, 0u32, mut out) == 0 && out[0] != 0
+    let event = Obj { raw: out[0] }
+    defer Keys.test_let_go(event)
+    hear_event(event, store)
+}
+
+test "a key that macOS hands over becomes a value, without any key being pressed" {
+    provide { Keys, Ender.Live, Board } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let ears = Ears { store: .Some(Keys.new_store(Keys.alloc(Keys.store_class()), SLOT_BYTES)), hears: true }
+        let .Some(store) = ears.store else { assert false; return }
+        // ; and a, by their place on the keyboard, from the keyboard itself.
+        hear_made_up(41, 0, .Some(0), store)
+        hear_made_up(0, 0, .Some(0), store)
+        hear_made_up(KEY_ERASE, 0, .Some(0), store)
+        let (caught, moved, away) = ears.take()
+        assert caught.len() == 4 && caught[0] == Caught.Start { joined: false, unsure: false } && caught[3] == Caught.Erase && !moved && !away
+        assert caught[1] is .Letter { made, .. } && !made
+        // What Muỗi presses itself is no key of the user.
+        hear_made_up(KEY_ERASE, 0, .None, store)
+        hear_made_up(9, 0x10_0000, .None, store)
+        assert ears.take().0.len() == 0
+        hear_made_up(9, 0x10_0000, .Some(0), store)
+        assert ears.take().0 == [Caught.Reset]
+        // Another program wrote it, as OpenKey does.
+        hear_made_up(41, 0, .Some(77), store)
+        let (written, _, _) = ears.take()
+        assert written.len() == 2 && written[1] is .Letter { made, .. } && made
+        // Another app came to the front, or nobody is here: the key does not count.
+        for state in [EarState { away: true }, EarState { shut: true }] {
+            let kept = Vec.filled<u64>(SLOTS, 0)
+            kept[0] = pack_ear(state)
+            Keys.write(store, NsRange { at: 0, len: SLOT_BYTES }, kept)
+            hear_made_up(41, 0, .Some(0), store)
+            assert ears.take() == ([], state.shut, state.away)
+        }
+        // Nothing is left of it.
+        ears.forget()
+        let slots = Vec.filled<u64>(SLOTS, 1)
+        Keys.read(store, mut slots, SLOT_BYTES)
+        for slot in slots { assert slot == 0 }
+        ears.end(0)
+        assert ears.store is .None && ears.keys is .None && ears.watch is .None
+    }
+}
+
+layer Refuses: Ender {
+    fn ends(_handler: Obj) -> bool { false }
+}
+
+layer Agrees: Ender {
+    fn ends(_handler: Obj) -> bool { true }
+}
+
+// No key of the Mac is heard here. Both handlers are made up and never reach macOS, and `keys` is never empty when
+// the ear opens, so `open` installs nothing.
+test "a handler that macOS does not end hears nothing, is asked for once a second, and is never doubled" {
+    provide { Keys, Board } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let store = Keys.new_store(Keys.alloc(Keys.store_class()), SLOT_BYTES)
+        let ears = Ears { store: .Some(store), keys: .Some(Obj { raw: 1 }), watch: .Some(Obj { raw: 2 }) }
+        assert ears.open()
+        hear_made_up(41, 0, .Some(0), store)
+        assert ears.take().0.len() == 2 && ears.wait(true) == ui.app.DEFAULT_IDLE_WAIT_MS
+        hear_made_up(0, 0, .Some(0), store)
+        provide { Refuses } {
+            ears.close(5)
+            assert !ears.hears && ears.keys is .Some(_) && ears.again == 5 + REFUSED_NS && ears.wait(true) == 1000
+            for code in [41u16, 0, 1] { hear_made_up(code, 0, .Some(0), store) }
+            assert ears.take() == ([], false, false)
+            let slots = Vec.filled<u64>(SLOTS, 1)
+            Keys.read(store, mut slots, SLOT_BYTES)
+            assert unpack_ear(slots[0]) == EarState { off: true }
+            for i in 1..SLOTS { assert slots[i] == 0 }
+            // Turned off, and when Muỗi quits: the memory stays.
+            ears.end(6)
+            assert ears.store is .Some(_) && ears.watch is .Some(_) && ears.wait(false) == 1000
+        }
+        // macOS would end it now, but it is asked only when the second is over.
+        provide { Agrees } { ears.end(4 + REFUSED_NS) }
+        assert ears.keys is .Some(_)
+        // Listening again takes the one that is there.
+        assert ears.open() && ears.keys is .Some(now) && now.raw == 1
+        hear_made_up(41, 0, .Some(0), store)
+        assert ears.take().0.len() == 2
+        provide { Agrees } { ears.close(5 + REFUSED_NS) }
+        assert ears.keys is .None && ears.watch is .Some(_) && ears.wait(true) == ui.app.DEFAULT_IDLE_WAIT_MS
+        // The one for the app in front may be refused as well.
+        provide { Refuses } { ears.end(5 + REFUSED_NS) }
+        assert ears.watch is .Some(_) && ears.store is .Some(_) && ears.wait(false) == 1000
+        provide { Agrees } { ears.end(5 + 2 * REFUSED_NS) }
+        assert ears.store is .None && ears.watch is .None && ears.wait(false) == ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+}

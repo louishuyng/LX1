@@ -282,6 +282,7 @@ Raycast does more, and most of it is free. Muỗi is for you if you want somethi
 - Muỗi has no server, no account of its own and no analytics.
 - The search list never shows what is in your clipboard or your notes, or an action that deletes.
 - Your notes, clipboard history and what Muỗi learns stay on your Mac. Clipboard history is off until you turn it on, and it is not encrypted.
+- Muỗi hears the keys you press in other apps only if you let snippets fill in while you type. That is off by default, stays in memory, and is never saved or sent.
 - Text goes to an AI only when you use *improve* or *ask*: to OpenAI under your ChatGPT plan, or from *ask* to Anthropic with your API key.
 - Once a day it asks GitHub for a new version. You can turn that off. It asks GitHub for the store's list when you open the store, and once a day while you have something from it.
 

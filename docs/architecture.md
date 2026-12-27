@@ -94,6 +94,7 @@ flowchart TD
 | `keychain.blood`, `transport.blood` | Keeping tokens, and HTTPS through `curl` |
 | `own_files.blood` | The folders Muỗi keeps its own files in, which only this user can open |
 | `web.blood`, `signed.blood` | Downloads through `curl`, and what a key of the maker signed |
+| `heard_keys.blood` | The one file that hears keys pressed in other apps, only while filling in is on. It listens and cannot hold a key back |
 
 ### Features
 
@@ -113,6 +114,7 @@ flowchart TD
 | `snippets/snippet_files.blood`, `snippet_run.blood` | The list on disk, snippets from and to a file, and what they need from the main loop. The thread of functions does the reading and writing |
 | `snippets/typed.blood`, `fill.blood` | Filling in while you type: finding a keyword in the last letters, and each step until its text stands there. Both only take values and give values |
 | `snippets/fill_page.blood` | The one question about filling in, the apps where Muỗi does not listen, and how both are saved |
+| `snippets/fill_run.blood` | When Muỗi may listen, and doing with macOS what `fill.blood` says. A thread of its own asks an app what stands before the caret |
 | `notes/notes.blood` | Notes as files |
 | `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |
