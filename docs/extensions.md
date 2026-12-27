@@ -2,11 +2,13 @@
 
 An extension is a small program in any language. It tells Muỗi what to show as JSON, one object a line, and Muỗi draws it in the user's theme, font and size. It has four kinds of screens: a list, a page, a form and a text to type.
 
-Three complete ones are in [extensions](../extensions), all in Ruby: *Ports*, *Homebrew*, and *Blood Rush*, a typing test that keeps results. To try one, copy its folder to `~/.config/muoi/extensions` and type `/extensions`. To give yours to other people, read [Publish an extension](publish-an-extension.md). To let Claude Code or Codex write it with you, add the [skills](skills.md).
+Three complete ones are in [extensions](../extensions), all in Ruby: *Ports*, *Homebrew*, and *Blood Rush*, a typing test that keeps results. To try one, copy its folder to `~/.config/muoi/extensions`. In Muỗi, type `/extensions`, select the extension and press <kbd>↵</kbd>. To give yours to other people, read [Publish an extension](publish-an-extension.md). To let Claude Code or Codex write it with you, add the [skills](skills.md).
+
+![The Extensions list has Blood Rush selected above Homebrew and Ports, followed by a separate store row.](media/steps/extension-find.webp "The example Extensions list shows Blood Rush, Homebrew, and Ports.")
 
 ## Start with one file
 
-1. In Muỗi, open settings, select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*. Muỗi makes the folder `~/.config/muoi/extensions` and opens it.
+1. In Muỗi, press <kbd>⌘,</kbd> for settings. Select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*. Muỗi creates `~/.config/muoi/extensions` if needed and opens it.
 2. Make a folder named `hello` in it, with this `muoi.json`:
 
    ```json
@@ -22,10 +24,18 @@ Three complete ones are in [extensions](../extensions), all in Ruby: *Ports*, *H
 3. Beside it, make `hello.py`:
 
    ```python
-   print('{"show": "page", "title": "hello", "text": "# Hello\\n\\nFrom **Python**."}')
+   import json
+
+   print(json.dumps({"show": "page", "title": "hello", "text": "# Hello\n\nFrom **Python**."}), flush=True)
    ```
 
-4. Open Muỗi, type `hello` and press <kbd>↵</kbd>. Muỗi shows the command and asks. Say yes.
+4. Open Muỗi, type `hello`, select *Hello* and press <kbd>↵</kbd>. Check that the prompt shows `/usr/bin/python3 hello.py` in `~/.config/muoi/extensions/hello`.
+
+   ![The Run Hello prompt shows /usr/bin/python3 hello.py, with Run it and Back actions.](media/steps/extension-hello-trust.webp "This example uses the folder ~/hello. Extensions run as you and can read your files or go online. They get none of Muỗi’s permissions or tokens.")
+
+5. Press <kbd>↵</kbd> to allow the command you just wrote, or <kbd>Esc</kbd> to go back. When you allow it, the page shows the heading *Hello* and the line *From Python.*
+
+   ![The example page has a Hello heading and the line From Python.](media/steps/extension-hello-page.webp "The example Hello page reads ‘From Python.’")
 
 `/usr/bin/python3` needs Apple's Command Line Tools. `/usr/bin/ruby` comes with macOS.
 
@@ -62,6 +72,10 @@ One object a line, on standard output. Print each line at once: in Python, use `
 
 ### A list
 
+Send this list, then type `5000` in Muỗi to find the `5000 node` row.
+
+![The 5000 node row is selected, with 127.0.0.1 and a new tag.](media/steps/extension-list.webp "The example list is filtered to port 5000.")
+
 ```json
 {"show":"list","id":"all","title":"ports","items":[{"id":"1","title":"5000 node","note":"127.0.0.1","tag":"new"}],"actions":[{"id":"read","title":"read"},{"id":"stop","title":"stop…"}]}
 ```
@@ -69,6 +83,10 @@ One object a line, on standard output. Print each line at once: in Python, use `
 `note` is muted text after the title, and `tag` is one word at the right edge. Muỗi searches the items itself, so typing never waits for you.
 
 ### A page
+
+Send this page to show a heading and body text above a table with the process number.
+
+![The node heading and Markdown text sit above a table showing process 833.](media/steps/extension-page.webp "The example page displays Markdown and a process fact.")
 
 ```json
 {"show":"page","title":"node","text":"# node\n\nMarkdown.","facts":[{"name":"process","value":"833"}],"actions":[{"id":"stop","title":"stop…"}]}
@@ -78,13 +96,21 @@ One object a line, on standard output. Print each line at once: in Python, use `
 
 ### A form
 
+Send this form to collect a comment and a verdict. Type a comment, then press <kbd>↵</kbd> to move to *verdict*. Use <kbd>←</kbd> or <kbd>→</kbd> to change it from *approve*. Pressing <kbd>↵</kbd> on *verdict* submits the form.
+
+![The form shows Looks good. in the comment field and approve selected as the verdict.](media/steps/extension-form.webp "The example form is filled in but has not been submitted.")
+
 ```json
 {"show":"form","title":"new","send":"post","fields":[{"id":"text","label":"comment"},{"id":"kind","label":"verdict","options":["comment","approve"],"value":"approve"}]}
 ```
 
-A field with `options` is a choice. Any other field is one line of text.
+A field with a nonempty `options` list is a choice. A field without choices takes one line of text.
 
 ### A text to type
+
+Send this test and start typing `river stone quiet` in Muỗi. The first letter starts the clock. The test ends when you reach the end of the text or run out of time.
+
+![In a 30-second typing test, river is complete and stone quiet remains.](media/steps/extension-type.webp "The example typing exercise shows progress after the first word.")
 
 ```json
 {"show":"type","id":"test","title":"30 seconds","text":"river stone quiet","seconds":30,"actions":[{"id":"again","title":"new words"},{"id":"modes","title":"choose a length"}]}

@@ -21,24 +21,56 @@
       }
       return [x, y];
     };
-  // ---- Sound. The page is silent until somebody turns it on.
-  const snd = { on: false, ctx: null },
+  // ---- Sound. It is on, but a browser allows none before the first tap or key. Only "off" is kept on this device.
+  const kept = off => {
+    try {
+      if (off === undefined) return localStorage.getItem('sound');
+      if (off) localStorage.setItem('sound', 'off');
+      else localStorage.removeItem('sound');
+    } catch {}
+  };
+  const snd = { on: kept() !== 'off', ctx: null, out: null, asked: 0 },
     swSound = byId('sound');
+  swSound.setAttribute('aria-pressed', snd.on);
   swSound.hidden = false;
+  function allow() {
+    if (!snd.on || document.hidden || snd.ctx?.state === 'running' || navigator.userActivation?.hasBeenActive === false) return;
+    try {
+      snd.ctx ||= new AudioContext();
+      snd.asked = now();
+      snd.ctx.resume().catch(() => {});
+    } catch {}
+  }
+  // What still rings is cut off with its way out, so nothing of it is heard later.
+  function hush() {
+    snd.out?.disconnect();
+    snd.out = null;
+  }
+  for (const n of ['pointerup', 'keydown']) addEventListener(n, allow, true);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return snd.ctx && allow();
+    hush();
+    snd.ctx?.suspend().catch(() => {});
+  });
   swSound.onclick = () => {
     snd.on = !snd.on;
+    kept(!snd.on);
     swSound.setAttribute('aria-pressed', snd.on);
     if (snd.on) {
-      snd.ctx ||= new AudioContext();
-      snd.ctx.resume();
+      allow();
       tone('tick');
-    }
+    } else hush();
     dispatchEvent(new Event('sound'));
   };
   function tone(kind) {
-    if (!snd.on) return;
-    const c = snd.ctx,
-      t = c.currentTime;
+    const c = snd.ctx;
+    // A context that sleeps would keep the sounds and play them all at once when it wakes.
+    if (!snd.on || !c || document.hidden || (c.state !== 'running' && now() - snd.asked > 0.3)) return;
+    if (!snd.out) {
+      snd.out = c.createGain();
+      snd.out.connect(c.destination);
+    }
+    const t = c.currentTime;
     const ping = (f, v, len, type = 'sine', to = f) => {
       const o = c.createOscillator(),
         g = c.createGain();
@@ -47,7 +79,7 @@
       o.frequency.exponentialRampToValueAtTime(to, t + len);
       g.gain.setValueAtTime(v, t);
       g.gain.exponentialRampToValueAtTime(0.0005, t + len);
-      o.connect(g).connect(c.destination);
+      o.connect(g).connect(snd.out);
       o.start(t);
       o.stop(t + len);
     };
@@ -346,7 +378,7 @@ void main() {
     fx = FLY.getContext('2d'),
     pics = {},
     TIP = [350 / 480, 330 / 400];
-  const bug = { x: 0, y: 0, dir: 1, mode: 'away', perch: null, at: 0, pose: 'sit', fill: 1, size: 170, tilt: 0, next: 0, act: null };
+  const bug = { x: 0, y: 0, dir: 1, mode: 'away', perch: null, at: 0, pose: 'sit', fill: 1, size: 170, tilt: 0, next: 0, act: null, k: 1 };
   // Every pose is a cell of mosquito.webp. Its belly is a picture of its own, drawn under it, and each row of belly.webp is a little fuller.
   const POSES = [
       'sit',
@@ -396,8 +428,12 @@ void main() {
     }
     const s = bug.size,
       h = (s * 400) / 480,
+      k = bug.k,
       ox = bug.dir > 0 ? TIP[0] : 1 - TIP[0];
-    FLY.style.transform = `translate3d(${(bug.x - ox * s).toFixed(1)}px, ${(bug.y - TIP[1] * h).toFixed(1)}px, 0) rotate(${bug.tilt.toFixed(1)}deg) scaleX(${bug.dir})`;
+    // It shrinks around its middle, so the tip of its beak has to be found again.
+    const x = bug.x - s / 2 - (ox - 0.5) * s * k,
+      y = bug.y - h / 2 - (TIP[1] - 0.5) * h * k;
+    FLY.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${bug.tilt.toFixed(1)}deg) scale(${(bug.dir * k).toFixed(3)}, ${k.toFixed(3)})`;
   }
   // Everything with words but the headings it bites, as boxes on the page. The mosquito rests on none of them. BODY is three boxes around the drawing in any pose it rests in, from the tip of its beak, in its own widths: wings, then head and back legs, then belly and beak. One box would hold so much air that it finds no room on Chess.
   const BODY = [
@@ -418,14 +454,14 @@ void main() {
       R.selectNodeContents(w.currentNode);
       [...R.getClientRects()].forEach(add);
     }
-    $$('a, .code, button:not(.app, .play)', home).forEach(e => add(e.getBoundingClientRect()));
+    $$('a, .code, .win, button:not(.app, .play)', home).forEach(e => add(e.getBoundingClientRect()));
   }
   const say = (e, text) => {
     e.textContent = text;
     readable();
   };
-  const cover = (x, y, dir, room = 0) => {
-    const s = bug.size;
+  const cover = (x, y, dir, room = 0, k = 1) => {
+    const s = bug.size * k;
     let n = 0;
     for (const B of BODY) {
       const l = x + (dir > 0 ? B[0] : -B[2]) * s - room,
@@ -440,10 +476,11 @@ void main() {
     }
     return n;
   };
-  const facing = (x, y) => {
-    const d = x < bug.size * 0.62 ? -1 : 1,
-      o = d > 0 ? x + bug.size * 0.72 : x - bug.size * 0.72;
-    return cover(x, y, d) && o > 0 && o < home.clientWidth && !cover(x, y, -d) ? -d : d;
+  const facing = (x, y, k = 1) => {
+    const s = bug.size * k,
+      d = x < s * 0.62 ? -1 : 1,
+      o = d > 0 ? x + s * 0.72 : x - s * 0.72;
+    return cover(x, y, d, 0, k) && o > 0 && o < home.clientWidth && !cover(x, y, -d, 0, k) ? -d : d;
   };
   // It rises and sinks a little while it hovers.
   const HOVER = 12;
@@ -488,10 +525,11 @@ void main() {
       const [x, y] = off(e),
         b = e.matches('.bit'),
         app = e.closest('.app'),
-        o = app ? app.offsetWidth / 2 : 0;
+        o = app ? app.offsetWidth / 2 : 0,
+        k = 'small' in e.dataset && home.clientWidth < 1200 ? 0.62 : 1; // room for it above the name
       let at = { x: x + e.offsetWidth / 2 - o, y: y + (b ? e.offsetHeight * 0.2 : 0) - o };
       if (app) at = rim(app, at.x, at.y);
-      return Object.assign(perches.find(p => p.e === e) || { e, name: e.dataset.perch, done: false }, at, { free: !cover(at.x, at.y, facing(at.x, at.y)) });
+      return Object.assign(perches.find(p => p.e === e) || { e, name: e.dataset.perch, spare: 'spare' in e.dataset, done: false }, at, { k, free: !cover(at.x, at.y, facing(at.x, at.y, k), 0, k) });
     });
     for (const s of skins) {
       const w = $('.relief', s.el);
@@ -506,6 +544,7 @@ void main() {
         });
     }
   }
+  // A spare perch is for windows that show none of the real ones: the end of the page in a low window.
   const topOf = () => scrollY - home.offsetTop,
     spot = () => {
       const t = topOf(),
@@ -513,7 +552,7 @@ void main() {
         lo = t + innerHeight * 0.86;
       return perches
         .filter(p => p.free && p.y > hi + 20 && p.y < lo && !(p.name === 'chess' && chess.n === 2) && (p.name !== 'name' || skins[0]))
-        .sort((a, b) => Math.abs(a.y - t - innerHeight * 0.42) - Math.abs(b.y - t - innerHeight * 0.42))[0];
+        .sort((a, b) => a.spare - b.spare || Math.abs(a.y - t - innerHeight * 0.42) - Math.abs(b.y - t - innerHeight * 0.42))[0];
     };
   function flyTo(to, { quick = false, then } = {}) {
     const a = { x: bug.x, y: bug.y },
@@ -524,7 +563,7 @@ void main() {
       gone = d > innerHeight * 1.6 || a.y < T || a.y > T + innerHeight + bug.size * 0.7 || a.x < -bug.size * 0.1 || a.x > W + bug.size * 0.8;
     bug.mode = 'fly';
     if (Math.abs(b.x - a.x) > 30) bug.dir = b.x > a.x ? 1 : -1;
-    if (b.keep) bug.dir = facing(b.x, b.y);
+    if (b.keep) bug.dir = facing(b.x, b.y, b.k);
     // Out of sight it may come in from either side. Of the ways there, it takes the one that crosses the least text.
     const near = b.x > W / 2 ? -bug.size : W + bug.size,
       from = gone ? [near, W - near].flatMap(x => [-0.3, -0.55, 0.05].map(k => ({ x, y: b.y + innerHeight * k }))) : [a];
@@ -555,6 +594,7 @@ void main() {
       a: way.a,
       c: way.c,
       to: typeof to === 'function' ? to : () => to,
+      k: bug.k,
       t: now(),
       s: quick ? clamp(D / 1100, 0.22, 0.6) : clamp(D / 620, 0.55, 1.25),
       then,
@@ -614,7 +654,7 @@ void main() {
   }
   const goPerch = p => {
     bug.perch = p;
-    flyTo(() => ({ x: p.x, y: p.y, keep: true }), { then: () => land(p) });
+    flyTo(() => ({ x: p.x, y: p.y, k: p.k, keep: true }), { then: () => land(p) });
   };
   async function dodge(x, y) {
     bug.perch = null;
@@ -648,6 +688,7 @@ void main() {
         px = bug.x;
       bug.x = q * q * A.a.x + 2 * q * e * A.c.x + e * e * b.x;
       bug.y = q * q * A.a.y + 2 * q * e * A.c.y + e * e * b.y;
+      bug.k = A.k + ((b.k ?? 1) - A.k) * e;
       bug.tilt += (clamp((bug.x - px) * 1.4, -13, 13) - bug.tilt) * 0.15;
       bug.pose = 'beat-' + (1 + (Math.floor(t * 42) % 6));
       if (k >= 1) {
@@ -692,7 +733,7 @@ void main() {
         else if (p) goPerch(p);
         else if (bug.mode !== 'away') leave();
       } else if (t - bug.since > 1.5) {
-        const p = perches.find(p => p.free && !p.done && (p.name !== 'name' || skins[0]) && p.y > T + innerHeight * 0.24 && p.y < T + innerHeight * 0.8);
+        const p = perches.find(p => p.free && !p.spare && !p.done && (p.name !== 'name' || skins[0]) && p.y > T + innerHeight * 0.24 && p.y < T + innerHeight * 0.8);
         if (p) goPerch(p);
       }
     }
@@ -735,6 +776,73 @@ void main() {
         s?.bite(p.x - s.el.offsetLeft, p.y - s.el.offsetTop, 0.9);
       },
     };
+  // 1. The app. Its films wait until all the rest is there, play once while they are in view, and rest on their last picture. With Reduce Motion or Save Data nothing plays until somebody asks.
+  let drawn;
+  const settled = Promise.all([
+    new Promise(r => (drawn = r)),
+    new Promise(r => (document.readyState === 'complete' ? r() : addEventListener('load', r, { once: true }))),
+  ]);
+  const frugal = !!navigator.connection?.saveData;
+  const inView = new IntersectionObserver(
+    all =>
+      all.forEach(({ target, isIntersecting }) => {
+        const v = target.film;
+        if (!isIntersecting) v?.pause();
+        else if (live() && !frugal && !target.stopped && !v?.ended) roll(target);
+      }),
+    { threshold: 0.45 },
+  );
+  async function roll(win, asked = false) {
+    if (!asked) {
+      await settled;
+      const { top, bottom, height } = win.getBoundingClientRect();
+      if (!height || bottom <= 0 || top >= innerHeight || win.stopped || win.film?.ended || !live() || frugal) return;
+    }
+    if (document.hidden) return;
+    if (!win.film) {
+      const v = (win.film = document.createElement('video')),
+        halt = $('.halt', win.parentElement);
+      Object.assign(v, { muted: true, playsInline: true, src: here + 'media/' + win.dataset.film + (matchMedia('(max-width: 599px)').matches ? '-s.mp4' : '.mp4') });
+      v.setAttribute('aria-hidden', 'true');
+      v.addEventListener('playing', () => v.classList.add('plays'), { once: true });
+      if (halt) for (const n of ['play', 'pause', 'ended']) v.addEventListener(n, () => (halt.textContent = v.ended ? 'Again' : v.paused ? 'Play' : 'Pause'));
+      win.append(v);
+    }
+    win.film.play().catch(() => {});
+  }
+  $$('.win[data-film]').forEach(win => {
+    const halt = $('.halt', win.parentElement);
+    inView.observe(win);
+    if (!halt) return;
+    halt.hidden = false;
+    halt.textContent = 'Play';
+    halt.onclick = () => {
+      win.stopped = !!win.film && !win.film.paused;
+      if (win.stopped) win.film.pause();
+      else roll(win, true);
+    };
+  });
+  const tabs = $$('[role="tab"]');
+  function show(tab, focus) {
+    tabs.forEach(b => {
+      b.setAttribute('aria-selected', b === tab);
+      b.tabIndex = b === tab ? 0 : -1;
+      byId(b.getAttribute('aria-controls')).classList.toggle('on', b === tab);
+    });
+    if (focus) tab.focus();
+    tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    tone('click');
+    lay();
+  }
+  tabs.forEach((b, i) => {
+    b.onclick = () => show(b);
+    b.onkeydown = e => {
+      const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      show(tabs[(to + tabs.length) % tabs.length], true);
+    };
+  });
   // 2. Chess
   const chess = { n: 0, e: $('.app.big'), said: byId('said') };
   function hit() {
@@ -1161,23 +1269,32 @@ void main() {
     ctl = $('.film .controls');
   f.controls = false;
   f.muted = true;
+  // The film is mixed much louder than the sounds of the page.
+  f.volume = 0.5;
   const words = () => {
     byId('pause').textContent = f.paused ? 'Play film' : 'Pause';
     byId('loud').textContent = f.muted ? 'Sound on' : 'Sound off';
   };
   play.onclick = () => {
     f.muted = !snd.on;
-    f.play().then(
-      () => {
-        play.hidden = true;
-        ctl.hidden = false;
-        words();
-      },
-      () => {
-        f.controls = true;
-        play.hidden = true;
-      },
-    );
+    const refused = e => {
+      if (f.muted || e.name !== 'NotAllowedError') throw e;
+      f.muted = true;
+      return f.play();
+    };
+    f.play()
+      .catch(refused)
+      .then(
+        () => {
+          play.hidden = true;
+          ctl.hidden = false;
+          words();
+        },
+        () => {
+          f.controls = true;
+          play.hidden = true;
+        },
+      );
   };
   byId('pause').onclick = f.onclick = () => (f.paused ? f.play() : f.pause());
   byId('loud').onclick = () => {
@@ -1195,6 +1312,11 @@ void main() {
   new IntersectionObserver(([e]) => {
     if (!e.isIntersecting && !f.paused) f.pause();
   }).observe(f);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    f.pause();
+    $$('.win[data-film]').forEach(win => win.film?.pause());
+  });
   // ---- One loop. It rests when the page is hidden or another page is shown, and draws the skin with fewer dots when the phone is slow.
   let raf = 0,
     prev = 0,
@@ -1240,6 +1362,8 @@ void main() {
     if (p && pics.mosquito) {
       bug.x = p.x;
       bug.y = p.y;
+      bug.k = p.k;
+      bug.dir = facing(p.x, p.y, p.k);
       bug.pose = 'sit';
       bug.fill = 3;
       bug.tilt = 0;
@@ -1278,7 +1402,8 @@ void main() {
     } else if (!bug.act && bug.perch) {
       bug.x = bug.perch.x;
       bug.y = bug.perch.y;
-      bug.dir = facing(bug.x, bug.y);
+      bug.k = bug.perch.k;
+      bug.dir = facing(bug.x, bug.y, bug.k);
     } else if (bug.mode === 'hover') bug.mode = 'lost';
   }
   let relay;
@@ -1292,6 +1417,7 @@ void main() {
   }).observe(home);
   document.addEventListener('visibilitychange', wake);
   calm.addEventListener('change', () => {
+    if (!live()) $$('.win').forEach(w => w.film?.pause());
     mode();
     lay();
     wake();
@@ -1328,6 +1454,7 @@ void main() {
       tween(1.1, k => (skins[0].rise = k), ease.pop);
     }
     await loadPics();
+    drawn();
     lay();
     FLY.hidden = false;
     bug.x = home.clientWidth + bug.size;

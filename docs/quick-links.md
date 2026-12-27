@@ -4,11 +4,18 @@ Quick links open a website, a file or a place in an app by a name you choose. Ty
 
 ## Make a link
 
-1. In `/links`, press <kbd>⌘N</kbd> for *new link*. To start from an example, select one under *ready to add* and press <kbd>↵</kbd>.
-2. Under *name*, type what you want to search for. Under *link*, enter a web address starting with `https://`, a full file path starting with `/`, or an app’s own link.
+1. In `/links`, press <kbd>⌘N</kbd> for *new link*. To start from a built-in example, select one under *ready to add* and press <kbd>↵</kbd>.
+2. Under *name*, type what you want to search for, such as `Harbor Map`. Under *link*, enter `https://example.com/harbor-map` for this example. You can also enter a full file path starting with `/` or an app’s own link.
+
+   ![New quick link form with Harbor Map as the name and example.com/harbor-map as the address.](media/steps/quick-links-form.webp "⌘↵ saves Harbor Map to My Links.")
+
 3. Leave *opens with* empty to use the default app, or type an installed app’s name. Under *shortcut*, press <kbd>↵</kbd> and record the keys. The shortcut is optional and works even when Muỗi is hidden.
 4. Add an optional one-word *alias* to find the link first. Enter comma-separated *tags*, such as `work, maps`.
-5. Move between fields with <kbd>Tab</kbd> or the arrow keys. Press <kbd>⌘↵</kbd> to save, or <kbd>↵</kbd> on *tags*. Muỗi shows *saved* followed by the name. To use the link, select it and press <kbd>↵</kbd>.
+5. Move between fields with <kbd>Tab</kbd> or the Up and Down arrow keys. Press <kbd>⌘↵</kbd> to save, or <kbd>↵</kbd> on *tags*. Muỗi shows *saved Harbor Map* for the example.
+
+   ![Harbor Map is selected under My Links.](media/steps/quick-links-saved.webp "The saved name is now in your quick links list.")
+
+To use a saved link, select it and press <kbd>↵</kbd>. Replace the example address with the address you want to open.
 
 ## Fill in part of a link
 
@@ -43,7 +50,7 @@ To look at the links first and choose among them, use [Import from Raycast](impo
 
 1. Export your quick links from Raycast.
 2. In Muỗi, go to `/links`, press <kbd>⌘K</kbd> and pick *import from Raycast…*.
-3. Select the exported file. Muỗi reports how many links it added, how many are *known* because Muỗi has a link with that name, and how many it could not use.
+3. Select the exported file. Muỗi reports how many links it added, how many are *known* because Muỗi already has a link with the same name and address, and how many it could not use.
 4. On the first use of an imported file or app link, read the destination before pressing <kbd>↵</kbd> again. A web link does not need this second press.
 
 ## When a link does not work

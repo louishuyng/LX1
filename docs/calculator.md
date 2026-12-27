@@ -1,10 +1,12 @@
 # Calculator
 
-Type a sum or a unit conversion in the main list, such as `12*7` or `5 km in miles`. The result shows as you type. Press <kbd>↵</kbd> to copy it.
+Type a sum or a unit conversion in the main list, such as `12*7` or `5 km in miles`. The result shows as you type. Select its row and press <kbd>↵</kbd> to copy it.
 
 ## Work out a sum
 
-The row shows the sum as Muỗi understood it, with the result below.
+Type `12*7`. The calculator row shows the sum as Muỗi understood it, with `84` below.
+
+![The selected Calculator row shows 84 below 12 times 7.](media/steps/calculator-sum.webp "Type `12*7` to see 84.")
 
 | Type | Result |
 |---|---|
@@ -22,7 +24,11 @@ Muỗi writes decimals as your Mac’s region does, and takes a point or a comma
 
 ## Convert a unit
 
-Type one number, its unit, `in` or `to`, and the unit you want. Capital letters do not matter, and most units also work by their full name, such as `kilometres`.
+Type one number, its unit, `in` or `to`, and the unit you want. For example, `5 km in miles` gives `3.106856 miles` with a decimal point, or `3,106856 miles` with a decimal comma.
+
+![Calculator shows 3.106856 miles for 5 kilometres.](media/steps/calculator-convert.webp "The result includes the target unit.")
+
+Capital letters do not matter, and most units also work by their full name, such as `kilometres`.
 
 | Kind | Units | Example |
 |---|---|---|
@@ -47,7 +53,7 @@ An app, a quick link or a feature whose name starts with what you typed stays ab
 ## Limits
 
 - **Dates and names stay searches.** `2026-12`, `12/26/2026` and `7-zip` show no result. To work one out as a sum, put `=` in front of it or after it: `2026-12=` is 2014.
-- **Digits:** whole numbers are exact up to 9,999,999,999,999,999,999. Every result beyond that, and every decimal, is rounded to 12 digits. A conversion keeps up to 6 decimals.
+- **Digits:** whole numbers are exact up to 9,999,999,999,999,999,999. Larger numbers and decimal sums are rounded to 12 significant digits. Unit conversions use separate rounding and may appear in scientific notation.
 - **Length:** a sum has at most 64 characters.
 - **Not included:** currencies, functions such as `sqrt(4)`, and sums that contain units.
 - **No row** means that Muỗi could not work it out, for example because it divides by zero or the two units measure different things.

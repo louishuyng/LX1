@@ -4,7 +4,7 @@ Use these answers to decide what to try next in Muỗi.
 
 ## Why does Option alone do nothing?
 
-Option is the leader key, the modifier that starts shortcuts such as <kbd>⌥M</kbd> for Monitor. It does not open Muỗi by itself. The shortcut that opens Muỗi is the one you chose at the [first start](install.md#the-first-start). To see or change it, look under *general* in settings.
+Option is the leader key, the modifier that starts shortcuts such as <kbd>⌥M</kbd> for Monitor. It does not open Muỗi by itself. The shortcut that opens Muỗi is the one you chose in the [intro](install.md#the-first-start). To see or change it, look under *general* in settings.
 
 ## Can Muỗi search inside a file?
 

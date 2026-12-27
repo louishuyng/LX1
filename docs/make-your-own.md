@@ -7,9 +7,12 @@ A script that prints the next train time is a function. A list of departures you
 ## Run a script
 
 1. Type `new function` and press <kbd>↵</kbd>.
-2. Enter `Say Hello` under *name* and `name` under *asks for*. Set *shows* to *all of it*.
-3. Press <kbd>⌘↵</kbd> to create the script. On the next page, press <kbd>⌘↵</kbd> to run it or <kbd>↵</kbd> to edit it.
-4. When it asks for a name, enter `Fern`. Muỗi runs a script it created without asking for approval until the file changes.
+
+   ![Muỗi’s new function form with the empty name field selected.](media/steps/make-your-own-choose.webp "Enter the name you’ll search for later.")
+
+2. Enter `Say Hello` under *name* and `name` under *asks for*. Press <kbd>↵</kbd> to move between fields. Leave *shows* set to *all of it*.
+3. Press <kbd>⌘↵</kbd> to create the script. On the next page, press <kbd>⌘↵</kbd> to open the input or <kbd>↵</kbd> to edit the script.
+4. Enter `Fern` and press <kbd>↵</kbd>. The result reads `name: Fern`. Muỗi runs a script it created without asking for approval until the file changes.
 
 See [Write a function](functions.md) for script headers, inputs and results.
 
@@ -17,7 +20,7 @@ See [Write a function](functions.md) for script headers, inputs and results.
 
 1. Open settings with <kbd>⌘,</kbd>, select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*.
 2. Follow [Start with one file](extensions.md#start-with-one-file) to make an extension that displays a page.
-3. Type `hello` in Muỗi, press <kbd>↵</kbd> and read the command it shows before approving it. If the Python example cannot start, check that Apple’s Command Line Tools are installed.
+3. Type `hello`, select *Hello* and press <kbd>↵</kbd>. Check that Muỗi shows `/usr/bin/python3 hello.py`, then press <kbd>↵</kbd> to run the example you wrote. The page says *Hello* and *From Python.* If the example cannot start, check that Apple’s Command Line Tools are installed.
 
 Use the [skills](skills.md) if you want an agent to help. To share an extension in the store, follow [Publish an extension](publish-an-extension.md).
 

@@ -26,6 +26,7 @@ from screen import draw, ground  # noqa: E402
 REPO = "https://github.com/louishuyng/muoi"
 CATEGORIES = ["developer", "system", "writing", "web", "fun", "more"]
 USES = {"network": "goes online", "files": "reads your files", "programs": "runs programs on this Mac"}
+PHONE = "(max-width: 599px)"
 DROP = ('<svg class="drop" viewBox="0 0 10 14" aria-hidden="true">'
         '<path d="M5 0C6 4 10 6 10 9.3A4.8 4.7 0 0 1 0 9.3C0 6 4 4 5 0Z"/></svg>')
 
@@ -214,10 +215,20 @@ class Docs:
             raise Stop("%s:%d: %s: say in the [ ] what the picture shows" % (base, line, url))
         if not os.path.isfile(os.path.join(ROOT, path)):
             raise Stop("%s:%d: %s: there is no such file" % (base, line, url))
-        body = read(path, raw=True)
-        wide, high = size(body, path)
-        return '<img src="%s" alt="%s" width="%d" height="%d" loading="lazy">' % (
-            self.site.asset(path, body), esc(alt), wide, high)
+        return self.still(path, alt, ' loading="lazy"')
+
+    def still(self, path, alt, more=""):
+        """A picture at half its pixels, so that it is sharp. A phone gets the one with -s in its name, when that lies beside it."""
+        def parts(name):
+            body = read(name, raw=True)
+            wide, high = size(body, name)
+            return self.site.asset(name.removeprefix("site/"), body), wide // 2, high // 2
+        address, wide, high = parts(path)
+        image = '<img src="%s" alt="%s" width="%d" height="%d"%s>' % (address, esc(alt), wide, high, more)
+        small = "-s".join(os.path.splitext(path))
+        if not os.path.isfile(os.path.join(ROOT, small)):
+            return image
+        return '<picture><source media="%s" srcset="%s" width="%d" height="%d">%s</picture>' % ((PHONE,) + parts(small) + (image,))
 
     # ---- One page
     def ways(self, addresses, base, line):
@@ -274,8 +285,8 @@ class Docs:
                         return m[0]
                     picture = m[1] and self.picture(m[3], page.file.path, n, "-")
                     to = re.search(r'src="([^"]+)"', picture)[1] if picture else self.resolve(m[3], page.file.path, n)
-                    return "%s](%s)" % (m[1] + m[2], self.site.full(to))
-                line = re.sub(r"`+[^`]*`+(?!\]\()|(!?)(\[(?:[^\[\]`]|`[^`]*`)*)\]\(([^)\s]+)\)", full, line)
+                    return "%s](%s%s)" % (m[1] + m[2], self.site.full(to), m[4])
+                line = re.sub(r"`+[^`]*`+(?!\]\()|(!?)(\[(?:[^\[\]`]|`[^`]*`)*)\]\(([^)\s]+)((?: +\"[^\"]*\")?)\)", full, line)
             out.append(line)
         return "\n".join(out).strip() + "\n"
 
@@ -307,6 +318,13 @@ class Docs:
         if not page.clip:
             return ""
         (name, words), path = page.clip, "site/clips/%s" % page.clip[0]
+        if any(os.path.isfile(os.path.join(ROOT, path + "-s" + end)) for end in (".mp4", ".webp")):
+            read(path + "-s.webp", raw=True)  # the film and its still come together
+            small, film = (self.site.asset("clips/" + name + end, read(path + end, raw=True)) for end in ("-s.mp4", ".mp4"))
+            # Without a poster, Chromium paints over the responsive still.
+            return ('<figure class="clip"><div class="film">%s<video poster="%s" muted playsinline controls preload="none" aria-labelledby="x-clip">'
+                    '<source src="%s" media="%s"><source src="%s"></video></div><figcaption id="x-clip">%s</figcaption></figure>') % (
+                        self.still(path + ".webp", ""), self.site.art("clear-poster.svg"), small, PHONE, film, esc(words))
         wide, high = size(read(path + ".webp", raw=True), path + ".webp")
         film, still = (self.site.asset("clips/" + name + end, read(path + end, raw=True)) for end in (".mp4", ".webp"))
         return ('<figure class="clip"><video src="%s" poster="%s" width="%d" height="%d" muted playsinline controls preload="none" '
@@ -494,7 +512,7 @@ class Site:
                          CSS=self.css, JS=self.js, DELA=self.fonts["dela.woff2"], REDDIT=self.fonts["reddit.woff2"],
                          ICON=self.art("icon.png"), THIN=self.art("belly-thin.webp"), SIT=self.art("sit.webp"))
         if self.base != "/":
-            text = re.sub(r'(\s(?:href|src|poster)=")/(?!/)', lambda m: m[1] + self.base, text)
+            text = re.sub(r'(\s(?:href|src|srcset|poster)=")/(?!/)', lambda m: m[1] + self.base, text)
         self.write("404.html" if not at else (at + "index.html").lstrip("/"), text)
 
     # ---- All of it

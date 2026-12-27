@@ -2,6 +2,8 @@
 
 Press <kbd>⌥M</kbd> from any app, or type `/monitor`, to see which running apps are using CPU, memory or disk. Type the app’s name to find it.
 
+![Monitor lists apps by CPU use, with Safari selected.](media/steps/monitor-list.webp "Select an app to see its CPU use.")
+
 ## Read the list
 
 CPU shows how much processor time the app is using. Memory shows how much memory it holds. Disk shows the rate of reads and writes, not the space the app occupies. A CPU value of *…* means Muỗi needs another reading. The veins on the main screen are lines that represent app memory and pulse with CPU activity.
@@ -21,5 +23,7 @@ Save your work first if the app still responds. Select it and press <kbd>⌘K</k
 | Force quit | <kbd>⌃⇧Q</kbd> |
 
 If normal quit fails, press <kbd>⌃⇧Q</kbd> once. When Muỗi says *again, unsaved work is lost*, check the app name before pressing it again. The second press is confirmation. If *force quit* is missing, check that the selected app is still running and that *force quit* is enabled.
+
+![Monitor’s action menu warns that unsaved work is lost.](media/steps/monitor-confirm.webp "Check the app name before confirming.")
 
 Monitor’s defaults are 20% for *high cpu from*, 1 GB for *high memory from* and 1 second for *update every*. You can change these and the shortcuts in settings.

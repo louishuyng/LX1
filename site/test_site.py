@@ -22,6 +22,11 @@ REAL = build.ROOT
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+def webp(wide, high):
+    """An invented picture: the start of a WebP, which says how large it is."""
+    return b"RIFF\0\0\0\0WEBPVP8X\n\0\0\0\0\0\0\0" + (wide - 1).to_bytes(3, "little") + (high - 1).to_bytes(3, "little")
+
+
 def fold(text):
     """As the script of the site does: no accents, no capitals."""
     return "".join(c for c in unicodedata.normalize("NFD", text) if not unicodedata.combining(c)).replace("đ", "d").replace("Đ", "d").lower()
@@ -61,7 +66,9 @@ class OurMarkdown(unittest.TestCase):
             ("a `b", 1, "no end"),
             ("a __b__", 1, "not used"),
             ("a [b][c]", 1, "write a link"),
-            ("a ![b][c]", 1, "write a link"),
+            ("a ![b][c]", 1, "write a picture"),
+            ("![b](c.webp 'd')", 1, "write a picture"),
+            ("a ![b](c.webp \"d\")", 1, "a line of its own"),
             ("see https://example.org", 1, "write a link"),
             ("- a\nb", 2, "spaces"),
             ("> [!TIP]\n> a", 1, "known are"),
@@ -70,6 +77,19 @@ class OurMarkdown(unittest.TestCase):
             with self.assertRaises(Stop, msg=text) as e:
                 ours(text)
             self.assertRegex(str(e.exception), r"^a\.md:%d: .*%s" % (line, re.escape(words)))
+
+    def test_a_picture_on_its_own_line_is_a_figure(self):
+        def read(text):
+            return Reader("a.md", None, lambda url, n, words: "<img %s, %s, %d>" % (url, words, n)).read(list(enumerate(text.split("\n"), 1)))
+        shown = '<figure class="pic"><img b.webp, What it shows, %d><figcaption>Now <em>on</em>, it’s <kbd>↵</kbd>.</figcaption></figure>'
+        picture = '![What it shows](b.webp "Now *on*, it\'s ↵.")'
+        self.assertEqual(read(picture), shown % 1)
+        self.assertEqual(read("a\n" + picture + "\nc"), "<p>a</p>\n%s\n<p>c</p>" % shown % 2)
+        steps = "<ol><li><p>a</p>\n%s</li><li>c</li></ol>"
+        self.assertEqual(read("1. a\n\n   %s\n2. c" % picture), steps % shown % 3)
+        self.assertEqual(read("1. a\n   %s\n\n2. c" % picture), steps % shown % 2)
+        self.assertEqual(read("![b](c.webp)"), '<figure class="pic"><img c.webp, b, 1></figure>')
+        self.assertEqual(read("a ![b](c.webp) d"), "<p>a <img c.webp, b, 1> d</p>")
 
     def test_anchors_are_those_of_github(self):
         heads = headings("# A `b` c\n```sh\n# not one\n```\n## What's new?\n## Ask, and\n## Ask, and".split("\n"))
@@ -161,12 +181,17 @@ class WholeSite(unittest.TestCase):
         os.mkdir(self.root)
         for name in sorted(os.listdir(REAL)):
             if name in ("docs", "extensions", "site", "functions", "plugins"):
-                shutil.copytree(os.path.join(REAL, name), os.path.join(self.root, name), ignore=shutil.ignore_patterns("media") if name == "docs" else None)
+                shutil.copytree(os.path.join(REAL, name), os.path.join(self.root, name), ignore=self.no_art)
             elif name.endswith(".md"):
                 shutil.copy(os.path.join(REAL, name), self.root)
         old = build.ROOT, build.HERE, build.history
         self.addCleanup(lambda: [setattr(build, k, v) for k, v in zip(("ROOT", "HERE", "history"), old)])
         build.ROOT, build.HERE, build.history = self.root, os.path.join(self.root, "site"), dict
+
+    @staticmethod
+    def no_art(folder, names):
+        """Of docs/media only the pictures of the steps stand on the site. The art of the README is large."""
+        return [n for n in names if n != "steps"] if folder == os.path.join(REAL, "docs", "media") else []
 
     def path(self, name):
         return os.path.join(self.root, name)
@@ -178,6 +203,11 @@ class WholeSite(unittest.TestCase):
     def put(self, name, text):
         with open(self.path(name), "w", encoding="utf-8") as f:
             f.write(text)
+
+    def invent(self, name, body):
+        os.makedirs(os.path.dirname(self.path(name)), exist_ok=True)
+        with open(self.path(name), "wb") as f:
+            f.write(body)
 
     def built(self, name):
         with open(os.path.join(self.out, name), encoding="utf-8") as f:
@@ -250,6 +280,10 @@ class WholeSite(unittest.TestCase):
         self.stops('site/pages.json: /docs/: "words" is a list of words')
 
     def test_a_clip_loads_nothing_before_it_is_seen(self):
+        self.invent("site/clips/extensions.webp", webp(800, 500))
+        for name in ("extensions-s.webp", "extensions-s.mp4"):
+            if os.path.exists(self.path("site/clips/" + name)):
+                os.remove(self.path("site/clips/" + name))
         self.assertEqual(self.build()[1], [])
         clip = [a for tag, a in Tags(self.built("docs/extensions/index.html")).tags if tag == "video"]
         self.assertEqual(len(clip), 1)
@@ -259,6 +293,38 @@ class WholeSite(unittest.TestCase):
         self.assertNotIn("<video", self.built("docs/privacy/index.html"))
         os.remove(self.path("site/clips/extensions.mp4"))
         self.stops("site/clips/extensions.mp4: this file is missing")
+
+    def test_a_phone_gets_its_own_clip(self):
+        for name, body in (("extensions.webp", webp(1120, 1040)), ("extensions-s.webp", webp(960, 880)), ("extensions-s.mp4", b"small")):
+            self.invent("site/clips/" + name, body)
+        self.assertEqual(self.build()[1], [])
+        clip = re.search(r'<figure class="clip">.*?</figure>', self.built("docs/extensions/index.html"))[0]
+        self.assertRegex(clip, r'<source media="\(max-width: 599px\)" srcset="/muoi/assets/clips/extensions-s\.webp\?v=\w+" width="480" height="440">'
+                               r'<img src="/muoi/assets/clips/extensions\.webp\?v=\w+" alt="" width="560" height="520"></picture>')
+        self.assertRegex(clip, r'<video poster="/muoi/assets/clear-poster\.svg" muted playsinline controls preload="none" aria-labelledby="x-clip">'
+                               r'<source src="/muoi/assets/clips/extensions-s\.mp4\?v=\w+" media="\(max-width: 599px\)">'
+                               r'<source src="/muoi/assets/clips/extensions\.mp4\?v=\w+"></video>')
+        self.assertEqual(self.built("assets/clear-poster.svg"), self.text("site/art/clear-poster.svg"))
+        for name in ("extensions-s.webp", "extensions-s.mp4"):
+            os.rename(self.path("site/clips/" + name), self.path("site/clips/away"))
+            self.stops("site/clips/%s: this file is missing" % name)
+            os.rename(self.path("site/clips/away"), self.path("site/clips/" + name))
+
+    def test_a_picture_after_a_step(self):
+        self.invent("docs/media/steps/a.webp", webp(1120, 1040))
+        good = self.text("docs/privacy.md")
+        self.put("docs/privacy.md", good + '\n1. Do this.\n\n   ![What it shows](media/steps/a.webp "The caption")\n2. Then that.\n')
+        self.assertEqual(self.build()[1], [])
+        image = r'<img src="/muoi/assets/docs/media/steps/a\.webp\?v=\w+" alt="What it shows" width="560" height="520" loading="lazy">'
+        end = r"<figcaption>The caption</figcaption></figure></li><li>Then that\.</li></ol>"
+        self.assertRegex(self.built("docs/privacy/index.html"), r'<ol><li><p>Do this\.</p>\n<figure class="pic">' + image + end)
+        self.assertRegex(self.built("docs/privacy.md"), r'!\[What it shows\]\(https://example\.org/muoi/assets/docs/media/steps/a\.webp\?v=\w+ "The caption"\)')
+        self.invent("docs/media/steps/a-s.webp", webp(960, 880))
+        self.assertEqual(self.build()[1], [])
+        small = r'<source media="\(max-width: 599px\)" srcset="/muoi/assets/docs/media/steps/a-s\.webp\?v=\w+" width="480" height="440">'
+        self.assertRegex(self.built("docs/privacy/index.html"), r'<figure class="pic"><picture>' + small + image + "</picture>" + end)
+        self.put("docs/privacy.md", good + '\n![](media/steps/a.webp "The caption")\n')
+        self.stops("docs/privacy.md:%d: media/steps/a.webp: say in the [ ] what the picture shows" % (len(good.split("\n")) + 1))
 
     def test_no_section_stands_on_two_pages(self):
         self.build()
@@ -271,15 +337,12 @@ class WholeSite(unittest.TestCase):
 
     def test_the_markdown_has_full_addresses(self):
         with open(os.path.join(REAL, "site/art/icon.png"), "rb") as f:
-            icon = f.read()
-        os.makedirs(self.path("docs/media"))
-        with open(self.path("docs/media/a.png"), "wb") as f:
-            f.write(icon)
+            self.invent("docs/media/a.png", f.read())
         self.put("docs/privacy.md", self.text("docs/privacy.md") + "\n`[a](b.md)` [`code`](functions.md#answers) ![An icon](media/a.png)\n")
         self.assertEqual(self.build()[1], [])
         text = self.built("docs/privacy.md")
         self.assertIn("`[a](b.md)` [`code`](https://example.org/muoi/docs/functions/answers/) ![An icon](https://example.org/muoi/assets/docs/media/a.png?v=", text)
-        self.assertIn('alt="An icon" width="180" height="180" loading="lazy"', self.built("docs/privacy/index.html"))
+        self.assertIn('alt="An icon" width="90" height="90" loading="lazy"', self.built("docs/privacy/index.html"))
 
     def test_a_mistake_in_the_docs_stops_with_its_place(self):
         good = self.text("docs/privacy.md")
@@ -380,6 +443,7 @@ class WholeSite(unittest.TestCase):
             ("</main>", '<img src="https://a.example/x.png" alt=""></main>', "another site"),
             ("</main>", '<img src="/muoi/assets/icon.png"></main>', "without alt"),
             ("</main>", '<p onclick="x">a</p></main>', "onclick"),
+            ("</main>", '<video preload="none" src="/muoi/assets/clips/ask.mp4"></video></main>', "a film needs"),
             ("</main>", '<p id="x-main">a</p></main>', "twice"),
             ("https://example.org/muoi/docs/privacy/", "https://example.org/muoi/docs/", "canonical"),
             ('lang="en"', "", "language"),

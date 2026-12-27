@@ -49,6 +49,8 @@ Write it in `docs/`, then give it an entry in `pages.json`.
 - Without `waits`, a missing file or heading stops the build.
 - `"clip": ["monitor", "What it shows."]` puts a clip above the text. It loads and plays once when it is in view. With Reduce Motion or Save Data only the still is there, and the controls play it.
 - `"words": ["telex", "uninstall"]` is what people type into the search and the page does not say in its name, `asks`, `title`, `about` or headings. Add a word only when the page answers it.
+- `![What it shows](media/steps/clipboard-start.webp "The caption")` on a line of its own is a picture, also inside a step when it is indented like the step's text. Draw it at twice the size it is shown at, and put `clipboard-start-s.webp` beside it when phones need a smaller one.
+- A clip can have a film and a still for phones too: `NAME-s.mp4` and `NAME-s.webp`.
 - Links between files stay as they are on GitHub, such as `functions.md#answers`. The build finds the page that shows the heading. What the site does not show is linked on GitHub.
 
 The docs may use headings, paragraphs, lists, tables, quotes, `> [!NOTE]`, `> [!WARNING]`, bold, emphasis, code, links, `<kbd>`, `<sub>`, and PNG or WebP pictures with words that say what they show. Code is `sh`, `json`, `python`, `ruby` or `text`. A line of JSON with `"show"` gets its screen drawn above it.
@@ -68,7 +70,7 @@ Home has its own folder, and nothing else has to change for it.
 - Write addresses from the root: `href="/docs/"`, `src="/home/media/a.webp"`. The build moves them under `SITE`. In `home.css`, write `url(media/a.webp)`. A script takes addresses from the page, for example from `img.src`, or puts `document.documentElement.dataset.base` in front.
 - The page forbids `<script>`, `<style>`, `style="…"`, `onclick="…"` and anything from another site. Set styles from a script with `element.style`.
 - All words, links and commands are in `index.html`, not only in a script. An `<a href>` leads to a page, a `<button>` does something.
-- A first view may weigh 600 KB with fonts, styles and scripts. Pictures further down have `loading="lazy"`. A film has `poster`, `width`, `height` and `preload="none"`. The check also counts the pictures a script names by their whole path from the script, such as `'media/a.webp'`. It cannot see a name that is put together, or a film or sound, so load none of those before the first scroll or tap.
+- A first view may weigh 600 KB with fonts, styles and scripts. Pictures further down have `loading="lazy"`. A film has `poster`, `width`, `height` and `preload="none"`. The check also counts the pictures a script names by their whole path from the script, such as `'media/a.webp'`. It cannot see a name that is put together, or a film or sound, so load none of those before the first scroll or tap. Only the demo of the app on the first screen may: it loads after everything else has arrived, never with Save Data or Reduce Motion, plays once and weighs at most 200 KB.
 - `/docs/`, `/store/`, `/docs/install/` and `/docs/monitor/` have to be linked. An item of a list, `<li><a href="/docs/install/">…</a></li>`, is left out while its page waits, and `<li><a href="/store/ports/">…</a></li>` when that extension is withdrawn.
 - Ids that start with `x-` belong to the frame.
 

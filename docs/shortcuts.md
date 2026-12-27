@@ -1,12 +1,16 @@
 # Every shortcut
 
-Find the view you are in, then use the key listed there. Keys can do different things in different views. Change the shortcuts in settings. The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>. It starts as <kbd>⌥</kbd>.
+Find the view you are in, then use the key listed there. Keys can do different things in different views. To change a key, press <kbd>⌘,</kbd>, select *shortcuts* and press <kbd>↵</kbd>.
+
+![The Shortcuts pane highlights Clipboard and shows the Change action.](media/steps/settings-shortcuts.webp "Clipboard is selected with ⌥V.")
+
+The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>. It starts as <kbd>⌥</kbd>.
 
 ## From any app
 
 | Default | What it does |
 |---|---|
-| The keys you chose at the [first start](install.md#the-first-start) | Open Muỗi. If you skipped that step, [record a shortcut](install.md#give-muỗi-a-shortcut). |
+| The keys you chose in the [intro](install.md#the-first-start) | Open Muỗi. If you skipped that step, [record a shortcut](install.md#give-muỗi-a-shortcut). |
 | <kbd>⌥M</kbd> | Open Monitor |
 | <kbd>⌥V</kbd> | Open Clipboard |
 | <kbd>⌥I</kbd> | Improve selected text |
@@ -51,8 +55,8 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | Import from Raycast | <kbd>⌘Z</kbd>, <kbd>⇧⌘C</kbd> | Undo the import, copy the line that a script needs |
 | [Notes](notes.md) | <kbd>⌘N</kbd>, <kbd>⌘↵</kbd> | New note, choose page or floating |
 | Notes | <kbd>⌘P</kbd>, <kbd>⌘⌫</kbd> | Find a note, move note to Trash |
-| [Improve text](improve.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd> | Next kind of edit, copy |
-| [Ask](ask.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd>, <kbd>⌘N</kbd> | Next AI, copy answer, new question |
+| [Improve text](improve.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd> | Next kind of edit, copy the rewrite or the original |
+| [Ask](ask.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd>, <kbd>⌘N</kbd> | Switch AI, copy the finished answer, start a new question |
 | [Functions](functions.md) | <kbd>⌘N</kbd>, <kbd>⌘E</kbd>, <kbd>⇧⌘H</kbd> | New function, edit, toggle search visibility |
 | Functions | <kbd>⌘⌫</kbd>, <kbd>⌘.</kbd> | Move function to Trash, stop running function |
 | Quick link form | <kbd>⌘↵</kbd> | Save the link |

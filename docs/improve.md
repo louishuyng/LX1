@@ -1,12 +1,14 @@
 # Improve text
 
-Select text in the app where you wrote it and press <kbd>⌥I</kbd> to review a rewrite before replacing it. If prompted, choose *continue* to connect your ChatGPT plan and allow Accessibility so Muỗi can read the selection.
+Select text in the app where you wrote it and press <kbd>⌥I</kbd> to review a rewrite before replacing it. If prompted, choose *continue* to connect your ChatGPT plan. If Muỗi asks for Accessibility, allow it in System Settings to let Muỗi read the selection.
 
 ## Review and revise
 
-1. Read the rewrite. Muỗi marks new words so you can see what changed.
+1. Read the rewrite before you replace anything. For example, select `The lanterns is ready for dusk.` and press <kbd>⌥I</kbd>. A rewrite might change `is` to `are`. Muỗi marks the new words for you to review.
 2. Press <kbd>Tab</kbd> to try *improve writing*, *fix spelling*, *make shorter* or *make friendlier*. For a specific change, type what you want and press <kbd>↵</kbd> when the footer says *change it*.
 3. Press <kbd>↵</kbd> when the footer says *replace in* and names the app. If it says *copy*, paste the result yourself. Press <kbd>Esc</kbd> to leave without replacing the original.
+
+![Muỗi highlights “are” in “The lanterns are ready for dusk.”](media/steps/improve-review.webp "In this example, only one word changes. Press ↵ to replace the selection in TextEdit.")
 
 | Action | Default key |
 |---|---|

@@ -1,8 +1,10 @@
 # How Homebrew is made
 
-The Homebrew extension sends one list item per package it shows. Install Homebrew from Muỗi’s store: type `/store`, press <kbd>↵</kbd>, then select Homebrew and press <kbd>↵</kbd> to install it. Or copy the [extension folder](../../extensions/homebrew/) to `~/.config/muoi/extensions`. Then type `homebrew` and press <kbd>↵</kbd> to open it.
+The Homebrew extension sends one list item per package it shows. Install Homebrew from Muỗi’s store: type `/store`, press <kbd>↵</kbd>, then select Homebrew and press <kbd>↵</kbd> to install it. Or copy the [extension folder](../../extensions/homebrew/) to `~/.config/muoi/extensions`. Then type `homebrew`, select Homebrew and press <kbd>↵</kbd> to see the packages and any available updates.
 
-1. On `{"on":"open"}`, the [Ruby program](../../extensions/homebrew/homebrew.rb) shows *Reading what is installed…*, then runs `brew info --installed --json=v2`. It keeps explicitly installed formulae and casks, sorting packages with updates first.
+![Example package list with jq and ripgrep first, both marked update.](../media/steps/homebrew-list.webp "Packages with updates appear first.")
+
+1. On `{"on":"open"}`, the [Ruby program](../../extensions/homebrew/homebrew.rb) shows *Reading what is installed…*, then runs `brew info --installed --json=v2`. It keeps formulae installed on request and all installed casks. Packages with updates appear first.
 2. It turns the packages into rows and uses the same screen ID as the reading page to replace it.
 
    ```ruby

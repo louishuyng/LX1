@@ -101,6 +101,11 @@ class Reader:
                 i = self.quote(lines, i, out)
             elif ITEM.match(s):
                 i = self.items(lines, i, out)
+            elif self.picture and self.alone(s):
+                address, words, caption = self.alone(s).group(2, 1, 3)
+                out.append('<figure class="pic">%s%s</figure>' % (
+                    self.picture(address, n, words), "<figcaption>%s</figcaption>" % self.inline(caption, n) if caption else ""))
+                i += 1
             elif s.startswith(":::") and self.ways:
                 out.append(self.ways(s[3:].split(), n))
                 i += 1
@@ -119,7 +124,7 @@ class Reader:
     def paragraph(self, lines, i, out):
         n, text = lines[i][0], [lines[i][1].strip()]
         i += 1
-        while i < len(lines) and lines[i][1].strip() and not BLOCK.match(lines[i][1]):
+        while i < len(lines) and lines[i][1].strip() and not BLOCK.match(lines[i][1]) and not self.alone(lines[i][1]):
             text.append(lines[i][1].strip())
             i += 1
         out.append("<p>%s</p>" % self.inline(" ".join(text), n))
@@ -243,7 +248,7 @@ class Reader:
                 else:
                     self.stop(n, "start this line with %d spaces, so that it belongs to the item above" % wide)
                 i += 1
-            one = len(inner) == 1 or not any(BLOCK.match(s) or not s.strip() for _, s in inner[1:])
+            one = not any(BLOCK.match(s) or not s.strip() for _, s in inner[1:]) and not any(self.alone(s) for _, s in inner)
             text = " ".join(s.strip() for _, s in inner)
             o.append("<li>%s</li>" % (self.inline(text, inner[0][0]) if one else self.read(inner)))
             while i < len(lines) and not lines[i][1].strip() and ITEM.match(next((t for _, t in lines[i:] if t.strip()), "")):
@@ -256,6 +261,11 @@ class Reader:
                        r"|(?P<open>\[)|(?P<star>\*\*|\*)|(?P<bare>https?://[^\s<>)]+)|(?P<odd>~~|(?<!\w)__?(?=[^\s_][^_]*__?(?!\w)))"
                        r"|(?P<key>[⌃⌥⇧⌘]+[A-Z0-9,.⌫↵]|[↵⇥⌫])")
     LINK = re.compile(r"\[((?:[^\[\]`]|`[^`]*`|\[[^\]]*\])*)\]\(([^()\s]*(?:\([^()\s]*\)[^()\s]*)*)\)")
+    PICTURE = re.compile("!" + LINK.pattern[:-2] + r'(?: +"([^"]*)")?\)')
+
+    def alone(self, s):
+        """A picture on a line of its own."""
+        return not self.loose and self.PICTURE.fullmatch(s.strip())
 
     def inline(self, s, n):
         out, at = [], 0
@@ -285,19 +295,25 @@ class Reader:
                     at = end + len(close)
             elif m["key"]:
                 out.append("<kbd>%s</kbd>" % m["key"])
-            elif m["pic"] or m["open"]:
+            elif m["pic"]:
+                hit = self.PICTURE.match(s, m.start())
+                if not hit:
+                    out.append(self.unknown(n, m[0], "write a picture as ![what it shows](file.webp \"The caption\")"))
+                    continue
+                at = hit.end()
+                if hit[3] and not self.loose:
+                    self.stop(n, "a picture with a caption stands on a line of its own")
+                out.append(self.picture(hit[2], n, hit[1]) if self.picture else esc(hit[1]))
+            elif m["open"]:
                 hit = self.LINK.match(s, m.end() - 1)
                 if not hit:
-                    if m["pic"] or s[at:at + 1] == "^" or re.match(r"\[[^\]]*\](\[|:)", s[m.start():]):
+                    if s[at:at + 1] == "^" or re.match(r"\[[^\]]*\](\[|:)", s[m.start():]):
                         out.append(self.unknown(n, m[0], "write a link as [words](address)"))
                     else:
                         out.append(esc(m[0]))
                     continue
                 at = hit.end()
-                if m["pic"]:
-                    out.append(self.picture(hit[2], n, hit[1]) if self.picture else esc(hit[1]))
-                else:
-                    out.append("<u>%s</u>" % self.inline(hit[1], n) if self.still else self.link(hit[2], n, self.inline(hit[1], n)))
+                out.append("<u>%s</u>" % self.inline(hit[1], n) if self.still else self.link(hit[2], n, self.inline(hit[1], n)))
             elif m["star"]:
                 end = self.close(s, at, m["star"])
                 if end is None:

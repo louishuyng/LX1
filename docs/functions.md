@@ -1,21 +1,29 @@
 # Write a function
 
-A function is one script of your own that you run from Muỗi. You type its name, fill in what it asks for, press <kbd>↵</kbd> and read the result. It needs no JSON and no folder of its own. A program that shows lists or forms of its own is an [extension](extensions.md). To let Claude Code or Codex write it with you, add the [skills](skills.md).
+A function is one script you run by name from Muỗi. Type its name, select its row and press <kbd>↵</kbd>. If it asks for input, fill in the answers before it runs. A function needs no JSON and no folder of its own. A program that shows lists or forms of its own is an [extension](extensions.md). To let Claude Code or Codex write it with you, add the [skills](skills.md).
+
+![Search for say hello with the Say Hello function row selected.](media/steps/function-find.webp "Find Say Hello by typing its name.")
 
 Muỗi also runs a script made for Raycast's Script Commands, because it reads the same header. The first line must say what runs the file, and Muỗi skips `icon` and `refreshTime`.
 
 ## Start with one file
 
 1. In Muỗi, type `new function` and press <kbd>↵</kbd>.
-2. Give it a name, such as `Say Hello`. Under *asks for*, type up to three words with commas between them, or leave it empty.
-3. Press <kbd>⌘↵</kbd>. Muỗi writes a script that works and shows it.
-4. Press <kbd>↵</kbd> to change it in your text editor, or <kbd>⌘↵</kbd> to run it.
+2. Enter `Say Hello` in *name* and press <kbd>↵</kbd> to go to *asks for*. Enter `name`, then press <kbd>↵</kbd> to go to *shows*. Leave it set to *all of it*. You can enter up to three labels separated by commas in *asks for*, or leave it empty.
 
-You can also put a file of your own in `~/.config/muoi/functions`, or a link to one that lives elsewhere:
+   ![New function form with Say Hello as the name, name under asks for, and all of it under shows.](media/steps/function-make.webp "These settings give the script one text input and a full output page.")
+
+3. Press <kbd>⌘↵</kbd>. Muỗi creates `say-hello.sh` and shows the script.
+
+   ![The example Say Hello script declares a text argument called name and shows Run and Edit actions.](media/steps/function-made.webp "Use the script page to run or edit the example.")
+
+4. On the script page, press <kbd>⌘↵</kbd> to open the input. Enter `Fern` and press <kbd>↵</kbd>. The result reads `name: Fern`. To edit the script instead, press <kbd>↵</kbd> on the script page.
+
+You can also put a script in `~/.config/muoi/functions` or link to one that lives elsewhere. For example, if an executable copy of Tea Timer is already at `~/scripts/tea-timer.sh`, link it with:
 
 ```sh
-mkdir -p ~/.config/muoi/functions
-ln -s ~/scripts/tea-timer.sh ~/.config/muoi/functions/
+mkdir -p "$HOME/.config/muoi/functions"
+ln -s "$HOME/scripts/tea-timer.sh" "$HOME/.config/muoi/functions/"
 ```
 
 [Tea Timer](../functions/tea-timer.sh) is a complete example. It asks for a time and a tea, and counts down.
@@ -50,13 +58,17 @@ Muỗi skips every key that is not in this table, `icon` and `refreshTime` among
 
 ## Answers
 
+Tea Timer combines a text field and a choice. Open the function, enter `45s` for the time, then press <kbd>↵</kbd> to reach *tea*. Use <kbd>←</kbd> or <kbd>→</kbd> to select *Green*. Press <kbd>↵</kbd> to run the script with `45s` and `green tea` as separate arguments.
+
+![Tea Timer has 45s entered and Green selected before running.](media/steps/function-answer.webp "The form shows the tea choice before the timer starts.")
+
 Each argument is one JSON object on one line.
 
 | Field | Meaning |
 |---|---|
 | `type` | `text`, `password` or `dropdown` |
 | `placeholder` | What the form calls it |
-| `optional` | `true` lets the user leave it empty. The script then gets an empty argument |
+| `optional` | `true` lets the user leave a text or password field empty. The script then gets an empty argument |
 | `percentEncoded` | `true` encodes the answer for use in a link |
 | `data` | The choices of a `dropdown`: `[{ "title": "Green", "value": "green tea" }]`. The user sees `title`, the script gets `value` |
 
@@ -66,17 +78,21 @@ The script gets the answers as `$1`, `$2` and `$3`. No shell reads them on the w
 
 ## Results
 
+Create [Say Hello](#start-with-one-file) with *shows* set to *all of it*, then run it with `Fern`. The `fullOutput` page shows `name: Fern`.
+
+![The Say Hello output page reads name: Fern.](media/steps/function-output.webp "The example output reads ‘name: Fern’.")
+
 | `mode` | When it goes well | When it fails |
 |---|---|---|
 | `fullOutput` | A page with all it printed, as it comes | The same page |
 | `compact`, `inline` | Its last line, at the bottom of Muỗi | A page with all it printed |
 | `silent` | Muỗi closes at once. A strip shows the last line for about two seconds | The strip says that it failed, for four seconds |
 
-Muỗi does not run an `inline` function on a timer.
+The table assumes you stay in Muỗi. If you close the panel before a run finishes, Muỗi shows its result in a strip. A failed `compact` or `inline` run opens the output page from the main list or the functions list when the action menu is closed. Muỗi does not run an `inline` function on a timer.
 
-A function fails when its exit code is not 0. The page shows plain text: Muỗi removes colour codes and keeps the last 1 MB. What a script writes to standard output and to standard error at the same moment can change places.
+A nonzero exit code marks a run as failed. The page shows plain text. Muỗi removes colour codes and trims long output from the start. What a script writes to standard output and to standard error at the same moment can change places.
 
-A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Muỗi. Its row says *running*, then *done* or *failed* until you look. <kbd>⌘.</kbd> stops it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
+A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Muỗi. Its row says *running*, then *done* or *failed* until you look. On the running function’s output page, press <kbd>⌘.</kbd> to stop it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
 
 ## Keys
 
