@@ -323,7 +323,7 @@ class WholeSite(unittest.TestCase):
         self.assertIn("<ul><li>free</li></ul>", self.built("index.html"))
         self.assertNotIn("softwareVersion", self.built("index.html"))
         self.assertEqual(self.build(release=("9.8.7", 5139867))[1], [])
-        self.assertIn("<ul><li>Version 9.8.7</li><li>5.1 MB</li><li>free</li></ul>", self.built("index.html"))
+        self.assertIn("<ul><li>Version 9.8.7</li><li>free</li></ul>", self.built("index.html"))
         self.assertIn('"softwareVersion": "9.8.7", "fileSize": "5.1 MB"', self.built("index.html"))
 
     def test_the_check_finds_what_a_build_could_get_wrong(self):

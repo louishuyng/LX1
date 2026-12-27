@@ -22,7 +22,7 @@ python3 site/build.py --site https://muoi.app
 
 ## The release
 
-Publishing adds `--release FILE`, where the file is GitHub's answer about the newest release. The build stops unless that is the version in `app/Info.plist`, its `.dmg` is there, and `CHANGELOG.md` starts with it. Only then does home name the version and the size of the download, in the place of `<li class="release"></li>`.
+Publishing adds `--release FILE`, where the file is GitHub's answer about the newest release. The build stops unless that is the version in `app/Info.plist`, its `.dmg` is there, and `CHANGELOG.md` starts with it. Only then does home name the version, in the place of `<li class="release"></li>`.
 
 ## Files
 
