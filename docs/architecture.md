@@ -103,6 +103,7 @@ flowchart TD
 | File | What it holds |
 |---|---|
 | `clipboard/clipboard.blood`, `clips.blood` | The clipboard view, and its history on disk |
+| `emoji/emoji.blood`, `emoji_page.blood`, `emoji_motion.blood` | A worker loads the bundled catalogue, filters it by macOS version, and searches it in English and Vietnamese. The page keeps the grid, admits one new glyph per turn, and queues clipboard work for the main loop |
 | `monitor/monitor.blood`, `usage.blood` | The activity monitor, and reading CPU, memory and disk |
 | `files/files.blood` | File results in the main list: asking for them, how many stay, where they go, what a row says |
 | `files/where.blood` | The question where Muỗi may look, the folders the user chose, and the *files* page in settings |
