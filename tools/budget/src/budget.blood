@@ -51,6 +51,14 @@ fn size_of(path: str) -> Option<f64> needs { std.sys.Fs } {
     .Some(info.len.to_f64())
 }
 
+fn update_size(dir: str) -> Option<f64> needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } {
+    let tmp = std.text.trim(said(dir, "mktemp", ["-d", "/private/tmp/muoi-update.XXXXXX"])?)
+    defer { let _ = said(dir, "rm", ["-r", tmp.clone()]) }
+    let zip = "$tmp/Muoi.zip"
+    let _ = said(dir, "ditto", ["-c", "-k", "--keepParent", "build/Muoi.app", zip.clone()])?
+    size_of(zip)
+}
+
 /// All that needs one run.
 fn measure(dir: str) -> Vec<Row> needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let rows: Vec<Row> = []
@@ -59,6 +67,7 @@ fn measure(dir: str) -> Vec<Row> needs { std.sys.Process, std.sys.Stdio, std.sys
         add(mut rows, "binary", size_of("$dir/build/Muoi.app/Contents/MacOS/Muoi"))
         let version = said(dir, "plutil", ["-extract", "CFBundleShortVersionString", "raw", "app/Info.plist"]) ?? ""
         add(mut rows, "image", size_of("$dir/build/Muoi-${std.text.trim(version)}.dmg"))
+        add(mut rows, "update", update_size(dir))
     }
     if said(dir, "blood", ["test", "--list", "."]) is .Some(text) { add(mut rows, "tests", behind(std.text.replace(text, "=", " "), "listed")) }
     if said(dir, "blood", ["build", "--release", "muoi.cases.main", "-o", "build/cases"]) is .Some(_) {
@@ -76,12 +85,55 @@ fn measure(dir: str) -> Vec<Row> needs { std.sys.Process, std.sys.Stdio, std.sys
     rows
 }
 
-const START: str = "home=$$(mktemp -d /private/tmp/muoi-start.XXXXXX); HOME=$$home build/Muoi.app/Contents/MacOS/Muoi & sleep 8; footprint $$! | sed -n 's/.*phys_footprint: \\([0-9.]*\\) MB.*/holds \\1/p'; kill $$! && wait $$!"
+/// Starts the app in an empty home. It also shows that the app starts, stays, and quits when asked.
+fn memory_of(dir: str) -> Option<f64> needs { std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    let home = std.text.trim(said(dir, "mktemp", ["-d", "/private/tmp/muoi-start.XXXXXX"])?)
+    let cmd = std.sys.command("build/Muoi.app/Contents/MacOS/Muoi")
+    cmd.cwd = dir.clone()
+    held_by(cmd, home, 8_000, 30_000)
+}
 
-/// It also shows that the app starts, stays, and quits when asked.
-fn memory_of(dir: str) -> Option<f64> needs { std.sys.Process, std.sys.Stdio } {
-    let text = said(dir, "sh", ["-c", START])?
-    behind(text, "holds")
+/// The megabytes that `cmd` holds after `stay` ms, or nothing when it ended before that or did not quit well
+/// within `quit` ms.
+fn held_by(cmd: std.sys.Command, home: str, stay: u64, quit: u64) -> Option<f64> needs { std.sys.Process, std.sys.Stdio, std.sys.Env } {
+    let env: Vec<str> = ["HOME=$home"]
+    for e in std.sys.Env.vars_bytes() {
+        let (key, value) = try { (e.key.to_str()?, e.value.to_str()?) } catch { std.Malformed { .. } => continue }
+        if key != "HOME" { env.push("$key=$value") }
+    }
+    let own = std.sys.Command { program: cmd.program.clone(), args: cmd.args.clone(), cwd: cmd.cwd.clone(), env: .Some(env), stdout: .Capture, stderr: .MergeStdout, timeout_ns: 0 }
+    let app = std.sys.spawn_io(own, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("cannot start ${cmd.program}"); return .None } }
+    let held: Option<f64> = .None
+    let asked = false
+    if !ends_within(mut app, stay) {
+        held = footprint_in(said(".", "footprint", ["${app.pid()}"]) ?? "")
+        // One that ended while it was measured did not quit because we asked.
+        asked = !ends_within(mut app, 0) && signal_quit(app.pid().to_u64())
+        if !ends_within(mut app, quit) {
+            std.sys.IoChild.abort(move app)
+            std.sys.Stdio.eprintln("${cmd.program} did not quit")
+            return .None
+        }
+    }
+    let out = std.sys.IoChild.close(move app) catch { std.sys.IoError { .. } => return .None }
+    if asked && out.status is .Code(0) { return held }
+    std.sys.Stdio.eprintln("${cmd.program} ${if asked { "did not quit well" } else { "ended early" }}\n${out.stdout}")
+    .None
+}
+
+/// A child that cannot be asked counts as ended, and then its status is not 0.
+fn ends_within(mut app: std.sys.IoChild, ms: u64) -> bool { (app.wait_within(ms * 1_000_000) catch { std.sys.IoError { .. } => return true }) is .Some(_) }
+
+fn signal_quit(pid: u64) -> bool needs { std.sys.Process } {
+    std.sys.Process.kill(pid, 15) catch { std.os.Errno { .. } => return false }
+    true
+}
+
+/// The megabytes in what `footprint` prints.
+fn footprint_in(text: str) -> Option<f64> {
+    let words = std.text.split_whitespace(text)
+    for i in 2..words.len() { if words[i - 2] == "phys_footprint:" && words[i] == "MB" { return number(words[i - 1]) } }
+    .None
 }
 
 /// One turn of a timed search. The best time stays.
@@ -182,7 +234,7 @@ pub fn main() -> u8 {
         for l in limits {
             if l.name == "memory" && std.sys.Env.var("GITHUB_ACTIONS") is .None { continue }
             let (n, m) = (value_of(now, l.name), value_of(old, l.name))
-            let why = too_much(l, n, m)
+            let why = if l.name == "update" && main.len() > 0 && m is .None { "main not measured" } else { too_much(l, n, m) }
             if why.len() > 0 { over += 1 }
             let most = if l.most is .Some(x) { "up to ${shown(x)}" } else { "" }
             let step = if l.step == "-" { "" } else if l.step.starts_with("-") { "not fewer" } else { "${l.step} a change" }
@@ -216,6 +268,15 @@ test "a line of the budget that makes no sense is not skipped" {
     for line in ["binary 10OO +2% bytes", "binary 1000 2% bytes", "binary 1000", "binary 1000 +x% bytes", ""] { assert limits_in(line) is .None }
 }
 
+test "the disk image has only a cap, but the update also has a step" {
+    let .Some(limits) = limits_in("image 8000000 - download\nupdate 8000000 +2% zip\n") else { assert false; return }
+    assert too_much(limits[0], .Some(5_100_001.0), .Some(5_000_000.0)) == ""
+    assert too_much(limits[0], .Some(8_000_001.0), .Some(5_000_000.0)) == "over 8,000,000"
+    assert too_much(limits[1], .Some(5_100_000.0), .Some(5_000_000.0)) == ""
+    assert too_much(limits[1], .Some(5_100_001.0), .Some(5_000_000.0)) == "more than +2% over main"
+    assert too_much(limits[1], .Some(8_000_001.0), .Some(8_000_000.0)) == "over 8,000,000"
+}
+
 test "the numbers come out of what the search tool prints" {
     let text = "files: 1534 keys, 7618 rows, 52 allocations, median 0.367 ms, 95th 1.170 ms\n"
     assert before(text, "allocations") == .Some(52.0)
@@ -223,4 +284,26 @@ test "the numbers come out of what the search tool prints" {
     assert before("206 of 206 right", "of") == .Some(206.0)
     assert behind("206 of 206 right", "right") is .None
     assert shown(4832578.0) == "4,832,578" && shown(0.4) == "0.400" && shown(12.0) == "12"
+}
+
+test "memory counts only for a program that stays, has the home it was given, and quits well" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("/usr/bin/perl")
+        let big = "my $$x = 'a' x 30000000; sleep 60"
+        cmd.args = ["-e", "$$SIG{TERM} = sub { exit($$ENV{HOME} ne '/nowhere') }; $big"]
+        let .Some(mb) = held_by(cmd, "/nowhere", 1_500, 5_000) else { assert false; return }
+        assert mb >= 29.0 && mb < 60.0
+        assert held_by(cmd, "/elsewhere", 1_500, 5_000) is .None
+        cmd.args = ["-e", "$$SIG{TERM} = 'IGNORE'; $big"]
+        assert held_by(cmd, "/nowhere", 1_500, 500) is .None
+        cmd.args = ["-e", big]
+        assert held_by(cmd, "/nowhere", 1_500, 5_000) is .None
+        assert held_by(std.sys.command("/usr/bin/true"), "/nowhere", 5_000, 5_000) is .None
+        assert held_by(std.sys.command("/nowhere/app"), "/nowhere", 5_000, 5_000) is .None
+    }
+}
+
+test "footprint is read in megabytes and not from its peak" {
+    assert footprint_in("Auxiliary data:\n    phys_footprint: 45.5 MB\n    phys_footprint_peak: 90 MB\n") == .Some(45.5)
+    assert footprint_in("    phys_footprint_peak: 90 MB\n    phys_footprint: 1536 KB\n") is .None
 }
