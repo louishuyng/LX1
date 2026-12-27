@@ -6,7 +6,7 @@ Find the view you are in, then use the key listed there. Keys can do different t
 
 | Default | What it does |
 |---|---|
-| Unassigned | Open Muỗi. [Record a shortcut](install.md). |
+| The keys you chose at the [first start](install.md#the-first-start) | Open Muỗi. If you skipped that step, [record a shortcut](install.md#give-muỗi-a-shortcut). |
 | <kbd>⌥M</kbd> | Open Monitor |
 | <kbd>⌥V</kbd> | Open Clipboard |
 | <kbd>⌥I</kbd> | Improve selected text |

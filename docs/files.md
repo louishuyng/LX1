@@ -17,7 +17,7 @@ Press <kbd>⌘F</kbd> again to enter the filters. Use the arrow keys to move, <k
 
 ## Where Muỗi looks
 
-On a fresh installation, Muỗi does not search files until you answer *Where may Muỗi look for files?*
+On a new Mac, Muỗi does not search files until you answer *Where may Muỗi look for files?* It asks at the [first start](install.md#the-first-start). If you skipped it, the question waits at the top of the list.
 
 In settings, under *files*, choose home without Desktop, Documents and Downloads, all of home, folders you choose, or nowhere. macOS can ask separately about those three folders. Hidden directories, app bundles and bulky folders such as `node_modules` are skipped. The home scan skips `~/Library`; you can choose a folder there explicitly. The main list shows up to five file results by default. The files page shows up to 200 results.
 
