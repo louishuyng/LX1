@@ -14,9 +14,27 @@ Move between the fields with <kbd>Tab</kbd>. In *text*, <kbd>↵</kbd> starts a 
 
 ## Use a snippet
 
-Type its name or its keyword in the main list, then press <kbd>↵</kbd>. The keyword works in Muỗi’s search bar only. Typing it in a different app does nothing.
+Type its name or its keyword in the main list, then press <kbd>↵</kbd>. To use the keyword in the app you are writing in, turn on [*fill in while you type*](#fill-in-while-you-type). It is off at first.
 
-The first time you paste, Muỗi asks for the Accessibility permission. If you choose *not now*, <kbd>↵</kbd> copies the snippet until you quit Muỗi, and you paste it with <kbd>⌘V</kbd>. The text of a snippet that you pasted stays on the clipboard.
+The first time you paste, Muỗi asks for the Accessibility permission. If you choose *not now*, <kbd>↵</kbd> copies the snippet until you quit Muỗi, and you paste it with <kbd>⌘V</kbd>. The text of a snippet that you pasted with <kbd>↵</kbd> stays on the clipboard.
+
+## Fill in while you type
+
+Type a keyword such as `;ty` in any app, and the text of its snippet takes its place. This is off until you turn it on, because Muỗi then hears the keys you press in every app.
+
+Muỗi asks once, when you save your first snippet with a keyword. Press <kbd>↵</kbd> for *turn on* or <kbd>esc</kbd> for *not now*. To change your answer, open settings, go to *snippets* and use the switch *fill in while you type*. If Muỗi does not have the Accessibility permission yet, macOS asks for it then.
+
+- **The text comes at once,** when you type the last letter of the keyword. There is no key to press after it.
+- **A keyword inside a word stays** as you typed it.
+- **If the snippet asks for something,** Muỗi takes the keyword away and opens the panel, where you type the answer.
+- **Your clipboard comes back.** Muỗi pastes the text through the clipboard, then puts back what was there.
+- **If Muỗi is not sure** what stands before the caret, it changes nothing. This can happen when an input method such as Telex changes the keyword.
+
+### Where Muỗi does not listen
+
+Muỗi hears nothing in password fields. It also stops listening in 1Password, Passwords, Keychain Access and Bitwarden. An app that does not mark a field as a password gives Muỗi no way to know, so add that app yourself: in settings, under *snippets*, choose *add an app…*. To take one of the four password apps out of the list, press <kbd>↵</kbd> on it twice.
+
+Muỗi compares the last letters you typed, 32 at most, with your keywords. They stay in memory until the next space, click or change of app, and are never saved or sent.
 
 ## Fill in parts of the text
 
@@ -52,7 +70,7 @@ Select a snippet and press <kbd>⌘K</kbd> to see its actions.
 | *edit* | <kbd>⌘E</kbd> | Reopens the form. |
 | *add to favorites* or *remove from favorites* | <kbd>⌘P</kbd> | Moves the snippet into or out of *favorites*. The main list shows favorites before you type. |
 | *duplicate* | <kbd>⌘D</kbd> | Starts a new snippet with the same text and no keyword. |
-| *import from Raycast…* | <kbd>⇧⌘I</kbd> | Reads a file of snippets that Raycast or Muỗi exported. |
+| *import from Raycast…* | <kbd>⇧⌘I</kbd> | Reads a file of snippets that Raycast or Muỗi exported, and takes them at once. |
 | *export to a file…* | <kbd>⇧⌘E</kbd> | Saves names, texts and keywords in a file that Raycast reads too. |
 | *delete…* | <kbd>⌘⌫</kbd> | Asks you to confirm. There is no undo. |
 
