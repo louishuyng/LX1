@@ -53,9 +53,12 @@ fn has_folder(dir: str) -> bool needs { std.sys.Fs } {
     info.kind is .Dir
 }
 
-/// `me`: Muỗi's own program, to launch with; "" starts the program itself.
-fn start_program(ext: Extension, env: Vec<str>, me: str) -> Option<Program> needs { std.sys.Process } {
-    let argv: Vec<str> = if me.len() > 0 { [me.clone(), ALONE_FLAG] } else { [] }
+/// The app supplies its launcher path. Only fixtures and the standalone store tool launch directly.
+fn start_program(ext: Extension, env: Vec<str>, me: Option<str>) -> Option<Program> needs { std.sys.Process } {
+    let argv: Vec<str> = if me is .Some(path) {
+        if path.len() == 0 { return .None }
+        [path.clone(), ALONE_FLAG]
+    } else { [] }
     for a in ext.run { argv.push(a.clone()) }
     let cmd = std.sys.argv_command(argv)
     cmd.cwd = ext.dir.clone()
@@ -110,7 +113,7 @@ fn last_said(said: [u8]) -> str {
 }
 
 /// The hash is taken right before the program starts, so what runs is what the user said yes to.
-fn open_program(ext: Extension, known: str, serial: u64, home: str, env: Vec<str>, me: str, out: std.sync.Sink<ExtNews>) -> Option<Program> needs { std.sys.Fs, std.sys.Process } {
+fn open_program(ext: Extension, known: str, serial: u64, home: str, env: Vec<str>, me: Option<str>, out: std.sync.Sink<ExtNews>) -> Option<Program> needs { std.sys.Fs, std.sys.Process } {
     let .Some(hash) = hash_extension(ext.dir) else {
         let _ = out.send(.Failed { serial, why: "its folder has too much in it, or cannot be read", said: "" })
         return .None
@@ -128,7 +131,7 @@ fn open_program(ext: Extension, known: str, serial: u64, home: str, env: Vec<str
     program
 }
 
-pub fn run_programs(home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn run_programs(home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let at: Option<Opened> = .None
     let next: Option<ExtAsk> = .None
     while true {
@@ -151,7 +154,7 @@ pub fn run_programs(home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<E
 struct Opened { serial: u64, ext: Extension, known: str }
 
 /// Runs the program until it ends or something else is asked for, which it returns.
-fn serve(opened: Opened, line: str, home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) -> Option<ExtAsk> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn serve(opened: Opened, line: str, home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) -> Option<ExtAsk> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let serial = opened.serial
     let .Some(p) = open_program(opened.ext, opened.known, serial, home, env, me, out) else { return .None }
     let _ = p.tell(line, true, std.sys.Clock.now())
@@ -209,7 +212,8 @@ fn heard_from(script: str, asks: Vec<str>, most: u64) -> Vec<str> needs { std.sy
         let news = std.sync.Channel.new<ExtNews>(16)
         let ask = inbox.sink()
         let tell = news.sink()
-        let job = fork { run_programs(home, env, "", inbox, tell) }
+        let fixture: Option<str> = .None
+        let job = fork { run_programs(home, env, fixture, inbox, tell) }
         let _ = ask.send(.Open { serial: 1, ext, known, line: "open\n" })
         for i in 0..most {
             let next = news.recv_timeout(9_000_000_000)
@@ -261,5 +265,13 @@ test "a program that fails says why, and one that hangs is ended with all it sta
         cmd.args = ["-f", "sleep $mark"]
         let out = std.sys.Process.run_status(cmd)?
         assert out.status is .Code(1)
+    }
+}
+
+test "launcher refuses a missing self path for both launch routes" {
+    provide { std.sys.Host } {
+        let ext = Extension { id: "fixture", title: "Fixture", run: ["/usr/bin/true"], dir: "/private/tmp" }
+        if move start_program(ext, [], .Some("")) is .Some(p) { end_program(move p); assert false }
+        if move start_alone(["/usr/bin/true"], "/private/tmp", [], .Some("")) is .Some(child) { child.abort(); assert false }
     }
 }

@@ -3,9 +3,9 @@
 namespace muoi
 
 /// `known`: the hash that the user said yes to. `answers` are dropped once the script has them.
-pub enum FnAsk { Look, Run { serial: u64, script: Function, known: str, answers: Vec<str> }, Stop(u64), Make { name: str, text: str } }
+pub enum FnAsk { Snippets(SnippetJob), Look, Run { serial: u64, script: Function, known: str, answers: Vec<str> }, Stop(u64), Make { name: str, text: str } }
 
-pub enum FnNews { Found(Vec<Function>), Changed { serial: u64, hash: str }, Refused { serial: u64, why: str }, Said { serial: u64, text: str }, Ended { serial: u64, how: FnEnd }, Made { name: str, text: str, why: str } }
+pub enum FnNews { Snippets(SnippetResult), Found(Vec<Function>), Changed { serial: u64, hash: str }, Refused { serial: u64, why: str }, Said { serial: u64, text: str }, Ended { serial: u64, how: FnEnd }, Made { name: str, text: str, why: str } }
 
 @derive(Copy, Eq) pub enum FnEnd { Code(u8), Killed, Stopped }
 
@@ -103,7 +103,7 @@ fn stop_program(move p: FnProgram) needs { std.sys.Process } {
 }
 
 /// The hash is taken right before the start, so what runs is what the user said yes to.
-fn start_function(serial: u64, script: Function, known: str, answers: Vec<str>, env: Vec<str>, me: str, out: std.sync.Sink<FnNews>) -> Option<FnProgram> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+fn start_function(serial: u64, script: Function, known: str, answers: Vec<str>, env: Vec<str>, me: Option<str>, out: std.sync.Sink<FnNews>) -> Option<FnProgram> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
     let hash = hash_function(script.path)
     if hash.len() == 0 { let _ = out.send(.Refused { serial, why: "Muỗi cannot read its file" }); return .None }
     if hash != known { let _ = out.send(.Changed { serial, hash }); return .None }
@@ -123,7 +123,7 @@ fn has_dir(dir: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-pub fn run_functions(home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<FnAsk>, out: std.sync.Sink<FnNews>) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
+pub fn run_functions(home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<FnAsk>, out: std.sync.Sink<FnNews>) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
     let runs: Vec<FnProgram> = []
     let heard = false
     while true {
@@ -134,6 +134,7 @@ pub fn run_functions(home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<
             ask = move next.ok()
         }
         match move ask {
+            .Some(.Snippets(job)) => { let _ = out.send(.Snippets(work_on_snippets(move job))) }
             .Some(.Look) => { let _ = out.send(.Found(scan_functions(home))) }
             .Some(.Make { name, text }) => {
                 let why = write_function(home, name, text)
@@ -169,7 +170,7 @@ pub fn run_functions(home: str, env: Vec<str>, me: str, inbox: std.sync.Channel<
 }
 
 /// All that a script printed and how it ended, after `stop_after` things came when that is not 0.
-fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64) -> str needs { std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64, stop_mark: str = "") -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
     let root = functions_dir(home)
     std.sys.Fs.make_dir_all(root)?
     std.sys.Fs.write("$root/a.sh", std.bytes.of_str("#!/bin/sh\n# @raycast.title A\n$body\n"))?
@@ -181,13 +182,21 @@ fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64) -> str need
         let news = std.sync.Channel.new<FnNews>(16)
         let ask = inbox.sink()
         let tell = news.sink()
-        let job = fork { run_functions(home, env, "", inbox, tell) }
+        let fixture: Option<str> = .None
+        let job = fork { run_functions(home, env, fixture, inbox, tell) }
         let _ = ask.send(.Run { serial: 1, script: all[0].clone(), known: all[0].hash.clone(), answers: answers.clone() })
         let n: u64 = 0
         while true {
             let next = news.recv_timeout(9_000_000_000)
             match move next {
-                .Ok(.Said { text, .. }) => { told.push(text); n += 1; if n == stop_after { let _ = ask.send(.Stop(1)) } }
+                .Ok(.Said { text, .. }) => {
+                    told.push(text)
+                    n += 1
+                    if n == stop_after {
+                        if stop_mark.len() > 0 && !wait_for_sleep(stop_mark, true) { told.push("[sleep did not start]"); break }
+                        let _ = ask.send(.Stop(1))
+                    }
+                }
                 .Ok(.Ended { how, .. }) => { told.push(match how { .Code(c) => "[$c]", .Killed => "[killed]", .Stopped => "[stopped]" }); break }
                 .Ok(.Refused { why, .. }) => { told.push(why); break }
                 _ => { told.push("[?]"); break }
@@ -221,9 +230,18 @@ test "a function gets each answer as it is, prints as it goes, and says how it e
 
 fn sleeps(mark: str) -> bool needs { std.sys.Process } {
     let cmd = std.sys.command("/usr/bin/pgrep")
-    cmd.args = ["-f", "sleep $mark"]
+    cmd.args = ["-fx", "sleep $mark"]
     let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
     out.status is .Code(0)
+}
+
+fn wait_for_sleep(mark: str, present: bool) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < deadline {
+        if sleeps(mark) == present { return true }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
 }
 
 test "stopping a function ends all it started, and one that ends leaves its background work alone" {
@@ -231,13 +249,17 @@ test "stopping a function ends all it started, and one that ends leaves its back
         let tmp = std.test.TempDir.with_prefix("muoi-fnstop")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
-        let mark = "5${std.sys.Clock.now() % 100_000_000}"
-        assert told_by(home, "sleep $mark & echo on; sleep $mark", [], 1)? == "on\n[stopped]" && !sleeps(mark)
-        let stays = "6${std.sys.Clock.now() % 100_000_000}"
-        assert told_by(home, "sleep $stays & echo on", [], 0)? == "on\n[0]" && sleeps(stays)
+        let stop_tag = "${std.sys.Clock.now() % 100_000_000}"
+        let stopped = told_by(home, "sleep 15.2$stop_tag & echo on; wait", [], 1, "15[.]2$stop_tag")?
+        assert stopped == "on\n[stopped]" && wait_for_sleep("15[.]2$stop_tag", false)
+        let tag = "${std.sys.Clock.now() % 100_000_000}"
+        let told = told_by(home, "sleep 12.1$tag & echo on", [], 0)?
+        // The shell can exit before its background child has exec'd sleep.
+        let stays = wait_for_sleep("12[.]1$tag", true)
         let kill = std.sys.command("/usr/bin/pkill")
-        kill.args = ["-f", "sleep $stays"]
+        kill.args = ["-fx", "sleep 12[.]1$tag"]
         let _ = std.sys.Process.run_status(kill)?
+        assert told == "on\n[0]" && stays
     }
 }
 

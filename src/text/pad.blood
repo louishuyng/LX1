@@ -1,4 +1,4 @@
-/// The editing core of a note in Markdown: text, caret, selection, composition and undo.
+/// The editing core of a note and of a snippet: text, caret, selection, composition and undo.
 /// Nothing here draws or calls macOS.
 namespace muoi
 
@@ -17,8 +17,8 @@ struct PadEdit { at: u64, removed: str, inserted: str }
 struct PadStep { edits: Vec<PadEdit> = [], before: (u64, u64), after: (u64, u64), reworks: bool = false }
 
 /// `mark`: the bytes of `text` an input method is still composing. `edits` grows with every change of the text.
-/// `broke`: something else than the input method ended the composition.
-pub struct Pad { text: str = "", caret: u64 = 0, anchor: u64 = 0, mark: Option<(u64, u64)> = .None, edits: u64 = 0, past: Vec<PadStep> = [], future: Vec<PadStep> = [], hand: Hand = Hand.None, broke: bool = false }
+/// `broke`: something else than the input method ended the composition. `exact`: a list means nothing in it.
+pub struct Pad { text: str = "", caret: u64 = 0, anchor: u64 = 0, mark: Option<(u64, u64)> = .None, edits: u64 = 0, past: Vec<PadStep> = [], future: Vec<PadStep> = [], hand: Hand = Hand.None, broke: bool = false, exact: bool = false }
 
 /// What a line starts with: blanks up to `sign`, the sign up to `box`, a task box up to `body`.
 @derive(Copy, Eq)
@@ -33,8 +33,6 @@ fn new_pad(text: str, caret: u64) -> Pad {
     p.go(caret, false)
     p
 }
-
-fn unix_text(text: str) -> str { std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n") }
 
 fn char_before(text: str, at: u64) -> u64 { if at == 0 { 0 } else { ui.doc.boundary(text, at - 1, ui.doc.Edge.Before) } }
 
@@ -252,7 +250,7 @@ fn Pad.put(mut p: Pad, from: u64, to: u64, with: str) {
     p.change(from, to, with)
     p.caret = from + with.len()
     p.anchor = p.caret
-    if lines { p.renumber(from, from + with.len()) }
+    if lines && !p.exact { p.renumber(from, from + with.len()) }
 }
 
 /// Numbers the items after `from` on from the ones before them. Lists that start behind `to` stay as they are.
@@ -342,13 +340,20 @@ fn Pad.write(mut p: Pad, text: str) {
     p.drop_mark()
     let retyped = p.retypes(new)
     if retyped { p.take_as_typing() }
-    // More than one character at once is a paste.
+    // A committed composition or a retype belongs with typing, even when it has several characters.
     let typed = new.len() > 0 && !std.text.contains(new, "\n") && (composed || retyped || char_after(new, 0) == new.len())
     if typed && !is_blank(std.text.byte(new, 0)) && p.ends_word() { p.hand = Hand.None }
     p.open(if typed { Hand.Types } else { Hand.None })
     let (from, to) = p.range()
     p.put(from, to, new)
     p.close()
+}
+
+fn Pad.paste(mut p: Pad, text: str) {
+    p.settle()
+    p.hand = Hand.None
+    p.write(text)
+    p.hand = Hand.None
 }
 
 fn Pad.compose(mut p: Pad, text: str, caret: u64) {
@@ -371,6 +376,7 @@ fn Pad.compose(mut p: Pad, text: str, caret: u64) {
 
 fn Pad.new_line(mut p: Pad) {
     p.settle()
+    if p.exact { p.write("\n"); return }
     p.open(Hand.None)
     let (start, stop) = p.range()
     p.put(start, stop, "")
@@ -590,7 +596,7 @@ fn Pad.reload(mut p: Pad, text: str) {
 fn Pad.press(mut p: Pad, key: ui.KeyIn, m: ui.Mods) -> bool {
     let unit = if m.cmd { Unit.Line } else if m.opt { Unit.Word } else { Unit.Char }
     match key {
-        .Space => p.write(" ")
+        .Space => { p.settle(); p.write(" ") }
         .Backspace => p.delete(unit, false)
         .Delete => p.delete(unit, true)
         .Left | .Right => { if m.cmd { return false }; p.step(unit, key is .Right, m.shift) }
