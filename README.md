@@ -44,7 +44,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-monitor-still.webp">
-    <img src="docs/media/clip-monitor.webp" alt="The Muỗi monitor shows Chess at 94.3% CPU. A fist lands on it, and Chess is gone from the list" width="800">
+    <img src="docs/media/clip-monitor.webp" alt="A mosquito drinks from a block that says Chess, 94.3%, until a fist lands on it. ⌥M is pressed, and the monitor in Muỗi lists Safari, Music, Photos and Maps. Chess is gone" width="800">
   </picture>
 </p>
 
@@ -55,7 +55,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
     <td width="380" valign="top">
       <picture>
         <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-open-still.webp">
-        <img src="docs/media/clip-open.webp" alt="Three letters typed in Muỗi find Music, and the return key opens it" width="100%">
+        <img src="docs/media/clip-open.webp" alt="A mosquito drinks from a block that says Music, open. The return key throws it out of the picture, and a drop of blood stays. In Muỗi, three typed letters put Music in the first row" width="100%">
       </picture><br>
       <b>Open an app</b><br>
       Type a few letters, press <kbd>↵</kbd>. Pick something once, and the same letters bring it to the top.
@@ -67,7 +67,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
     <td width="380" valign="top">
       <picture>
         <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-search-still.webp">
-        <img src="docs/media/clip-search.webp" alt="The word notes typed in Muỗi finds an app, a feature, settings, a note and files in one list" width="100%">
+        <img src="docs/media/clip-search.webp" alt="A mosquito bites, and 0 matches becomes 8 matches. Muỗi lists all eight for the word notes: an app, a feature, two settings, a note, a folder and two files" width="100%">
       </picture><br>
       <b>Search it all in one list</b><br>
       Apps, settings, actions, links, note names and file names. A wrong letter or a missing accent is fine.
@@ -80,7 +80,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
     <td width="380" valign="top">
       <picture>
         <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-clipboard-still.webp">
-        <img src="docs/media/clip-clipboard.webp" alt="The clipboard history in Muỗi. An older picture is chosen and pasted into Notes" width="100%">
+        <img src="docs/media/clip-clipboard.webp" alt="The return key drops a large picture on a mosquito that drinks from the words paste to Notes. Then the clipboard history in Muỗi shows a picture of a sunset, chosen from what was copied" width="100%">
       </picture><br>
       <b>Find what you copied</b> <kbd>⌥V</kbd><br>
       Text, links, colours and images, pasted into the app you came from. Off until you say yes.
@@ -92,7 +92,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
     <td width="380" valign="top">
       <picture>
         <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-notes-still.webp">
-        <img src="docs/media/clip-notes.webp" alt="A task in a Markdown note is ticked off, then the note floats in a small window and shows a flowchart" width="100%">
+        <img src="docs/media/clip-notes.webp" alt="A fist lands on a mosquito, and the task swat the mosquito is ticked off. Then the note floats in a small window, with that task, one still to do and a flowchart" width="100%">
       </picture><br>
       <b>Write a note</b> <kbd>⌥N</kbd><br>
       Markdown files in a folder you own, floating over other apps if you like. It draws Mermaid flowcharts.
@@ -104,8 +104,33 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
   <tr>
     <td width="380" valign="top">
       <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-calculator-still.webp">
+        <img src="docs/media/clip-calculator.webp" alt="Four mosquitoes drink from a block. A swatter hits three of them, and the block says 4 - 3 = 1. In Muỗi, 4 - 3 is typed, and the first row says 1" width="100%">
+      </picture><br>
+      <b>Calculate and convert</b><br>
+      Type <code>80 + 10%</code> or <code>5 km in miles</code>, and the answer shows as you type. <kbd>↵</kbd> copies it.
+    </td>
+  </tr>
+</table>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-emoji-still.webp">
+        <img src="docs/media/clip-emoji.webp" alt="A mosquito looks into a mirror. At the word cool the mirror shows a face with sunglasses, at love one with hearts for eyes. At muỗi it shows the mosquito itself, and the mosquito flees. Then the emoji page in Muỗi finds a mosquito for the word muỗi" width="100%">
+      </picture><br>
+      <b>Find an emoji</b><br>
+      Type <code>/emoji</code>, then a word in English or Vietnamese, such as <code>muỗi</code>. <kbd>↵</kbd> pastes it.
+    </td>
+  </tr>
+</table>
+<br clear="all">
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
         <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-improve-still.webp">
-        <img src="docs/media/clip-improve.webp" alt="A selected sentence with mistakes is rewritten, and the new words are marked" width="100%">
+        <img src="docs/media/clip-improve.webp" alt="A mosquito drinks the words i has finish off a block, and I finished takes their place. Then Muỗi shows a whole message rewritten, with its 11 new words marked" width="100%">
       </picture><br>
       <b>Improve the text you selected</b> <kbd>⌥I</kbd><br>
       In any app, with your own ChatGPT plan. It shows what changed and waits for your yes.
@@ -117,7 +142,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
     <td width="380" valign="top">
       <picture>
         <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-ask-still.webp">
-        <img src="docs/media/clip-ask.webp" alt="A question typed in Muỗi, and the answer in the same panel" width="100%">
+        <img src="docs/media/clip-ask.webp" alt="A mosquito drinks from the question why am i itchy?, shakes its head and flies away. ⌘J is pressed, and Muỗi answers: a mosquito bit you" width="100%">
       </picture><br>
       <b>Ask a question</b> <kbd>⌘J</kbd><br>
       With your own ChatGPT plan or a Claude API key. Close Muỗi and it forgets the talk.
@@ -125,6 +150,16 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
   </tr>
 </table>
 <br clear="all">
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-snippets-still.webp">
+    <img src="docs/media/clip-snippets.webp" alt="At the letters ;ty a roll of paper opens under a mosquito and says Thank you for dinner. You were delicious. The snippets page in Muỗi shows that text, and then it stands in a plain text window" width="800">
+  </picture><br>
+  <b>Fill in a snippet</b><br>
+  Save a text once with a keyword such as <code>;ty</code>. Type the keyword in any app, and it becomes the text.
+  That is off until you turn it on. You can also find a snippet by its name and press <kbd>↵</kbd>.
+</p>
 
 <p align="center">
   <picture>
@@ -145,8 +180,10 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Favorites** | Keeps the apps you choose at the top | <kbd>⌘P</kbd> |
 | **Monitor** | CPU, memory and disk by app, with filters | <kbd>⌥M</kbd> from any app, or type `/monitor` |
 | **Force quit** | Ends an app that hangs, after asking twice | <kbd>⌃⇧Q</kbd>, twice |
+| **System commands** | Locks the screen, puts the Mac to sleep, opens the Trash or empties it. Asks before it empties anything | Type `lock screen`, `sleep` or `trash`, then <kbd>↵</kbd>. On *Trash*, <kbd>⇧⌘⌫</kbd> empties it |
 | **Clipboard** | Finds text, links, colours and images you copied, and pastes them into the app you came from. Off until you say yes | <kbd>⌥V</kbd> from any app, or type `/clipboard` |
 | **Emoji** | Finds emoji and symbols in English or Vietnamese, with or without accents. Keeps the last 16 you pasted and lets you choose a skin tone in settings | Type `/emoji`, then <kbd>↵</kbd> to paste, <kbd>⇧⌘C</kbd> to copy, or <kbd>Tab</kbd> to change groups |
+| **Calculator** | Works out a sum or converts a unit while you type, and copies the answer | Type `80 + 10%` or `5 km in miles`, then <kbd>↵</kbd> |
 | **Improve** | Rewrites the text you selected in any app with your own ChatGPT plan, shows what changed, and replaces it when you agree | Select text, then <kbd>⌥I</kbd> |
 | **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
@@ -210,9 +247,9 @@ The [store opens with three](extensions/): *Blood Rush*, a typing test where the
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-extensions-still.webp">
-    <img src="docs/media/clip-extensions.webp" alt="The mosquito types with its beak. Then Blood Rush is installed from the store and played, and ends at 70 words a minute" width="800">
+    <img src="docs/media/clip-extensions.webp" alt="A mosquito types bzzz bzzz bzzz with its beak. Then the store in Muỗi shows Blood Rush, a typing test, with Homebrew and Ports below it in the list" width="800">
   </picture><br>
-  <sub><i>Blood Rush</i>, from the store to the result. The middle of the test is sped up.</sub>
+  <sub><i>Blood Rush</i> in the store. <kbd>↵</kbd> installs it.</sub>
 </p>
 
 An extension is a small program in any language that prints JSON. Muỗi draws it in your theme and font. This one lists what listens on your ports, and <kbd>↵</kbd> opens it in the browser. Both files, whole, in `~/.config/muoi/extensions/my-ports`:
