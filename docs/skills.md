@@ -20,7 +20,7 @@ codex plugin marketplace add louishuyng/muoi
 codex plugin add muoi@muoi
 ```
 
-Each agent keeps a copy of Muỗi's repository, about 55 MB. For less than 1 MB, add `--sparse .claude-plugin plugins` to the first line in Claude Code, or `--sparse .claude-plugin --sparse plugins` in Codex.
+Each agent keeps a copy of Muỗi's repository, about 100 MB in Claude Code and 135 MB in Codex. For less than 1 MB, add `--sparse .claude-plugin plugins` to the first line in Claude Code, or `--sparse .claude-plugin --sparse plugins` in Codex.
 
 Then start a new session. The skills work in every folder, and your agent picks the right one from what you ask.
 
