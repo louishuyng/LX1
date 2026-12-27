@@ -87,6 +87,15 @@ if (pages) {
   }, { threshold: .9 }).observe(asleep);
 }
 
+// ---- Clips: one plays once when it is in view, without sound. It loads then, and stops when it is out of view.
+const clips = new IntersectionObserver(seen => {
+  for (const { target: v, isIntersecting } of seen) {
+    if (!isIntersecting) { if (!v.paused) { v.pause(); v.waits = true; } }
+    else if (v.waits && !calm.matches && !navigator.connection?.saveData) { v.waits = false; v.play().catch(() => {}); }
+  }
+}, { threshold: .6 });
+for (const v of $$('.clip video')) { v.waits = true; clips.observe(v); }
+
 // ---- Code: copy, and wrap when a line is longer than the box
 function fit() {
   for (const box of $$('.code')) {
