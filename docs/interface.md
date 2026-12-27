@@ -66,6 +66,10 @@ Put no other state at the right edge. If every row would say the same, say it on
 
 Use a word, not a mark, for a state.
 
+In settings, clicking a row label or empty space only focuses the row. Click the switch, key, option or button to change a setting or run an action. Use ‹ and › to step back and forward. Keep the chosen option brighter than its neighbours even when the row has focus on glass.
+
+Settings search looks through page and section names, labels, descriptions, option names and the launcher's search words. For example, `sound`, `volume` and `âm thanh` lead to the same row in General. Press → to focus the match without changing it.
+
 Write a shortcut with `chord_text`. When it starts with the leader key, it shows the leader's sign and one letter: `⌥V` for a leader of one key, and a mosquito coil before the V for a leader of several. In code the sign is `LEADER_SIGN`; draw text that may hold it with `signed`, which puts the picture in its place. Only the *leader key* row in settings spells the keys out.
 
 ## Colours

@@ -166,7 +166,7 @@ fn item_about(s: State, page: Page, item: Item) -> str {
         .Import => "quick links, snippets and scripts"
         .News => "in this version"
         .Start => "keeps your answers"
-        .StoreOpen | .StoreLook | .ExtKey | .ExtVersion | .ExtAuto | .ExtFolder | .ExtRemove => ext_item_about(s, item)
+        .StoreOpen | .StoreLook | .ExtKey | .ExtVersion | .ExtAuto | .ExtFolder | .ExtRemove => ext_item_about(s, page, item)
         .FnFolder | .FnNew | .FnKey(_) => fn_item_about(s, item)
         .FillIn => fill_about(s)
         .Quiet(k) => quiet_about(s, k)
@@ -186,6 +186,70 @@ fn solid_reason(why: SolidFor) -> str {
 /// The title a page stands under.
 fn page_part(p: Page) -> str { if p is .Of(_) { "features" } else if p is .Store || p is .Ext(_) { "extensions" } else { "Muỗi" } }
 
+fn setting_contains(words: str, typed: str) -> bool {
+    // Most labels already use lowercase ASCII. Avoid building a character map for each one.
+    for i in 0..words.len() {
+        let b = std.text.byte(words, i)
+        if b >= 128u8 || b >= 65u8 && b <= 90u8 { return std.text.contains(plain(words), typed) }
+    }
+    std.text.contains(words, typed)
+}
+
+/// Include alternatives so a change never removes the row the user just found.
+fn option_contains(s: State, item: Item, typed: str) -> bool {
+    match item {
+        .Choice(i) => choice_values(i).any(|value| setting_contains(choice_text(i, value), typed))
+        .Taste(i) => match i {
+            0 => THEMES.any(|name| setting_contains(name, typed))
+            1 => STYLES.any(|name| setting_contains(name, typed))
+            2 => setting_contains(s.taste.font, typed)
+            3 => SIZES.any(|size| setting_contains("$size", typed))
+            4 => WINDOWS.any(|name| setting_contains(name, typed))
+            _ => BACKGROUNDS.any(|name| setting_contains(name, typed)) || setting_contains(solid_reason(s.solid_for), typed)
+        }
+        .Key(i) => if s.keys[i] is .Some(chord) { setting_contains(chord_text(chord, s.leader), typed) } else { setting_contains("none", typed) }
+        .Root(k) => setting_contains(spot_name(s.files.roots[k], s.home), typed)
+        .Version => setting_contains(s.update.version, typed)
+        .Level => setting_contains(level_text(s), typed)
+        _ => false
+    }
+}
+
+fn matching_setting(s: State, page: Page, typed: str) -> Option<u64> {
+    let at = 0u64
+    let detail: Option<u64> = .None
+    for group in page_groups(s, page) {
+        if group.items.len() > 0 && setting_contains(group.name, typed) { return .Some(at) }
+        for item in group.items {
+            if setting_contains(item_label(s, page, item), typed) { return .Some(at) }
+            if detail.is_none() && (option_contains(s, item, typed) || setting_contains(item_about(s, page, item), typed)) { detail = .Some(at) }
+            at += 1
+        }
+    }
+    detail
+}
+
+fn matching_knobs(s: State, typed: str) -> Vec<Knob> {
+    let found: Vec<Knob> = []
+    for knob in move knobs() {
+        if knob.item is .Some(_) && knob.page is .Of(f) && !s.features.contains(f) { continue }
+        if setting_contains(knob_name(s, knob), typed) || search_words("setting:${knob.id}").any(|word| setting_contains(word, typed)) { found.push(move knob) }
+    }
+    found
+}
+
+fn searched_row(s: State) -> Option<u64> {
+    if s.fonts.picking || s.query.len() == 0 { return .None }
+    let .Some(page) = open_page(s) else { return .None }
+    let typed = plain(std.text.trim(s.query))
+    if typed.len() == 0 || setting_contains(page_name(s, page), typed) { return .None }
+    if matching_setting(s, page, typed) is .Some(at) { return .Some(at) }
+    for knob in matching_knobs(s, typed) {
+        if knob.page == page && knob.item is .Some(item) { return page_items(s, page).find_index(|it| it == item) }
+    }
+    .None
+}
+
 /// The pages whose name, or a row of theirs, holds `query`. A name says more than a row, so under each title
 /// those pages come first, and so does a title that has one.
 fn pages(s: State, query: str) -> Vec<Page> {
@@ -196,11 +260,13 @@ fn pages(s: State, query: str) -> Vec<Page> {
         for k in 0..s.ext.list.len() { all.push(Page.Ext(k)) }
     }
     if query.len() == 0 { return all }
-    let typed = plain(query)
+    let typed = plain(std.text.trim(query))
     let named: Vec<Page> = []
     let holding: Vec<Page> = []
+    let aliases = matching_knobs(s, typed)
     for p in all {
-        if std.text.contains(plain(page_name(s, p)), typed) { named.push(p) } else if page_items(s, p).any(|item| std.text.contains(plain(item_label(s, p, item)), typed)) { holding.push(p) }
+        if setting_contains(page_name(s, p), typed) { named.push(p) }
+        else if aliases.any(|k| k.page == p) || matching_setting(s, p, typed) is .Some(_) || setting_contains(page_about(s, p), typed) { holding.push(p) }
     }
     let out: Vec<Page> = []
     for first in [true, false] {
@@ -211,6 +277,27 @@ fn pages(s: State, query: str) -> Vec<Page> {
         }
     }
     out
+}
+
+test "settings search finds section titles, explanations and option values without changing them" {
+    let s = test_state([])
+    open_view(mut s, View.Settings)
+    let cmds = ui.Cmds.new<Msg>()
+    let choices = s.choices.clone()
+    let taste = s.taste.clone()
+    for query in ["sound", " SOUND ", "no sound", "saving", "sounds", "volume", "âm thanh", "am thanh"] {
+        on(mut s, .Query(query.clone()), mut cmds)
+        assert open_page(s) == .Some(Page.General)
+        change_setting(mut s, mut cmds)
+        assert open_item(s) == .Some(Item.Choice(SOUND))
+    }
+    for (query, i) in [("compact", STYLE), ("solid", BACKGROUND), ("huge", WINDOW), ("swamp", THEME)] {
+        on(mut s, .Query(query.clone()), mut cmds)
+        assert open_page(s) == .Some(Page.Look)
+        sideways(mut s, true)
+        assert open_item(s) == .Some(Item.Taste(i))
+    }
+    assert s.choices == choices && s.taste == taste && !s.prefs_changed && !s.taste_changed
 }
 
 test "the page with the typed name comes before the one that only lists it" {
@@ -266,13 +353,14 @@ fn enter_page(mut s: State, inside: bool) {
     if !inside { s.snips.sure = "" }
     s.menu = Menu {}
     s.settings.pane = inside && open_items(s).len() > 0
-    s.settings.sel = 0
+    s.settings.sel = if s.settings.pane { searched_row(s) ?? 0 } else { 0 }
 }
 
 /// ↵: changes the selected row, or on the left turns the feature on or off.
 fn change_setting(mut s: State, mut cmds: ui.Cmds<Msg>) {
     clear_note(mut s)
     if open_item(s) is .Some(item) { change_item(mut s, item, mut cmds); return }
+    if searched_row(s) is .Some(_) { enter_page(mut s, true); return }
     match open_page(s) {
         .Some(.Of(f)) => toggle_feature(mut s, f)
         .Some(.Ext(k)) => flip_ext(mut s, s.ext.list[k].id)
