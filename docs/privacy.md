@@ -2,7 +2,7 @@
 
 Muỗi has no server and collects nothing. Two features send what you select or type, *improve* and *ask*, and only after you connect an AI account: your ChatGPT account, or Claude with an API key of your own.
 
-Muỗi also asks GitHub once a day whether there is a newer version, and downloads it. After a failure it asks again in an hour, and it asks when you press *check*. GitHub sees your IP address, as it does for any download. It never asks before you have read the line that says so, and *update on its own* in settings, under *general*, turns it off.
+Muỗi also asks GitHub every 15 minutes while running whether there is a newer version, and downloads it. After a failure it asks again in an hour, and it asks when you press *check*. GitHub sees your IP address, as it does for any download. It never asks before you have read the line that says so, and *update on its own* in settings, under *general*, turns it off.
 
 The extension store is one file on GitHub. Muỗi asks for it when you open the store, and once a day while an extension from the store is on this Mac, again in an hour after a failure, and when you press *check*. An install or an update downloads one zip from GitHub. GitHub sees your IP address, not what you type in the store. An extension you installed is updated on its own until you turn that off on its page in settings. It never is when the new version starts another program or says that it uses more: then Muỗi waits for you.
 

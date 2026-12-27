@@ -4,7 +4,7 @@ namespace muoi
 pub enum UpdateStage { Rest, Looking, Newest, Getting { version: str, part: f32 }, Checking(str), Ready(str), Failed(str) }
 
 /// `own`: Muỗi's own signed app, the only one that updates. `told`: the user has seen that it does.
-/// `looked`: when it last looked, in seconds. `skip`: a version that did not start here.
+/// `looked`: last check in seconds, shifted forward after a failure to delay the retry. `skip`: a version that did not start here.
 /// `from`: the version that this start replaced, until the panel has shown it. `report_start`: the
 /// process that traded the apps still needs an acknowledgement. `idle_since`: when the
 /// panel was last seen, on the clock. `unread`: what is new was not looked at yet. `now`: the user pressed update.
@@ -14,6 +14,7 @@ pub linear struct UpdateWire { ask: std.sync.Sink<UpdateAsk>, news: std.sync.Cha
 
 const DAY_S: u64 = 86_400
 const HOUR_S: u64 = 3_600
+const UPDATE_INTERVAL_S: u64 = 15 * 60
 const QUIET_FOR_NS: u64 = 180_000_000_000
 
 fn read_updates(mut u: Update, saved: Vec<str>) {
@@ -48,9 +49,9 @@ fn is_working(stage: UpdateStage) -> bool {
     match stage { .Looking | .Getting { .. } | .Checking(_) => true, _ => false }
 }
 
-/// Never before the user has read that Muỗi does this. A clock set back counts as a day gone by.
+/// Never before the user has read that Muỗi does this. Allow for the retry delay when detecting a clock set back.
 fn is_due(u: Update, on: bool, wall: u64) -> bool {
-    on && u.own && u.told && !is_working(u.stage) && !(u.stage is .Ready(_)) && (wall >= u.looked + DAY_S || wall + DAY_S < u.looked)
+    on && u.own && u.told && !is_working(u.stage) && !(u.stage is .Ready(_)) && (wall >= u.looked + UPDATE_INTERVAL_S || wall + HOUR_S < u.looked)
 }
 
 /// Nothing on show or at work that a restart would take from the user.
@@ -67,7 +68,7 @@ fn hear_update(mut s: State, news: UpdateNews, wall: u64) {
         .Ready(version) => s.update.stage = .Ready(version.clone())
         .Failed(why) => {
             // Without a network, once more in an hour. Only who asked is told.
-            s.update.looked = wall - std.num.min<u64>(wall, DAY_S - HOUR_S)
+            s.update.looked = wall + (HOUR_S - UPDATE_INTERVAL_S)
             s.update.changed = true
             s.update.stage = if s.update.asked { .Failed(why.clone()) } else { .Rest }
         }
@@ -134,7 +135,7 @@ fn press_update(mut s: State) {
 fn update_about(s: State) -> str {
     if !s.update.own { return "this build does not update" }
     match s.update.stage {
-        .Rest => if s.choices[UPDATES] == 1 { "looks for a new version once a day" } else { "looks for a new version when you ask" }
+        .Rest => if s.choices[UPDATES] == 1 { "looks for a new version every 15 minutes" } else { "looks for a new version when you ask" }
         .Looking => "looking for a new version"
         .Newest => "the newest version"
         .Getting { version, .. } => "getting $version"
@@ -164,13 +165,16 @@ pub fn close_update_wire(move wire: UpdateWire) {
     news.release()
 }
 
-test "Muỗi looks once a day, and never before the user was told" {
+test "Muỗi looks every 15 minutes, and never before the user was told" {
     let u = Update { own: true, version: "1.0" }
     assert !is_due(u, true, 900_000)
     u.told = true
     assert is_due(u, true, 900_000) && !is_due(u, false, 900_000)
     u.looked = 900_000
-    assert !is_due(u, true, 900_000 + DAY_S - 1) && is_due(u, true, 900_000 + DAY_S)
+    assert !is_due(u, true, 900_899) && is_due(u, true, 900_900)
+    assert is_due(u, true, 890_000)
+    u.stage = .Looking
+    assert !is_due(u, true, 900_900)
     u.stage = .Ready("1.1")
     assert !is_due(u, true, 9_000_000)
     let back = Update {}
@@ -185,6 +189,9 @@ test "a failed look is silent unless asked for, and comes again within the hour"
     s.update.told = true
     hear_update(mut s, .Failed("GitHub gave no answer"), 900_000)
     assert s.update.stage is .Rest && !is_due(s.update, true, 900_000) && is_due(s.update, true, 900_000 + HOUR_S)
+    let back = Update { own: true }
+    read_updates(mut back, update_lines(s.update))
+    assert !is_due(back, true, 903_599) && is_due(back, true, 903_600)
     s.update.asked = true
     hear_update(mut s, .Failed("GitHub gave no answer"), 900_000)
     assert update_about(s) == "GitHub gave no answer"

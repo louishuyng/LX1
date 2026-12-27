@@ -10,7 +10,7 @@ Open settings with <kbd>⌘,</kbd>, choose *general* and turn off *update on its
 2. Press <kbd>↵</kbd> when the footer says *check now*.
 3. If a version is ready, press <kbd>↵</kbd> on *update now*. If you haven't seen the [intro](install.md#the-first-start), it appears before the panel. The panel tells you which version you updated to and puts unread *what’s new* at the top of the list.
 
-The signed release normally checks GitHub once a day. It downloads the new app, verifies Muỗi’s release signature and checks the app’s Apple signature and Gatekeeper approval before replacing the old version. Automatic installation waits until the panel is closed and Muỗi has been idle for three minutes.
+While running, the signed release checks GitHub every 15 minutes. If a check is due when you start Muỗi, it runs right away. After a failed check, Muỗi waits an hour before retrying. It downloads the new app, verifies Muỗi’s release signature and checks the app’s Apple signature and Gatekeeper approval before replacing the old version. Automatic installation waits until the panel is closed and Muỗi has been idle for three minutes.
 
 ## If an update fails
 
