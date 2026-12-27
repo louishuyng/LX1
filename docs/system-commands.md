@@ -19,7 +19,7 @@ Type `trash`. <kbd>↵</kbd> opens the Trash in Finder and deletes nothing. To e
 2. Muỗi counts what is there and asks, for example, *Delete 12 items for good?* Read the number.
 3. Press <kbd>⇧⌘⌫</kbd> again to delete them, or <kbd>esc</kbd> to keep them.
 
-**There is no undo.** Deleted items leave the Trash and this Mac. <kbd>↵</kbd> does nothing on the question, and holding <kbd>⇧⌘⌫</kbd> does not answer it. If more items are in the Trash by then than the number you agreed to, Muỗi deletes nothing and asks again with the new number.
+**There is no undo.** Deleted items leave the Trash and this Mac. <kbd>↵</kbd> does nothing on the question, and holding <kbd>⇧⌘⌫</kbd> does not answer it. If the number has changed by then, Muỗi deletes nothing and asks again with the new one.
 
 ## When it does not work
 
