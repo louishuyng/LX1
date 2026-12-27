@@ -4,7 +4,7 @@ A mosquito for your Mac. It opens your apps, and kills the one eating your CPU. 
 
 ## Use Muỗi
 
-:::/docs/install/ /docs/list/ /docs/monitor/ /docs/clipboard/ /docs/shortcuts/ /docs/privacy/
+:::/docs/install/ /docs/list/ /docs/monitor/ /docs/clipboard/ /docs/snippets/ /docs/import/ /docs/shortcuts/ /docs/privacy/
 
 ## Make your own
 

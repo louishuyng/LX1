@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import plistlib
 import re
 import shutil
 import sys
@@ -176,10 +177,10 @@ class WholeSite(unittest.TestCase):
         with open(os.path.join(self.out, name), encoding="utf-8") as f:
             return f.read()
 
-    def build(self, address="https://example.org/muoi"):
+    def build(self, address="https://example.org/muoi", release=None):
         shutil.rmtree(self.out, ignore_errors=True)
         with contextlib.redirect_stdout(io.StringIO()):
-            site = build.Site(address, self.out)
+            site = build.Site(address, self.out, release)
             site.build()
         return site, check(self.out, address)[0]
 
@@ -280,6 +281,39 @@ class WholeSite(unittest.TestCase):
         for name in ("sitemap.xml", "store/index.html", "index.html"):
             self.assertNotIn("/store/ports/", self.built(name))
         self.assertIn('<ul>\n<li><a href="/muoi/store/homebrew/"><b>Homebrew</b></a></li></ul>', self.built("index.html"))
+
+    def test_only_a_released_version_is_named(self):
+        os.mkdir(self.path("app"))
+        with open(self.path("app/Info.plist"), "wb") as f:
+            plistlib.dump({"CFBundleShortVersionString": "9.8.7"}, f)
+        self.put("CHANGELOG.md", "# Changelog\n\nNews.\n\n## 9.8.7\n\n- a\n")
+        self.put("site/home/index.html", self.text("site/home/index.html") + '<ul><li class="release"></li><li>free</li></ul>\n')
+        file = {"name": "Muoi-9.8.7.dmg", "size": 5139867, "state": "uploaded"}
+        good = {"tag_name": "v9.8.7", "draft": False, "prerelease": False, "assets": [file]}
+        said = os.path.join(self.tmp, "release.json")
+
+        def now(**change):
+            with open(said, "w", encoding="utf-8") as f:
+                json.dump(dict(good, **change), f)
+            return build.released(said)
+        self.assertEqual(now(), ("9.8.7", 5139867))
+        for change, words in (({"tag_name": "v9.8.6"}, "the newest release is v9.8.6"), ({"draft": True}, "Release the app first"),
+                              ({"prerelease": True}, "Release the app first"), ({"assets": []}, "has no Muoi-9.8.7.dmg"),
+                              ({"assets": [dict(file, state="starter")]}, "has no Muoi-9.8.7.dmg"),
+                              ({"assets": [dict(file, name="Muoi-9.8.6.dmg")]}, "has no Muoi-9.8.7.dmg"), ({"assets": None}, "does not say")):
+            with self.assertRaises(Stop, msg=words) as e:
+                now(**change)
+            self.assertIn(words, str(e.exception))
+        self.put("CHANGELOG.md", "# Changelog\n\nNews.\n\n## Unreleased\n\n- b\n\n## 9.8.7\n\n- a\n")
+        with self.assertRaises(Stop) as e:
+            now()
+        self.assertIn("ahead of the app", str(e.exception))
+        self.assertEqual(self.build()[1], [])
+        self.assertIn("<ul><li>free</li></ul>", self.built("index.html"))
+        self.assertNotIn("softwareVersion", self.built("index.html"))
+        self.assertEqual(self.build(release=("9.8.7", 5139867))[1], [])
+        self.assertIn("<ul><li>Version 9.8.7</li><li>5.1 MB</li><li>free</li></ul>", self.built("index.html"))
+        self.assertIn('"softwareVersion": "9.8.7", "fileSize": "5.1 MB"', self.built("index.html"))
 
     def test_the_check_finds_what_a_build_could_get_wrong(self):
         self.build()

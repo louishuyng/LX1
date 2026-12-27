@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 import re
 import shutil
 import struct
@@ -83,6 +84,26 @@ def history():
         elif line:
             days[line] = (day, days.get(line, (day, day))[1])
     return days
+
+
+def released(path):
+    """(version, size of its .dmg) from GitHub's answer about the newest release, saved in the file `path`.
+    Stops when that is not the app of this repository, so that no page speaks of a version nobody can download."""
+    try:
+        version = plistlib.loads(read("app/Info.plist", raw=True))["CFBundleShortVersionString"]
+        with open(path, encoding="utf-8") as f:
+            said = json.load(f)
+        tag, files = said["tag_name"], {a["name"]: a["size"] for a in said["assets"] if a["state"] == "uploaded"}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Stop("%s: this does not say what is released: %r" % (path, e))
+    if tag != "v" + version or said.get("draft") or said.get("prerelease"):
+        raise Stop("app/Info.plist says %s, and the newest release is %s. Release the app first" % (version, tag))
+    if not files.get("Muoi-%s.dmg" % version):
+        raise Stop("the release %s has no Muoi-%s.dmg to download" % (tag, version))
+    first = re.search(r"^## (.+)$", read("CHANGELOG.md"), re.M)
+    if not first or first[1].strip() != version:
+        raise Stop("CHANGELOG.md starts with “%s”, and %s is released. The docs may be ahead of the app" % (first and first[1], version))
+    return version, files["Muoi-%s.dmg" % version]
 
 
 def spoken(day):
@@ -384,12 +405,12 @@ class Store:
 
 # ---- The site
 class Site:
-    def __init__(self, address, out):
+    def __init__(self, address, out, release=None):
         parts = urlsplit(address)
         if parts.scheme not in ("http", "https") or not parts.netloc or parts.query or parts.fragment:
             raise Stop("SITE has to look like https://example.org or https://example.org/muoi, not %s" % address)
         self.address, self.base, self.out = address.rstrip("/"), parts.path.rstrip("/") + "/", out
-        self.places = {"/", "/store/"}
+        self.places, self.release = {"/", "/store/"}, release
         self.written, self.sitemap = {}, []
         self.today, self.days = date.today().isoformat(), history()
 
@@ -496,7 +517,8 @@ class Site:
 
     def home(self, words):
         """site/home/: index.html is what stands in <main>, the rest is copied to /home/.
-        An item of a list is left out while its page waits, and when its extension is withdrawn."""
+        An item of a list is left out while its page waits, and when its extension is withdrawn.
+        <li class="release"></li> becomes the version and the size of the download, or nothing without --release."""
         extra, folder = "", os.path.join(HERE, "home")
         for name in ("home.css", "home.js"):
             if os.path.isfile(os.path.join(folder, name)):
@@ -515,7 +537,12 @@ class Site:
                "applicationCategory": "UtilitiesApplication", "operatingSystem": "macOS 15 or later, Apple silicon",
                "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": REPO + "/blob/main/LICENSE",
                "downloadUrl": REPO + "/releases/latest", "sameAs": REPO}
-        main = read("site/home/index.html")
+        now = ""
+        if self.release:
+            version, big = self.release[0], "%.1f MB" % (self.release[1] / 1e6)
+            app.update(softwareVersion=version, fileSize=big)
+            now = "<li>Version %s</li><li>%s</li>" % (esc(version), big)
+        main = read("site/home/index.html").replace('<li class="release"></li>', now)
         for at in self.docs.waiting | {"/store/%s/" % name for name in self.store.withdrawn}:
             main = re.sub(r'\n?<li><a href="%s">.*?</a></li>' % re.escape(at), "", main)
         self.page("/", "home", main, words["title"], words["about"], day=self.day("site/home/index.html"), extra=extra, bar=bar,
@@ -544,12 +571,13 @@ def main():
     ask = argparse.ArgumentParser(description=__doc__)
     ask.add_argument("--site", default=os.environ.get("SITE") or "http://localhost:8000", help="the full address of the home page")
     ask.add_argument("--out", default=os.path.join(ROOT, "build", "site"), help="an empty folder, or one that this script made")
+    ask.add_argument("--release", metavar="FILE", help="what GitHub says about the newest release, as JSON. Stops unless it is this version")
     args = ask.parse_args()
     out = os.path.abspath(args.out)
     if os.path.isdir(out) and os.listdir(out) and not os.path.isfile(os.path.join(out, "llms.txt")):
         sys.exit("stopped  %s holds something that this script did not make" % out)
     try:
-        site = Site(args.site, out)
+        site = Site(args.site, out, released(args.release) if args.release else None)
         shutil.rmtree(out, ignore_errors=True)
         site.build()
     except Stop as e:
