@@ -1,0 +1,128 @@
+/// Names identify nested snippets. Keywords can find them without a name.
+namespace muoi
+
+const SNIPPET_NAME: u64 = 256
+/// All names, keywords and texts together. The main loop copies them for each save.
+const SNIPPETS_SIZE: u64 = 8 * 1024 * 1024
+
+fn snippet_size(item: Snippet) -> u64 { item.name.len() + item.keyword.len() + item.text.len() }
+
+/// Why `keyword` cannot be the one of snippet `id`, as one thing to do. Empty when it can.
+fn keyword_refusal(list: Vec<Snippet>, id: u64, keyword: str) -> str {
+    if keyword == "" { return "" }
+    let count: u64 = 0
+    for c in keyword.chars() {
+        if std.text.is_whitespace(c) { return "Leave out the space" }
+        count += 1
+    }
+    if std.text.is_alphanumeric(std.text.decode_char(keyword, 0).c) { return "Start with a sign, such as ;${cut(keyword, 14)}" }
+    if count < 2 || count > 32 { return "Use 2 to 32 characters" }
+    for saved in list {
+        if id != 0 && saved.id == id || saved.keyword == "" { continue }
+        if keyword == saved.keyword { return "${cut(saved.name, 16)} uses it. Pick a new one" }
+        if keyword.starts_with(saved.keyword) || saved.keyword.starts_with(keyword) { return "${cut(saved.keyword, 10)} starts the same. Change a letter" }
+    }
+    ""
+}
+
+fn name_refusal(list: Vec<Snippet>, item: Snippet) -> str {
+    let name = std.text.trim_view(item.name)
+    if name.len() == 0 { return "a name is missing" }
+    if name.len() > SNIPPET_NAME { return "use a shorter name" }
+    if list.any(|l| l.name == name && (item.id == 0 || l.id != item.id)) { "a snippet already has this name" } else { "" }
+}
+
+fn snippet_refusal(list: Vec<Snippet>, item: Snippet) -> str { check_snippet(list, item).0 }
+
+/// Why `item` cannot be saved, empty when it can, and what it asks for. Its text is read once for both.
+fn check_snippet(list: Vec<Snippet>, item: Snippet) -> (str, Vec<Want>) {
+    for no in [name_refusal(list, item), keyword_refusal(list, item.id, item.keyword)] { if no != "" { return (no.clone(), []) } }
+    if item.text.len() > 65536 { return ("use at most 64 KiB of text", []) }
+    if std.text.trim_view(item.text).len() == 0 { return ("the text is missing", []) }
+    let size = snippet_size(item)
+    for saved in list { if item.id == 0 || saved.id != item.id { size += snippet_size(saved) } }
+    if size > SNIPPETS_SIZE { return ("all snippets together hold up to 8 MB, delete one first", []) }
+    let parts = link_parts(item.text, true)
+    (parts_error(parts), wants_of(parts))
+}
+
+/// Two keys that Telex writes as one letter.
+const TELEX_PAIRS: [(str, str); 7] = [("dd", "đ"), ("aa", "â"), ("ee", "ê"), ("oo", "ô"), ("aw", "ă"), ("ow", "ơ"), ("uw", "ư")]
+/// Two keys that VNI writes as one letter.
+const VNI_PAIRS: [str; 7] = ["a6", "e6", "o6", "o7", "u7", "a8", "d9"]
+
+fn keyword_warning(keyword: str) -> str {
+    let word = std.text.lower(keyword)
+    let shown = word.clone()
+    for (keys, letter) in TELEX_PAIRS { shown = std.text.replace(shown, keys, letter) }
+    if shown != word {
+        if keyword != word { return "Telex may change it. You can keep it" }
+        return "Telex shows it as ${cut(shown, 9)}. You can keep it"
+    }
+    for keys in VNI_PAIRS { if word.contains(keys) { return "VNI may change it. You can keep it" } }
+    let vowel = false
+    for c in word.chars() {
+        let letter = std.text.from_scalar(c)
+        if vowel && "sfrxj".contains(letter) { return "Telex may change it. You can keep it" }
+        if vowel && "12345".contains(letter) { return "VNI may change it. You can keep it" }
+        if "aeiouy".contains(letter) { vowel = true } else if c < 97u32 || c > 122u32 { vowel = false }
+    }
+    ""
+}
+
+test "snippet names and keywords identify one snippet even when editing" {
+    let saved = Snippet { id: 7, name: "Chào", text: "Xin chào", keyword: ";xin" }
+    assert snippet_refusal([saved.clone()], saved) == ""
+    assert snippet_refusal([saved.clone()], Snippet { name: "Chào", text: "A" }) != ""
+    for word in [";xin", ";xi", ";xinh"] {
+        assert snippet_refusal([saved.clone()], Snippet { name: "B", text: "B", keyword: word.clone() }) != ""
+    }
+    let draft = Snippet { name: "A", text: "A" }
+    assert snippet_refusal([draft.clone()], draft) != ""
+    assert snippet_refusal([draft], Snippet { name: "B", text: "B" }) == ""
+}
+
+test "snippet keywords count characters and text counts UTF-8 bytes" {
+    let item = Snippet { name: "Địa chỉ", text: "Hà Nội" }
+    for word in [";", "Đa", "1a", "２a", ";a b", ";a\tb", ";a　b"] {
+        item.keyword = word.clone()
+        assert snippet_refusal([], item) != ""
+    }
+    item.keyword = ";"
+    item.keyword.push(std.text.repeat("ỗ", 31))
+    assert snippet_refusal([], item) == ""
+    item.keyword.push("ỗ")
+    assert snippet_refusal([], item) != ""
+    item.keyword = ";🙂"
+    item.text = std.text.repeat("đ", 32768)
+    assert snippet_refusal([], item) == ""
+    item.text.push("a")
+    assert snippet_refusal([], item) != ""
+    assert snippet_refusal([], Snippet { name: " ", text: "A" }) != ""
+    assert snippet_refusal([], Snippet { name: "A", text: "\n " }) != ""
+}
+
+test "snippets hold 8 MB together, and an import leaves out what is over" {
+    let text = std.text.repeat("a", 65536)
+    let list: Vec<Snippet> = []
+    for i in 1..128u64 { list.push(Snippet { id: i, name: "Letter $i", text: text.clone() }) }
+    let last = Snippet { name: "Last", text: text.clone() }
+    assert snippet_refusal(list, last).contains("8 MB")
+    last.text = text[0..60000].clone()
+    assert snippet_refusal(list, last) == ""
+    // A saved one counts once while it is edited.
+    let first = list[0].clone()
+    first.name = "Reply"
+    assert snippet_refusal(list, first) == ""
+    let more = "[{\"name\":\"Too long\",\"text\":\"$text\",\"keyword\":\";long\"},{\"name\":\"Short\",\"text\":\"Hi\"}]"
+    assert import_snippets(mut list, std.bytes.of_str(more), 9) == .Some((1, 1, 0))
+    assert snippet_refusal([], Snippet { name: std.text.repeat("a", 257), text: "A" }) == "use a shorter name"
+}
+
+test "snippet keyword warnings do not prevent saving" {
+    assert keyword_warning(";addr") == "Telex shows it as ;ađr. You can keep it"
+    for word in [";aw", ";tieeng", ";ans", ";UW"] { assert keyword_warning(word).starts_with("Telex") }
+    for word in [";d9", ";a8", ";o7", ";e6", ";an1"] { assert keyword_warning(word).starts_with("VNI") }
+    for word in ["", ";sig", ";abc-1"] { assert keyword_warning(word) == "" }
+    assert snippet_refusal([], Snippet { name: "A", text: "A", keyword: ";addr" }) == ""
+}
