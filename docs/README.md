@@ -11,7 +11,8 @@
 | Review a rewrite | [Improve text](improve.md) |
 | Ask a question | [Ask](ask.md) |
 | Send a search to the browser | [Google](google.md) |
-| Bring over my quick links | [Quick links](quick-links.md) |
+| Bring quick links, snippets and scripts from Raycast | [Import from Raycast](import.md) |
+| Open a site or a file by a name I choose | [Quick links](quick-links.md) |
 | Paste a text I use often | [Snippets](snippets.md) |
 | Work out a sum or convert a unit | [Calculator](calculator.md) |
 | Lock the screen, sleep or empty the Trash | [System commands](system-commands.md) |

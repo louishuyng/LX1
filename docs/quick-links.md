@@ -39,9 +39,11 @@ You can change the action shortcuts in settings. Under *quick links*, *use selec
 
 ## Import links from Raycast
 
+To look at the links first and choose among them, use [Import from Raycast](import.md). To take a whole file at once:
+
 1. Export your quick links from Raycast.
 2. In Muỗi, go to `/links`, press <kbd>⌘K</kbd> and pick *import from Raycast…*.
-3. Select the exported file. Muỗi reports how many links it added, how many were already known by name and address, and how many it could not use.
+3. Select the exported file. Muỗi reports how many links it added, how many are *known* because Muỗi has a link with that name, and how many it could not use.
 4. On the first use of an imported file or app link, read the destination before pressing <kbd>↵</kbd> again. A web link does not need this second press.
 
 ## When a link does not work

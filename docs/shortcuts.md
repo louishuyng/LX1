@@ -47,6 +47,8 @@ Find the view you are in, then use the key listed there. Keys can do different t
 | Quick links | <kbd>⇧⌘I</kbd>, <kbd>⇧⌘E</kbd>, <kbd>⌘⌫</kbd> | Import, export, delete link |
 | [Snippets](snippets.md) | <kbd>⌘N</kbd>, <kbd>⌘E</kbd>, <kbd>⌘P</kbd> | New snippet, edit, add or remove a favorite |
 | Snippets | <kbd>⌘D</kbd>, <kbd>⇧⌘I</kbd>, <kbd>⇧⌘E</kbd>, <kbd>⌘⌫</kbd> | Duplicate, import, export, delete |
+| [Import from Raycast](import.md) | <kbd>Space</kbd>, <kbd>⌘A</kbd> | Tick or untick one, tick or untick all |
+| Import from Raycast | <kbd>⌘Z</kbd>, <kbd>⇧⌘C</kbd> | Undo the import, copy the line that a script needs |
 | [Notes](notes.md) | <kbd>⌘N</kbd>, <kbd>⌘↵</kbd> | New note, choose page or floating |
 | Notes | <kbd>⌘P</kbd>, <kbd>⌘⌫</kbd> | Find a note, move note to Trash |
 | [Improve text](improve.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd> | Next kind of edit, copy |
