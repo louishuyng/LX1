@@ -5,9 +5,10 @@ pub enum UpdateStage { Rest, Looking, Newest, Getting { version: str, part: f32 
 
 /// `own`: Muỗi's own signed app, the only one that updates. `told`: the user has seen that it does.
 /// `looked`: when it last looked, in seconds. `skip`: a version that did not start here.
-/// `from`: the version that this start replaced, until the panel has shown it. `idle_since`: when the
+/// `from`: the version that this start replaced, until the panel has shown it. `report_start`: the
+/// process that traded the apps still needs an acknowledgement. `idle_since`: when the
 /// panel was last seen, on the clock. `unread`: what is new was not looked at yet. `now`: the user pressed update.
-pub struct Update { stage: UpdateStage = UpdateStage.Rest, own: bool = false, app: str = "", version: str = "", told: bool = false, looked: u64 = 0, skip: str = "", from: str = "", asked: bool = false, wants: bool = false, now: bool = false, news: bool = false, idle_since: u64 = 0, changed: bool = false, unread: bool = false }
+pub struct Update { stage: UpdateStage = UpdateStage.Rest, own: bool = false, app: str = "", version: str = "", told: bool = false, looked: u64 = 0, skip: str = "", from: str = "", report_start: bool = false, asked: bool = false, wants: bool = false, now: bool = false, news: bool = false, idle_since: u64 = 0, changed: bool = false, unread: bool = false }
 
 pub linear struct UpdateWire { ask: std.sync.Sink<UpdateAsk>, news: std.sync.Channel<UpdateNews> }
 
@@ -34,7 +35,7 @@ fn update_lines(u: Update) -> Vec<str> {
 
 /// What `open` said about this start: after an update, or after one that did not work.
 fn read_start(mut u: Update, flag: str, version: str) {
-    if flag == UPDATED_FLAG { u.from = version.clone(); u.unread = !is_of_news(version); u.changed = true }
+    if flag == UPDATED_FLAG { u.from = version.clone(); u.report_start = true; u.unread = !is_of_news(version); u.changed = true }
     if flag == RETURNED_FLAG {
         u.skip = version.clone()
         u.stage = .Failed("$version did not start, so ${u.version} is back")
@@ -116,8 +117,10 @@ fn greet(mut s: State, now: u64) {
 }
 
 /// Tells the process that traded the apps that this one works. The panel need not show for it.
-fn say_it_runs(u: Update) needs { std.sys.Fs } {
-    if u.from.len() > 0 { std.sys.Fs.write("${update_dir(u.app)}/runs", []) catch { std.sys.IoError { .. } => {} } }
+fn say_it_runs(mut u: Update) needs { std.sys.Fs } {
+    if !u.report_start { return }
+    u.report_start = false
+    std.sys.Fs.write("${update_dir(u.app)}/runs", []) catch { std.sys.IoError { .. } => {} }
 }
 
 fn press_update(mut s: State) {
@@ -206,4 +209,50 @@ test "the first open after an update says so once, and a version that did not st
     read_start(mut s.update, RETURNED_FLAG, "1.2")
     s.update.own = true
     assert s.update.skip == "1.2" && update_about(s) == "1.2 did not start, so 1.1 is back"
+}
+
+test "an updated app reports that it runs after its greeting" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-update-greeting")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = chat_state()
+        s.update.app = "${tmp.path()}/Muoi.app"
+        s.update.version = "1.1.1"
+        let dir = update_dir(s.update.app)
+        std.sys.Fs.create_dir(dir)?
+        read_start(mut s.update, UPDATED_FLAG, "1.0.0")
+        greet(mut s, 1_000_000_000)
+        assert s.note == "updated to 1.1.1"
+        say_it_runs(mut s.update)
+        assert std.sys.Fs.exists("$dir/runs")?
+        assert news_waits(s)
+        s.note = ""
+        greet(mut s, 1_000_000_000)
+        assert s.note == ""
+    }
+}
+
+test "only an updated app reports startup, once, even without its greeting" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-update-start")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let app = "${tmp.path()}/Muoi.app"
+        let dir = update_dir(app)
+        let marker = "$dir/runs"
+        std.sys.Fs.create_dir(dir)?
+        for flag in ["", RETURNED_FLAG] {
+            let u = Update { app: app.clone(), version: "1.1.1" }
+            read_start(mut u, flag, "1.1.0")
+            say_it_runs(mut u)
+            assert !std.sys.Fs.exists(marker)?
+        }
+        let u = Update { app: app.clone(), version: "1.1.1" }
+        read_start(mut u, UPDATED_FLAG, "1.1.0")
+        assert !u.unread
+        say_it_runs(mut u)
+        assert std.sys.Fs.exists(marker)? && u.from == "1.1.0"
+        std.sys.Fs.remove(marker)?
+        say_it_runs(mut u)
+        assert !std.sys.Fs.exists(marker)?
+    }
 }

@@ -2,6 +2,10 @@
 
 What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
 
+## 1.1.1
+
+- Fixed a bug where *update now* put the old version back even though the new version worked.
+
 ## 1.1.0
 
 - **A guided first start** on a new Mac: Muỗi shows its name, you choose the shortcut that opens it and try it in the dark, and you say where it may look for files. Skip any of it with <kbd>⌘S</kbd>. Nothing is lost: what you skipped waits on top of the list.

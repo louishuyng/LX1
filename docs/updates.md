@@ -6,7 +6,7 @@ Open settings with <kbd>⌘,</kbd>, choose *general* and turn off *update on its
 
 1. In *general*, select *this version*.
 2. Press <kbd>↵</kbd> when the footer says *check now*.
-3. If a version is ready, press <kbd>↵</kbd> on *update now*. After the update, *what’s new* shows what changed.
+3. If a version is ready, press <kbd>↵</kbd> on *update now*. If the update has a new *what’s new* page, Muỗi puts a link to it at the top of the list.
 
 The signed release normally checks GitHub once a day. It downloads the new app, verifies Muỗi’s release signature and checks the app’s Apple signature and Gatekeeper approval before replacing the old version. Automatic installation waits until the panel is closed and Muỗi has been idle for three minutes.
 
