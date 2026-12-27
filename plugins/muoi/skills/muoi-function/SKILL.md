@@ -53,7 +53,7 @@ Make `~/.config/muoi/functions/<name>.sh`, or another ending for another languag
 
 Muỗi gives the script few variables and nothing to read. Do the same, with an awkward answer. Do this only when you read in the script that it changes nothing, or that it stops at `DRY_RUN` before it does. Otherwise do not run it, and only check its syntax, with `bash -n` for a Bash script.
 
-Start in the folder that Muỗi uses. That is the one in `currentDirectoryPath`, or the functions folder as here:
+Start in the folder that Muỗi uses. That is the one in `currentDirectoryPath`, or else the folder of the script. For a link, that is where the real file is. Here it is the functions folder:
 
 ```sh
 cd ~/.config/muoi/functions &&

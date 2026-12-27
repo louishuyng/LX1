@@ -153,6 +153,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
 | **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from | Type `/snippets`, then <kbd>⌘N</kbd> |
 | **Extensions** | Lists, pages and forms from small programs in any language. Install one from the store with <kbd>↵</kbd>, or write your own. Each can have its own shortcut, and can be turned off in settings | Type its name, `/extensions` or `/store` |
+| **Import from Raycast** | Preview quick links, snippets or a folder of scripts. Press <kbd>↵</kbd> to bring over what you ticked. Undo with <kbd>⌘Z</kbd> before leaving the result. Scripts stay where they are | Type `import from Raycast` or open *general* in settings |
 | **Functions** | Runs a script of your own by its name, asks for what it needs and shows what it prints. Reads the same header as Raycast's Script Commands. [Write a function](docs/functions.md) | Type its name, `new function` or `/functions` |
 | **Google** | Searches what you typed in your default browser | Type, then <kbd>⌘G</kbd> or click its tab |
 | **Look and sound** | Five themes, a full or compact window, any font on your Mac, and short sounds or none | <kbd>⌘,</kbd> |

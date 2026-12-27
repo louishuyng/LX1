@@ -10,7 +10,7 @@ namespace muoi
 @derive(Eq) pub struct FnField { label: str, kind: FnKind = FnKind.Text, optional: bool = false, escapes: bool = false, options: Vec<(str, str)> = [] }
 
 /// `id`: the name of its file. `runs`: what its first line names. `sure`: asks before every run.
-/// `wrong`: why it cannot run.
+/// `dir`: currentDirectoryPath as written, resolved at start. `wrong`: why it cannot run.
 @derive(Eq) pub struct Function { id: str, title: str, about: str = "", mode: FnMode = FnMode.Page, fields: Vec<FnField> = [], sure: bool = false, path: str = "", dir: str = "", runs: str = "", hash: str = "", wrong: str = "" }
 
 const MOST_FUNCTIONS: u64 = 200
@@ -27,10 +27,10 @@ fn scan_functions(home: str) -> Vec<Function> needs { std.sys.Fs } {
     for e in entries {
         if e.hidden || e.name.starts_with(".") || e.kind is .Dir || out.len() >= MOST_FUNCTIONS { continue }
         let path = "$root/${e.name}"
-        let bytes = std.sys.Fs.read_regular_bounded(path, MOST_FN_BYTES) catch { std.sys.IoError { .. } => continue }
+        let .Some(real) = script_path(path) else { continue }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, MOST_FN_BYTES) catch { std.sys.IoError { .. } => continue }
         let .Some(found) = read_function(e.name, std.text.from_utf8_lossy(bytes.view_of())) else { continue }
-        found.dir = run_folder(found.dir, root, home)
-        found.hash = hash_script(path, bytes.view_of())
+        found.hash = script_hash(if real == path { "" } else { real }, bytes.view_of())
         found.path = path
         out.push(found)
     }
@@ -41,24 +41,20 @@ fn scan_functions(home: str) -> Vec<Function> needs { std.sys.Fs } {
 /// Where it runs: the folder it names, from its own folder on when that is not a whole path.
 fn run_folder(named: str, root: str, home: str) -> str { if named.len() == 0 { root.clone() } else if named == "~" { home.clone() } else if named.starts_with("/") || named.starts_with("~/") { whole_path(named, home) } else { "$root/$named" } }
 
-/// The SHA-256 of what the script says and, for a link, of where it leads.
-fn hash_script(path: str, bytes: [u8]) -> str needs { std.sys.Fs } {
-    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return "" }
-    let to = if info.kind is .Symlink { std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return "" } } else { "" }
-    script_hash(to, bytes)
+/// Keep a plain file's spelling even when a folder above it is a link.
+fn script_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if info.kind is .Symlink { return .Some(std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return .None }) }
+    .Some(path.clone())
 }
 
+/// The SHA-256 of what the script says and, for a link, of where it leads.
 fn script_hash(to: str, bytes: [u8]) -> str {
     let sum = std.crypto.Sha256.new()
     // The length goes first, so that a path cannot run on into the script.
     sum.update(std.bytes.of_str("${to.len()}:$to"))
     sum.update(bytes)
     std.enc.hex_str(sum.finish())
-}
-
-fn hash_function(path: str) -> str needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded(path, MOST_FN_BYTES) catch { std.sys.IoError { .. } => return "" }
-    hash_script(path, bytes.view_of())
 }
 
 /// `# @raycast.title Say Hello` as `title` and `Say Hello`.
@@ -157,14 +153,11 @@ fn write_function(home: str, name: str, text: str) -> str needs { std.sys.Fs, st
 }
 
 /// Lets the user run the script; "" when they may, else why not. Muỗi changes no file outside its folder.
-fn make_runnable(path: str) -> str needs { std.sys.Fs, std.os.Libc } {
+fn make_runnable(path: str, linked: bool) -> str needs { std.sys.Fs, std.os.Libc } {
     let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return "its file is gone" }
-    if info.kind is .Symlink {
-        let to = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return "its file is gone" }
-        let there = std.sys.Fs.lstat(to) catch { std.sys.IoError { .. } => return "its file is gone" }
-        return if there.mode & 0o100 != 0 { "" } else { "it may not run yet: chmod +x ${file_name(to)}" }
-    }
+    if info.kind is .Symlink { return "its file is gone" }
     if info.mode & 0o100 != 0 { return "" }
+    if linked { return "it may not run yet: chmod +x ${file_name(path)}" }
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { std.sys.IoError { .. } => return "Muỗi may not read it" }
     let why = ""
     std.os.fchmod(fd.borrow().raw_fd(), (info.mode & 0o777).to_u32() | 0o100) catch { std.os.Errno { .. } => why = "Muỗi could not let it run" }
@@ -210,15 +203,17 @@ test "the folder is read with its links, and another file behind a link is anoth
         for name in ["one", "two"] { std.sys.Fs.write("$home/$name", std.bytes.of_str(new_script("Ant", [], "fullOutput")))? }
         std.sys.Fs.symlink("$home/one", "$root/a")?
         let all = scan_functions(home)
-        assert all.len() == 2 && all[0].id == "a" && all[1].id == "b.sh" && all[1].dir == root
-        assert all[0].hash == hash_function("$root/a") && all[0].hash != hash_function("$home/one")
+        assert all.len() == 2 && all[0].id == "a" && all[1].id == "b.sh" && run_folder(all[1].dir, root, home) == root
+        let one = std.sys.Fs.resolve("$home/one")?
+        let bytes = std.bytes.of_str(new_script("Ant", [], "fullOutput"))
+        assert all[0].hash == script_hash(one, bytes) && all[0].hash != script_hash("", bytes)
         std.sys.Fs.remove("$root/a")?
         std.sys.Fs.symlink("$home/two", "$root/a")?
-        assert hash_function("$root/a") != all[0].hash
+        assert scan_functions(home)[0].hash != all[0].hash
         // A link leads out of Muỗi's folder, where Muỗi changes nothing.
-        assert make_runnable("$root/a") == "it may not run yet: chmod +x two" && make_runnable("$root/b.sh") == ""
+        assert make_runnable(std.sys.Fs.resolve("$root/a")?, true) == "it may not run yet: chmod +x two" && make_runnable("$root/b.sh", false) == ""
         std.sys.Fs.write("$root/c.sh", std.bytes.of_str(new_script("Cat", [], "silent")))?
-        assert make_runnable("$root/c.sh") == "" && std.sys.Fs.lstat("$root/c.sh")?.mode & 0o100 != 0
+        assert make_runnable("$root/c.sh", false) == "" && std.sys.Fs.lstat("$root/c.sh")?.mode & 0o100 != 0
         assert run_folder("~", root, home) == home && run_folder("~/x", root, home) == "$home/x" && run_folder("sub", root, home) == "$root/sub"
     }
 }
