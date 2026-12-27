@@ -53,6 +53,7 @@ extern service Mac {
     @objc("restoreGraphicsState") fn restore_state(class: Obj)
     @objc("drawInRect:fromRect:operation:fraction:") fn draw_image(image: Obj, move into: NsRect, move from: NsRect, op: u64, fraction: f64)
     @objc("bitmapData") fn bitmap_data(bitmap: Obj) -> std.ffi.Ptr<u8>
+    fn copy_pixels(@ptr mut out: [u8], source: std.ffi.Ptr<u8>, size: u64) -> std.ffi.MutPtr<u8> = "memcpy"
     @objc("bytesPerRow") fn row_bytes(bitmap: Obj) -> i64
     @objc_class("NSEvent") fn event_class() -> Obj
     @objc("mouseLocation") fn mouse_location(class: Obj) -> NsPoint
@@ -237,6 +238,7 @@ fn ask_file(message: str, name: str, kind: str) -> Option<str> needs { Mac } {
     if ns(name) is .Some(text) && name.len() > 0 { Mac.set_file_name(box, text) }
     let types = Mac.new_array(Mac.array_class())
     if ns(kind) is .Some(text) { Mac.add_object(types, text) }
+    if name == "" && kind == "json" && ns("rayconfig") is .Some(backup) { Mac.add_object(types, backup) }
     Mac.set_file_types(box, types)
     run_box(box)
 }
@@ -272,21 +274,21 @@ fn wants_more_contrast() -> bool needs { Mac } {
 
 /// The Finder icon of `path`, `px` on a side. Images here are straight-alpha RGBA rows, top first, and
 /// empty when AppKit cannot make the bitmap.
-fn icon_rgba(path: str, px: u64) -> Vec<u8> needs { Mac, std.Unsafe } {
+fn icon_rgba(path: str, px: u64) -> Vec<u8> needs { Mac } {
     let .Some(name) = ns(path) else { return [] }
     let .Some(image) = Mac.icon(Mac.workspace(Mac.workspace_class()), name) else { return [] }
     image_rgba(image, px, px)
 }
 
 /// The image file at `path`, scaled to `w` x `h`; empty when AppKit cannot read it.
-fn file_rgba(path: str, w: u64, h: u64) -> Vec<u8> needs { Mac, std.Unsafe } {
+fn file_rgba(path: str, w: u64, h: u64) -> Vec<u8> needs { Mac } {
     let .Some(name) = ns(path) else { return [] }
     let .Some(image) = Mac.image_file(Mac.alloc(Mac.image_class()), name) else { return [] }
     defer Mac.release(image)
     image_rgba(image, w, h)
 }
 
-fn image_rgba(image: Obj, w: u64, h: u64) -> Vec<u8> needs { Mac, std.Unsafe } {
+fn image_rgba(image: Obj, w: u64, h: u64) -> Vec<u8> needs { Mac } {
     let out: Vec<u8> = []
     let .Some(space) = ns("NSDeviceRGBColorSpace") else { return out }
     let .Some(bitmap) = Mac.init_bitmap(Mac.alloc(Mac.bitmap_class()), .None, w.to_i64(), h.to_i64(), 8, 4, true, false, space, 0, 0) else { return out }
@@ -299,12 +301,14 @@ fn image_rgba(image: Obj, w: u64, h: u64) -> Vec<u8> needs { Mac, std.Unsafe } {
     let stride = std.num.max<i64>(Mac.row_bytes(bitmap), 0).to_u64()
     let data = Mac.bitmap_data(bitmap)
     if data.is_null() || stride < w * 4 { return out }
+    let drawn = Vec.filled<u8>(stride * h, 0)
+    let _ = Mac.copy_pixels(mut drawn, data, stride * h)
     for y in 0..h {
         for x in 0..w {
             let at = y * stride + x * 4
-            let a = data.read_at(at + 3)
+            let a = drawn[at + 3]
             for c in 0..3u64 {
-                let v = data.read_at(at + c).to_u64()
+                let v = drawn[at + c].to_u64()
                 // AppKit bitmaps hold premultiplied colour; pkg/ui wants straight alpha.
                 out.push(if a == 0u8 { 0u8 } else { std.num.min<u64>(255, v * 255 / a.to_u64()).to_u8() })
             }
@@ -362,4 +366,19 @@ fn screen_top() -> f32 needs { Mac } {
     let list = Mac.screens(Mac.screen_class())
     if Mac.count(list) == 0 { return 900.0 }
     Mac.frame(Mac.at(list, 0)).h.to_f32()
+}
+
+test "a picture has the pixels that AppKit drew" {
+    provide { Mac } {
+        let pool = Mac.push_pool()
+        defer Mac.pop_pool(pool)
+        let icon = icon_rgba("/System/Applications/Calculator.app", 36)
+        assert icon.len() == 36 * 36 * 4
+        let (clear, solid, coloured) = (false, false, false)
+        for i in 0..36 * 36u64 {
+            if icon[i * 4 + 3] == 0u8 { clear = true }
+            if icon[i * 4 + 3] == 255u8 { solid = true; if icon[i * 4] > 0u8 { coloured = true } }
+        }
+        assert clear && solid && coloured
+    }
 }

@@ -1,0 +1,659 @@
+/// The name and the text are edited like a note. The keyword uses the search bar, which takes plain letters.
+namespace muoi
+
+const SNIP_FIELDS: [str; 3] = ["name", "keyword", "text"]
+const MOST_TEXT: u64 = 65536
+/// Bytes over the limit that a field still takes and does not save, so that a word is never lost halfway: Telex
+/// takes letters away and writes longer ones.
+const SPARE: u64 = 64
+const TEXT_X: f32 = 21.0
+const TEXT_Y: f32 = 8.0
+
+/// What the name or the text is written in. `top`: the first byte that shows, and `over`: the points of its line that
+/// do not. `moved`: points scrolled since it opened. `goal`: the column that ↑ and ↓ keep to. `held`: the mouse went
+/// down in it. `most`: the bytes that can be saved.
+pub struct SnipBox { pad: Pad, most: u64, top: u64 = 0, over: f32 = 0.0, moved: f32 = 0.0, goal: Option<u64> = .None, held: bool = false }
+
+/// `was`: the snippet as it was opened. `sure`: esc was the last key. `checked`: the keyword was left, so it says what
+/// is wrong with it. `stirred`: when the caret last moved, 0 for just now, and `dark`: it blinks.
+pub struct SnippetForm { was: Snippet, name: SnipBox, keyword: str, text: SnipBox, sel: u64 = 0, sure: bool = false, checked: bool = false, stirred: u64 = 0, dark: bool = false }
+
+/// `Press`: the field, the byte, how many clicks, and whether shift is down.
+@derive(Eq)
+pub enum SnipMsg { Save, Field(u64), Write(str), Paste(str), Compose(str, u64), Press(u64, u64, u32, bool), Pull(u64), Lift, Turn(f32), Key(Chord) }
+
+fn snippet_pad_id() -> ui.Id { ui.key("root").child("main").child("in").child("snippet").child("pad") }
+
+/// What the keys go to when nothing lies over the page: the search bar, or the field of a snippet.
+fn bar_id(s: State) -> ui.Id {
+    let .Some(f) = s.snips.form else { return field_id() }
+    match f.sel { 0 => ui.key("root").child("main").child("in").child("hdr").child("qwrap").child("name"), 1 => field_id(), _ => snippet_pad_id() }
+}
+
+fn snippet_word(s: State) -> str {
+    if s.snips.form is .Some(f) { SNIP_FIELDS[f.sel].clone() } else { "snippets" }
+}
+
+fn snippet_placeholder(s: State) -> str {
+    let .Some(f) = s.snips.form else { return "find a snippet" }
+    match f.sel { 0 => "what you will type to find it", 1 => "short, such as ;ty", _ => "write it below" }
+}
+
+fn snip_box(text: str, most: u64) -> SnipBox {
+    let pad = new_pad(text, text.len())
+    pad.exact = true
+    SnipBox { pad, most }
+}
+
+fn new_snippet_form(item: Snippet) -> SnippetForm {
+    // An imported snippet may have line ends that a pad does not keep. That is no change of the user's.
+    let was = item.clone()
+    was.name = std.text.replace(unix_text(item.name), "\n", " ")
+    was.text = unix_text(item.text)
+    let name = snip_box(was.name, SNIPPET_NAME)
+    let text = snip_box(was.text, MOST_TEXT)
+    SnippetForm { was, name, keyword: item.keyword.clone(), text, checked: item.keyword != "" }
+}
+
+fn open_snippet_form(mut s: State, item: Snippet) {
+    if s.view != View.Snippets { open_view(mut s, View.Snippets) }
+    s.menu = Menu {}
+    if s.snips.off != "" { refuse(mut s, s.snips.off); return }
+    if s.snips.form is .Some(f) && f.changed() {
+        if f.was.id != item.id || item.id == 0 { refuse(mut s, "save or drop your draft first") }
+        return
+    }
+    s.query = ""
+    s.note = ""
+    s.snips.form = .Some(new_snippet_form(item))
+}
+
+/// Takes the form off the screen and keeps what was changed in it.
+fn keep_draft(mut s: State) {
+    let .Some(f) = std.mem.replace<Option<SnippetForm>>(mut s.snips.form, .None) else { return }
+    f.rest()
+    if f.changed() { s.snips.draft = .Some(move f) }
+}
+
+fn SnippetForm.changed(f: SnippetForm) -> bool { f.name.pad.text != f.was.name || f.keyword != f.was.keyword || f.text.pad.text != f.was.text }
+
+/// Keeps a word in the making as it stands.
+fn SnippetForm.settle(mut f: SnippetForm) {
+    f.name.pad.settle()
+    f.text.pad.settle()
+}
+
+/// Leaves nothing half done while the form is out of sight: no word, no pull of the mouse and no first esc.
+fn SnippetForm.rest(mut f: SnippetForm) {
+    f.settle()
+    f.sure = false
+    f.name.held = false
+    f.text.held = false
+}
+
+fn SnippetForm.edit(mut f: SnippetForm, edits: (mut SnipBox) -> ()) {
+    if f.sel == 0 { edits(mut f.name) } else if f.sel == 2 { edits(mut f.text) }
+}
+
+/// Whether `more` bytes can go in, once what they take the place of is gone. Nothing is taken in part.
+fn SnipBox.has_room(b: SnipBox, more: u64) -> bool {
+    let (from, to) = b.pad.mark ?? b.pad.range()
+    b.pad.text.len() - (to - from) + more <= b.most + SPARE
+}
+
+fn SnipBox.limit(b: SnipBox) -> str { if b.most == SNIPPET_NAME { "use a shorter name" } else { "use at most 64 KiB of text" } }
+
+/// Where the piece of text from `from` ends: after its line, or in a very long line after the last space
+/// within 4 KB, so that wrapping one piece is always quick.
+fn snip_end(text: str, from: u64) -> u64 {
+    let most = std.num.min<u64>(from + 4096, text.len())
+    let line = std.text.find_byte_in(text, from, most, 10)
+    if line < most { return line + 1 }
+    if most == text.len() { return most }
+    let end = most
+    while end > from && std.text.byte(text, end - 1) != 32u8 { end -= 1 }
+    if end == from { end = ui.doc.boundary(text, most, .Before) }
+    if end > from { end } else { ui.doc.boundary(text, most, .After) }
+}
+
+/// Adds the lines that `text[from..to]` takes on screen.
+fn wrap_piece(mut lines: Vec<(u64, u64)>, text: str, from: u64, to: u64, cols: u64) {
+    for (a, b) in text_lines(text[from..to], cols) { lines.push((from + a, from + b)) }
+}
+
+/// The lines on screen around byte `at`, at least `around` before and after its own if the text has them.
+/// Wrapping all of a long text for each key takes too long.
+fn snip_lines(text: str, cols: u64, at: u64, around: u64) -> Vec<(u64, u64)> {
+    let from = at
+    let left = around + 1
+    while from > 0 {
+        if std.text.byte(text, from - 1) == 10u8 { left -= 1; if left == 0 { break } }
+        from -= 1
+    }
+    let ends: Vec<u64> = [from]
+    let first: u64 = 0
+    let below: u64 = 0
+    while from < text.len() && below <= around {
+        if from <= at { first = ends.len() - 1 } else { below += 1 }
+        from = snip_end(text, from)
+        ends.push(from)
+    }
+    let next = first
+    let lines: Vec<(u64, u64)> = []
+    while next + 1 < ends.len() && (next == first || lines.len() <= snip_line(lines, at) + around) {
+        wrap_piece(mut lines, text, ends[next], ends[next + 1], cols)
+        next += 1
+    }
+    while first > 0 && snip_line(lines, at) < around {
+        first -= 1
+        let above: Vec<(u64, u64)> = []
+        wrap_piece(mut above, text, ends[first], ends[first + 1], cols)
+        for line in lines { above.push(line) }
+        lines = move above
+    }
+    if ends[next] == text.len() && (text.len() == 0 || text.ends_with("\n")) { lines.push((text.len(), text.len())) }
+    lines
+}
+
+fn snip_line(lines: Vec<(u64, u64)>, at: u64) -> u64 {
+    let i: u64 = 0
+    while i + 1 < lines.len() && lines[i + 1].0 <= at { i += 1 }
+    i
+}
+
+/// The byte of line `i` nearest to `col` columns. The end of a line that goes on is where the next one starts.
+fn snip_byte(text: str, lines: Vec<(u64, u64)>, i: u64, col: f32) -> u64 {
+    let (at, end) = lines[i]
+    let left: f32 = 0.0
+    while at < end {
+        let next = char_after(text, at)
+        let wide = drawn_columns(text, at, next).to_f32()
+        if col < left + wide / 2.0 { return at }
+        left += wide
+        at = next
+    }
+    if i + 1 < lines.len() && lines[i + 1].0 == end && end > lines[i].0 { char_before(text, end) } else { end }
+}
+
+fn snip_cols(s: State) -> u64 { std.num.max<f32>(4.0, (inner_w(s) - 35.0) / (text_pt(s) * 0.605)).to_u64() }
+
+/// The height of the box, and what stands over it.
+fn snip_room(s: State) -> (f32, f32) {
+    let top = 3.0 * row_h(s) + 20.0 * zoom(s)
+    (std.num.max<f32>(line_h(s) + 16.0, std.num.min<f32>(120.0 * zoom(s), (room(s) - top) * 0.48)), top)
+}
+
+/// The height that the lines of the text have.
+fn snip_h(s: State) -> f32 { snip_room(s).0 - 2.0 * TEXT_Y }
+
+/// The lines around `at` that the box can show, and more than it needs on both sides.
+fn snip_near(s: State, text: str, at: u64, by: f32) -> Vec<(u64, u64)> { snip_lines(text, snip_cols(s), at, ((snip_h(s) + by.abs()) / line_h(s)).to_u64() + 2) }
+
+/// Moves the text by `by` points, or only as far as the caret needs to show.
+fn turn_text(s: State, mut b: SnipBox, by: f32, shows: bool) {
+    let line = line_h(s)
+    let h = snip_h(s)
+    let lines = snip_near(s, b.pad.text, if shows { b.pad.caret } else { b.top }, by)
+    let was = snip_line(lines, b.top)
+    let known = b.top >= lines[0].0 && b.top <= lines[lines.len() - 1].1
+    // Points from the first of these lines to the first that shows.
+    let at = was.to_f32() * line + b.over + by
+    if shows {
+        let y = snip_line(lines, b.pad.caret).to_f32() * line
+        at = std.num.max<f32>(std.num.min<f32>(at, y), y + line - h)
+    }
+    at = std.num.max<f32>(0.0, std.num.min<f32>(at, lines.len().to_f32() * line - h))
+    let first = std.num.min<u64>((at / line + 0.001).to_u64(), lines.len() - 1)
+    if known { b.moved += at - was.to_f32() * line - b.over }
+    b.top = lines[first].0
+    b.over = std.num.max<f32>(0.0, at - first.to_f32() * line)
+}
+
+/// Points from where the text began when the form opened down to line `row`, which scrolling does not change.
+/// `first`: the line that `top` is in.
+fn SnipBox.down(b: SnipBox, row: u64, first: u64, line: f32) -> f32 { b.moved - b.over + (row.to_f32() - first.to_f32()) * line }
+
+/// The first of `n` lines that shows when line 0 stands at `top`. A text that just got shorter still glides, and may
+/// have none so far down.
+fn first_seen(top: f32, line: f32, n: u64) -> u64 { std.num.min<u64>(std.num.max<f32>(0.0, std.f32.floor(0.0 - top / line)).to_u64(), n - 1) }
+
+/// The part of the name that shows, with the caret in it.
+fn name_sight(s: State, b: SnipBox) -> (u64, u64) {
+    let text = b.pad.text
+    let cols = std.num.max<f32>(8.0, (inner_w(s) - 45.0) / ((text_pt(s) + 2.0) * 0.605) - 7.0).to_u64()
+    let from = if drawn_columns(text, 0, text.len()) <= cols { 0 } else { std.num.min<u64>(b.top, b.pad.caret) }
+    let over = drawn_columns(text, from, b.pad.caret)
+    while over > cols { over -= drawn_columns(text, from, char_after(text, from)); from = char_after(text, from) }
+    let to = from
+    let room = cols
+    while to < text.len() {
+        let wide = drawn_columns(text, to, char_after(text, to))
+        if wide > room { break }
+        room -= wide
+        to = char_after(text, to)
+    }
+    (from, to)
+}
+
+/// The keys of a note that mean something without Markdown. ⇥, and ↵ in the name, go on to the next field.
+fn snip_takes(c: Chord, one: bool) -> bool {
+    let m = c.mods
+    match c.key {
+        .Space | .Backspace | .Delete | .Left | .Right | .Home | .End => !m.ctrl
+        .Up | .Down => !m.ctrl && (!one || m.cmd)
+        .PageUp | .PageDown => !m.ctrl && !one
+        .Enter => !m.ctrl && !m.cmd && !one
+        .Char { ch } => if m.ctrl { !m.cmd && (ch == 97u32 || ch == 101u32) } else if !m.cmd || m.opt { false } else if m.shift { ch == 122u32 } else { ch == 97u32 || ch == 99u32 || ch == 118u32 || ch == 120u32 || ch == 122u32 }
+        _ => false
+    }
+}
+
+/// Does what `c` does in the box, all but the clipboard. True for ↑ in the first line, which leaves it.
+fn snip_key(mut b: SnipBox, c: Chord, cols: u64) -> bool {
+    let goal = b.goal
+    b.goal = .None
+    b.pad.settle()
+    if b.pad.press(c.key, c.mods) { return false }
+    if c.key is .Enter { b.pad.new_line(); return false }
+    let far: u64 = if c.key is .PageUp || c.key is .PageDown { 12 } else { 1 }
+    let at = b.pad.caret
+    let text = b.pad.text.clone()
+    let lines = snip_lines(text, cols, at, far)
+    let i = snip_line(lines, at)
+    let last = lines.len() - 1
+    let turns = c.key is .Up || c.key is .Down || far > 1
+    if turns {
+        if i == 0 && c.key is .Up && !c.mods.shift { return true }
+        let col = goal ?? drawn_columns(text, lines[i].0, std.num.min<u64>(at, lines[i].1))
+        b.goal = .Some(col)
+        at = if c.key is .Up || c.key is .PageUp { if i < far { 0 } else { snip_byte(text, lines, i - far, col.to_f32()) } } else if i + far > last { text.len() } else { snip_byte(text, lines, i + far, col.to_f32()) }
+    } else {
+        let from = lines[i].0
+        let words = from
+        // Home stops before the words, and from there goes on to where the line starts.
+        if line_from(text, from) == from { while words < lines[i].1 && is_blank(std.text.byte(text, words)) { words += 1 } }
+        let ends = c.key is .End || c.key is .Right || c.key == char_key(101u32)
+        at = if ends { snip_byte(text, lines, i, std.f32.INFINITY) } else if at > words { words } else { from }
+    }
+    b.pad.go(at, c.mods.shift)
+    false
+}
+
+fn in_snippet_form(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(f) = std.mem.replace<Option<SnippetForm>>(mut s.snips.form, .None) else { return false }
+    let closes = hear_form(mut s, mut f, msg)
+    if closes != .Some(true) {
+        if closes is .Some(_) {
+            f.sure = msg is .Escape
+            if f.sel != 1 { f.checked = true }
+            if f.sel == 2 && !(msg is .Snip(.Turn(_)) || msg is .Snip(.Lift)) { turn_text(s, mut f.text, 0.0, true) }
+            f.name.top = name_sight(s, f.name).0
+            f.stirred = 0
+            f.dark = false
+        }
+        s.snips.form = .Some(move f)
+    }
+    if closes is .Some(_) { cmds.focus(bar_id(s)) }
+    closes is .Some(_)
+}
+
+/// Whether the form closes, or none when `msg` is not for it.
+fn hear_form(mut s: State, mut f: SnippetForm, msg: Msg) -> Option<bool> {
+    let note = ""
+    // A name goes on in one line, however long it is.
+    let cols = if f.sel == 0 { 1_000_000 } else { snip_cols(s) }
+    match msg {
+        .Query(text) => if f.sel == 1 { f.keyword = text.clone(); f.checked = false }
+        .Snip(.Field(i)) => { f.settle(); f.sel = std.num.min<u64>(i, 2) }
+        .Snip(.Press(i, at, clicks, shift)) => {
+            f.settle()
+            f.sel = i
+            f.edit { mut b =>
+                b.goal = .None
+                match clicks { 2 => b.pad.pick_word(at), 3 => b.pad.pick_line(at), _ => { b.pad.go(at, shift); b.held = true } }
+            }
+        }
+        .Snip(.Pull(at)) => f.edit { mut b => if b.held && at != b.pad.caret { b.pad.go(at, true) } }
+        .Snip(.Lift) => { f.name.held = false; f.text.held = false }
+        .Snip(.Turn(by)) => turn_text(s, mut f.text, by, false)
+        .Snip(.Compose(text, caret)) => f.edit { mut b =>
+            b.goal = .None
+            if b.has_room(text.len()) { b.pad.compose(text, caret) } else { b.pad.settle(); note = b.limit() }
+        }
+        .Snip(.Write(text)) | .Snip(.Paste(text)) => {
+            let new = unix_text(text)
+            if f.sel == 0 { new = std.text.replace(new, "\n", " ") }
+            f.edit { mut b =>
+                b.goal = .None
+                if !b.has_room(new.len()) { b.pad.settle(); note = b.limit() } else if msg is .Snip(.Paste(_)) { b.pad.paste(new) } else { b.pad.write(new) }
+            }
+        }
+        .Snip(.Key(c)) => {
+            let letter = if c.key is .Char { ch } && c.mods.cmd && !c.mods.shift { ch } else { 0u32 }
+            if letter == 99u32 || letter == 118u32 || letter == 120u32 { f.settle(); s.snips.board = letter } else {
+                let leaves = false
+                f.edit { mut b => if (c.key is .Space || c.key is .Enter) && !b.has_room(1) { note = b.limit() } else { leaves = snip_key(mut b, c, cols) } }
+                if leaves { f.sel = 1 }
+            }
+        }
+        .Down => { f.settle(); f.sel = std.num.min<u64>(f.sel + 1, 2) }
+        .Up => { f.settle(); f.sel = std.num.max<u64>(f.sel, 1) - 1 }
+        .Complete => { f.settle(); f.sel = (f.sel + 1) % 3 }
+        .Open => { f.settle(); f.checked = true; if f.sel == 1 && keyword_refusal(s.snips.list, f.was.id, f.keyword) != "" { () } else if f.sel < 2 { f.sel += 1 } else if f.text.has_room(1) { f.text.pad.new_line() } else { note = f.text.limit() } }
+        .Snip(.Save) => {
+            f.settle()
+            let item = f.was.clone()
+            item.name = f.name.pad.text.clone()
+            item.keyword = f.keyword.clone()
+            item.text = f.text.pad.text.clone()
+            f.checked = true
+            note = save_snippet(mut s, item)
+            if note == "" { return .Some(true) }
+            f.sel = if name_refusal(s.snips.list, item) != "" { 0 } else if keyword_refusal(s.snips.list, item.id, item.keyword) != "" { 1 } else { 2 }
+            // The keyword says it in its own place.
+            if f.sel == 1 { note = "" }
+            s.cue = .Some(Cue.No)
+        }
+        .Escape => {
+            f.settle()
+            if !f.changed() || f.sure {
+                s.note = ""
+                s.rows = snippet_rows(s)
+                count_to(mut s, counted(s), true)
+                let i = s.sel
+                select(mut s, i)
+                return .Some(true)
+            }
+            note = "esc again to drop it"
+        }
+        // The panel goes away, and the input method then drops what it still composes.
+        .Toggle | .Focus(false) => { f.rest(); return .None }
+        .Erase | .OpenNth(_) | .Select(_) | .Menu | .Force | .Google | .Act(_) => {}
+        _ => return .None
+    }
+    // Said while the words still stand there, not first when they are to be saved.
+    f.edit { mut b => if note == "" && b.pad.text.len() > b.most { note = b.limit() } }
+    s.note = note
+    .Some(false)
+}
+
+/// Show examples, never read a clipboard, selection or clock during drawing.
+fn snip_sample(text: str, list: Vec<Snippet>) -> (str, u64) {
+    let end = ui.doc.boundary(text, std.num.min<u64>(2048, text.len()), .Before)
+    let out = ""
+    let n: u64 = 0
+    for part in link_parts(text[0..end], true) {
+        match part {
+            .Text(t) => out.push(t)
+            .Fill(b) => {
+                n += 1
+                let example = match b.source {
+                    .Typed => b.usual.clone() ?? asked_name(b)
+                    .Cursor => ""
+                    .Clipboard => "clipboard"
+                    .Selection => "selection"
+                    .Date => "today"
+                    .Time => "19:30"
+                    .DateTime => "today 19:30"
+                    .Day => "Saturday"
+                    .Uuid => "uuid"
+                    .Snippet => if list.find_index(|l| l.name == b.name) is .Some(k) { cut(list[k].text, 200) } else { b.name.clone() }
+                }
+                out.push(changed(example, b.changes, false, 2048))
+            }
+        }
+        if out.len() > 2048 { break }
+    }
+    (out, n)
+}
+
+/// The name in the search bar.
+fn draw_snip_name(s: State, f: SnippetForm, h: f32, font: ui.Font, lk: Look, mut v: ui.View<Msg>) {
+    let line = name_sight(s, f.name)
+    let em = v.measure_text("0", font)
+    v.stack("name", ui.Box { w: .Fill, h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        snip_row(f, 0, line, h, em, font, lk, mut v)
+        snip_caret(f, 0, snip_x(f.name.pad.text, line.0, f.name.pad.caret, em), 0.0, 0.0, h, font, lk, mut v)
+    }
+    v.describe(ui.SELECTED, "snippet name")
+    hear_box(f, 0, [line], ui.Rect { x: 0.0, y: 0.0, w: em, h }, mut v)
+}
+
+fn draw_snip_pad(s: State, f: SnippetForm, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let on = f.sel == 2
+    let line = line_h(s)
+    let b = f.text
+    let lines = snip_near(s, b.pad.text, b.top, 0.0)
+    let first = snip_line(lines, b.top)
+    let font = ui.Font.sized(text_pt(s), NOTE_FACE)
+    let em = v.measure_text("0", font)
+    // The text stands on a box of its own, so nothing in it lies on the glass.
+    let box = v.style(ui.Style { bg: .Some(c(lk.p.bg)), border: .Some(lk.flat().tint(lk.p.ink, if on { 0.4 } else { 0.16 })), border_w: 1.0, radius: 8.0, clip_children: true })
+    v.stack("pad", ui.Box { w: .Fill, h: .Fixed(h), style: box }) { mut v =>
+        let behind = std.num.clamp<f32>(b.moved - v.spring("at", b.moved, GLIDE), -h, h)
+        let top = TEXT_Y + behind - b.over - first.to_f32() * line
+        let from = first_seen(top, line, lines.len())
+        // A list may begin over the edge of the box, which cuts it off.
+        v.list("over", ui.Box { w: .Fill, h: .Fixed(h), pad: ui.Insets { left: TEXT_X } }, ui.ListAt { first: 0, end: 1, anchor: 0, top: top + from.to_f32() * line, sticky: .None, count: 1 }) { mut v =>
+            v.stack("in", strip(2.0 * h + 2.0 * line)) { mut v =>
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for i in from..lines.len() {
+                        if top + i.to_f32() * line >= h { break }
+                        v.stack("line$i", strip(line)) { mut v => snip_row(f, 2, lines[i], line, em, font, lk, mut v) }
+                    }
+                }
+                if on {
+                    let row = snip_line(lines, b.pad.caret)
+                    if b.pad.caret >= lines[from].0 && b.pad.caret <= lines[row].1 { snip_caret(f, 2, snip_x(b.pad.text, lines[row].0, b.pad.caret, em), b.down(row, first, line), b.down(from, first, line), line, font, lk, mut v) }
+                }
+            }
+        }
+    }
+    v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "snippet text")
+    hear_box(f, 2, lines, ui.Rect { x: TEXT_X, y: TEXT_Y - b.over - first.to_f32() * line, w: em, h: line }, mut v)
+}
+
+/// The bytes `line` of field `i`: the selection as a note has it, the words, and a line under what is being composed.
+fn snip_row(f: SnippetForm, i: u64, line: (u64, u64), h: f32, em: f32, font: ui.Font, lk: Look, mut v: ui.View<Msg>) {
+    let pad = if i == 0 { f.name.pad } else { f.text.pad }
+    let on = f.sel == i
+    let text = pad.text
+    let (a, z) = line
+    let (from, to) = pad.range()
+    if from < to && from <= z && (to > a || a == z && from == a) {
+        let x = snip_x(text, a, std.num.max<u64>(from, a), em)
+        block("chosen", ui.Rect { x, y: 0.0, w: snip_x(text, a, std.num.min<u64>(to, z), em) + (if to > z { 0.6 * em } else { 0.0 }) - x, h }, lk.tint(lk.p.accent, if on { 0.42 } else { 0.2 }), 3.0, mut v)
+    }
+    let ink = v.style(ui.Style { color: .Some(c(lk.p.ink)), font })
+    v.row("written", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        let caret: Option<u64> = if on && pad.caret >= a && pad.caret <= z { .Some(shown_text(text, a, pad.caret).len()) } else { .None }
+        if i == 0 { v.text("t", shown_text(text, a, z), ink) } else { snip_written(shown_text(text, a, z), caret, h, ink, lk.flat(), mut v) }
+    }
+    if pad.mark is .Some(m) && m.0 < z && m.1 > a {
+        let x = snip_x(text, a, std.num.max<u64>(m.0, a), em)
+        block("mark", ui.Rect { x, y: h * 0.86, w: snip_x(text, a, std.num.min<u64>(m.1, z), em) - x, h: 1.0 }, c(lk.p.accent), 0.0, mut v)
+    }
+}
+
+/// The caret of field `i` in a line `y` down the text, which glides and blinks as in a note. `base`: how far down the
+/// box around it starts, taken off only after the glide, so that scrolling does not move the caret off its line.
+fn snip_caret(f: SnippetForm, i: u64, x: f32, y: f32, base: f32, h: f32, font: ui.Font, lk: Look, mut v: ui.View<Msg>) {
+    let tall = std.f32.round(font.size_pt * 1.42)
+    let at = v.spring("cx$i", x, CARET)
+    let down = v.spring("cy$i", y + (h - tall) / 2.0, CARET)
+    if !f.dark && down >= base { block("caret", ui.Rect { x: std.num.max<f32>(0.0, std.f32.round(at) - 1.0), y: down - base, w: 2.0, h: tall }, c(lk.p.accent), 1.0, mut v) }
+}
+
+fn snip_x(text: str, from: u64, at: u64, em: f32) -> f32 { em * drawn_columns(text, from, at).to_f32() }
+
+/// What the keys and the mouse do in field `i`. `cell`: where the first of `lines` starts, and how large a letter is.
+fn hear_box(f: SnippetForm, i: u64, lines: Vec<(u64, u64)>, cell: ui.Rect, mut v: ui.View<Msg>) {
+    let b = if i == 0 { f.name } else { f.text }
+    let (held, sure) = (b.held, f.sure)
+    // Only the words around the box go along: the whole text would be copied for each frame.
+    let from = lines[0].0
+    let words = b.pad.text[from..lines[lines.len() - 1].1].clone()
+    let near: Vec<(u64, u64)> = []
+    for (a, z) in lines { near.push((a - from, z - from)) }
+    v.on_input { move ev =>
+        let row = std.num.clamp<f32>(std.f32.floor((ev.y - cell.y) / cell.h), 0.0, near.len().to_f32() - 1.0).to_u64()
+        let col = (ev.x - cell.x) / cell.w
+        match ev.kind {
+            .Down { button, clicks } => if button is .Left { .Send(Msg.Snip(.Press(i, from + snip_byte(words, near, row, col), clicks, ev.mods.shift))) } else { .Pass }
+            .Move => if held { .Send(Msg.Snip(.Pull(from + snip_byte(words, near, row, col)))) } else { .Pass }
+            .Up { .. } | .Cancel => if held { .Send(Msg.Snip(.Lift)) } else { .Pass }
+            .Wheel { dy, .. } => if i == 0 || dy == 0.0 { .Pass } else { .Send(Msg.Snip(.Turn(dy))) }
+            // Any key takes back the first of two escs.
+            .Mods => if sure { .Send(Msg.Snip(.Lift)) } else { .Pass }
+            .Text { text } => .Send(Msg.Snip(.Write(text)))
+            .Composing { text, caret } => .Send(Msg.Snip(.Compose(text, caret)))
+            .Key { key, repeat } => if repeat && key is .Escape { .Take } else if snip_takes(Chord { key, mods: ev.mods }, i == 0) { .Send(Msg.Snip(.Key(Chord { key, mods: ev.mods }))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// What stands under the keyword, whether it is why the keyword cannot stay, and whether it is worth a look.
+fn keyword_words(s: State, f: SnippetForm) -> (str, bool, bool) {
+    if f.keyword == "" || !f.checked { return ("starts with a sign, 2 to 32 characters", false, false) }
+    let no = keyword_refusal(s.snips.list, f.was.id, f.keyword)
+    if no != "" { return (no, true, true) }
+    let odd = keyword_warning(f.keyword)
+    if odd == "" { ("finds it first in the list", false, false) } else { (odd, false, true) }
+}
+
+fn draw_snippet_form(s: State, f: SnippetForm, lk: Look, mut v: ui.View<Msg>) {
+    let w = inner_w(s)
+    let about = 20.0 * lk.k
+    let (h, top) = snip_room(s)
+    let lay = lay_out(["", "", " "], lk.row, about, 0.0, top)
+    let (sample, n) = snip_sample(f.text.pad.text, s.snips.list)
+    let empty = f.text.pad.text == ""
+    v.col("snippet", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        v.stack("fields", strip(top)) { mut v =>
+            selection("sel_snip", window_at(lay, 0.0, 0.0), f.sel, ui.Size { w, h: top }, false, lk, mut v)
+            v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in 0..3u64 {
+                    let value = if i == 0 { f.name.pad.text.clone() } else if i == 1 { f.keyword.clone() } else if n == 1 { "1 part to fill in" } else if n > 1 { "$n parts to fill in" } else { "" }
+                    form_field(s, i, f.sel == i, SNIP_FIELDS[i], value, if i == 2 && !empty { "" } else { "none" }, .Snip(.Field(i)), lk.on_row(i == f.sel), mut v)
+                    if i == 1 {
+                        let (words, no, stands_out) = keyword_words(s, f)
+                        v.row("about", ui.Box { w: .Fill, h: .Fixed(about), pad: ui.Insets { left: if no { 22.0 - 2.0 * DROP_X } else { 22.0 } } }) { mut v =>
+                            if no { v.canvas_static("no", ui.Size { w: 2.0 * DROP_X, h: about }) { mut cx => draw_drop(mut cx, 0.4 * about, 0.0, about, c(lk.p.accent)) } }
+                            v.text("word", cut(words, ((w - 32.0) / lk.em).to_u64()), if stands_out { lk.text } else { lk.muted })
+                        }
+                    }
+                }
+            }
+        }
+        draw_snip_pad(s, f, h, lk, mut v)
+        let left = room(s) - top - h - 10.0
+        if left >= line_h(s) {
+            v.col("preview", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 8.0, left: 22.0 } }) { mut v =>
+                if empty {
+                    snippet_prose(s, "write {date} for today", w - 34.0, left, lk, mut v)
+                } else if left >= 2.0 * line_h(s) {
+                    v.text_box("title", "it pastes", .Fill, .Fixed(line_h(s)), lk.muted)
+                    snippet_prose(s, sample, w - 34.0, left - line_h(s), lk, mut v)
+                }
+            }
+        }
+    }
+}
+
+test "snippet form keeps newlines, editing inside a line and confirming discard" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, Snippet {})
+    assert snippet_label(s) == "new snippet"
+    assert in_snippet_form(mut s, .Snip(.Write("Greeting")), mut cmds)
+    assert snippet_bar(s) == "Greeting"
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Query(";hi"), mut cmds)
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("Chào ")), mut cmds)
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("Mai")), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Press(2, 0, 1u32, false)), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("!")), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS })), mut cmds)
+    assert s.snips.form is .Some(f) && f.text.pad.text == "Chào \nMai" && f.keyword == ";hi"
+    assert in_snippet_form(mut s, .Escape, mut cmds)
+    assert s.snips.form is .Some(armed) && armed.sure
+    assert in_snippet_form(mut s, .Escape, mut cmds)
+    assert s.snips.form is .None && s.snips.list.len() == 0
+}
+
+test "the lines around the caret are those of the whole text" {
+    let long = std.text.repeat("ngày mai ", 9)
+    for text in ["", "\n", "a", "a\n", "\n\na\n\n", "one\n$long\n\ntwo\n$long$long\nthree", "$long\n", std.text.repeat("ngày mai ", 900), std.text.repeat("mai", 1500)] {
+        let whole = snip_lines(text, 12, 0, 9999)
+        for at in 0..=text.len() {
+            if splits_char(text, at) || text.len() > 1000 && at % 61 != 0 && at + 3 < text.len() { continue }
+            let near = snip_lines(text, 12, at, 1)
+            let row = snip_line(whole, at)
+            let here = snip_line(near, at)
+            assert near[here] == whole[row]
+            assert (here == 0) == (row == 0) && (here + 1 == near.len()) == (row + 1 == whole.len())
+            if row > 0 { assert near[here - 1] == whole[row - 1] }
+            if row + 1 < whole.len() { assert near[here + 1] == whole[row + 1] }
+        }
+    }
+}
+
+test "snippet preview omits the cursor without fetching private values" {
+    let (sample, n) = snip_sample("{name}\n{cursor}{clipboard} {selection}", [])
+    assert sample == "name\nclipboard selection" && n == 4
+}
+
+test "invalid snippet stays open on save" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, Snippet { name: "Empty" })
+    assert in_snippet_form(mut s, .Snip(.Save), mut cmds)
+    assert s.snips.form is .Some(_) && s.note != ""
+}
+
+test "a held esc never drops a snippet that is not saved, a new press does" {
+    provide { ui.WindowHost } {
+        for sel in 0..3u64 {
+            let s = test_state([])
+            open_snippet_form(mut s, Snippet { id: 1, name: "Letter", text: "Dear Mai" })
+            let f = new_snippet_form(Snippet { id: 1, name: "Letter", text: "Dear Mai" })
+            f.text.pad.write(",")
+            f.sel = sel
+            s.snips.form = .Some(f)
+            let _ = press_keys(mut s, 27, 0u32, 5)
+            assert s.snips.form is .Some(f) && f.sure && f.text.pad.text == "Dear Mai,"
+            // Leaving and coming back asks again.
+            open_view(mut s, View.Open)
+            open_view(mut s, View.Snippets)
+            let _ = press_keys(mut s, 27, 0u32, 0)
+            assert s.snips.form is .Some(again) && again.sure
+            let _ = press_keys(mut s, 27, 0u32, 0)
+            assert s.snips.form is .None
+        }
+    }
+}
+
+test "opening another snippet does not replace an unsaved draft" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, Snippet { id: 1, name: "Letter" })
+    assert in_snippet_form(mut s, .Snip(.Write(", not sent")), mut cmds)
+    open_snippet_form(mut s, Snippet { id: 2, name: "Reply" })
+    assert s.snips.form is .Some(f) && f.was.id == 1 && f.name.pad.text == "Letter, not sent"
+    assert s.note != ""
+}
+
+test "the text of a snippet stands on a box that no glass shows through" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.liquid = true
+        open_snippet_form(mut s, Snippet { name: "Letter", text: "Dear Mai" })
+        s.glass = Glazing { on: true, k: 1.0 }
+        let y = 19.0 + head_h(s) + 3.0 * row_h(s) + 20.0 * zoom(s) + line_h(s) + 20.0
+        assert panel_pixel(s, 300.0, y) == [10u8, 10u8, 10u8, 255u8]
+    }
+}

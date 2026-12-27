@@ -25,9 +25,13 @@ fn timed(program: str, args: Vec<str>) -> (Vec<str>, u64) needs { std.sys.Proces
     let b = std.perf.now_ns()
     let out = std.sys.run_bytes(cmd, 512_000_000) catch { std.sys.IoError { .. } => return ([], 0) }
     let took = std.perf.now_ns() - b
+    (lines_in(out.stdout.view_of()), took)
+}
+
+fn lines_in(bytes: [u8]) -> Vec<str> {
     let lines: Vec<str> = []
-    for l in std.text.split(std.text.from_utf8_lossy(out.stdout.view_of()), "\n") { if l.len() > 0 { lines.push(l.clone()) } }
-    (lines, took)
+    for l in std.text.split(std.text.from_utf8_lossy(bytes), "\n") { if l.len() > 0 { lines.push(l.clone()) } }
+    lines
 }
 
 fn joined(text: str, with: str) -> str {
@@ -37,7 +41,7 @@ fn joined(text: str, with: str) -> str {
 }
 
 /// One line for a tool: its times, how often the wanted file was first, in the first five, and there at all.
-fn run_tool(name: str, root: str, count: u64, rounds: u64, most: u64, tool: u64, names: str) needs { std.sys.Stdio, std.sys.Process } {
+fn run_tool(name: str, root: str, count: u64, rounds: u64, most: u64, tool: u64, names: str) needs { std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc } {
     let (_, wanted) = made_paths(count, SEED)
     let list = asks()
     let times: Vec<u64> = []
@@ -64,7 +68,7 @@ fn run_tool(name: str, root: str, count: u64, rounds: u64, most: u64, tool: u64,
     say("$name,${spread(mut times)},runs=${times.len()},first=$first,top5=$five,found=$there,of=$n")
 }
 
-fn run_tools(root: str, count: u64, rounds: u64, slow: u64, names: str) needs { std.sys.Stdio, std.sys.Process } {
+fn run_tools(root: str, count: u64, rounds: u64, slow: u64, names: str) needs { std.sys.Stdio, std.sys.Process, std.sys.ProcSys, std.os.Libc } {
     say("tool,p50_ms,p95_ms,p99_ms,max_ms")
     run_tool("fd -uu -i a.*b", root, count, rounds, 48, 0, names)
     run_tool("fzf --scheme=path --filter < list", root, count, rounds, 48, 1, names)
@@ -72,14 +76,59 @@ fn run_tools(root: str, count: u64, rounds: u64, slow: u64, names: str) needs { 
     run_tool("find -iname *a*b*", root, count, 1, slow, 3, names)
 }
 
-/// fzf needs a shell for `<` and `|`: Blood gives a program no file and no other program as its input, and
-/// passing the list on from here would change the times. The words and paths go in as `$1` and `$2`, so the
-/// shell never reads them as commands.
-fn call(tool: u64, q: str, root: str, names: str) -> (Vec<str>, u64) needs { std.sys.Process } {
+/// `<` and `|` without a shell. A program started with `.Inherit` reads what is open here as file 0, and what
+/// is opened next gets the lowest free number. So no byte of a list passes through this process.
+fn fzf_reads(names: str, q: str) -> (Vec<str>, u64) needs { std.sys.Process, std.os.Libc } {
+    let b = std.perf.now_ns()
+    if !open_input(names) { return ([], 0) }
+    let (out, took) = fzf(q, b)
+    (lines_in(out.view_of()), took)
+}
+
+fn fzf_reads_fd(root: str, q: str) -> (Vec<str>, u64) needs { std.sys.Process, std.sys.ProcSys, std.os.Libc } {
+    let b = std.perf.now_ns()
+    close_file(0)
+    let ends = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe(mut ends) catch { std.os.Errno { .. } => return ([], 0) }
+    if ends.read != 0 { return ([], 0) }
+    let cmd = std.sys.command("fd")
+    cmd.args = ["-uu", ".", root.clone()]
+    let fd = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: "/dev/fd/${ends.write}" }, stderr: .Null, own_group: false, reset_sigpipe: false }) catch { std.sys.IoError { .. } => return ([], 0) }
+    // fzf sees the end of the list only when nobody else can still write to it.
+    close_file(ends.write)
+    let (out, _) = fzf(q, b)
+    let _ = std.sys.IoChild.wait(move fd) catch { std.sys.IoError { .. } => return ([], 0) }
+    // A shell also waits for both.
+    let took = std.perf.now_ns() - b
+    (lines_in(out.view_of()), took)
+}
+
+/// What fzf prints for what is open as our own input, timed from `b`.
+fn fzf(q: str, b: u64) -> (std.bytes.Bytes, u64) needs { std.sys.Process, std.os.Libc } {
+    defer { let _ = open_input("/dev/null") }
+    let cmd = std.sys.command("fzf")
+    cmd.args = ["--scheme=path", "--filter", q.clone()]
+    let out = std.bytes.Bytes.new()
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false })?
+        while (child.read_stdout_some(mut out) catch { std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); return (std.bytes.Bytes.new(), 0) } }) > 0 {}
+        let _ = std.sys.IoChild.wait(move child)?
+    } catch { std.sys.IoError { .. } => return (std.bytes.Bytes.new(), 0) }
+    (out, std.perf.now_ns() - b)
+}
+
+fn open_input(path: str) -> bool needs { std.os.Libc } {
+    close_file(0)
+    (std.os.Libc.open(path, std.os.O_RDONLY, 0) catch { std.os.Errno { .. } => return false }) == 0
+}
+
+fn close_file(raw: i32) needs { std.os.Libc } { std.os.close(std.os.from_raw(raw)) catch { std.os.Errno { .. } => {} } }
+
+fn call(tool: u64, q: str, root: str, names: str) -> (Vec<str>, u64) needs { std.sys.Process, std.sys.ProcSys, std.os.Libc } {
     match tool {
         0 => timed("/opt/homebrew/bin/fd", ["-uu", "-i", "--", joined(q, ".*"), root.clone()])
-        1 => timed("/bin/sh", ["-c", "exec fzf --scheme=path --filter \"$$1\" < \"$$2\"", "sh", q.clone(), names.clone()])
-        2 => timed("/bin/sh", ["-c", "fd -uu . \"$$2\" | fzf --scheme=path --filter \"$$1\"", "sh", q.clone(), root.clone()])
+        1 => fzf_reads(names, q)
+        2 => fzf_reads_fd(root, q)
         _ => timed("/usr/bin/find", [root.clone(), "-iname", "*${joined(q, "*")}*"])
     }
 }
