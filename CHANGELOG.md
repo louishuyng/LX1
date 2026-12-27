@@ -4,6 +4,7 @@ What changed for people who use Muỗi, newest first. The text under a version b
 
 ## Unreleased
 
+- **A guided first start** on a new Mac: Muỗi shows its name, you choose the shortcut that opens it and try it in the dark, and you say where it may look for files. Skip any of it with <kbd>⌘S</kbd>. Nothing is lost: what you skipped waits on top of the list.
 - **Import from Raycast**: choose a quick links or snippets file, or a folder of scripts. Check the preview before pressing <kbd>↵</kbd>. Press <kbd>⌘Z</kbd> on the result to undo. Muỗi links to scripts and leaves the originals in place.
 - **Import on the quick links page**: a link whose name Muỗi already has is now left out and counted. Before, a different address came in as a second link with that name.
 - **Linked functions**: Muỗi runs the script by its real path. It looks for relative folders and nearby files beside the script, not beside the link.

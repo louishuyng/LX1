@@ -37,7 +37,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 
 | It stores | Where |
 |---|---|
-| Favorites, shortcuts, options, the look you chose and the window position | macOS defaults, `dev.louishuyng.muoi` |
+| Favorites, shortcuts, options, the look you chose and the window position, and that the first start is over | macOS defaults, `dev.louishuyng.muoi` |
 | The last 16 emoji you pasted, and the skin tone you chose | macOS defaults, `dev.louishuyng.muoi` |
 | The clipboard history: the last 300 items, or the number you chose, and your favorites | `~/Library/Application Support/dev.louishuyng.muoi/clipboard`, readable by your account only |
 | Your notes, as Markdown files | `~/Notes`, or the folder you chose. Muỗi makes it when you write the first note |
