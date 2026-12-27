@@ -126,6 +126,7 @@ class Page:
         self.start, self.level, _, self.anchor = file.heads[k]
         self.end = next((i for i, level, _, _ in file.heads[k + 1:] if level <= self.level), len(file.lines))
         self.toc, self.clip = [], fields.get("clip")
+        self.words = " ".join([self.title, self.about] + fields.get("words", []))
 
 
 class Docs:
@@ -147,6 +148,9 @@ class Docs:
         at, path, waits = fields["at"], fields["file"], fields.get("waits")
         if not re.match(r"/([a-z0-9-]+/)+$", at):
             raise Stop("site/pages.json: %s: an address is made of a-z, 0-9 and -, and ends in /" % at)
+        words = fields.get("words", [])
+        if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+            raise Stop("site/pages.json: %s: \"words\" is a list of words" % at)
         k = None
         if os.path.isfile(os.path.join(ROOT, path)):
             k = next((k for k, h in enumerate(self.file(path).heads) if h[2] == fields["heading"]), None)
@@ -559,9 +563,9 @@ class Site:
                   data={"@context": "https://schema.org", "@graph": [site, app]})
 
     def lists(self):
-        index = [[p.at, p.name, p.asks, p.group, [[name, text] for _, name, text in p.toc]] for p in self.docs.pages]
+        index = [[p.at, p.name, p.asks, p.group, [[name, text] for _, name, text in p.toc], p.words] for p in self.docs.pages]
         index += [["/store/", "Extension store", "Every extension, and what it touches.", "Store", []]]
-        index += [["/store/%s/" % d["id"], d["title"], d["about"], "Store", []] for d in self.store.items]
+        index += [["/store/%s/" % d["id"], d["title"], d["about"], "Store", [], " ".join(d["words"])] for d in self.store.items]
         self.write("search.json", json.dumps(index, ensure_ascii=False, separators=(",", ":")))
         rows = "".join("<url><loc>%s</loc><lastmod>%s</lastmod></url>\n" % (escape(at), day) for at, day in self.sitemap)
         self.write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n%s</urlset>\n' % rows)

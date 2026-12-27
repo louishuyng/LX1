@@ -48,6 +48,7 @@ Write it in `docs/`, then give it an entry in `pages.json`.
 - `"waits": true` is for a page that is not written yet. It is left out everywhere until its heading is there. Then it appears, and the build asks you to remove the line.
 - Without `waits`, a missing file or heading stops the build.
 - `"clip": ["monitor", "What it shows."]` puts a clip above the text. It loads and plays once when it is in view. With Reduce Motion or Save Data only the still is there, and the controls play it.
+- `"words": ["telex", "uninstall"]` is what people type into the search and the page does not say in its name, `asks`, `title`, `about` or headings. Add a word only when the page answers it.
 - Links between files stay as they are on GitHub, such as `functions.md#answers`. The build finds the page that shows the heading. What the site does not show is linked on GitHub.
 
 The docs may use headings, paragraphs, lists, tables, quotes, `> [!NOTE]`, `> [!WARNING]`, bold, emphasis, code, links, `<kbd>`, `<sub>`, and PNG or WebP pictures with words that say what they show. Code is `sh`, `json`, `python`, `ruby` or `text`. A line of JSON with `"show"` gets its screen drawn above it.
