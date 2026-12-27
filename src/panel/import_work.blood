@@ -1,0 +1,319 @@
+/// Files and folders chosen on the import page. Only the functions thread touches them.
+namespace muoi
+
+@derive(Copy, Eq) pub enum Bring { Links, Snippets, Scripts }
+@derive(Copy, Eq) pub enum BringAction { Enter, Tick, All, Undo, Copy }
+
+pub struct Incoming {
+    name: str
+    body: str = ""
+    sub: str = ""
+    why: str = ""
+    code: str = ""
+    no: bool = false
+    tick: bool = true
+    known: bool = false
+    keyword: str = ""
+    file: str = ""
+    hash: str = ""
+    stamp: i64 = 0
+    link: Option<QuickLink> = .None
+    snippet: Option<Snippet> = .None
+}
+
+pub struct Batch {
+    kind: Bring = Bring.Links
+    path: str = ""
+    items: Vec<Incoming> = []
+    done: bool = false
+    error: str = ""
+    title: str = ""
+    how: str = ""
+    folders: u64 = 0
+}
+
+pub struct ImportWork {
+    batch: Batch
+    dir: str = ""
+    links: Vec<QuickLink> = []
+    snips: Vec<Snippet> = []
+    now: i64 = 0
+    /// The functions Muỗi has listed. Their scripts may lie outside the chosen folder, so the import opens none.
+    titles: Vec<str> = []
+}
+
+fn coming(b: Batch) -> u64 { b.items.count(|r| !r.no && r.tick) }
+fn bring_name(kind: Bring) -> str { match kind { .Links => "quick links", .Snippets => "snippets", .Scripts => "scripts" } }
+
+fn decline(mut r: Incoming, sub: str, why: str) {
+    r.no = true
+    r.sub = sub.clone()
+    r.why = why.clone()
+}
+
+/// `known`: Muỗi has just this one. `twice`: Muỗi has none, but an earlier row of what was chosen has the name.
+fn name_taken(mut r: Incoming, known: bool, twice: bool, what: str) {
+    r.known = known
+    if known { decline(mut r, "it is in Muỗi already", "It came over before.") } else if twice { decline(mut r, "the name is taken", "The ${if what == "function" { "folder" } else { "file" }} has this name twice.") } else {
+        decline(mut r, "the name is taken", "Muỗi has a $what with this name. Rename one of the two, then choose the file again.")
+    }
+}
+
+fn preview_rows(mut w: ImportWork) needs { std.sys.Fs } {
+    let kind = w.batch.kind
+    let links = kind == Bring.Links
+    let file = read_export(w.batch.path, links)
+    let name = bring_name(kind)
+    let run = "In Raycast, run Export ${if links { "Quicklinks" } else { "Snippets" }}, then choose the file it saves."
+    w.batch.how = run.clone()
+    if file.why == BACKUP_REFUSAL {
+        w.batch.error = "that is a .rayconfig"
+        w.batch.title = file.why.clone()
+        w.batch.how = "It is locked, and holds far more than $name. $run"
+        return
+    }
+    if file.wrong {
+        let real = if links { "snippets" } else { "quick links" }
+        w.batch.error = "it holds $real"
+        w.batch.title = "This file holds $real"
+        w.batch.how = "Choose it in the row $real. $run"
+        return
+    }
+    if file.why == UNREADABLE {
+        w.batch.error = UNREADABLE
+        w.batch.title = "Muỗi could not read ${file_name(w.batch.path)}"
+        w.batch.how = "Muỗi reads files of up to ${(if links { LINKS_LIMIT } else { SNIPPET_FILE_LIMIT }) / 1048576} MB. $run"
+        return
+    }
+    if !file.rows.any(|r| r.name != "") {
+        w.batch.error = "no $name in that file"
+        w.batch.title = "No $name in ${file_name(w.batch.path)}"
+        return
+    }
+    let before = (w.links.len(), w.snips.len())
+    for row in file.rows {
+        let r = Incoming { name: cut(on_one_line(row.name), 256), body: cut(row.body, 1000) }
+        let one = ExportFile { rows: [row.clone()] }
+        if r.name == "" {
+            r.name = "a name is missing"
+            decline(mut r, "a name is missing", "Muỗi cannot read this row.")
+        } else if links {
+            let unsafe_part = false
+            let count = import_quick_links(mut w.links, one, mut unsafe_part)
+            if count.0 > 0 {
+                r.link = .Some(w.links[w.links.len() - 1].clone())
+            } else if unsafe_part {
+                decline(mut r, "a snippet would go online", "It puts the text of a snippet into a web address, so that text would leave this Mac.")
+            } else if scheme_of(row.body) == "javascript" {
+                decline(mut r, "it runs code", "A link that starts with javascript: runs code. Muỗi opens none of these.")
+            } else if w.links.any(|l| l.name == row.name) {
+                let had = w.links[0..before.0].find_index(|l| l.name == row.name)
+                name_taken(mut r, had is .Some(i) && w.links[i].link == row.body, had is .None, "quick link")
+            } else {
+                let why = link_refusal(row.body) ?? "$MOST_LINKS links is the most"
+                decline(mut r, why, why)
+            }
+        } else {
+            let count = take_snippets(mut w.snips, one, w.now) ?? (0u64, 1u64, 0u64)
+            if count.0 > 0 {
+                let saved = w.snips[w.snips.len() - 1]
+                r.snippet = .Some(saved.clone())
+                r.keyword = if count.2 == 0 { saved.keyword.clone() } else if row.keyword == "" { "none" } else { "none, not ${cut(row.keyword, 32)}" }
+                if count.2 > 0 && row.keyword != "" {
+                    r.sub = "comes without its keyword"
+                    let why = keyword_refusal(w.snips, saved.id, row.keyword)
+                    if std.text.is_alphanumeric(std.text.decode_char(row.keyword, 0).c) {
+                        r.why = "Its keyword ${cut(row.keyword, 32)} starts with a letter. In Muỗi a keyword starts with a sign, such as ;${cut(row.keyword, 32)}. You can add one later."
+                    } else if w.snips.find_index(|a| a.keyword != "" && a.keyword != row.keyword && (a.keyword.starts_with(row.keyword) || row.keyword.starts_with(a.keyword))) is .Some(i) {
+                        let same = w.snips[i].keyword
+                        r.why = "Its keyword ${cut(row.keyword, 32)} starts the same as $same, so ${if same.len() > row.keyword.len() { same } else { cut(row.keyword, 32) }} could never be typed. You can add a new one later."
+                    } else { r.why = "$why. You can add one later." }
+                }
+            } else if w.snips.any(|l| l.name == row.name) {
+                let had = w.snips[0..before.1].find_index(|l| l.name == row.name)
+                name_taken(mut r, had is .Some(i) && w.snips[i].text == row.body, had is .None, "snippet")
+            } else {
+                let why = snippet_refusal(w.snips, Snippet { name: row.name.clone(), text: row.body.clone() })
+                if w.snips.len() >= SNIPPET_FILE_ROWS || why == "" { decline(mut r, "the list is full", "Muỗi keeps at most 1,000 snippets.") }
+                else { decline(mut r, if why == parts_error(link_parts(row.body, true)) { "one part has no answer here" } else { why }, why) }
+            }
+        }
+        w.batch.items.push(move r)
+    }
+    w.links.truncate(before.0)
+    w.snips.truncate(before.1)
+    if file.skipped > 0 { w.batch.items.push(Incoming { name: "${file.skipped} more", sub: "the list is full", no: true }) }
+}
+
+/// `path` as Terminal takes it. Only a plain one can start with ~.
+fn shell_path(path: str, home: str) -> str {
+    for i in 0..path.len() {
+        let b = std.text.byte(path, i)
+        if !(b >= 97u8 && b <= 122u8 || b >= 65u8 && b <= 90u8 || b >= 45u8 && b <= 57u8 || b == 95u8) { return "'${std.text.replace(path, "'", "'\\''")}'" }
+    }
+    short_path(path, home)
+}
+
+fn file_taken(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.lstat(path) catch { std.sys.IoError { kind, .. } => return !(kind is .NotFound) }
+    true
+}
+
+fn preview_scripts(mut b: Batch, titles: Vec<str>, home: str) needs { std.sys.Fs } {
+    let root = functions_dir(home)
+    let entries = std.sys.Fs.list(b.path) catch { std.sys.IoError { .. } => {
+        b.error = "could not read that folder"
+        b.title = "Muỗi could not read ${file_name(b.path)}"
+        b.how = "Choose a folder that you can open in Finder."
+        return
+    } }
+    let skipped = 0u64
+    let total = titles.len()
+    for e in entries {
+        if e.hidden || e.name.starts_with(".") || is_backup(e.name) { continue }
+        if e.kind is .Dir { b.folders += 1; continue }
+        if b.items.len() >= MOST_FUNCTIONS { skipped += 1; continue }
+        let path = "${b.path}/${e.name}"
+        let target = "$root/${e.name}"
+        let r = Incoming { name: e.name.clone(), file: e.name.clone() }
+        if e.name.contains(".template.") {
+            decline(mut r, "its blanks are empty", "A template has values to fill in first. Raycast leaves it out too.")
+        } else if e.kind is .File {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MOST_FN_BYTES) catch { std.sys.IoError { .. } => {
+                decline(mut r, "could not read that file", "Muỗi reads files of up to 1 MB.")
+                b.items.push(move r)
+                continue
+            } }
+            let text = std.text.from_utf8_lossy(bytes.view_of())
+            if read_function(e.name, text) is .Some(f) {
+                r.name = cut(f.title, 256)
+                r.body = cut(f.about, 1000)
+                r.hash = script_hash(path, bytes.view_of())
+                let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => continue }
+                if f.wrong != "" {
+                    decline(mut r, f.wrong, f.wrong)
+                    if f.runs == "" { r.code = "#!/bin/sh" }
+                } else if info.mode & 0o100 == 0 {
+                    decline(mut r, "it may not run yet", "Muỗi changes no file of yours. Type this in Terminal, then choose the folder again.")
+                    r.code = "chmod +x ${shell_path(path, home)}"
+                } else if file_taken(target) {
+                    let to = std.sys.Fs.read_link(target) catch { std.sys.IoError { .. } => "" }
+                    if to == path { name_taken(mut r, true, false, "function") } else { decline(mut r, "the file name is taken", "Muỗi has a file named ${e.name}. Rename one of the two, then choose the folder again.") }
+                } else if titles.contains(f.title) || b.items.any(|a| !a.no && a.name == f.title) {
+                    name_taken(mut r, false, !titles.contains(f.title), "function")
+                } else if total >= MOST_FUNCTIONS {
+                    decline(mut r, "the list is full", "$MOST_FUNCTIONS functions is the most.")
+                } else {
+                    total += 1
+                    if text.contains("@raycast.refreshTime") {
+                        r.sub = "runs only when you run it"
+                        r.why = "Raycast runs it again on a timer. Muỗi runs it only when you do."
+                    }
+                    if text.contains("@raycast.icon ") { r.why = std.text.trim("${r.why} Muỗi uses the function icon.").clone() }
+                }
+            } else {
+                decline(mut r, "it has no title", "Without this line in the file there is no name to find it by.")
+                r.code = "# @raycast.title Notes"
+            }
+        } else if e.kind is .Symlink { decline(mut r, "it is a link", "it is a link") } else { continue }
+        b.items.push(move r)
+    }
+    if skipped > 0 { b.items.push(Incoming { name: "$skipped more", no: true, sub: "the list is full", why: "Muỗi looks at up to $MOST_FUNCTIONS files." }) }
+    if b.items.len() == 0 {
+        b.error = "no scripts in that folder"
+        b.title = "No scripts in ${file_name(b.path)}"
+        b.how = "Choose the folder that holds the script files themselves. Muỗi does not look into folders inside it."
+    }
+}
+
+fn preview_import(mut w: ImportWork, home: str) needs { std.sys.Fs } {
+    if w.batch.kind == Bring.Scripts { preview_scripts(mut w.batch, w.titles, home) } else { preview_rows(mut w) }
+    if w.batch.error != "" { return }
+    let was = w.batch.items.count(|r| r.known)
+    if was > 0 && coming(w.batch) == 0 {
+        let left = w.batch.items.len() - was
+        w.batch.error = "nothing new"
+        w.batch.title = "Nothing new in ${file_name(w.batch.path)}"
+        w.batch.how = "$was came over before.${if left == 0 { "" } else { " $left cannot come." }} Nothing comes twice."
+        w.batch.items.clear()
+    }
+}
+
+fn change_script(mut r: Incoming, from: str, root: str, undo: bool) -> bool needs { std.sys.Fs } {
+    let path = "$from/${r.file}"
+    let link = "$root/${r.file}"
+    if undo {
+        let info = std.sys.Fs.lstat(link) catch { std.sys.IoError { .. } => return false }
+        if !(info.kind is .Symlink) || info.modified.ns != r.stamp { return false }
+        let to = std.sys.Fs.read_link(link) catch { std.sys.IoError { .. } => return false }
+        if to != path { return false }
+        std.sys.Fs.remove(link) catch { std.sys.IoError { .. } => return false }
+    } else {
+        let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+        if !(info.kind is .File) || info.mode & 0o100 == 0 { return false }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MOST_FN_BYTES) catch { std.sys.IoError { .. } => return false }
+        if script_hash(path, bytes.view_of()) != r.hash { return false }
+        std.sys.Fs.symlink(path, link) catch { std.sys.IoError { .. } => return false }
+        let info = std.sys.Fs.lstat(link) catch { std.sys.IoError { .. } => return false }
+        r.stamp = info.modified.ns
+    }
+    true
+}
+
+/// The links in the index that loading passes over, which stay in it as they are. None when the index is not the one
+/// that supplied the current list: an unreadable or newer file is never replaced.
+fn index_rest(w: ImportWork) -> Option<Vec<QuickLink>> needs { std.sys.Fs } {
+    let path = "${w.dir}/index.json"
+    let links = w.batch.kind == Bring.Links
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, if links { LINKS_LIMIT } else { SNIPPET_FILE_LIMIT }) catch {
+        std.sys.IoError { kind, .. } => return if kind is .NotFound && w.links.len() == 0 && w.snips.len() == 0 { .Some([]) } else { .None }
+    }
+    if !links { return if read_snippet_index(bytes.view_of()) is .Some(list) && list == w.snips { .Some([]) } else { .None } }
+    let f = std.json.decode_bytes<LinkFile>(bytes.view_of()) catch { std.json.Bad { .. } => return .None }
+    let used: Vec<QuickLink> = []
+    let rest: Vec<QuickLink> = []
+    for l in f.list { if is_usable(l) { used.push(l.clone()) } else { rest.push(l.clone()) } }
+    if f.version == 1 && used == w.links { .Some(rest) } else { .None }
+}
+
+fn change_import(mut w: ImportWork, home: str, undo: bool) needs { std.sys.Fs, std.os.Libc } {
+    let kind = w.batch.kind
+    let root = functions_dir(home)
+    let rest: Vec<QuickLink> = []
+    let next = 1u64
+    if kind == Bring.Scripts {
+        if !undo { std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => { w.batch.error = "Muỗi may not write to its folder"; return } } }
+    } else {
+        let .Some(kept) = index_rest(w) else { w.batch.error = "the list changed, choose the file again"; return }
+        rest = move kept
+        for l in w.links { next = std.num.max<u64>(next, l.id + 1) }
+        for l in rest { if l.id < READY_ID { next = std.num.max<u64>(next, l.id + 1) } }
+    }
+    for i in 0..w.batch.items.len() {
+        if w.batch.items[i].no || !w.batch.items[i].tick { continue }
+        let changed = false
+        if kind == Bring.Scripts {
+            changed = change_script(mut w.batch.items[i], w.batch.path, root, undo)
+        } else if w.batch.items[i].link is .Some(l) {
+            if undo { let n = w.links.len(); w.links.retain(|a| a != l); changed = w.links.len() != n }
+            else if !w.links.any(|a| a.name == l.name) && w.links.len() < MOST_LINKS && next < READY_ID {
+                let one = l.clone()
+                one.id = next
+                next += 1
+                w.links.push(one.clone())
+                w.batch.items[i].link = .Some(move one)
+                changed = true
+            }
+        } else if w.batch.items[i].snippet is .Some(t) {
+            if undo { let n = w.snips.len(); w.snips.retain(|a| a != t); changed = w.snips.len() != n }
+            else if !w.snips.any(|a| a.id == t.id) && snippet_refusal(w.snips, t) == "" { w.snips.push(t.clone()); changed = true }
+        }
+        if !changed { decline(mut w.batch.items[i], "it changed", "Choose it again to see what changed.") }
+    }
+    if kind == Bring.Links {
+        let all = w.links.clone()
+        for l in rest { all.push(l.clone()) }
+        if std.json.encode(LinkFile { version: 1, list: all.clone() }).len() > LINKS_LIMIT || !save_links(w.dir, all) { w.batch.error = "could not save your links"; return }
+    } else if kind == Bring.Snippets && !save_snippets(w.dir, w.snips) { w.batch.error = "could not save your snippets"; return }
+    w.batch.done = !undo
+}

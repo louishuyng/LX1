@@ -1,0 +1,404 @@
+namespace muoi
+
+test "import preview changes nothing, skips taken names and undoes only unchanged items" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-bring")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for kind in [Bring.Links, Bring.Snippets] {
+            let path = "$home/list.json"
+            let field = if kind == Bring.Links { "link" } else { "text" }
+            let json = "[{\"name\":\"lamp\",\"$field\":\"~/lamp\"},{\"name\":\"lamp\",\"$field\":\"~/taken\"},{\"name\":\"tea\",\"$field\":\"~/tea\"},{\"name\":\"shop\",\"$field\":\"~/shop\"}]"
+            std.sys.Fs.write(path, std.bytes.of_str(json))?
+            let w = ImportWork { batch: Batch { kind, path: path.clone() }, dir: "$home/$field" }
+            preview_import(mut w, home)
+            assert w.links.len() == 0 && w.snips.len() == 0 && !std.sys.Fs.exists(w.dir)?
+            assert w.batch.items.len() == 4 && coming(w.batch) == 3
+            w.batch.items[2].tick = false
+            change_import(mut w, home, false)
+            assert w.batch.done && coming(w.batch) == 2
+            if kind == Bring.Links {
+                assert w.links.len() == 2 && !w.links[0].trusted
+                w.links[0].name = "edited"
+                assert save_links(w.dir, w.links)
+            } else {
+                assert w.snips.len() == 2
+                w.snips[0].favorite = true
+                assert save_snippets(w.dir, w.snips)
+            }
+            change_import(mut w, home, true)
+            assert !w.batch.done
+            if kind == Bring.Links { assert w.links.len() == 1 && w.links[0].name == "edited" } else { assert w.snips.len() == 1 && w.snips[0].favorite }
+        }
+    }
+}
+
+test "import scripts links only on return and never removes a replacement" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-bring")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/Lamp Shop"
+        let root = functions_dir(home)
+        std.sys.Fs.make_dir_all("$dir/nested")?
+        for name in ["one", "two", "not run", "a.template.sh"] {
+            std.sys.Fs.write("$dir/$name", std.bytes.of_str(new_script(name, [], "compact")))?
+            if name != "not run" { assert make_runnable("$dir/$name", false) == "" }
+        }
+        std.sys.Fs.write("$dir/note", std.bytes.of_str("#!/bin/sh"))?
+        std.sys.Fs.write("$dir/first", std.bytes.of_str("# @raycast.title No first line"))?
+        std.sys.Fs.write("$dir/archive.rayconfig", std.bytes.of_str(new_script("Never", [], "compact")))?
+        let w = ImportWork { batch: Batch { kind: Bring.Scripts, path: dir.clone() } }
+        preview_import(mut w, home)
+        assert coming(w.batch) == 2 && !std.sys.Fs.exists(root)?
+        assert w.batch.items.any(|r| r.code == "chmod +x '$dir/not run'")
+        assert !w.batch.items.any(|r| r.name == "Never")
+        change_import(mut w, home, false)
+        assert coming(w.batch) == 2 && std.sys.Fs.read_link("$root/one")? == "$dir/one"
+        let again = ImportWork { batch: Batch { kind: Bring.Scripts, path: dir.clone() } }
+        preview_import(mut again, home)
+        assert coming(again.batch) == 0
+        std.sys.Fs.remove("$root/one")?
+        std.sys.Fs.write("$root/one", std.bytes.of_str("kept"))?
+        change_import(mut w, home, true)
+        assert std.sys.Fs.exists("$root/one")? && !std.sys.Fs.exists("$root/two")?
+        assert std.sys.Fs.exists("$dir/one")? && std.sys.Fs.exists("$dir/two")?
+    }
+}
+
+test "import page uses the keyboard, its filtered actions and Escape without writing" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    do_deed(mut s, 2, mut cmds)
+    assert s.view == View.Import && s.rows.len() == 3
+    s.bring.batch.items = [Incoming { name: "one" }, Incoming { name: "two" }]
+    show_import(mut s)
+    on(mut s, .Act(.Bring(.Tick)), mut cmds)
+    assert coming(s.bring.batch) == 1
+    on(mut s, .Menu, mut cmds)
+    on(mut s, .Find("untick all"), mut cmds)
+    assert menu_rows(s).len() == 1
+    on(mut s, .Open, mut cmds)
+    assert coming(s.bring.batch) == 0
+    on(mut s, .Open, mut cmds)
+    assert s.note == "tick one first"
+    on(mut s, .Escape, mut cmds)
+    assert s.rows.len() == 3 && !s.bring.busy && s.links.list.len() == 0
+}
+
+test "import ignores a script replaced after preview and a taken file name" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-taken")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = functions_dir(home)
+        let dir = "$home/Lamp Shop"
+        std.sys.Fs.create_dir(dir)?
+        assert write_function(home, "day", new_script("Day", [], "compact")) == ""
+        for name in ["day", "night"] {
+            std.sys.Fs.write("$dir/$name", std.bytes.of_str(new_script("New $name", [], "compact")))?
+            assert make_runnable("$dir/$name", false) == ""
+        }
+        let w = ImportWork { batch: Batch { kind: Bring.Scripts, path: dir.clone() } }
+        preview_import(mut w, home)
+        assert coming(w.batch) == 1 && w.batch.items.any(|r| r.file == "day" && r.sub == "the file name is taken")
+        std.sys.Fs.write("$dir/night", std.bytes.of_str(new_script("Changed", [], "compact")))?
+        change_import(mut w, home, false)
+        assert coming(w.batch) == 0 && !std.sys.Fs.exists("$root/night")?
+        assert scan_functions(home)[0].title == "Day"
+    }
+}
+
+test "import return and undo save only the chosen snippets and preserve the tick marks" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-undo")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/snippets"
+        let path = "$home/list.json"
+        std.sys.Fs.write(path, std.bytes.of_str("[{\"name\":\"two\",\"text\":\"{browser-tab}\"},{\"name\":\"first\",\"text\":\"Hello {name}\",\"keyword\":\";ty\"},{\"name\":\"last\",\"text\":\"Thank you\",\"keyword\":\";t\"}]"))?
+        let s = test_state([])
+        let cmds = ui.Cmds.new<Msg>()
+        s.reduced = true
+        open_import(mut s, mut cmds)
+        on(mut s, .Down, mut cmds)
+        on(mut s, .Open, mut cmds)
+        assert s.bring.ask && s.bring.batch.kind == Bring.Snippets
+        s.bring.ask = false
+        s.bring.batch.path = path.clone()
+        for step in 0..3u64 {
+            if step == 1 {
+                assert s.bring.batch.items[2].sub == "comes without its keyword"
+                on(mut s, .OpenNth(1), mut cmds)
+                on(mut s, .Open, mut cmds)
+                assert s.bring.apply && s.snips.list.len() == 0
+            }
+            if step == 2 {
+                assert s.bring.batch.done && coming(s.bring.batch) == 1 && s.snips.list[0].wants.len() == 1
+                assert load_snippets(dir).list == s.snips.list
+                let again = ImportWork { batch: Batch { path: path.clone(), kind: Bring.Snippets }, snips: s.snips.list.clone() }
+                preview_import(mut again, home)
+                assert coming(again.batch) == 1 && again.batch.items[1].known
+                on(mut s, .Act(.Bring(.Undo)), mut cmds)
+                assert s.bring.apply
+            }
+            let work = ImportWork { batch: s.bring.batch.clone(), dir: dir.clone(), snips: s.snips.list.clone() }
+            hear_function(mut s, .Import(work_on_import(move work, home)), 1)
+        }
+        assert s.note == "undone" && !s.bring.batch.done && s.bring.began == 0
+        assert s.snips.list.len() == 0 && load_snippets(dir).list.len() == 0
+        assert coming(s.bring.batch) == 1 && !s.bring.batch.items[2].tick
+    }
+}
+
+test "import keeps a link that loading passes over, and gives no new link its id" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-rest")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/links"
+        let path = "$home/list.json"
+        let mine = QuickLink { id: 3, name: "docs", link: "~/docs" }
+        let odd = QuickLink { id: 4, name: "counter", link: "javascript:count()", opens: 9 }
+        assert save_links(dir, [mine.clone(), odd.clone()])
+        std.sys.Fs.write(path, std.bytes.of_str("[{\"name\":\"tea\",\"link\":\"~/tea\"}]"))?
+        let w = ImportWork { batch: Batch { path: path.clone() }, dir: dir.clone(), links: load_links(dir) }
+        assert w.links == [mine.clone()]
+        preview_import(mut w, home)
+        change_import(mut w, home, false)
+        assert w.batch.error == "" && w.links.len() == 2 && w.links[1].id == 5
+        let saved = std.json.decode_bytes<LinkFile>(std.sys.Fs.read_regular_bounded("$dir/index.json", 9999)?.view_of())?
+        assert saved.list == [mine.clone(), w.links[1].clone(), odd.clone()]
+        change_import(mut w, home, true)
+        let after = std.json.decode_bytes<LinkFile>(std.sys.Fs.read_regular_bounded("$dir/index.json", 9999)?.view_of())?
+        assert w.batch.error == "" && after.list == [mine, odd]
+        // A list that was saved by something else since is left as it is.
+        assert save_links(dir, [])
+        change_import(mut w, home, false)
+        assert w.batch.error == "the list changed, choose the file again" && load_links(dir).len() == 0
+    }
+}
+
+test "import tells a wrong file, a backup, one it cannot read and one with nothing new apart" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-wrong")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        std.sys.Fs.write("$home/words", std.bytes.of_str("[{\"name\":\"a\",\"text\":\"b\"}]"))?
+        std.sys.Fs.write("$home/prices", std.bytes.of_str("[{\"price\":3}]"))?
+        std.sys.Fs.write("$home/twice", std.bytes.of_str("[{\"name\":\"tea\",\"link\":\"~/tea\"},{\"name\":\"tea\",\"link\":\"~/tea\"}]"))?
+        std.sys.Fs.write("$home/large", std.bytes.of_str(std.text.repeat(" ", LINKS_LIMIT + 1)))?
+        std.sys.Fs.create_dir("$home/empty")?
+        let said: Vec<str> = []
+        for (name, kind) in [("words", Bring.Links), ("prices", Bring.Links), ("gone.rayconfig", Bring.Snippets), ("large", Bring.Links), ("empty", Bring.Scripts), ("gone", Bring.Scripts)] {
+            let w = ImportWork { batch: Batch { kind, path: "$home/$name" } }
+            preview_import(mut w, home)
+            assert w.batch.items.len() == 0 && w.batch.title != "" && w.batch.how != ""
+            said.push(w.batch.error.clone())
+        }
+        assert said == ["it holds snippets", "no quick links in that file", "that is a .rayconfig", "could not read that file", "no scripts in that folder", "could not read that folder"]
+        let w = ImportWork { batch: Batch { path: "$home/twice" }, dir: "$home/links" }
+        preview_import(mut w, home)
+        // The second one was never in Muỗi.
+        assert coming(w.batch) == 1 && !w.batch.items[1].known && w.batch.items[1].sub == "the name is taken" && w.batch.items[1].why == "The file has this name twice."
+        change_import(mut w, home, false)
+        let again = ImportWork { batch: Batch { path: "$home/twice" }, links: w.links.clone() }
+        preview_import(mut again, home)
+        assert again.batch.error == "nothing new" && again.batch.items.len() == 0
+    }
+}
+
+test "import of scripts goes into a linked functions folder, and names folders under the list" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-dots")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        std.sys.Fs.make_dir_all("$home/dotfiles")?
+        std.sys.Fs.make_dir_all("$home/scripts/old")?
+        std.sys.Fs.make_dir_all("$home/.config/muoi")?
+        std.sys.Fs.symlink("$home/dotfiles", functions_dir(home))?
+        std.sys.Fs.write("$home/scripts/tea", std.bytes.of_str("#!/bin/sh\n# @raycast.title Tea\n# @raycast.icon 🍵\n"))?
+        std.sys.Fs.write("$home/scripts/wait", std.bytes.of_str(new_script("Wait", [], "compact")))?
+        std.sys.Fs.symlink("$home/dotfiles", "$home/scripts/zip")?
+        assert make_runnable("$home/scripts/tea", false) == ""
+        let w = ImportWork { batch: Batch { kind: Bring.Scripts, path: "$home/scripts" } }
+        preview_import(mut w, home)
+        assert w.batch.items.len() == 3 && w.batch.items[2].sub == "it is a link" && w.batch.folders == 1 && w.batch.items[0].why == "Muỗi uses the function icon."
+        assert shell_path("$home/scripts/wait", home) == "~/scripts/wait" && shell_path("/a b/it's", home) == "'/a b/it'\\''s'"
+        let s = test_state([])
+        s.view = View.Import
+        s.home = home.clone()
+        s.bring.batch = w.batch.clone()
+        s.rows = import_rows(s.bring.batch)
+        assert std.text.replace(import_note(s)[0], " ", "").starts_with("1folderinside~/scripts.") && import_lay(s).h < room(s)
+        change_import(mut w, home, false)
+        assert w.batch.error == "" && std.sys.Fs.read_link("$home/dotfiles/tea")? == "$home/scripts/tea"
+        change_import(mut w, home, true)
+        assert !file_taken("$home/dotfiles/tea") && std.sys.Fs.exists("$home/scripts/tea")?
+    }
+}
+
+test "import of a second folder opens no script of the first" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-second")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for path in ["$home/first", "$home/second"] {
+            std.sys.Fs.create_dir(path)?
+            std.sys.Fs.write("$path/${file_name(path)}.sh", std.bytes.of_str(new_script("Lantern", [], "compact")))?
+            assert make_runnable("$path/${file_name(path)}.sh", false) == ""
+        }
+        let w = ImportWork { batch: Batch { kind: Bring.Scripts, path: "$home/first" } }
+        preview_import(mut w, home)
+        change_import(mut w, home, false)
+        assert w.batch.done && coming(w.batch) == 1
+        let s = test_state([])
+        hear_function(mut s, .Found(scan_functions(home)), 1)
+        s.bring.batch = Batch { kind: Bring.Scripts, path: "$home/second" }
+        for title in ["Lantern", "Changed"] {
+            std.sys.Fs.write("$home/first/first.sh", std.bytes.of_str(new_script(title, [], "compact")))?
+            let next = import_work(s, "", "")
+            preview_import(mut next, home)
+            assert "$title: ${coming(next.batch)} ${next.batch.items[0].why}" == "$title: 0 Muỗi has a function with this name. Rename one of the two, then choose the file again."
+        }
+    }
+}
+
+fn witness(seen: std.sync.Sink<str>, what: str, path: str) { assert seen.try_send("$what $path") is .Ok(_) }
+
+/// Passes each call on and tells what was looked at, by which call.
+priv layer FsWitness(seen: std.sync.Sink<str>): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } { witness(seen, "open", path); std.sys.Fs.open(path, how)? }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { witness(seen, "open", path); std.sys.Fs.read(path)? }
+    fn read_text(path: str) -> str fails { std.sys.IoError, std.Malformed } { witness(seen, "open", path); std.sys.Fs.read_text(path)? }
+    fn read_into(path: str, mut into: std.bytes.Bytes) fails { std.sys.IoError } { witness(seen, "open", path); std.sys.Fs.read_into(path, mut into)? }
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } { witness(seen, "list", dir); std.sys.Fs.list(dir)? }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { witness(seen, "stat", path); std.sys.Fs.stat(path)? }
+    fn exists(path: str) -> bool fails { std.sys.IoError } { witness(seen, "stat", path); std.sys.Fs.exists(path)? }
+    fn read_link(path: str) -> str fails { std.sys.IoError } { witness(seen, "link", path); std.sys.Fs.read_link(path)? }
+    fn resolve(path: str) -> str fails { std.sys.IoError } { witness(seen, "resolve", path); std.sys.Fs.resolve(path)? }
+    ..
+}
+
+test "import opens what was chosen and Muỗi's own folder, and nothing else" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-opens")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let root = functions_dir(home)
+        std.sys.Fs.make_dir_all(root)?
+        for (folder, title) in [("first", "Lantern"), ("second", "Tea")] {
+            std.sys.Fs.create_dir("$home/$folder")?
+            std.sys.Fs.write("$home/$folder/$folder.sh", std.bytes.of_str(new_script(title, [], "compact")))?
+            assert make_runnable("$home/$folder/$folder.sh", false) == ""
+        }
+        std.sys.Fs.symlink("$home/first/first.sh", "$root/first.sh")?
+        std.sys.Fs.write("$home/list.json", std.bytes.of_str("[{\"name\":\"lamp\",\"link\":\"~/first/first.sh\",\"text\":\"~/first/first.sh\"}]"))?
+        let news = std.sync.Channel.new<str>(64)
+        let seen = news.sink()
+        // The witness has to see the read that an import must not do.
+        provide { FsWitness(seen) } { assert scan_functions(home).len() == 1 }
+        let told: Vec<str> = []
+        while news.try_recv().ok() is .Some(line) { told.push(std.text.replace(line, home, "~")) }
+        assert told.contains("open ~/first/first.sh")
+        for kind in BRING_KINDS {
+            let scripts = kind == Bring.Scripts
+            let kind_name = bring_name(kind)
+            let path = if scripts { "~/second" } else { "~/list.json" }
+            let w = ImportWork { batch: Batch { kind, path: whole_path(path, home) }, dir: "$home/own", titles: ["Lantern"] }
+            for step in ["preview", "bring", "undo"] {
+                provide { FsWitness(seen) } { w = work_on_import(move w, home) }
+                assert w.batch.error == "" && coming(w.batch) == 1 && w.batch.done == (step == "bring")
+                told.clear()
+                while news.try_recv().ok() is .Some(line) { told.push(std.text.replace(line, home, "~")) }
+                if step == "preview" { assert std.text.join(told, "\n") == if scripts { "list ~/second\nopen ~/second/second.sh\nstat ~/second/second.sh\nstat ~/.config/muoi/functions/second.sh" } else { "open ~/list.json" } }
+                // Inside its own folder of functions Muỗi sees names and links, and opens no script.
+                told.retain(|t| !t.ends_with(" $path") && !t.contains(" $path/") && !t.contains(" ~/own") && !t.starts_with("stat ~/.config/muoi/functions") && !t.starts_with("link ~/.config/muoi/functions/"))
+                assert "$kind_name $step: $told" == "$kind_name $step: []"
+            }
+        }
+        seen.release()
+        news.release()
+    }
+}
+
+test "import with functions off asks for no list and still refuses a taken file name" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-off")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        assert write_function(home, "day", new_script("Day", [], "compact")) == ""
+        std.sys.Fs.create_dir("$home/scripts")?
+        for name in ["day", "night"] {
+            std.sys.Fs.write("$home/scripts/$name", std.bytes.of_str(new_script(name, [], "compact")))?
+            assert make_runnable("$home/scripts/$name", false) == ""
+        }
+        for on in [false, true] {
+            let s = test_state([])
+            s.features.retain(|f| f != Feature.Functions)
+            if on { s.features.push(Feature.Functions) }
+            s.view = View.Import
+            s.bring.batch = Batch { kind: Bring.Scripts, path: "$home/scripts" }
+            for step in ["preview", "bring", "undo"] {
+                s.bring.apply = step != "preview"
+                hear_import(mut s, work_on_import(import_work(s, "", ""), home), 1)
+                assert coming(s.bring.batch) == 1 && s.bring.batch.items.any(|r| r.file == "day" && r.sub == "the file name is taken")
+            }
+            assert s.fns.asks.len() == if on { 2 } else { 0 }
+        }
+    }
+}
+
+test "import of scripts refuses a title Muỗi has and stops at the most functions" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("muoi-most")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        for name in ["lamp", "tea", "rice"] {
+            std.sys.Fs.write("$home/$name", std.bytes.of_str(new_script(name, [], "compact")))?
+            assert make_runnable("$home/$name", false) == ""
+        }
+        for (had, comes, full) in [(1u64, 2u64, 0u64), (MOST_FUNCTIONS - 1, 1, 1), (MOST_FUNCTIONS, 0, 2)] {
+            let w = ImportWork { batch: Batch { kind: Bring.Scripts, path: home.clone() }, titles: ["lamp"] }
+            for i in 1..had { w.titles.push("function $i") }
+            preview_import(mut w, home)
+            assert w.batch.items.any(|r| r.name == "lamp" && r.sub == "the name is taken" && !r.known)
+            assert (had, coming(w.batch), w.batch.items.count(|r| r.sub == "the list is full")) == (had, comes, full)
+        }
+    }
+}
+
+// Left out by the builds that watch memory, as the one for snippets is. TURN_NS says why the limit is 40 ms here.
+@tag("tape") test "an import of a thousand snippets of 8 MB leaves every turn short" {
+    provide { ui.WindowHost, std.sys.Host, std.sys.HostTelemetry.Live } {
+        let s = test_state([])
+        let cmds = ui.Cmds.new<Msg>()
+        let body = std.text.repeat("lamp ", 1600)
+        let batch = Batch { kind: Bring.Snippets, path: "/lamps/list.json" }
+        for i in 0..1000u64 { batch.items.push(Incoming { name: "lamp $i", body: cut(body, 1000), snippet: .Some(Snippet { id: i + 1, name: "lamp $i", text: body.clone() }) }) }
+        open_import(mut s, mut cmds)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+        let names = ["the preview comes", "a key and its frame", "⌘A and its frame", "the work goes to the thread"]
+        let least: Vec<u64> = []
+        for _ in names { least.push(std.u64.MAX) }
+        for _ in 0..5u64 {
+            let work = ImportWork { batch: batch.clone() }
+            for t in 0..names.len() {
+                let start = cpu_now()
+                match t {
+                    0 => hear_import(mut s, std.mem.replace<ImportWork>(mut work, ImportWork { batch: Batch {} }), 1)
+                    1 => on(mut s, .Down, mut cmds)
+                    2 => on(mut s, .Act(.Bring(.All)), mut cmds)
+                    _ => { let job = ImportWork { batch: s.bring.batch.clone(), snips: s.snips.list.clone() }; assert job.batch.items.len() == 1000 }
+                }
+                if t < 3 { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) }
+                least[t] = std.num.min<u64>(least[t], cpu_now() - start)
+            }
+        }
+        for t in 0..names.len() {
+            std.sys.Stdio.eprintln("${names[t]}: ${least[t] / 1000} us of CPU")
+            assert least[t] < TURN_NS
+        }
+    }
+}
