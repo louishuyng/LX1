@@ -28,7 +28,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | When macOS last saw each app open | To have *suggestions* before it has learned any. Read once an hour and never saved |
 | The Markdown files in your notes folder, `~/Notes` until you choose another one | For *notes*: when Muỗi starts, each time the panel closes, and while a note or the list of notes is on screen. The text stays in memory for the search. The main list finds a note by its title only |
 | The files in `~/.config/muoi/extensions` | For *extensions*: the name of each one when the panel opens, and all its files right before it runs, to see whether they changed |
-| The files in `~/.config/muoi/functions`, up to 1 MB each, and the files that links there lead to | For *functions*: when Muỗi starts and each time the panel opens, to list them, and again right before one runs, to see whether it changed |
+| The files in `~/.config/muoi/functions`, up to 1 MB each, and the files that links there lead to | For *functions*: when Muỗi starts, each time the panel opens, when you make, import or remove one, and when a script turns out to have changed, to list them, and again right before one runs, to see whether it changed |
 | The clipboard, or the text you selected | For a quick link or a snippet that asks for `{clipboard}` or `{selection}`, and for a quick link that you run by its own shortcut. Only at that moment |
 | What you copy, and the app you copied it from. For an image file, the image and its name | For the clipboard history, only after you choose *start saving* |
 
