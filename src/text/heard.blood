@@ -1,0 +1,145 @@
+/// What a key pressed in another app was, as a value, and how little of it is kept: no letter at all until
+/// a sign such as ; is typed. Nothing here calls macOS.
+namespace muoi
+
+/// `made`: by a program such as OpenKey, not by the keyboard.
+@derive(Copy, Eq, Show)
+pub enum Stroke { Letter { c: u32, made: bool }, Erase, Reset }
+
+/// `Start`: a sign comes next, and a keyword may begin with it. `joined`: right after a letter. `unsure`: more
+/// was erased than Muỗi heard, so only the app knows what stands before the sign.
+@derive(Copy, Eq, Show)
+pub enum Caught { Start { joined: bool, unsure: bool }, Letter { c: u32, made: bool }, Erase, Reset }
+
+/// `letters`: how many stand since the last space, never which. `unsure`: more was erased than counted.
+@derive(Copy, Eq, Show)
+pub struct Ear { live: bool = false, letters: u32 = 0, unsure: bool = false }
+
+/// What stands before the caret, as an app answers. `text`: right before `caret`, no longer than asked for. Both
+/// count in UTF-16. `Silent`: it does not say. `Closed`: a password field, or something is selected.
+@derive(Eq, Show)
+pub enum Nearby { Text { text: str, caret: u64 }, Silent, Closed }
+
+/// F keys and arrows come as letters from here on.
+const FIRST_KEY_SIGN: u32 = 0xF700
+const LAST_KEY_SIGN: u32 = 0xF8FF
+const CODE_ERASE: u16 = 51
+const FLAG_SHIFT_OUT: u64 = 0x14_0000
+const FLAG_OPTION: u64 = 0x8_0000
+
+/// A letter or digit of any language. A sign is what a keyword starts with.
+fn in_word(c: u32) -> bool { is_accent(c) || std.text.Char.check(c) is .Some(ch) && std.text.is_alphanumeric(ch) }
+
+/// A key as macOS gives it: `flags` as in CGEventFlags, and what it types in UTF-16. A key that types
+/// nothing, such as a dead key, leaves open what stands there, so it starts over.
+fn strokes(code: u16, flags: u64, units: [u16], made: bool) -> Vec<Stroke> {
+    // ⌘ and ⌃ are shortcuts. ⌥ writes letters in many layouts.
+    // ↵, tab, esc, the other ↵, and the block from help to ↑ start over too.
+    if (flags & FLAG_SHIFT_OUT) != 0 || code == 36u16 || code == 48u16 || code == 53u16 || code == 76u16 || code >= 114u16 && code <= 126u16 { return [Stroke.Reset] }
+    if code == CODE_ERASE { return [if (flags & FLAG_OPTION) != 0 { Stroke.Reset } else { Stroke.Erase }] }
+    let out: Vec<Stroke> = []
+    let i: u64 = 0
+    while i < units.len() {
+        let c = units[i].to_u32()
+        i += 1
+        if c >= 0xD800u32 && c < 0xDC00u32 && i < units.len() && units[i] >= 0xDC00u16 && units[i] < 0xE000u16 {
+            c = 0x10000u32 + ((c - 0xD800u32) << 10u32) + (units[i].to_u32() - 0xDC00u32)
+            i += 1
+        }
+        let ends = c <= 32u32 || c == 127u32 || c >= 0xD800u32 && c < 0xE000u32 || c >= FIRST_KEY_SIGN && c <= LAST_KEY_SIGN || std.text.Char.check(c) is .Some(ch) && std.text.is_whitespace(ch)
+        out.push(if ends { Stroke.Reset } else { Stroke.Letter { c, made } })
+    }
+    if out.len() == 0 { out.push(Stroke.Reset) }
+    out
+}
+
+/// What is handed over of a stroke. Ordinary typing gives nothing, so it wakes nobody.
+fn Ear.hear(mut e: Ear, stroke: Stroke) -> Vec<Caught> {
+    match stroke {
+        .Reset => {
+            let was = e.live
+            e = Ear {}
+            if was { [Caught.Reset] } else { [] }
+        }
+        .Erase => {
+            if e.live { return [Caught.Erase] }
+            if e.letters > 0 { e.letters -= 1 } else { e.unsure = true }
+            []
+        }
+        .Letter { c, made } => {
+            if e.live { return [Caught.Letter { c, made }] }
+            if in_word(c) {
+                if e.letters < 1000u32 { e.letters += 1 }
+                return []
+            }
+            let joined = e.letters > 0
+            let unsure = e.unsure && !joined
+            e = Ear { live: true }
+            [Caught.Start { joined, unsure }, Caught.Letter { c, made }]
+        }
+    }
+}
+
+/// Letters as macOS counts them, in UTF-16.
+fn wide(text: str) -> u64 {
+    let n: u64 = 0
+    for c in text.chars() { n += if c < 0x10000u32 { 1 } else { 2 } }
+    n
+}
+
+fn units_of(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in text.chars() {
+        if c < 0x10000u32 { out.push(c.to_u16()) } else {
+            out.push((0xD800u32 + ((c - 0x10000u32) >> 10u32)).to_u16())
+            out.push((0xDC00u32 + ((c - 0x10000u32) & 0x3FFu32)).to_u16())
+        }
+    }
+    out
+}
+
+fn hear_text(mut e: Ear, text: str) -> Vec<Caught> {
+    let out: Vec<Caught> = []
+    for stroke in strokes(0, 0, units_of(text), false) { for h in e.hear(stroke) { out.push(h) } }
+    out
+}
+
+test "ordinary typing is counted, and no letter of it is handed over" {
+    let e = Ear {}
+    assert hear_text(mut e, "chào Mai, ") == [Caught.Start { joined: true, unsure: false }, Caught.Letter { c: 44, made: false }, Caught.Reset]
+    assert e == Ear {}
+    assert hear_text(mut e, "tiếng Việt 2026").len() == 0
+    assert e == Ear { letters: 4 }
+}
+
+test "a sign opens the ear until the next space, and says what stood before it" {
+    let e = Ear {}
+    assert hear_text(mut e, ";a") == [Caught.Start { joined: false, unsure: false }, Caught.Letter { c: 59, made: false }, Caught.Letter { c: 97, made: false }]
+    assert e.hear(.Erase) == [Caught.Erase]
+    assert e.hear(.Reset) == [Caught.Reset] && !e.live
+    assert e.hear(.Reset).len() == 0
+    let _ = hear_text(mut e, "x")
+    assert hear_text(mut e, ";")[0] == Caught.Start { joined: true, unsure: false }
+    // One letter typed and taken back is no letter, but nobody knows what more erasing leaves.
+    for (erased, then, joined, unsure) in [(1u64, "", false, false), (2, "", false, true), (2, "y", true, false)] {
+        e = Ear {}
+        let _ = hear_text(mut e, "x")
+        for _ in 0..erased { let _ = e.hear(.Erase) }
+        if then != "" { let _ = hear_text(mut e, then) }
+        assert hear_text(mut e, ";")[0] == Caught.Start { joined, unsure }
+    }
+}
+
+test "keys that type nothing or move the caret start over" {
+    let a = [97u16]
+    for code in [36u16, 48, 53, 76, 115, 116, 117, 119, 121, 123, 124, 125, 126] { assert strokes(code, 0, a, false) == [Stroke.Reset] }
+    for flags in [0x10_0000u64, 0x4_0000, 0x18_0000] { assert strokes(0, flags, a, false) == [Stroke.Reset] }
+    assert strokes(51, 0, [8u16], false) == [Stroke.Erase]
+    assert strokes(51, 0x8_0000, [8u16], false) == [Stroke.Reset]
+    // A dead key, a space, a space that does not break, F5, and half of a pair.
+    assert strokes(14, 0x8_0000, [], false) == [Stroke.Reset]
+    for unit in [32u16, 0xA0, 0x202F, 0xF708, 0xD83E] { assert strokes(0, 0, [unit], false) == [Stroke.Reset] }
+    // German ⌥L is @, and OpenKey sends several letters at once.
+    assert strokes(37, 0x8_0000, [64u16], false) == [Stroke.Letter { c: 64, made: false }]
+    assert strokes(0, 0, units_of("ế🦟"), true) == [Stroke.Letter { c: 0x1EBF, made: true }, Stroke.Letter { c: 0x1F99F, made: true }]
+}

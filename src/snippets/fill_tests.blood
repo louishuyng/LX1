@@ -1,0 +1,365 @@
+/// Filling in while typing, in an app, a clipboard and an input method that are made up. No key is real.
+namespace muoi
+
+const TICK: u64 = 1_000_000
+
+/// How an input method takes an erase key: a letter as it is shown, or the last key that was pressed.
+@derive(Copy, Eq)
+enum Method { None, Telex, Fussy }
+
+enum Press { Type(u32), Erase, Paste }
+
+/// An app with one field. It takes each key `lag` later, and reads the clipboard only then.
+struct FakeApp {
+    text: str = "", method: Method = Method.None, tells: bool = true, secret: bool = false, chosen: bool = false
+    lag: u64 = 0, answer: u64 = 0
+    /// What an input method is still composing, as keys. It stands at the end of the text.
+    keys: str = ""
+    queue: Vec<(u64, Press)> = []
+}
+
+struct World {
+    app: FakeApp, board: str = "the user's own", kept: Option<str> = .None, body: str = "Warm light", now: u64 = 0
+    ear: Ear = Ear {}, tail: Tail = Tail {}, words: Vec<Keyword>, swap: Swap = Swap {}
+    asks: bool = false, answers: Vec<(u64, u64, Nearby)> = [], opened: bool = false, landed: Vec<bool> = [], reads: Vec<u64> = []
+}
+
+/// What macOS's Telex shows for a few words.
+fn shown_as(keys: str) -> str {
+    let out = keys.clone()
+    for (typed, letters) in [("passs", "pass"), ("pass", "pas"), ("pas", "pá"), ("tieengs", "tiếng"), ("tieeng", "tiêng"), ("tieen", "tiên"), ("tiee", "tiê"), ("addr", "ađr"), ("add", "ađ"), ("ddc", "đc"), ("dd", "đ")] { if keys == typed { out = letters.clone() } }
+    out
+}
+
+fn FakeApp.shown(a: FakeApp) -> str { "${a.text}${shown_as(a.keys)}" }
+
+fn FakeApp.take(mut a: FakeApp, press: Press, board: str) {
+    let whole = a.shown()
+    match press {
+        .Type(c) => {
+            let letter = std.text.from_scalar(c)
+            if a.method == Method.None { a.text.push(letter) } else if in_word(c) { a.keys.push(letter) } else { a.text = "$whole$letter"; a.keys = "" }
+        }
+        .Erase => {
+            if a.keys.len() > 0 && a.method == Method.Fussy { a.keys = a.keys[0..a.keys.len() - 1].clone(); return }
+            if whole.len() == 0 { return }
+            let left = whole[0..std.text.prev_grapheme(whole, whole.len())].clone()
+            // The word before the sign is gone key by key; what is left of it is composed on.
+            a.text = left
+            a.keys = ""
+        }
+        .Paste => { a.text = "$whole$board"; a.keys = "" }
+    }
+}
+
+fn FakeApp.told(a: FakeApp, units: u64) -> Nearby {
+    if a.secret || a.chosen { return .Closed }
+    if !a.tells { return .Silent }
+    let all = a.shown()
+    let from = all.len()
+    while from > 0 && wide(all[std.text.prev_grapheme(all, from)..all.len()].clone()) <= units { from = std.text.prev_grapheme(all, from) }
+    .Text { text: all[from..all.len()].clone(), caret: wide(all) }
+}
+
+fn world(words: Vec<str>, app: FakeApp) -> World { World { app: app.clone(), words: words_for_tests(words) } }
+
+fn World.act(mut w: World, what: Do) {
+    match what {
+        .Nothing => {}
+        .Look { serial, units } => { w.reads.push(units); w.answers.push((w.now + w.app.answer, serial, w.app.told(units))) }
+        .Erase(n) => for _ in 0..n { w.app.queue.push((w.now, Press.Erase)) }
+        .Fill(n) => {
+            if w.body.len() == 0 { w.swap.filled(.None, w.now); return }
+            w.kept = .Some(w.board.clone())
+            // The keyword is gone, so a sign typed next begins a new one.
+            w.ear = Ear {}
+            w.tail.wipe()
+            w.board = w.body.clone()
+            for _ in 0..n { w.app.queue.push((w.now, Press.Erase)) }
+            w.app.queue.push((w.now, Press.Paste))
+            w.swap.filled(.Some(wide(w.body)), w.now)
+        }
+        .Open => w.opened = true
+        .GiveBack { landed } => {
+            w.landed.push(landed)
+            // What somebody copied in the meantime stays.
+            if w.kept is .Some(old) && w.board == w.body { w.board = old.clone() }
+            w.kept = .None
+        }
+    }
+}
+
+/// One millisecond: the app takes what is due, then Muỗi has a turn.
+fn World.turn(mut w: World) {
+    w.now += TICK
+    let later: Vec<(u64, Press)> = []
+    for (at, press) in w.app.queue { if at + w.app.lag <= w.now && later.len() == 0 { w.app.take(press, w.board) } else { later.push((at, press.clone())) } }
+    w.app.queue = later
+    let due = w.answers.clone()
+    w.answers = []
+    for (at, serial, told) in due { if at <= w.now { let what = w.swap.told(serial, told, w.now); w.act(what) } else { w.answers.push((at, serial, told.clone())) } }
+    let what = w.swap.tick(w.now)
+    w.act(what)
+}
+
+fn World.wait(mut w: World, ms: u64) { for _ in 0..ms { w.turn() } }
+
+fn World.hear(mut w: World, stroke: Stroke) {
+    for caught in w.ear.hear(stroke) {
+        w.swap.disturb()
+        if w.tail.take(caught, w.words) is .Some(hit) {
+            let what = w.swap.begin(Call { hit, asks: w.asks, composing: w.app.method != Method.None }, w.now)
+            w.act(what)
+        }
+    }
+}
+
+/// Types `text`, one key each `gap` milliseconds. Muỗi hears a key before the app takes it.
+fn World.type(mut w: World, text: str, gap: u64) {
+    for c in text.chars() {
+        w.app.queue.push((w.now, Press.Type(c)))
+        for stroke in strokes(0, 0, units_of(std.text.from_scalar(c)), false) { w.hear(stroke) }
+        w.wait(gap)
+    }
+}
+
+/// Presses ⌫, after ⌘A when `all`.
+fn World.erase(mut w: World, all: bool) {
+    if all { w.hear(.Reset); w.app.text = ""; w.app.keys = "" } else { w.app.queue.push((w.now, Press.Erase)) }
+    w.hear(.Erase)
+    w.wait(50)
+}
+
+test "in a field that was cleared a keyword fills in, and after erasing into a word it does not" {
+    for method in [Method.None, Method.Telex] {
+        for lag in [0u64, 40] {
+            let app = FakeApp { method, lag: lag * TICK }
+            let w = world([";sig"], app.clone())
+            w.type("old", 30)
+            w.wait(100)
+            w.erase(true)
+            w.type(";sig", 30)
+            w.wait(1000)
+            assert w.app.shown() == "Warm light" && w.board == "the user's own"
+            // Key by key, past where Muỗi began to hear.
+            w = world([";sig"], app.clone())
+            w.type("x;", 30)
+            for _ in 0..3u64 { w.erase(false) }
+            w.type(";sig", 30)
+            w.wait(1000)
+            assert w.app.shown() == "Warm light"
+            // A click behind a word, and what is left before the caret is a letter.
+            w = world([";sig"], app.clone())
+            w.app.text = "Hello"
+            w.hear(.Reset)
+            w.erase(false)
+            w.type(";sig", 30)
+            w.wait(1000)
+            assert w.app.shown() == "Hell;sig" && w.board == "the user's own" && w.landed.len() == 0 && !w.swap.busy()
+            // No letter more than the keyword has was read to know that.
+            for units in w.reads { assert units == 4 }
+        }
+    }
+    // An app that does not say leaves it open, so nothing happens.
+    let w = world([";sig"], FakeApp { tells: false })
+    w.erase(true)
+    w.type(";sig", 30)
+    w.wait(1000)
+    assert w.app.text == ";sig" && w.landed.len() == 0 && !w.swap.busy()
+    // After a space Muỗi knows again.
+    w.type(" ;sig", 30)
+    w.wait(1000)
+    assert w.app.text == ";sig Warm light"
+}
+
+test "a keyword goes and its text stands there, with the clipboard back" {
+    for (tells, start) in [(true, ""), (false, ""), (true, "Hi Mai,\n"), (true, "🦟 "), (false, "Hi ")] {
+        for lag in [0u64, 5, 40] {
+            let w = world([";sig", ";ty"], FakeApp { tells, lag: lag * TICK })
+            w.type(start, 30)
+            w.type(";sig", 30)
+            w.wait(1000)
+            assert w.app.text == "${start}Warm light"
+            assert w.board == "the user's own" && w.kept is .None && !w.swap.busy()
+            assert w.landed == [true]
+        }
+    }
+}
+
+test "only the letters of the keyword are read, and only once it is complete" {
+    let w = world([";sig"], FakeApp { answer: 3 * TICK })
+    w.type("My own words, ;si", 20)
+    assert w.reads.len() == 0
+    w.type("g", 20)
+    w.wait(100)
+    // Once the keyword was seen, the place of the caret is enough.
+    let most: u64 = 4
+    for units in w.reads { assert units == most || units == 0; most = units }
+    assert most == 0
+    assert w.app.text == "My own words, Warm light"
+}
+
+test "Telex and its half-made word are erased as they stand" {
+    for (keys, word) in [(";addr", ";addr"), (";tieengs", ";tieengs"), (";ddc", ";đc"), (";sig", ";sig"), (";passs", ";pass")] {
+        for lag in [0u64, 8, 40] {
+            let w = world([word.clone()], FakeApp { method: Method.Telex, lag: lag * TICK })
+            w.type("Hi ", 25)
+            w.type(keys, 25)
+            w.wait(1000)
+            assert w.app.shown() == "Hi Warm light"
+            assert w.board == "the user's own"
+        }
+    }
+}
+
+test "an input method that keeps the erase keys gets no paste" {
+    // Five erase keys take five pressed keys, and two of them made one letter.
+    let w = world([";tieengs"], FakeApp { method: Method.Fussy })
+    w.type(";tieengs", 25)
+    w.wait(1000)
+    assert !std.text.contains(w.app.shown(), "Warm") && w.board == "the user's own" && w.landed.len() == 0
+}
+
+test "Muỗi does nothing when it cannot be sure" {
+    let apps = [
+        FakeApp { secret: true }, FakeApp { chosen: true }, FakeApp { method: Method.Telex, tells: false },
+        // Slower than Muỗi waits.
+        FakeApp { lag: 400 * TICK }
+    ]
+    for app in apps {
+        let w = world([";sig"], app)
+        w.type(";sig", 30)
+        w.wait(1500)
+        assert w.app.shown() == ";sig" && w.board == "the user's own" && w.landed.len() == 0 && !w.swap.busy()
+    }
+    // Letters that a program wrote, in an app that does not say what stands there.
+    let w = world([";sig"], FakeApp { tells: false })
+    for c in ";sig".chars() { w.app.queue.push((w.now, Press.Type(c))); w.hear(.Letter { c, made: true }); w.wait(20) }
+    w.wait(1000)
+    assert w.app.text == ";sig"
+}
+
+test "without an input method a letter too many is no keyword" {
+    for lag in [0u64, 10, 40] {
+        let w = world([";pass"], FakeApp { lag: lag * TICK })
+        w.type(";passs", 4)
+        w.wait(1000)
+        assert w.app.text == ";passs"
+    }
+}
+
+test "a field that changes between two looks keeps its letters" {
+    let w = world([";sig"], FakeApp {})
+    w.type(";sig", 1)
+    // What Muỗi did not hear, such as another program that writes.
+    w.app.text = ";sign"
+    w.wait(1000)
+    assert w.app.text == ";sign" && w.landed.len() == 0
+    w = world([";sig"], FakeApp { answer: 6 * TICK })
+    w.type(";sig", 0)
+    while w.swap.seen == Nearby.Silent { w.turn() }
+    w.app.text = "Hi ;sig"
+    w.wait(1000)
+    assert w.app.text == "Hi Warm light"
+}
+
+test "an empty text erases nothing" {
+    let w = world([";sig"], FakeApp {})
+    w.body = ""
+    w.type(";sig", 30)
+    w.wait(1000)
+    assert w.app.text == ";sig" && w.board == "the user's own" && !w.swap.busy()
+}
+
+test "a new key or a change of app before the text is there leaves everything alone" {
+    for turn in 0..12u64 {
+        let w = world([";sig"], FakeApp { answer: 12 * TICK })
+        w.type(";sig", 0)
+        w.wait(turn)
+        w.type("n", 0)
+        w.wait(1000)
+        assert w.app.text == ";sign" && w.board == "the user's own"
+    }
+    let w = world([";sig"], FakeApp { answer: 12 * TICK })
+    w.type(";sig", 0)
+    w.wait(4)
+    w.swap.disturb()
+    w.wait(1000)
+    assert w.app.text == ";sig" && w.board == "the user's own"
+}
+
+test "typing on while the text is pasted loses nothing" {
+    for lag in [0u64, 30, 90] {
+        for tells in [true, false] {
+            let w = world([";sig"], FakeApp { lag: lag * TICK, tells })
+            w.type(";sig", 0)
+            while !(w.swap.stage is .Landing { .. }) { w.turn() }
+            w.type(" and more", 15)
+            w.wait(1500)
+            assert w.app.text == "Warm light and more" && w.board == "the user's own"
+        }
+    }
+}
+
+test "a second keyword waits for the clipboard of the first" {
+    let w = world([";sig", ";ty"], FakeApp { tells: false })
+    w.type(";sig", 20)
+    w.wait(100)
+    w.type(";ty", 20)
+    assert w.app.text == "Warm light;ty"
+    w.wait(2000)
+    assert w.app.text == "Warm lightWarm light" && w.board == "the user's own" && w.landed == [true, true]
+    // Going on after it means that it stays as typed.
+    w = world([";sig", ";ty"], FakeApp { tells: false })
+    w.type(";sig", 20)
+    w.wait(100)
+    w.type(" ;ty.", 20)
+    w.wait(2000)
+    assert w.app.text == "Warm light ;ty."
+}
+
+test "a paste that arrives late still finds the text, and a copy in between wins" {
+    // The keyword shows at once, then the app hangs.
+    let w = world([";sig"], FakeApp {})
+    w.type(";sig", 1)
+    w.app.lag = 2000 * TICK
+    w.wait(1500)
+    assert w.board == "Warm light" && w.swap.busy()
+    w.wait(1500)
+    assert w.app.text == "Warm light" && w.board == "the user's own" && w.landed == [true]
+    w = world([";sig"], FakeApp { tells: false })
+    w.type(";sig", 1)
+    w.wait(200)
+    w.board = "copied since"
+    w.wait(1500)
+    assert w.app.text == "Warm light" && w.board == "copied since"
+    // It never arrives: the clipboard comes back all the same, and nobody counts it as used.
+    w = world([";sig"], FakeApp {})
+    w.type(";sig", 1)
+    w.app.lag = 60_000 * TICK
+    w.wait(4000)
+    assert w.board == "the user's own" && w.landed == [false]
+}
+
+test "a snippet that asks erases its keyword before the panel comes" {
+    for method in [Method.None, Method.Telex] {
+        let w = world([";ret"], FakeApp { lag: 20 * TICK, method })
+        w.asks = true
+        w.type("Hi ;ret", 25)
+        while !w.opened && w.now < 2000 * TICK { w.turn() }
+        assert w.opened && w.app.shown() == "Hi " && w.board == "the user's own"
+    }
+    let w = world([";ret"], FakeApp { lag: 60 * TICK, tells: false })
+    w.asks = true
+    w.type(";ret", 25)
+    while !w.opened && w.now < 2000 * TICK { w.turn() }
+    assert w.opened && w.app.text == ""
+}
+
+test "a text shorter than its keyword is not taken for pasted while the keyword goes" {
+    let w = world([";longword"], FakeApp { lag: 30 * TICK })
+    w.body = "ab"
+    w.type(";longword", 25)
+    w.wait(1500)
+    assert w.app.text == "ab" && w.board == "the user's own"
+}

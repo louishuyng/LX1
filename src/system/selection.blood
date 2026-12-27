@@ -152,3 +152,84 @@ test "a clipboard that was borrowed comes back whole" {
         assert value_on_board(items, BOARD_URL) is .Some(_)
     }
 }
+
+/// `kAXValueTypeCFRange`: a place and a length, both in UTF-16.
+const AX_RANGE: u32 = 4
+const KEY_ERASE: u16 = 51
+
+/// What a thread may ask an app, so that the panel never waits for one that hangs.
+shareable extern service Near {
+    fn app(pid: i32) -> Obj = "AXUIElementCreateApplication"
+    fn patience(element: Obj, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout"
+    fn attribute(element: Obj, name: Obj, @ptr mut out: [u64]) -> i32 = "AXUIElementCopyAttributeValue"
+    fn attribute_of(element: Obj, name: Obj, about: Obj, @ptr mut out: [u64]) -> i32 = "AXUIElementCopyParameterizedAttributeValue"
+    fn kind(value: Obj) -> u64 = "CFGetTypeID"
+    fn string_kind() -> u64 = "CFStringGetTypeID"
+    fn shape_kind() -> u64 = "AXValueGetTypeID"
+    fn range(value: Obj, kind: u32, @ptr mut out: [i64]) -> bool = "AXValueGetValue"
+    fn new_range(kind: u32, @ptr range: [i64]) -> Option<Obj> = "AXValueCreate"
+    fn secret_typing() -> bool = "IsSecureEventInputEnabled"
+    fn make_string(allocator: Option<Obj>, @ptr bytes: [u8], len: i64, encoding: u32, external: bool) -> Option<Obj> = "CFStringCreateWithBytes"
+    fn let_go(object: Obj) = "CFRelease"
+    @objc("UTF8String") fn utf8(string: Obj) -> Option<str>
+    fn push_pool() -> Obj = "objc_autoreleasePoolPush"
+    fn pop_pool(pool: Obj) = "objc_autoreleasePoolPop"
+}
+
+/// The answer to one question; the caller releases it.
+fn near_value(element: Obj, name: str, about: Option<Obj>) -> Option<Obj> needs { Near } {
+    let bytes = std.bytes.of_str(name)
+    let .Some(key) = Near.make_string(.None, bytes, bytes.len().to_i64(), BOARD_UTF8, false) else { return .None }
+    defer Near.let_go(key)
+    let out = [0u64]
+    let failed = if about is .Some(it) { Near.attribute_of(element, key, it, mut out) } else { Near.attribute(element, key, mut out) }
+    if failed != 0 || out[0] == 0 { .None } else { .Some(Obj { raw: out[0] }) }
+}
+
+/// The last `units` before the caret in the app `pid`, never more, and where the caret is. With 0 no letter is read.
+fn near_caret(pid: i32, units: u64) -> Nearby needs { Near } {
+    if Near.secret_typing() { return .Closed }
+    let pool = Near.push_pool()
+    defer Near.pop_pool(pool)
+    let app = Near.app(pid)
+    defer Near.let_go(app)
+    let _ = Near.patience(app, AX_WAIT)
+    let .Some(field) = near_value(app, "AXFocusedUIElement", .None) else { return .Silent }
+    defer Near.let_go(field)
+    let _ = Near.patience(field, AX_WAIT)
+    if near_value(field, "AXSubrole", .None) is .Some(role) {
+        defer Near.let_go(role)
+        if Near.kind(role) == Near.string_kind() && Near.utf8(role) == .Some("AXSecureTextField") { return .Closed }
+    }
+    let .Some(place) = near_value(field, "AXSelectedTextRange", .None) else { return .Silent }
+    defer Near.let_go(place)
+    let span = [0i64, 0]
+    if Near.kind(place) != Near.shape_kind() || !Near.range(place, AX_RANGE, mut span) || span[0] < 0 { return .Silent }
+    if span[1] != 0 { return .Closed }
+    let caret = span[0].to_u64()
+    let n = std.num.min<u64>(units, caret)
+    if n == 0 { return .Text { text: "", caret } }
+    let .Some(before) = Near.new_range(AX_RANGE, [(caret - n).to_i64(), n.to_i64()]) else { return .Silent }
+    defer Near.let_go(before)
+    let .Some(words) = near_value(field, "AXStringForRange", .Some(before)) else { return .Silent }
+    defer Near.let_go(words)
+    if Near.kind(words) != Near.string_kind() { return .Silent }
+    let text = Near.utf8(words) ?? ""
+    // An app that gives more than was asked for is not understood.
+    if wide(text) > n { return .Silent }
+    .Text { text, caret }
+}
+
+/// Presses ⌫ in the app in front, once for each letter as a person sees them.
+fn press_erase(times: u64) needs { Board } {
+    let .Some(down) = Board.key_event(.None, KEY_ERASE, true) else { return }
+    defer Board.cf_release(down)
+    let .Some(up) = Board.key_event(.None, KEY_ERASE, false) else { return }
+    defer Board.cf_release(up)
+    Board.event_flags(down, 0)
+    Board.event_flags(up, 0)
+    for _ in 0..times {
+        Board.post(0, down)
+        Board.post(0, up)
+    }
+}
