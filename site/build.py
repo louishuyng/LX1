@@ -528,7 +528,7 @@ class Site:
     def home(self, words):
         """site/home/: index.html is what stands in <main>, the rest is copied to /home/.
         An item of a list is left out while its page waits, and when its extension is withdrawn.
-        <li class="release"></li> becomes the version and the size of the download, or nothing without --release."""
+        <li class="release"></li> becomes the version, or nothing without --release."""
         extra, folder = "", os.path.join(HERE, "home")
         for name in ("home.css", "home.js"):
             if os.path.isfile(os.path.join(folder, name)):
@@ -551,7 +551,7 @@ class Site:
         if self.release:
             version, big = self.release[0], "%.1f MB" % (self.release[1] / 1e6)
             app.update(softwareVersion=version, fileSize=big)
-            now = "<li>Version %s</li><li>%s</li>" % (esc(version), big)
+            now = "<li>Version %s</li>" % esc(version)
         main = read("site/home/index.html").replace('<li class="release"></li>', now)
         for at in self.docs.waiting | {"/store/%s/" % name for name in self.store.withdrawn}:
             main = re.sub(r'\n?<li><a href="%s">.*?</a></li>' % re.escape(at), "", main)
