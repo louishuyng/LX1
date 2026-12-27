@@ -1,5 +1,4 @@
-/// The window of the first start: black, over all of one display. It is no space of its own, and it lets every
-/// other app come in front.
+/// The intro window and its transition into the panel.
 namespace muoi
 
 /// How often the display is measured again: it can change its size, or go.
@@ -8,59 +7,139 @@ const CMD: ui.Mods = ui.Mods { cmd: true }
 
 fn start_id() -> ui.Id { ui.key("start") }
 
-/// Keeps the window over its display and the keyboard in it. Gives the milliseconds until it wants another turn.
+fn intro_frame(usable: ui.Rect) -> ui.Rect {
+    let margin = 16.0
+    let w = std.num.min<f32>(900.0, std.num.max<f32>(1.0, usable.w - 2.0 * margin))
+    let h = std.num.min<f32>(600.0, std.num.max<f32>(1.0, usable.h - 2.0 * margin))
+    ui.Rect { x: usable.x + (usable.w - w) / 2.0, y: usable.y + (usable.h - h) / 2.0, w, h }
+}
+
+test "the intro is centred in usable screen space and keeps margins on small displays" {
+    let large = intro_frame(ui.Rect { x: -1440.0, y: 25.0, w: 1440.0, h: 800.0 })
+    assert large.x == -1170.0 && large.y == 125.0 && large.w == 900.0 && large.h == 600.0
+    let small = intro_frame(ui.Rect { x: 20.0, y: 40.0, w: 750.0, h: 550.0 })
+    assert small.x == 36.0 && small.y == 56.0 && small.w == 718.0 && small.h == 518.0
+}
+
+/// Updates the window without taking focus from another app.
 fn keep_start(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, ui.WindowHost } {
-    if !starts(s) { return fly_start(mut s, mut r, now) }
+    if !starts(s) {
+        if s.start.flies == 1 && s.shown && s.start.flight is .None {
+            let f = s.start.frame
+            let panel = ui.Rect { x: s.origin.x, y: s.origin.y, w: win_w(s), h: win_h(s) }
+            let display = screen_at(f.x + f.w / 2.0, f.y + f.h / 2.0).0
+            let same = contains(display, panel.x, panel.y) && panel.x + panel.w <= display.x + display.w && panel.y + panel.h <= display.y + display.h
+            s.start.flight = .Some(start_flight(f, panel, same, s.reduced))
+        }
+        return fly_start(mut s, mut r, now)
+    }
     if r.has_open_error(Win.Start) { s.start.frame.w = 0.0; end_start(mut s, View.Open); return 0 }
     if now >= s.start.looks {
         let f = s.start.frame
-        let at = if f.w > 0.0 { ui.app.Point { x: f.x + f.w / 2.0, y: f.y + f.h / 2.0 } } else { mouse() }
-        s.start.frame = screen_at(at.x, at.y).0
+        let host = r.window_handle(Win.Start)
+        let metrics = [ui.DisplayMetrics.zero()]
+        if host != 0 && ui.WindowHost.window_display(host, mut metrics) == 1 {
+            s.start.frame = intro_frame(metrics[0].visible_rect())
+        } else {
+            let at = if f.w > 0.0 { ui.app.Point { x: f.x + f.w / 2.0, y: f.y + f.h / 2.0 } } else { mouse() }
+            s.start.frame = intro_frame(screen_at(at.x, at.y).1)
+        }
         s.start.looks = now + START_LOOKS_NS
     }
     let step = s.start.step
     let wait = std.num.min<u64>(time_start(mut s, now), START_LOOKS_NS / 1_000_000)
     if step != s.start.step { r.invalidate(Win.Start) }
-    // Somebody opens Muỗi while this runs, so it comes to the front instead of the panel.
-    let called = s.wanted
-    s.wanted = false
-    if called { s.start.seen = false }
+    let reopen = take_intro_reopen(mut s)
     if s.files.pick_folder { return wait }
     if !r.is_open(Win.Start) { return 4 }
-    let high = start_high(s)
-    if high != s.start.high {
-        s.start.high = high
-        let _ = r.with_window(Win.Start) { mut sh => let _ = sh.set_window_level(if high { ui.WindowLevel.Status } else { ui.WindowLevel.Normal }) }
+    if !s.start.level_set {
+        let chrome = ui.GlassKnobs.glass(ui.GlassStyle.Clear, CORNER)
+        chrome.glass_opacity = 0.0
+        let _ = ui.WindowHost.set_glass(r.window_handle(Win.Start), [chrome])
+        let _ = r.with_window(Win.Start) { mut sh => let _ = sh.set_window_level(ui.WindowLevel.Normal) }
+        s.start.level_set = true
     }
-    if called { let _ = r.with_window(Win.Start) { mut sh => sh.set_visible(true) } }
+    if s.start.raise || reopen {
+        s.start.raise = false
+        let _ = r.with_window(Win.Start) { mut sh => sh.set_visible(true) }
+    }
     // A click on a row takes the keyboard from the page.
     if focused_in(mut r, Win.Start) != start_id() { let _ = r.send(mut s, Win.Start, .Boot, on) }
-    if start_news(mut s) is .Some(news) { let _ = r.with_window(Win.Start) { mut sh => let _ = sh.a11y_announce(news, true) } }
+    if focused_start_news(mut s) is .Some(news) { let _ = r.with_window(Win.Start) { mut sh => let _ = sh.a11y_announce(news, true) } }
     if !s.start.drew { s.start.drew = true; r.invalidate(Win.Start) }
     wait
 }
 
-/// The cells close in over the panel for this long. Then its rows come out, each a little after the one above.
+fn take_intro_reopen(mut s: State) -> bool {
+    let reopen = s.wanted && s.start.plain_open
+    s.wanted = false
+    s.start.plain_open = false
+    reopen
+}
+
+test "explicitly reopening an intro does not prove its shortcut" {
+    let s = new_start([])
+    send_start(mut s, [.Next, .Next, .Front(false)])
+    s.wanted = true
+    assert !take_intro_reopen(mut s)
+    want_plain_panel(mut s)
+    assert take_intro_reopen(mut s) && !take_intro_reopen(mut s)
+    assert s.start.step == StartStep.Dark && !s.start.raise && !s.start.works
+}
+
+/// The last cell picture travels into the panel, then fades.
 const FLY_S: f32 = 0.98
 const FADE_S: f32 = 0.52
 const ROW_LATE_S: f32 = 0.035
 /// Whatever happens to the drawing, their window is gone by then.
 const FLY_MOST_NS: u64 = 3_000_000_000
 
-/// The panel is open already and has the keyboard. Over it the cells take its shape and fade.
+@derive(Copy)
+pub struct StartFlight { bounds: ui.Rect, target: ui.Rect, fade: bool }
+
+fn start_flight(source: ui.Rect, target: ui.Rect, same_screen: bool, reduced: bool) -> StartFlight {
+    if !same_screen || reduced { return StartFlight { bounds: source, target: source, fade: true } }
+    let x = std.num.min<f32>(source.x, target.x)
+    let y = std.num.min<f32>(source.y, target.y)
+    let right = std.num.max<f32>(source.x + source.w, target.x + target.w)
+    let top = std.num.max<f32>(source.y + source.h, target.y + target.h)
+    StartFlight { bounds: ui.Rect { x, y, w: right - x, h: top - y }, target, fade: false }
+}
+
+fn flight_local(frame: ui.Rect, bounds: ui.Rect) -> ui.Rect {
+    ui.Rect { x: frame.x - bounds.x, y: bounds.y + bounds.h - frame.y - frame.h, w: frame.w, h: frame.h }
+}
+
+test "the flight covers both windows without changing the source coordinates" {
+    let source = ui.Rect { x: 80.0, y: 100.0, w: 900.0, h: 600.0 }
+    let target = ui.Rect { x: 450.0, y: 60.0, w: 620.0, h: 460.0 }
+    let f = start_flight(source, target, true, false)
+    assert f.bounds.x == 80.0 && f.bounds.y == 60.0 && f.bounds.w == 990.0 && f.bounds.h == 640.0
+    let local = flight_local(source, f.bounds)
+    assert local.x == 0.0 && local.y == 0.0 && local.w == 900.0 && local.h == 600.0
+    let panel = flight_local(target, f.bounds)
+    assert panel.x == 370.0 && panel.y == 180.0
+    for (same, reduced) in [(false, false), (true, true)] {
+        let f = start_flight(source, target, same, reduced)
+        assert f.fade && f.bounds.x == source.x && f.bounds.y == source.y && f.bounds.w == source.w && f.bounds.h == source.h
+    }
+}
+
+/// The panel is open already and has the keyboard while the flight plays.
 fn fly_start(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 {
     if s.start.flies == 0 { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let fade = if s.start.flight is .Some(f) { f.fade } else { s.reduced }
     let end = s.start.until ?? now + FLY_MOST_NS
     s.start.until = .Some(end)
     let t: f32 = 0.0
     if s.start.flies > 1 {
         t = std.u64.saturating_sub(now, s.start.flies).to_f32() / 1_000_000_000.0
         // A key that is pressed meanwhile brings the panel out now.
-        if s.start.hurry && t < FLY_S && !s.reduced { t = FLY_S; s.start.flies = now - (FLY_S * 1_000_000_000.0).to_u64() }
+        if s.start.hurry && !fade { t = FLY_S + FADE_S + 17.0 * ROW_LATE_S }
         s.start.aloft = t
         r.invalidate(Win.Flight)
     }
-    if now >= end || t > FLY_S + FADE_S + 16.0 * ROW_LATE_S || s.reduced && t > CALM_S || r.has_open_error(Win.Flight) { s.start = Start { over: true, changed: s.start.changed, drew: s.start.drew } }
+    if now >= end || t > FLY_S + FADE_S + 16.0 * ROW_LATE_S || fade && t > CALM_S || r.has_open_error(Win.Flight) { s.start = Start { over: true, changed: s.start.changed, drew: s.start.drew } }
     8
 }
 
@@ -82,7 +161,24 @@ fn start_news(mut s: State) -> Option<str> {
     .Some(if same { now[1].clone() } else { "${now[0]} ${now[1]}" })
 }
 
-/// Over the menu bar while it has the keyboard, and until it had it once. After that another app can cover it.
+fn focused_start_news(mut s: State) -> Option<str> {
+    if !s.start.front { return .None }
+    start_news(mut s)
+}
+
+test "VoiceOver hears a timed-out trial once only after focus returns" {
+    let s = new_start([])
+    send_start(mut s, [.Next, .Next, .Front(true)])
+    assert focused_start_news(mut s) is .Some(_)
+    let said = s.start.said.clone()
+    send_start(mut s, [.Front(false)])
+    start_missed(mut s)
+    assert focused_start_news(mut s) is .None && s.start.said == said
+    send_start(mut s, [.Front(true)])
+    assert focused_start_news(mut s) is .Some(_) && focused_start_news(mut s) is .None
+}
+
+/// Animate until the first focus event, then only while the intro has focus.
 fn start_high(s: State) -> bool { s.start.front || !s.start.seen }
 
 /// What a pressed key does. A key that is held counts once, apart from the arrows.
@@ -103,7 +199,14 @@ fn start_press(step: StartStep, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> O
 /// Sizes in points: the words, the title, the small words, and how wide they may run.
 struct StartLay { text: f32, title: f32, small: f32, wide: f32, row: f32, foot: f32 }
 
-fn start_lay(f: ui.Rect) -> StartLay { if f.w >= 900.0 && f.h >= 760.0 { StartLay { text: 17.0, title: 32.0, small: 15.0, wide: 620.0, row: 56.0, foot: 48.0 } } else { StartLay { text: 15.0, title: 24.0, small: 13.0, wide: std.num.min<f32>(560.0, f.w - 32.0), row: 48.0, foot: 16.0 } } }
+fn start_lay(f: ui.Rect) -> StartLay {
+    StartLay { text: 15.0, title: 24.0, small: 13.0, wide: std.num.max<f32>(1.0, std.num.min<f32>(560.0, f.w - 32.0)), row: 48.0, foot: 16.0 }
+}
+
+fn answer_wrap(l: StartLay, name: str, about: str) -> bool {
+    let width = l.wide - 48.0
+    columns(name).to_f32() * l.text * 0.62 > width || columns(about).to_f32() * l.small * 0.62 > width
+}
 
 /// The look of the stage, which is black in every theme. The pictures of the keys belong to the panel's window.
 fn stage_look(s: State, l: StartLay, mut v: ui.View<Msg>) -> Look {
@@ -129,21 +232,21 @@ fn draw_start(s: State, mut v: ui.View<Msg>) {
     let step = s.start.step
     let l = start_lay(s.start.frame)
     let lk = stage_look(s, l, mut v)
-    v.stack("start", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)) }), w: .Fill, h: .Fill }) { mut v =>
+    v.stack("start", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
         // The first words of a window take as long as opening it, so they come a turn later. Until then it is black.
         if !s.start.drew { return }
-        draw_stage(s, mut v)
-        if step == StartStep.Off { return }
-        draw_labels(s, lk, mut v)
         let dark = step == StartStep.Dark
-        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: l.foot } }) { mut v =>
+        if !dark { draw_stage(s, mut v) }
+        if step == StartStep.Off { return }
+        if !dark { draw_labels(s, lk, mut v) }
+        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if dark { .Center } else { .End }, pad: ui.Insets { bottom: if dark { 0.0 } else { l.foot } } }) { mut v =>
             v.col("talk", ui.Box { w: .Fixed(l.wide), h: .Hug, gap: 8.0 }) { mut v =>
                 let words = start_words(s)
                 let titled = words.title.len() > 0
-                start_say("title", words.title, l.title, c(if dark { lk.p.bg } else { lk.p.ink }), mut v)
-                start_say("line", words.line, l.text, if dark { c(lk.p.bg) } else if titled { lk.tint(lk.p.ink, 0.85) } else { c(lk.p.ink) }, mut v)
-                if dark { return }
+                start_say("title", words.title, l.title, c(lk.p.ink), mut v)
+                start_say("line", words.line, l.text, if titled { lk.tint(lk.p.ink, 0.85) } else { c(lk.p.ink) }, mut v)
                 start_say("note", words.note, l.text, c(lk.p.muted), mut v)
+                if dark { return }
                 start_answers(s, l, lk, mut v)
                 v.row("foot", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
                     if step != StartStep.Intro { foot_key("back", ["esc"], .Back, lk, mut v) }
@@ -167,7 +270,35 @@ fn draw_start(s: State, mut v: ui.View<Msg>) {
 
 /// The cells alone, over the panel.
 fn draw_flight(s: State, mut v: ui.View<Msg>) {
-    v.stack("flight", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_stage(s, mut v) }
+    if s.start.flies <= 1 { return }
+    let .Some(flight) = s.start.flight else { return }
+    let from = flight_local(s.start.frame, flight.bounds)
+    let to = flight_local(flight.target, flight.bounds)
+    let t = s.start.aloft
+    let travel = if flight.fade { 0.0 } else { glide(part(t, 0.0, FLY_S)) }
+    let x = between(from.x, to.x, travel)
+    let y = between(from.y, to.y, travel)
+    let w = between(from.w, to.w, travel)
+    let h = between(from.h, to.h, travel)
+    let style = v.style(ui.Style { opacity: veil(t, 0.0, flight.fade), radius: CORNER, clip_children: true, bg: .Some(c(paint_of(0).bg)) })
+    let g = start_lattice(s)
+    let dx = g.side * w / from.w
+    let dy = g.side * h / from.h
+    v.col("flight", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.stack("cells", ui.Box { style, w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            v.image("raster", ui.Size { w: dx * g.w.to_f32(), h: dy * g.h.to_f32() }, ui.ImageId.external(CELL_SLOT))
+            v.decorative()
+            let black = c(paint_of(0).bg)
+            for i in 1..g.h + 1 {
+                let at = dy * (i.to_f32() - 0.25)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: at, w, h: dy * 0.25 }, fill: black })
+            }
+            for i in 1..g.w + 1 {
+                let at = dx * (i.to_f32() - 0.25)
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at, y: 0.0, w: dx * 0.25, h }, fill: black })
+            }
+        }
+    }
 }
 
 /// The height of the words, for the room above them.
@@ -254,13 +385,14 @@ fn start_answers(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
         let on = i == sel
         let face = v.style(ui.Style { bg: .Some(if on { lk.tint(lk.p.accent, 0.15) } else { c(lk.p.bg) }), radius: 8.0 })
         let mark = v.style(if on { ui.Style { bg: .Some(c(lk.p.accent)) } } else { ui.Style { border: .Some(c(lk.p.muted)), border_w: 1.5 } })
-        v.row("r$i", ui.Box { style: face, w: .Fill, h: .Fixed(l.row), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let wrap = answer_wrap(l, rows[i].0, rows[i].1)
+        v.row("r$i", ui.Box { style: face, w: .Fill, h: if wrap { .Hug } else { .Fixed(l.row) }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, if wrap { 6.0 } else { 0.0 }) }) { mut v =>
             v.on_click(.Start(.Pick(i)))
             v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "")
             v.rect("m", ui.Box { style: mark, w: .Fixed(12.0), h: .Fixed(12.0) })
             v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-                v.text("name", rows[i].0, name)
-                v.text("about", rows[i].1, lk.muted)
+                v.text_box("name", rows[i].0, .Fill, .Hug, name)
+                v.text_box("about", rows[i].1, .Fill, .Hug, lk.muted)
             }
         }
     }
@@ -360,7 +492,7 @@ test "esc, skip and quit work on every screen, in the dark too" {
     }
 }
 
-test "it lies over the menu bar until another app has the keyboard" {
+test "intro motion pauses when another app has the keyboard" {
     let s = new_start([])
     assert start_high(s)
     send_start(mut s, [.Front(true)])
@@ -372,18 +504,19 @@ test "it lies over the menu bar until another app has the keyboard" {
 test "VoiceOver hears every screen and every answer once, in the dark too" {
     let s = new_start([])
     send_start(mut s, [.Next])
-    assert start_news(mut s) == .Some("Your shortcut ⌥Space opens Muỗi from any app. Press any keys to change it. Next makes the screen dark. ⌥Space brings it back. ") && start_news(mut s) is .None
+    assert start_news(mut s) == .Some("Your shortcut ⌥Space opens Muỗi. Press any keys to change it. Next dims this window. Press ⌥Space to bring it back. ") && start_news(mut s) is .None
     send_start(mut s, [.Next])
-    assert start_news(mut s) == .Some("The screen is dark Press ⌥Space and it comes back.  ")
+    assert start_news(mut s) == .Some(" Press ⌥Space to bring this window back Esc to go back ")
     start_missed(mut s)
     let _ = start_news(mut s)
     send_start(mut s, [.Down])
-    assert start_news(mut s) == .Some("try once more, the screen goes dark again")
+    assert start_news(mut s) == .Some("try once more, this window dims again")
     provide { ui.WindowHost } {
         let talk = start_id().child("page").child("talk")
-        assert spoken(s, talk.child("r1")) == "try once more the screen goes dark again, button, selected"
+        assert spoken(s, talk.child("r1")) == "try once more this window dims again, button, selected"
         send_start(mut s, [.Next])
-        assert spoken(s, talk.child("title")).starts_with("The screen is dark")
+        assert s.start.step == StartStep.Dark
+        assert start_news(mut s) == .Some(" Press ⌥Space to bring this window back Esc to go back ")
         assert spoken(s, talk.child("foot").child("skip")) == ""
     }
 }

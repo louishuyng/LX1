@@ -2,6 +2,11 @@
 
 What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
 
+## 1.1.2
+
+- **The intro:** If you haven't seen it yet, it appears the next time you open Muỗi, even after an update. Search for *onboarding* to see it again.
+- **What's new:** An update keeps the row at the top of the list if you haven't read it yet.
+
 ## 1.1.1
 
 - Fixed a bug where *update now* put the old version back even though the new version worked.

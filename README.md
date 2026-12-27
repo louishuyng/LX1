@@ -33,7 +33,7 @@ brew install --cask louishuyng/muoi/muoi
 
 Press a key, type a few letters, and open an app, a file, a note or a link. Muỗi draws its own interface on the GPU, and has no server and no analytics.
 
-**First start:** Muỗi guides you through it: your shortcut, where it looks for files, and what to bring over from Raycast if you have it. To change the shortcut later, press <kbd>⌘,</kbd>, choose *general*, then *open Muỗi*.
+**The intro** walks you through your shortcut, where Muỗi looks for files, and what to bring over from Raycast if you have it. Search for *onboarding* to show it again. To change the shortcut, press <kbd>⌘,</kbd>, choose *general*, then *open Muỗi*.
 
 [Features](#what-it-does) · [Speed](#a-million-files-one-key) · [Extensions](#a-store-and-your-own-in-20-lines) · [Compared with Raycast](#compared-with-raycast) · [Privacy](#privacy) · [Docs](https://muoi.app/docs/)
 

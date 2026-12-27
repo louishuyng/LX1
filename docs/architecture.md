@@ -61,12 +61,12 @@ flowchart TD
 | `veins.blood` | The veins on the first screen: one line for each part of an open app's memory, and a pulse for its CPU |
 | `pour.blood`, `gulp.blood` | The blood that covers a change of theme or window size, and the blood that lets the list out of the compact bar |
 
-### `start/`: the guided first start
+### `start/`: the intro
 
 | File | What it holds |
 |---|---|
 | `start.blood` | Which screen is open, what was answered, what each key does, and the words |
-| `start_page.blood` | Its window over one display, what a pressed key means there, how the words and answers look, and the window of the flight into the panel |
+| `start_page.blood` | The intro window, its keyboard controls and layout, and the non-input overlay that hands it off to the panel |
 | `start_shapes.blood` | What the cells become: the word, key caps, folders, blocks and the panel, each as a list of lit cells |
 | `start_letters.blood` | The signs of the keys on a cap, as a table |
 | `start_cells.blood` | The points that leave one shape and form the next, the picture they make, and the thread that draws it |
@@ -169,6 +169,7 @@ flowchart TD
 - **Muỗi's own code calls native functions only from macOS.** `package.blood` lists each in `ffi`, and an `extern service` declares it where it is used. `ui` and `ui.app`, which come with Blood, call their own. None of it uses `std.Unsafe`: `image_rgba` in `system/mac.blood` copies the pixels that AppKit drew before it reads them.
 - **An update needs two signatures.** The release file is signed with Muỗi's own key, and the app with Apple's Developer ID. Muỗi checks both, then asks Gatekeeper, and checks the app again right before the trade.
 - **The old version stays until the new one runs.** Muỗi starts itself with `--trade-update`, and that process trades the two apps in one step. It puts the old one back when the new one does not say within 15 seconds that it runs.
+- **The intro waits for a plain opening and depends only on the saved `start` line `over`.** An update acknowledges readiness before waiting for the intro window or showing its greeting. A rollback shows its note before offering an unseen intro.
 - **A quit from macOS is a SIGTERM.** `answer_macos` sees to it, because the answer of pkg/ui would stop a log out.
 - **A link never runs code.** `link_refusal` refuses `javascript:` and its like, and what opens the link is always written out, never filled in. A link from a file that leaves the web asks twice the first time.
 - **File results may arrive after the row you see.** The panel never waits for them while you type. They always go below the apps and links, so none of those rows moves and <kbd>↵</kbd> opens one at once. When they arrive the selected row stays selected. On any other row <kbd>↵</kbd> waits up to 200 ms for the answer to the last letter. A question asked while folders are still being read is answered once more when they are, because its first answer can miss files.

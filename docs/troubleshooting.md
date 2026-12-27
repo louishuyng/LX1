@@ -4,7 +4,7 @@ Match what you see to the symptom below, then try the fix before changing unrela
 
 | Symptom or message | What it means | What to do |
 |---|---|---|
-| Muỗi does not appear | You skipped the shortcut at the first start, or a different app uses the same keys. | Launch Muỗi from Applications and [record a shortcut](install.md#give-muỗi-a-shortcut). |
+| Muỗi does not appear | You skipped the shortcut in the intro, or a different app uses the same keys. | Launch Muỗi from Applications and [record a shortcut](install.md#give-muỗi-a-shortcut). |
 | *macOS said no* | Muỗi cannot read the folder. | Check [where Muỗi can look](files.md) and the folder’s macOS permission. |
 | *no file passes these filters* | The search found matches, but the filters excluded them. | Choose *clear all* and tick only the filters you need. |
 | Clipboard footer says *copy* | Automatic paste is off. | Paste with <kbd>⌘V</kbd>, or choose *let ↵ paste…* in [Clipboard](clipboard.md). |
