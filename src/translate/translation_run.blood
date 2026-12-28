@@ -1,0 +1,301 @@
+namespace muoi
+
+/// Never search the working directory, the user plug-in folders or a path supplied by settings.
+fn translation_service() -> Option<Obj> needs { Mac, Drag, Keys } {
+    let app = Drag.main_bundle(Drag.bundle_class())
+    if Mac.utf8(Keys.bundle_id(app)?) != .Some("dev.louishuyng.muoi") { return .None }
+    let path = Mac.utf8(Mac.resolved_path(Drag.bundle_path(app)))?
+    if !path.ends_with(".app") { return .None }
+    let plugin = "$path/Contents/PlugIns/Translate.bundle"
+    let file = ns(plugin)?
+    defer Mac.release(file)
+    if Mac.utf8(Mac.resolved_path(file)) != .Some(plugin.clone()) { return .None }
+    let bundle = Keys.bundle(Drag.bundle_class(), file)?
+    if Mac.utf8(Keys.bundle_id(bundle)?) != .Some("dev.louishuyng.muoi.translate") { return .None }
+    let executable = Mac.resolved_path(Mac.executable_path(bundle)?)
+    if Mac.utf8(executable) != .Some("$plugin/Contents/MacOS/Translate") || !Mac.load_bundle(bundle) { return .None }
+    let name = ns("MuoiTranslation")?
+    defer Mac.release(name)
+    .Some(Mac.translator(Mac.named_class(bundle, name)?))
+}
+
+fn take_ended_translation(mut s: State, quitting: bool) -> Option<Obj> {
+    if quitting || !s.shown || s.done || !translating(s) {
+        if s.translator.is_none() && !quitting { return .None }
+        s.translate = Translation {}
+    } else if s.translate.finish_previous {
+        // Two view changes can arrive in one turn. Keep the new edit, not the old selection.
+        s.translate.finish_previous = false
+    } else { return .None }
+    let old = s.translator
+    s.translator = .None
+    old
+}
+
+fn finish_ended_translation(mut s: State, quitting: bool) needs { Mac } {
+    if take_ended_translation(mut s, quitting) is .Some(service) { Mac.end_translation(service) }
+}
+
+test "translation teardown takes the active service once on blur close leave or quit" {
+    for i in 0..5 {
+        let s = translation_state()
+        let cmds = ui.Cmds.new<Msg>()
+        s.shown = true
+        open_view(mut s, View.Translate)
+        s.translator = .Some(Obj { raw: 1 })
+        s.translate.work = TranslationWork.Waiting
+        on(mut s, .Focus(true), mut cmds)
+        if i == 0 { on(mut s, .Focus(false), mut cmds) }
+        if i == 1 { on(mut s, .Toggle, mut cmds) }
+        if i == 2 { on(mut s, .Escape, mut cmds) }
+        if i == 3 { s.shown = false }
+        assert take_ended_translation(mut s, i == 4).is_some()
+        assert s.translator.is_none() && s.translate.work == TranslationWork.Idle
+        assert take_ended_translation(mut s, true).is_none()
+    }
+}
+
+test "translation teardown ignores incidental focus loss and protects the next edit" {
+    let s = translation_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    open_view(mut s, View.Translate)
+    s.translator = .Some(Obj { raw: 1 })
+    on(mut s, .Focus(false), mut cmds)
+    assert take_ended_translation(mut s, false).is_none()
+    on(mut s, .Focus(true), mut cmds)
+    s.dragging = true
+    on(mut s, .Focus(false), mut cmds)
+    assert take_ended_translation(mut s, false).is_none()
+    s.dragging = false
+    open_view(mut s, View.Open)
+    open_view(mut s, View.Translate)
+    on(mut s, .Translate(.Write("new session")), mut cmds)
+    assert take_ended_translation(mut s, false).is_some()
+    assert s.translate.pad.text == "new session" && s.translate.work == TranslationWork.Delay
+    s.translator = .Some(Obj { raw: 2 })
+    assert take_ended_translation(mut s, false).is_none() && s.translator.is_some()
+    assert take_ended_translation(mut s, true).is_some()
+}
+
+test "translation teardown closes before a same-turn summon captures again" {
+    let s = translation_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    open_view(mut s, View.Translate)
+    s.translator = .Some(Obj { raw: 1 })
+    on(mut s, .Summon(View.Translate), mut cmds)
+    on(mut s, .Summon(View.Translate), mut cmds)
+    assert s.done && s.wanted && s.next == View.Translate
+    assert take_ended_translation(mut s, false).is_some()
+    s.done = false
+    open_view(mut s, s.next)
+    s.translator = .Some(Obj { raw: 2 })
+    s.translate.work = TranslationWork.Capture
+    assert take_ended_translation(mut s, false).is_none()
+    assert s.translator.is_some() && s.translate.work == TranslationWork.Capture
+}
+
+test "translation teardown discards queued work on quit even without a service" {
+    let s = translation_state()
+    s.shown = true
+    open_view(mut s, View.Translate)
+    s.translate.work = TranslationWork.Delay
+    assert take_ended_translation(mut s, true).is_none()
+    assert s.translate.work == TranslationWork.Idle
+}
+
+fn translation_capture_pid(mut s: State, current: i32, own: i32, path: str, trusted: bool, now: u64) -> Option<i32> {
+    let origin = s.access.translation
+    s.access.translation = TranslationOrigin.None
+    if s.access.step != AccessStep.Idle || current == own || current <= 0 || path.len() == 0 { return .None }
+    if origin is .Returning(pid) {
+        // The same bundle path can belong to a relaunched app or a second instance.
+        if !trusted || current != pid || path != s.access.app || s.access.began == 0 || now >= s.access.began + BACK_NS { return .None }
+        return .Some(pid)
+    }
+    if origin != TranslationOrigin.Shortcut { return .None }
+    if trusted { return .Some(current) }
+    need_access(mut s, View.Translate, .None)
+    s.access.app = path.clone()
+    s.access.translation = TranslationOrigin.Returning(current)
+    .None
+}
+
+test "translate origin wrong PID at the same path cannot replace the source" {
+    let s = translation_return_state()
+    assert translation_capture_pid(mut s, 73, 99, "/Test.app", true, 101).is_none()
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", true, 102).is_none()
+}
+
+test "translate origin timeout skips even the original PID" {
+    let s = translation_return_state()
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", true, 100 + BACK_NS).is_none()
+}
+
+test "translate origin verified PID is used exactly once" {
+    let s = translation_return_state()
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", true, 101) == .Some(42)
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", true, 102).is_none()
+}
+
+test "translate origin cancel invalidates the pending selection" {
+    let s = translation_return_state()
+    assert on_access(mut s, .Access(.Stop))
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", true, 101).is_none()
+}
+
+fn translation_return_state() -> State {
+    let s = translation_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Summon(View.Translate), mut cmds)
+    s.uses.front = "/Test.app"
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", false, 1).is_none()
+    assert s.access.step == AccessStep.Asking
+    s.uses.front = "/Different.app"
+    assert on_access(mut s, .Open)
+    assert s.access.app == "/Test.app"
+    s.access.step = AccessStep.Back
+    s.access.began = 100
+    return_from_access(mut s)
+    s
+}
+
+test "translate origin rejects missing source changed path and revoked permission" {
+    let missing = translation_return_state()
+    assert translation_capture_pid(mut missing, 0, 99, "/Test.app", true, 101).is_none()
+    let changed = translation_return_state()
+    assert translation_capture_pid(mut changed, 42, 99, "/Different.app", true, 101).is_none()
+    let revoked = translation_return_state()
+    assert translation_capture_pid(mut revoked, 42, 99, "/Test.app", false, 101).is_none()
+    assert revoked.access.step == AccessStep.Idle
+}
+
+test "translate origin requires a hidden panel shortcut and forgets an escaped request" {
+    let s = translation_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    on(mut s, .Go(View.Translate), mut cmds)
+    assert s.access.translation == TranslationOrigin.None
+    open_view(mut s, View.Open)
+    on(mut s, .Summon(View.Translate), mut cmds)
+    assert s.access.translation == TranslationOrigin.None
+    s.shown = false
+    on(mut s, .Summon(View.Translate), mut cmds)
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", false, 1).is_none()
+    assert on_access(mut s, .Escape)
+    assert translation_capture_pid(mut s, 42, 99, "/Test.app", true, 2).is_none()
+    on(mut s, .Summon(View.Translate), mut cmds)
+    assert translation_capture_pid(mut s, 73, 99, "/Different.app", true, 3) == .Some(73)
+}
+
+fn capture_translation(mut s: State) needs { Board, Ax, Mac, Drag, Keys, std.sys.Clock } {
+    if s.translate.finish_previous { finish_ended_translation(mut s, false) }
+    if s.access.translation == TranslationOrigin.None { return }
+    if Ax.secret_typing() { s.access.translation = TranslationOrigin.None; s.translate.status = "password fields stay private"; return }
+    let .Some(app) = Board.frontmost(Board.workspace(Board.workspace_class())) else { s.access.translation = TranslationOrigin.None; return }
+    let path = running_app_path(app)
+    let returning = s.access.translation is .Returning(_)
+    let .Some(pid) = translation_capture_pid(mut s, Ax.pid(app), Ax.own_pid(), path, can_paste(), std.sys.Clock.now()) else { return }
+    let loaded = translation_service()
+    if front_pid() != pid || returning && std.sys.Clock.now() >= s.access.began + BACK_NS { return }
+    s.translator = loaded
+    if s.translator is .Some(service) {
+        Mac.capture_selection(service, pid)
+        s.translate.work = TranslationWork.Capture
+    } else { s.translate.status = "translation unavailable" }
+}
+
+fn send_translation(service: Obj, t: Translation) -> bool needs { Mac } {
+    let .Some(text) = ns(t.pad.text) else { return false }
+    defer Mac.release(text)
+    let .Some(source) = ns(t.source) else { return false }
+    defer Mac.release(source)
+    let .Some(target) = ns(t.target) else { return false }
+    defer Mac.release(target)
+    Mac.translate_text(service, text, source, target)
+    true
+}
+
+fn copy_translation(board: Obj, text: str) -> Option<i64> needs { Board } {
+    if text.len() == 0 { return .None }
+    write_board(board, std.bytes.of_str(text), false)
+}
+
+test "translation copies only on request to a named fixture board" {
+    provide { Board } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("translate") else { assert false; return }
+        defer Board.release_board(board)
+        assert copy_translation(board, "original").is_some()
+        assert copy_translation(board, "").is_none()
+        assert board_words(board) == "original"
+        assert copy_translation(board, "Xin chào").is_some()
+        assert board_words(board) == "Xin chào"
+    }
+}
+
+fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Board, Mac, Drag, Keys, ui.WindowHost } {
+    finish_ended_translation(mut s, false)
+    if !s.shown || s.done || !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.translate.paste {
+        s.translate.paste = false
+        if Board.items(Board.general(Board.class())) is .Some(items) && text_on_board(items) is .Some(text) {
+            if text.len() > 16384 { s.translate.status = "use a shorter text"; r.invalidate(Win.Panel); return 1 }
+            s.translate.pad.paste(text)
+            changed_translation(mut s.translate)
+            reveal_translation(mut s)
+            r.invalidate(Win.Panel)
+        }
+    }
+    if s.translate.copy.len() > 0 {
+        if copy_translation(Board.general(Board.class()), s.translate.copy) is .Some(change) {
+            s.clip.clips.last_change = .Some(change)
+            s.translate.status = "copied"
+        } else { s.translate.status = "could not copy" }
+        s.translate.copy = ""
+        r.invalidate(Win.Panel)
+    }
+    let work = s.translate.work
+    if work == TranslationWork.Idle {
+        if s.translate.due == 0 && s.translator is .Some(service) { Mac.cancel_translation(service); s.translate.due = 1 }
+        return ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+    if work == TranslationWork.Delay {
+        if s.translate.due == 0 {
+            if s.translator is .Some(service) { Mac.cancel_translation(service) }
+            s.translate.due = now + 250_000_000
+        }
+        if now < s.translate.due { return (s.translate.due - now) / 1_000_000 + 1 }
+    }
+    if s.translator.is_none() { s.translator = translation_service() }
+    let .Some(service) = s.translator else {
+        s.translate.work = TranslationWork.Idle
+        s.translate.status = "translation unavailable"
+        r.invalidate(Win.Panel)
+        return ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+    if work == TranslationWork.Capture && s.translate.due == 0 { s.translate.due = now + 2_000_000_000 }
+    if work == TranslationWork.Delay {
+        s.translate.due = now + 30_000_000_000
+        if send_translation(service, s.translate) {
+            s.translate.work = TranslationWork.Waiting
+            s.translate.status = "translating…"
+        } else { s.translate.work = TranslationWork.Idle; s.translate.status = "translation unavailable" }
+        r.invalidate(Win.Panel)
+    } else if now >= s.translate.due {
+        Mac.cancel_translation(service)
+        s.translate.work = TranslationWork.Idle
+        s.translate.status = "timed out · edit to retry"
+        r.invalidate(Win.Panel)
+    } else if Mac.translation_reply(service) is .Some(value) {
+        let reply = Mac.utf8(value) ?? ""
+        let language = Mac.utf8(Mac.detected_language(service)) ?? ""
+        receive_translation(mut s.translate, reply, language)
+        Mac.cancel_translation(service)
+        reveal_translation(mut s)
+        r.invalidate(Win.Panel)
+    }
+    25
+}

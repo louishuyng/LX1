@@ -1,0 +1,145 @@
+namespace muoi
+
+fn translate_id() -> ui.Id { ui.key("root").child("main").child("in").child("translation").child("left").child("source") }
+
+fn translate_cols(s: State) -> u64 {
+    std.num.max<f32>(4.0, ((inner_w(s) - 2.0 * SPLIT_GAP - 1.0) / 2.0 - 12.0) / (text_pt(s) * 0.61)).to_u64()
+}
+
+fn translate_rows(s: State) -> u64 { std.num.max<f32>(1.0, room(s) / line_h(s) - 3.0).to_u64() }
+
+fn translation_lines(text: str, cols: u64) -> Vec<(u64, u64)> {
+    let lines = text_lines(text, cols)
+    if text.len() == 0 || text.ends_with("\n") { lines.push((text.len(), text.len())) }
+    lines
+}
+
+fn translate_row(lines: Vec<(u64, u64)>, at: u64) -> u64 {
+    for i in 1..lines.len() { if lines[i].0 > at { return i - 1 } }
+    lines.len() - 1
+}
+
+fn translate_at(text: str, line: (u64, u64), col: f32) -> u64 {
+    let at = line.0
+    let x: f32 = 0.0
+    while at < line.1 {
+        let next = char_after(text, at)
+        let width = drawn_columns(text, at, next).to_f32()
+        if col < x + width / 2.0 { break }
+        x += width
+        at = next
+    }
+    at
+}
+
+fn reveal_translation(mut s: State) {
+    let lines = translation_lines(s.translate.pad.text, translate_cols(s))
+    let row = translate_row(lines, s.translate.pad.caret)
+    let n = translate_rows(s)
+    if row < s.translate.left { s.translate.left = row }
+    if row >= s.translate.left + n { s.translate.left = row + 1 - n }
+}
+
+fn translation_header(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.row("hdr", ui.Box { w: .Fill, h: .Fixed(head_h(s)), align: .Center, gap: 10.0 }) { mut v =>
+        mark(lk, mut v)
+        v.text("word", "/translate", lk.accent)
+        v.spacer("space", .Fill, .Fixed(1.0))
+        v.text("local", "on device", lk.muted)
+    }
+}
+
+fn translation_takes(k: ui.KeyIn, m: ui.Mods) -> bool {
+    match k {
+        .Enter => m.shift && !m.cmd
+        .Space | .Left | .Right | .Backspace | .Delete | .Up | .Down => !m.ctrl
+        .Char { ch } => m.cmd && !m.opt && !m.ctrl && (ch == 97u32 || ch == 99u32 || ch == 118u32 || ch == 122u32)
+        _ => false
+    }
+}
+
+fn translation_events(text: str, lines: Vec<(u64, u64)>, first: u64, h: f32, em: f32, right: bool, mut v: ui.View<Msg>) {
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } => .Send(Msg.Translate(.Turn(right, dy < 0.0)))
+            .Down { button, .. } => if !right && button is .Left {
+                let row = std.num.min<u64>(first + std.num.max<f32>(0.0, ev.y / h).to_u64(), lines.len() - 1)
+                .Send(Msg.Translate(.Point(translate_at(text, lines[row], ev.x / em), ev.mods.shift)))
+            } else { .Pass }
+            .Text { text } => .Send(Msg.Translate(.Write(text)))
+            .Composing { text, caret } => .Send(Msg.Translate(.Compose(text, caret)))
+            .Key { key, .. } => if translation_takes(key, ev.mods) { .Send(Msg.Translate(.Key(Chord { key, mods: ev.mods }))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+fn translation_column(s: State, text: str, right: bool, lk: Look, mut v: ui.View<Msg>) {
+    let t = s.translate
+    let h = line_h(s)
+    let n = translate_rows(s)
+    let lines = translation_lines(text, translate_cols(s))
+    let first = std.num.min<u64>(if right { t.right } else { t.left }, if lines.len() > n { lines.len() - n } else { 0 })
+    let caret = if right { lines.len() } else { translate_row(lines, t.pad.caret) }
+    let em = lk.em
+    let (start, end) = t.pad.range()
+    v.col(if right { "result" } else { "source" }, ui.Box { w: .Fill, h: .Fixed(h * n.to_f32()), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        translation_events(text, lines, first, h, em, right, mut v)
+        for i in first..std.num.min<u64>(first + n, lines.len()) {
+            let (a, z) = lines[i]
+            v.stack("line$i", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+                if !right && start < end && start < z && end > a {
+                    let x = drawn_columns(text, a, std.num.max<u64>(a, start)).to_f32() * em
+                    let w = drawn_columns(text, a, std.num.min<u64>(z, end)).to_f32() * em - x
+                    block("chosen", ui.Rect { x, y: 0.0, w, h }, lk.tint(lk.p.accent, 0.42), 3.0, mut v)
+                }
+                if caret == i && !s.menu.open {
+                    let x = drawn_columns(text, a, std.num.min<u64>(z, t.pad.caret)).to_f32() * em
+                    block("caret", ui.Rect { x, y: 1.0, w: 1.5, h: h - 2.0 }, c(lk.p.accent), 0.0, mut v)
+                }
+                if !right && text.len() == 0 { v.text_box("empty", "type or paste…", .Fill, .Fixed(h), lk.muted) }
+                else { v.text_box("text", shown_text(text, a, z), .Fill, .Fixed(h), lk.text) }
+            }
+        }
+    }
+    v.describe(if right { ui.SELECTABLE } else { ui.SELECTED }, if right { "translation" } else { "source text" })
+}
+
+fn language_word(code: str) -> str { if code == "vi" { "Vietnamese" } else if code == "en" { "English" } else { code.clone() } }
+
+fn draw_translate(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let t = s.translate
+    let source = if t.source != "" { language_word(t.source) } else if t.detected != "" { "detect · ${t.detected}" } else { "detect" }
+    let h = line_h(s)
+    let wide = inner_w(s) > 44.0 * lk.em
+    v.row("translation", ui.Box { w: .Fill, h: .Fixed(room(s) - h * 1.5) }) { mut v =>
+        v.col("left", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("languages", ui.Box { w: .Fill, h: .Fixed(h * 1.5), align: .Center }) { mut v =>
+                picker(source, true, if wide { "⌘1" } else { "" }, .Translate(.Choose(3)), lk, mut v)
+                v.spacer("space", .Fill, .Fixed(1.0))
+                v.row("swap", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                    v.on_click(.Translate(.Choose(2)))
+                    v.text("flip", "⇄", if t.result.len() > 0 { lk.accent } else { lk.muted })
+                }
+                v.describe(ui.SELECTABLE, "swap languages")
+            }
+            translation_column(s, t.pad.text, false, lk, mut v)
+        }
+        split_line(lk, mut v)
+        v.col("right", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("languages", ui.Box { w: .Fill, h: .Fixed(h * 1.5), align: .Center }) { mut v =>
+                picker(language_word(t.target), true, if wide { "⌘2" } else { "" }, .Translate(.Choose(4)), lk, mut v)
+            }
+            translation_column(s, t.result, true, lk, mut v)
+        }
+    }
+    v.text_box("status", cut(t.status, (inner_w(s) / lk.em).to_u64()), .Fill, .Fixed(h * 1.5), lk.accent)
+}
+
+test "translation caret respects Vietnamese and trailing blank lines" {
+    let text = "Muỗi\n"
+    let lines = translation_lines(text, 20)
+    assert lines.len() == 2
+    assert translate_row(lines, text.len()) == 1
+    assert translate_at(text, lines[0], 3.0) == "Muỗ".len()
+}

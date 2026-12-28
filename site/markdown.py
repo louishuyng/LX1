@@ -84,8 +84,9 @@ class Reader:
         raise Stop("%s:%d: %s" % (self.file, line, why))
 
     # ---- Blocks. A line is (its number in the file, its text).
-    def read(self, lines):
+    def read(self, lines, sections=False):
         out, i = [], 0
+        in_section = False
         while i < len(lines):
             n, s = lines[i]
             if not s.strip():
@@ -93,6 +94,11 @@ class Reader:
             elif s.startswith("```"):
                 i = self.code(lines, i, out)
             elif s.startswith("#") and re.match(r"#{1,6} ", s):
+                if sections and len(s.split(" ", 1)[0]) + self.shift == 2:
+                    if in_section:
+                        out.append("</section>")
+                    out.append("<section>")
+                    in_section = True
                 out.append(self.heading(n, s))
                 i += 1
             elif s.startswith("|"):
@@ -119,6 +125,8 @@ class Reader:
                 self.stop(n, "raw HTML is not used in our docs, apart from <kbd> and <sub>")
             else:
                 i = self.paragraph(lines, i, out)
+        if in_section:
+            out.append("</section>")
         return "\n".join(out)
 
     def paragraph(self, lines, i, out):
@@ -214,12 +222,13 @@ class Reader:
         if not kind:
             out.append("<blockquote>%s</blockquote>" % self.read(inner))
             return i
-        name = {"NOTE": "note", "WARNING": "careful"}.get(kind[1])
+        name = {"NOTE": "note", "TIP": "tip", "WARNING": "careful"}.get(kind[1])
         if not name:
             if not self.loose:
-                self.stop(start, "[!%s]: known are [!NOTE] and [!WARNING]" % kind[1])
+                self.stop(start, "[!%s]: known are [!NOTE], [!TIP] and [!WARNING]" % kind[1])
             name = "note"
-        out.append('<aside class="%s"><b>%s</b>%s</aside>' % (name, name, self.read(inner[1:])))
+        label = "Warning" if name == "careful" else name.title()
+        out.append('<aside class="%s"><b>%s</b>%s</aside>' % (name, label, self.read(inner[1:])))
         return i
 
     def items(self, lines, i, out):

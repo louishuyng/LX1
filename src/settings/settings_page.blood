@@ -87,9 +87,77 @@ test "look pointer on a general title never records a shortcut or toggles caps" 
     }
 }
 
+test "Look retains the selected row when the window shrinks" {
+    let s = test_state([])
+    s.worn.window = 3
+    open_view(mut s, View.Settings)
+    show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+    s.worn.window = 0
+    wear(mut s, TEXT, SIZES.len() - 1)
+    let l = item_lay(s)
+    assert l.row_end(s.settings.sel) <= s.settings.items.at + l.h + 0.5
+}
+
+test "look keeps a live preview below the scrollable settings" {
+    let s = test_state(["Music", "Mail"])
+    open_view(mut s, View.Settings)
+    for window in 0..WINDOWS.len() {
+        s.worn.window = window
+        for size in SIZES {
+            s.taste.size = size
+            show_folder(mut s, Page.Look, Item.Taste(ICON_SIZE))
+            let l = item_lay(s)
+            let left = page_room(s) - TITLE_H * zoom(s) - l.h
+            assert left >= preview_h(s, 1) + 12.0
+            assert l.row_end(s.settings.sel) <= s.settings.items.at + l.h + 0.5
+            assert l.h >= (ITEM_H + CAPTION_H) * zoom(s)
+        }
+    }
+}
+
+test "glass glow previews on the frame and respects solid" {
+    provide { ui.WindowHost } {
+        let s = test_state(["Music", "Mail"])
+        s.shown = true
+        open_view(mut s, View.Settings)
+        show_folder(mut s, Page.Look, Item.Taste(GLASS_GLOW))
+        s.glass = Glazing { on: true, k: 1.0 }
+        let off = panel_pixel(s, 2.0, 100.0)
+        sideways(mut s, true)
+        assert s.taste.glow && s.taste_changed
+        assert panel_pixel(s, 2.0, 100.0) != off
+        s.glass = Glazing {}
+        s.taste.solid = true
+        let solid = panel_pixel(s, 2.0, 100.0)
+        s.taste.solid = false
+        s.glass = Glazing { on: true, k: 1.0 }
+        assert s.taste.glow && panel_pixel(s, 2.0, 100.0) != off
+        sideways(mut s, false)
+        assert !s.taste.glow && panel_pixel(s, 2.0, 100.0) == off
+        s.glass = Glazing {}
+        s.taste.solid = true
+        assert panel_pixel(s, 2.0, 100.0) == solid
+    }
+}
+
+test "glass glow shares upgrade storage without changing custom dimensions" {
+    let old: Vec<str> = ["window=large"]
+    let t = taste_from(["window=custom", "window-points=836x601"])
+    assert !t.glow && !taste_from(["glow=bad"]).glow
+    let custom = saved_parts("look", old, [], old, taste_lines(t))
+    let before = taste_lines(t)
+    set_taste(mut t, GLASS_GLOW, 1)
+    let on = saved_parts("look", custom.0, custom.1, before, taste_lines(t))
+    assert on.0 == old && on.1.contains("glow=on")
+    assert taste_from(joined_prefs("look", on.0, on.1)) == t
+    let off = saved_parts("look", on.0, on.1, taste_lines(t), before)
+    assert off.0 == old && !off.1.contains("glow=on")
+    assert taste_lines(taste_from(joined_prefs("look", off.0, off.1))) == before
+}
+
 test "look pointer picks only the clicked option and keeps it visible on glass" {
     provide { ui.WindowHost } {
-        let s = test_state([])
+        let s = test_state(["Music", "Mail"])
         s.shown = true
         open_view(mut s, View.Settings)
         s.settings.page = pages(s, "").find_index(|p| p == Page.Look) ?? 0
@@ -101,22 +169,35 @@ test "look pointer picks only the clicked option and keeps it visible on glass" 
         let edge = win_w(s) - PAD - 12.0
         let top = 19.0 + head_h(s) + TITLE_H + ITEM_H / 2.0
         let l = item_lay(s)
-        let y = top + l.seats[taste_row(s, STYLE)].y
         let clicks: Vec<(u64, f32, u64)> = [
             (STYLE, 16.0, 1), (STYLE, 16.0, 1), (STYLE, 36.0, 1),
             (WINDOW, 16.0, 3), (WINDOW, 200.0, 3), (WINDOW, 96.0, 1),
+            (MOSQUITO_MODE, 10.0, 1), (MOSQUITO_MODE, 10.0, 2),
+            (COMPACT_POUR, 10.0, 0), (COMPACT_POUR, 200.0, 0), (COMPACT_POUR, 10.0, 1),
+            (GLASS_GLOW, 10.0, 1), (GLASS_GLOW, 200.0, 1), (GLASS_GLOW, 10.0, 0),
+            (ICON_COLOUR, 10.0, 2), (ICON_SIZE, 10.0, 2),
             (THEME, 17.0, 4), (THEME, 200.0, 4), (THEME, 161.0, 0),
             (BACKGROUND, 10.0, 1), (BACKGROUND, 10.0, 1), (BACKGROUND, 200.0, 1),
             (BACKGROUND, 74.0, 0), (BACKGROUND, 74.0, 0), (TEXT, 200.0, 2)
         ]
         for (k, x, expected) in clicks {
-            let b = top + l.seats[taste_row(s, k)].y
+            let at = taste_row(s, k)
+            reveal_row(mut s.settings.items, l, at)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            let b = top + l.seats[at].y - s.settings.items.at
             click_setting(mut sh, mut w, mut s, edge - x, b)
             assert s.taste.compact && open_item(s) == .Some(Item.Taste(k))
             assert taste_at(s.taste, k) == expected
+            if k >= MOSQUITO_MODE {
+                let bytes = w.slab.v.decl.bytes.view_of()
+                assert contains_drawn(bytes, "Music") && contains_drawn(bytes, "Mail")
+            }
         }
         assert taste_from(taste_lines(s.taste)) == s.taste
         s.settings.sel = taste_row(s, STYLE)
+        reveal_row(mut s.settings.items, l, s.settings.sel)
+        let y = top + l.seats[s.settings.sel].y - s.settings.items.at
         for glass in [true, false] {
             s.glass = if glass { Glazing { on: true, k: 1.0 } } else { Glazing {} }
             let bar = panel_pixel(s, edge - 16.0, y - 4.0)
@@ -147,7 +228,9 @@ fn page_lay(s: State) -> Lay {
 fn item_lay(s: State) -> Lay {
     let titles: Vec<str> = []
     if open_page(s) is .Some(page) { for g in page_groups(s, page) { for _ in g.items { titles.push(g.name.clone()) } } }
-    let l = lay_rows(first_titles(titles), std.f32.round(ITEM_H * zoom(s)), CAPTION_H * zoom(s), CARD_GAP, page_room(s) - TITLE_H * zoom(s), tall_rows(s))
+    let space = page_room(s) - TITLE_H * zoom(s)
+    let h = if open_page(s) == .Some(Page.Look) { space - look_reserve(s, space) } else { space }
+    let l = lay_rows(first_titles(titles), std.f32.round(ITEM_H * zoom(s)), CAPTION_H * zoom(s), CARD_GAP, h, tall_rows(s))
     // The line under a card moves the cards below it.
     if open_page(s) == .Some(Page.Look) && s.solid_for != SolidFor.Nothing { for i in taste_row(s, BACKGROUND) + 1..l.seats.len() { l.seats[i].y += reason_h(s) } }
     l
@@ -167,6 +250,7 @@ fn tall_rows(s: State) -> Vec<(u64, f32)> {
     let .Some(page) = open_page(s) else { return out }
     let items = page_items(s, page)
     for i in 0..items.len() {
+        if items[i] == Item.Taste(WINDOW) { out.push((i, std.f32.round(64.0 * zoom(s)))); continue }
         let n = whole_lines(s, whole_words(s, items[i])).len()
         if n > 1 { out.push((i, std.f32.round((ITEM_H + 15.0 * (n - 1).to_f32()) * zoom(s)))) }
     }
@@ -236,7 +320,7 @@ fn draw_page(s: State, page: Page, lk: Look, mut v: ui.View<Msg>) {
     let shown = window("items", layout, s.settings.items, mut v)
     let list = shown.seats
     // The viewport belongs to the page, not the rows visible in this frame.
-    let used = std.num.min<f32>(space, layout.len_all())
+    let used = std.num.min<f32>(layout.h, layout.len_all())
     v.stack("items${s.settings.items.run}", ui.Box { w: .Fill, h: .Fixed(used) }) { mut v =>
         v.list("over", strip(used), slid(shown)) { mut v =>
             v.stack("in", strip(used + shown.shift)) { mut v =>
@@ -342,7 +426,7 @@ fn item_row(s: State, page: Page, seat: Seat, item: Item, lk: Look, mut v: ui.Vi
 /// How many small letters fit beside the control of `item`.
 fn about_room(s: State, item: Item, lk: Look) -> u64 {
     let control = match item {
-        .Taste(i) => if i == THEME { 182.0 } else if i == WINDOW { 156.0 } else { 100.0 }
+        .Taste(i) => if i == THEME { 182.0 } else if i == WINDOW { 156.0 } else if i >= MOSQUITO_MODE { 14.0 * lk.em + 32.0 } else { 100.0 }
         .Access => 12.0 * lk.em
         .Where(_) => 20.0
         .Choice(i) => std.num.max<f32>(84.0 * lk.k, (columns(choice_text(i, s.choices[i])) + 5).to_f32() * lk.em)
@@ -388,7 +472,15 @@ fn item_control(s: State, i: u64, item: Item, lk: Look, mut v: ui.View<Msg>) {
             2 => stepper(i, cut(s.taste.font, 16), lk, mut v)
             3 => notches(s, lk, mut v)
             4 => screens(s, lk, mut v)
-            _ => stepper(i, taste_text(s.taste, BACKGROUND), lk, mut v)
+            10 => v.row("glow", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.on_click(.PickItem(i, .Activate))
+                switch("switch", s.taste.glow, lk, mut v)
+            }
+            9 => v.row("pour", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.on_click(.PickItem(i, .Activate))
+                switch("switch", s.taste.compact_pour, lk, mut v)
+            }
+            _ => stepper(i, taste_text(s.taste, k), lk, mut v)
         }
         .Account => button("btn", if is_connected(s) { "sign out" } else { "connect" }, Cap.Main, lk, mut v)
         .Version => v.row("version", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>

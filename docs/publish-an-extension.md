@@ -14,6 +14,9 @@ First read [Write an extension](extensions.md), which says what a program can sh
 6. Save one to three screens in `shots/`. See [Shots](#shots).
 7. Run `make check-extension id=my-tool` until it says that the extension is ready. If GitHub has a copy of `main` newer than yours, update first.
 8. Open a pull request that changes only your folder. Add `?expand=1&template=extension.md` to the address of the page, and answer the three questions: what it does, what it touches, and how you tried it.
+9. Attach a short video to the pull request. Show one task and its result using made-up data. Include the extension ID, version and a sentence describing the action. Keep the video out of the extension folder and leave `muoi.json` unchanged for the video.
+
+Every store entry needs a video as well as the screens in `shots/`. A maintainer checks the clip against the submitted version and adds it to the matching example guide in a separate site change. The store uses that guide’s clip, caption and posters for phones and larger screens. The screens remain below it even when the video cannot play.
 
 A first answer usually takes up to two weeks, because one person reads them all.
 

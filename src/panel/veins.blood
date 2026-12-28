@@ -21,6 +21,7 @@ const READ_A_TURN: u64 = 80
 const STRANDS_A_CANVAS: u64 = 4
 
 pub struct Veins {
+    preview_since: u64 = 0
     usage: Vec<Usage> = []
     readings: u64 = 0
     /// Clock times: when the drawing came up (0 while it is away), of the next reading, and when the
@@ -37,7 +38,7 @@ pub struct Veins {
     fill: f32 = 1.0
 }
 
-fn shows_veins(s: State) -> bool { s.view == View.Open && !is_slash(s.query) && !s.rolled }
+fn shows_veins(s: State) -> bool { s.view == View.Open && !is_slash(s.query) && !s.rolled && s.taste.mosquito != 2 }
 
 /// The height the drawing has under the list.
 fn band(s: State) -> f32 {
@@ -82,13 +83,26 @@ fn fullness(s: State) -> f32 { between(s.veins.had, share_of_blood(s, s.veins.to
 
 fn open_app_selected(s: State) -> Option<u64> { if selected_app(s) is .Some(a) && s.apps[a].running { .Some(a) } else { .None } }
 
+/// One sip on entering Look or switching back to animated. No process sampling for the preview.
+fn preview_sip(mut s: State, now: u64) -> bool {
+    if s.veins.preview_since == 0 { s.veins.preview_since = now }
+    let before = s.veins.fill
+    s.veins.fill = if s.reduced { 1.0 } else { passed(now, s.veins.preview_since, GROW_MS) }
+    before != s.veins.fill
+}
+
 /// Keeps the drawing going. Returns the milliseconds until it wants another turn.
 fn run_veins(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut round: Option<Round>) -> u64 needs { Proc, std.sys.Clock, ui.WindowHost } {
-    if !s.shown || !shows_veins(s) {
+    if !s.shown || !shows_veins(s) || s.taste.mosquito != 0 {
         s.veins.since = 0
         round = .None
+        if s.shown && s.taste.mosquito == 0 && !s.fonts.picking && showing_look(s) {
+            if preview_sip(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel) }
+            if s.veins.fill < 1.0 { return 4 }
+        } else { s.veins.preview_since = 0 }
         return ui.app.DEFAULT_IDLE_WAIT_MS
     }
+    s.veins.preview_since = 0
     let now = std.sys.Clock.now()
     if beat_to(mut s, now) { r.invalidate(Win.Panel) }
     if s.veins.readings < 2 && now >= s.veins.due {
@@ -315,7 +329,7 @@ fn words_passed(s: State, shown: Vec<(u64, f32)>, lk: Look, mut v: ui.View<Msg>)
             .Snippet(_) | .Note(_) | .Knob(_) | .Deed(_) => if columns(row_name(s, i)) > 0 { ((columns(row_name(s, i)) + columns(row_kind(s, i)) + 2).to_f32() * lk.em, 0.0f32) } else { continue }
             .Function(k) => ((columns(s.fns.list[k].title) + 10).to_f32() * lk.em, columns(fn_row_words(s, s.fns.list[k]).1).to_f32() * lk.em)
             .Extension(k) => ((columns(s.ext.list[k].title) + 11).to_f32() * lk.em, 0.0f32)
-            .Place(p) => (0.0f32, v.measure_text(place_about(p), ui.Font.sized(text_pt(s), FONT)))
+            .Place(p) => (0.0f32, v.measure_text(place_about(s, p), ui.Font.sized(text_pt(s), FONT)))
             .File(f) => (file_words_w(s, f, lk), 0.0f32)
             .Ask => (columns(std.text.trim(s.query)).to_f32() * lk.em + 4.0 * lk.em, caps_w(key_of(s, ASK_THIS), lk))
             .Link(id) => link_words_w(s, i, id, lk)
@@ -350,6 +364,10 @@ fn draw_veins(s: State, shown: Vec<(u64, f32)>, lk: Look, mut v: ui.View<Msg>) {
     let w = win_w(s) - 2.0 * PAD
     let h = room(s)
     let b = band(s)
+    if s.taste.mosquito == 1 {
+        draw_mosquito(w, h, b, 0.0, lk, mut v)
+        return
+    }
     let all = strands(vein_sources(s, shown, lk, mut v), w, h, b, w - 27.0 - 4.0 * lk.em, words_passed(s, shown, lk, mut v))
     let grow = s.veins.grow
     let flow = s.veins.flow
@@ -374,8 +392,11 @@ fn draw_veins(s: State, shown: Vec<(u64, f32)>, lk: Look, mut v: ui.View<Msg>) {
         first = end
     }
     draw_habits(s, shown, w, h, lk, mut v)
+    draw_mosquito(w, h, b, fullness(s), lk, mut v)
+}
+
+fn draw_mosquito(w: f32, h: f32, b: f32, blood: f32, lk: Look, mut v: ui.View<Msg>) {
     let to = mouth(h, b)
-    let blood = fullness(s)
     v.canvas_static("wings", ui.Size { w, h }) { mut cx => engrave_wings(mut cx, to, b / 84.0, lk) }
     v.canvas_static("body", ui.Size { w, h }) { mut cx => engrave_body(mut cx, to, b / 84.0, blood, lk) }
 }
@@ -407,6 +428,29 @@ test "the lines stay few enough to tell apart" {
     let heavy = unit_for([12 * gb, 8 * gb, 6 * gb, gb])
     assert heavy == 2 * LINE_BYTES
     assert lines_of(0, heavy) == 1 && lines_of(12 * gb, heavy) == 12
+}
+
+test "the Look mosquito fills once and respects reduced motion" {
+    let s = test_state([])
+    assert preview_sip(mut s, MS) && s.veins.fill == 0.0
+    assert preview_sip(mut s, MS + GROW_MS * MS / 2) && s.veins.fill == 0.5
+    assert preview_sip(mut s, MS + GROW_MS * MS) && s.veins.fill == 1.0
+    assert !preview_sip(mut s, MS + GROW_MS * MS * 2)
+    s.veins.preview_since = 0
+    s.reduced = true
+    assert !preview_sip(mut s, MS) && s.veins.fill == 1.0
+}
+
+test "hiding the mosquito gives the list its room without changing full layout" {
+    let s = test_state(["Music"])
+    let full = win_h(s)
+    let rows = visible_rows(s)
+    assert shows_veins(s)
+    set_taste(mut s.taste, MOSQUITO_MODE, 1)
+    assert shows_veins(s) && visible_rows(s) == rows
+    set_taste(mut s.taste, MOSQUITO_MODE, 2)
+    assert !shows_veins(s) && visible_rows(s) > rows
+    assert !s.taste.compact && win_h(s) == full
 }
 
 test "every vein ends at the mosquito and stays in the drawing" {

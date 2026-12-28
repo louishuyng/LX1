@@ -14,6 +14,7 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 | <kbd>⌥M</kbd> | Open Monitor |
 | <kbd>⌥V</kbd> | Open Clipboard |
 | <kbd>⌥I</kbd> | Improve selected text |
+| <kbd>⌥T</kbd> if available | [Translate selected text](translate.md#start-with-a-selection). This shortcut does not follow the leader key. If you remove it, it stays off. |
 | <kbd>⌥N</kbd> | Open Notes, or show or hide the last floating note if *open notes as* is set to *floating* |
 
 ## In the main list
@@ -56,6 +57,11 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 | [Notes](notes.md) | <kbd>⌘N</kbd>, <kbd>⌘↵</kbd> | New note, choose page or floating |
 | Notes | <kbd>⌘P</kbd>, <kbd>⌘⌫</kbd> | Find a note, move note to Trash |
 | [Improve text](improve.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd> | Next kind of edit, copy the rewrite or the original |
+| [Translate](translate.md) | <kbd>⌘1</kbd>, <kbd>⌘2</kbd> | Change the source or target language |
+| Translate | <kbd>⇧↵</kbd>, <kbd>⇧⌘S</kbd> | Start a new line, swap languages and use the result as input |
+| Translate | <kbd>↵</kbd> | Copy the translation |
+| [Custom window size](look-and-sound.md#size-the-window) | <kbd>←</kbd> <kbd>→</kbd>, <kbd>↓</kbd> <kbd>↑</kbd> | Adjust width or height by 1 pt. Hold Shift for 10 pt. |
+| Custom window size | <kbd>↵</kbd>, <kbd>Esc</kbd> | Save the size, discard changes |
 | [Ask](ask.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd>, <kbd>⌘N</kbd> | Switch AI, copy the finished answer, start a new question |
 | [Functions](functions.md) | <kbd>⌘N</kbd>, <kbd>⌘E</kbd>, <kbd>⇧⌘H</kbd> | New function, edit, toggle search visibility |
 | Functions | <kbd>⌘⌫</kbd>, <kbd>⌘.</kbd> | Move function to Trash, stop running function |

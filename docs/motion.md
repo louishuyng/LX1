@@ -55,7 +55,7 @@ With Reduce Motion the line is red while the function runs, and nothing moves.
 
 ## The compact bar
 
-[`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). Typing the first character lets the list out of the compact bar. Clearing the field stops the effect immediately. An empty bar stays still, even when a shortcut opens a feature.
+[`gulp.blood`](../src/panel/gulp.blood), drawn with [`mesh.blood`](../src/look/mesh.blood). Typing the first character lets the list out of the compact bar. Clearing the field stops the effect immediately. An empty bar stays still, even when a shortcut opens a feature. Turn off *compact pour* in *look* → *motion* to show the results immediately without changing the selection effect.
 
 | Number | Value | Why |
 |---|---|---|

@@ -86,7 +86,7 @@ Accent never shows a state that stays, such as connected. Three things are the e
 
 On glass the page behind Muỗi glows through, so a colour that reads well on the solid look may not read there. The numbers are in [`glass.blood`](../src/look/glass.blood), and a test there checks the words over every grey a page can have.
 
-1. **One see-through layer over any point.** The background is that layer. Everything else is opaque: mix a colour with `lk.tint`, `lk.mix` or `lk.line`, which know what lies under them. The light on the outer edge is the one exception.
+1. **One see-through layer over any point.** The background is that layer. Everything else is opaque: mix a colour with `lk.tint`, `lk.mix` or `lk.line`, which know what lies under them. The optional theme glow at the edge is the one exception. Muỗi draws no white outline on glass.
 2. **No words in the accent.** Use the styles of `Look`, which turn accent words into ink. Only a link is reddish, and `linked` is as red as words may be.
 3. **What was red needs a shape.**
 
@@ -97,7 +97,7 @@ On glass the page behind Muỗi glows through, so a colour that reads well on th
 | What Muỗi just said, in red | A drop of blood before the words, from `alarm_drop` |
 | The choices of a form that are not taken, faint | A line under the one that is |
 
-4. **No faint words.** What is faint on the solid look is muted on glass. Text that needs both, such as the box of *improve text*, stands on an opaque strip with the solid colours.
+4. **No faint words.** What is faint on the solid look is muted on glass. In *improve text*, the words waiting for a rewrite use muted ink directly on the pane. The mosquito moves beside the text. Hiding it gives the words the full width.
 5. **A selected row has only ink**, a line in the accent around it, and a lighter band inside that line. Give its words `lk.on_row(true)`. While something else has the keyboard, the row has only a thin line in ink.
 6. **Menus, dialogs, code and charts stay solid.** Draw a menu or a dialog with `look`, and give code and charts `lk.flat()`.
 7. **Muỗi is solid when macOS asks for it**, with Reduce Transparency or Increase Contrast. The saved choice stays, and settings say why under the row.

@@ -56,7 +56,13 @@ check:
 	$(BLOOD) check --all-errors .
 	$(MAKE) rules
 	$(MAKE) proofs
+	$(MAKE) check-translate
 	$(BLOOD) test .
+
+.PHONY: check-translate
+check-translate:
+	python3 tools/test-translate-cancel.py
+	python3 tools/test-translate-selection.py
 
 app:
 	$(BLOOD) pkg fetch
@@ -66,6 +72,10 @@ ifeq ($(BLOOD_VERSION),0.0.22)
 else
 	$(BLOOD) build muoi.main -o $(APP)/Contents/MacOS/Muoi
 endif
+	mkdir -p $(APP)/Contents/PlugIns/Translate.bundle/Contents/MacOS
+	cp app/Translate.plist $(APP)/Contents/PlugIns/Translate.bundle/Contents/Info.plist
+	xcrun swiftc -target $(shell uname -m)-apple-macosx15.0 -O -parse-as-library -Xlinker -bundle -module-name MuoiTranslate app/Translate.swift -o $(APP)/Contents/PlugIns/Translate.bundle/Contents/MacOS/Translate
+	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)/Contents/PlugIns/Translate.bundle
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
 	cp app/emoji.tsv app/Unicode-LICENSE.txt $(APP)/Contents/Resources/

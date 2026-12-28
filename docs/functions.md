@@ -4,7 +4,7 @@ A function is one script you run by name from Muỗi. Type its name, select its 
 
 ![Search for say hello with the Say Hello function row selected.](media/steps/function-find.webp "Find Say Hello by typing its name.")
 
-Muỗi also runs a script made for Raycast's Script Commands, because it reads the same header. The first line must say what runs the file, and Muỗi skips `icon` and `refreshTime`.
+To bring over Raycast Script Commands, [choose your scripts folder](import.md#get-the-files-ready). Muỗi reads the same [header](#the-header). The first line must say what runs the file, and Muỗi skips `icon` and `refreshTime`.
 
 ## Start with one file
 
@@ -27,6 +27,14 @@ ln -s "$HOME/scripts/tea-timer.sh" "$HOME/.config/muoi/functions/"
 ```
 
 [Tea Timer](../functions/tea-timer.sh) is a complete example. It asks for a time and a tea, and counts down.
+
+## Bring a Raycast Script Command
+
+Type `import from Raycast`, choose *scripts* and select the folder that contains the script. No export is needed. Choose each subfolder separately.
+
+Check the [header](#the-header) and the first line, such as `#!/bin/sh`. The script needs a title and permission to run. Muỗi ignores `icon` and `refreshTime`. It runs the command only when you ask.
+
+Press Space to exclude a script, then Return to [import the selected scripts](import.md#bring-them-over). Muỗi links to each original file. Moving it breaks the link. Review the command before allowing its first run.
 
 ## The header
 
@@ -74,7 +82,8 @@ Each argument is one JSON object on one line.
 
 The script gets the answers as `$1`, `$2` and `$3`. No shell reads them on the way, so a quote, a space or a `;` in an answer is plain text. Keep it so in your script: write `"$1"`, with the quotes.
 
-**A password is not safe from other accounts on the Mac.** Muỗi shows it as dots, never saves it and drops it when the run starts. But the script gets it as an argument, as in Raycast, and while the script runs every account on this Mac can read it with `ps`. On a Mac that you share, let the script read the password from the Keychain with `security find-generic-password -w`.
+> [!WARNING]
+> **A password is not safe from other accounts on the Mac.** Muỗi shows it as dots, never saves it and drops it when the run starts. But the script gets it as an argument, as in Raycast, and while the script runs every account on this Mac can read it with `ps`. On a Mac that you share, let the script read the password from the Keychain with `security find-generic-password -w`.
 
 ## Results
 
@@ -92,7 +101,8 @@ The table assumes you stay in Muỗi. If you close the panel before a run finish
 
 A nonzero exit code marks a run as failed. The page shows plain text. Muỗi removes colour codes and trims long output from the start. What a script writes to standard output and to standard error at the same moment can change places.
 
-A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Muỗi. Its row says *running*, then *done* or *failed* until you look. On the running function’s output page, press <kbd>⌘.</kbd> to stop it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
+> [!TIP]
+> A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Muỗi. Its row says *running*, then *done* or *failed* until you look. On the running function’s output page, press <kbd>⌘.</kbd> to stop it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
 
 ## Keys
 
@@ -110,7 +120,8 @@ A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Mu�
 
 ## What it may do
 
-A function runs as you. It can read your files and go online, as any program.
+> [!NOTE]
+> A function runs as you. It can read your files and go online, as any program.
 
 - Before the first run of a script that Muỗi did not write, it says which file it is and asks. It asks again when the file changed, or when a link leads to a different file. It does not notice a change in a program that the script calls.
 - It gets none of Muỗi's permissions or tokens.

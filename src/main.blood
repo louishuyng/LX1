@@ -4,8 +4,8 @@ namespace muoi
 
 const ICON_PX: u64 = 36
 const ICONS_PER_TURN: u64 = 12
-/// While the panel shows. One icon takes about 1.2 ms, and a turn may take 5.
-const ICONS_PER_SHOWN_TURN: u64 = 3
+/// A hidden panel can reopen on the next turn. One icon takes about 1.2 ms.
+const ICON_BATCH: u64 = 3
 /// pkg/ui holds 256 images per window, so only recently selected apps keep a colour icon.
 const COLOUR_ICONS: u64 = 16
 
@@ -157,7 +157,7 @@ fn write_result(mut s: State, board: Obj, answer: str) needs { Board } {
 
 /// Loads the colour icon of the selected app, or of the app a clip came from, and drops the oldest one past `COLOUR_ICONS`.
 fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>) needs { ui.WindowHost, Mac } {
-    let .Some(a) = shown_app(s) else { return }
+    let .Some(a) = if showing_look(s) { s.apps.find_index(|app| !app.gone) } else { shown_app(s) } else { return }
     if !s.apps[a].icon.is_none() || loaded.contains(a) { return }
     if loaded.len() >= COLOUR_ICONS {
         let old = loaded.remove(0) catch { std.NotFound { .. } => return }
@@ -369,17 +369,19 @@ fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut pen
 
 /// Whether the icon `next` of `all` may load now. The first list has its icons at once. The others wait while the first
 /// page of the first start shows, because macOS keeps what it reads for each, and while its cells fly.
-fn wants_icons(s: State, next: u64, all: u64) -> bool { next < all && (next < ICONS_PER_TURN || s.start.step != StartStep.Intro && s.start.flies == 0) }
+fn wants_icons(s: State, next: u64, all: u64) -> bool { next < all && (next < ICONS_PER_TURN || s.shown && s.start.step != StartStep.Intro && s.start.flies == 0) }
 
 /// Puts on what the user picked, under the blood: the theme with its pictures, the window size around
 /// the same centre, and the list out or in.
 fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>, mut next_icon: u64) needs { ui.WindowHost } {
     let was = (win_w(s), win_h(s))
     let repaint = s.worn.theme != s.taste.theme
-    s.worn = Worn { theme: s.taste.theme, window: s.taste.window }
+    s.worn = worn_look(s.taste)
     s.origin = ui.app.Point { x: s.origin.x + (was.0 - win_w(s)) / 2.0, y: s.origin.y + (was.1 - win_h(s)) / 2.0 }
+    fit_origin(mut s)
     s.rolled = !wants_list(s)
     if !in_settings(s) { select(mut s, s.sel) }
+    else if s.settings.pane { reveal_row(mut s.settings.items, item_lay(s), s.settings.sel) }
     if !repaint { return }
     for i in 0..BUG_LEVELS {
         release(mut r, s.bugs[i])
@@ -388,6 +390,208 @@ fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>
     icons.clear()
     for row in filter(s, "") { if app_of(row) is .Some(a) { icons.push(a) } }
     next_icon = 0
+}
+
+fn read_prefs(name: str) -> Vec<str> needs { Mac } {
+    joined_prefs(name, read_list(name), read_list("${name}Plus"))
+}
+
+fn save_prefs(name: str, mut before: Vec<str>, after: Vec<str>) needs { Mac } {
+    if before == after { return }
+    let old = read_list(name)
+    let key = "${name}Plus"
+    let plus = read_list(key)
+    if plus.len() > 0 && !known_schema(plus) { return }
+    let (base, more) = saved_parts(name, old, plus, before, after)
+    if more != plus {
+        write_list(key, more)
+        // Never strip draft lines before their replacement can be read back.
+        if read_list(key) != more { write_list(key, plus); return }
+    }
+    if base != old {
+        write_list(name, base)
+        if read_list(name) != base {
+            write_list(name, old)
+            if more != plus { write_list(key, plus) }
+            return
+        }
+    }
+    before = after.clone()
+}
+
+fn editing_shortcut(s: State) -> bool {
+    s.previous_keys.is_some() || s.previous_fn_keys.is_some() || s.previous_owned.is_some() || s.previous_links.is_some()
+}
+
+fn finish_shortcut_edit(mut s: State, commit: bool) {
+    if !commit {
+        if s.previous_keys is .Some(old) {
+            s.keys = old.keys.clone()
+            s.leader = old.leader
+            s.added_keys = old.added.clone()
+            s.caps = old.caps.clone()
+            s.keys_changed = false
+        }
+        if s.previous_fn_keys is .Some(keys) {
+            s.fns.keys = keys.clone()
+            s.fns.keys_changed = false
+            rechord_fns(mut s)
+        }
+        if s.previous_owned is .Some(owned) {
+            s.ext.owned = owned.clone()
+            s.ext.owned_changed = false
+            rechord_exts(mut s)
+        }
+        if s.previous_links is .Some((list, form)) {
+            s.links.list = list.clone()
+            s.links.form = .Some(form.clone())
+            s.links.changed = false
+            rechord(mut s)
+            relist_links(mut s, form.link.id)
+        }
+        check_translation_key(mut s, true)
+    }
+    s.previous_keys = .None
+    s.previous_fn_keys = .None
+    s.previous_owned = .None
+    s.previous_links = .None
+}
+
+test "shortcut transaction restores leader, caps and upgrade intent together" {
+    let s = translation_state()
+    s.added_keys = ["translate=none"]
+    s.caps.on = true
+    let before = s.keys.clone()
+    set_leader(mut s, HYPER)
+    assert s.keys_changed && s.leader == HYPER && s.caps.ask == CapsAsk.Off
+    s.added_keys = ["translate=opt+t"]
+    finish_shortcut_edit(mut s, false)
+    assert s.keys == before && s.leader == LEADER && s.caps.ask == CapsAsk.None
+    assert !editing_shortcut(s) && !s.keys_changed && s.added_keys == ["translate=none"]
+}
+
+test "shortcut transaction preserves program choices on failure" {
+    let s = translation_state()
+    s.fns.keys = [("build", "ctrl+opt+b")]
+    chord_fn(mut s, "build", "ctrl+opt+i")
+    finish_shortcut_edit(mut s, false)
+    assert s.fns.keys == [("build", "ctrl+opt+b")] && !s.fns.keys_changed
+    s.ext.owned = [Owned { id: "example", chord: "opt+d" }]
+    chord_ext(mut s, "example", "opt+j")
+    finish_shortcut_edit(mut s, false)
+    assert s.ext.owned[0].chord == "opt+d" && !s.ext.owned_changed
+}
+
+fn save_shortcut_list(name: str, lines: Vec<str>) -> bool needs { Mac } {
+    let old = read_list(name)
+    if lines == old { return true }
+    write_list(name, lines)
+    if read_list(name) == lines { return true }
+    write_list(name, old)
+    false
+}
+
+fn save_shortcut_edit(mut s: State, mut saved: Vec<str>, dir: str) -> bool needs { Mac, std.sys.Fs, std.os.Libc } {
+    if s.previous_keys.is_some() {
+        let lines = key_prefs(s)
+        save_prefs("keys", mut saved, lines)
+        s.keys_changed = false
+        return lines == saved
+    }
+    if s.previous_owned.is_some() {
+        s.ext.owned_changed = false
+        return save_shortcut_list("owned", owned_lines(s.ext.owned))
+    }
+    if s.previous_fn_keys.is_some() {
+        s.fns.keys_changed = false
+        return save_shortcut_list("functions-keys", fn_key_lines(s.fns.keys))
+    }
+    if s.previous_links.is_some() {
+        s.links.changed = false
+        return save_links(dir, s.links.list)
+    }
+    true
+}
+
+/// An edit is all or nothing. At login a failed shortcut must not block independent ones.
+fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str>, dir: str, programs_changed: bool) needs { ui.WindowHost, Mac, std.sys.Fs, std.os.Libc } {
+    let edit = editing_shortcut(s)
+    if s.settings.recording && !edit && !programs_changed { return }
+    let retry = s.shortcuts.missed && s.shown && !s.shortcuts.shown
+    s.shortcuts.shown = s.shown
+    check_translation_key(mut s, programs_changed || edit || retry)
+    let wanted = shortcut_requests(s)
+    if !edit && !retry && wanted == s.shortcuts.requested && starts(s) == s.shortcuts.in_intro { return }
+    if starts(s) != s.shortcuts.in_intro {
+        s.shortcuts.in_intro = starts(s)
+        s.shortcuts.before_intro = []
+        if starts(s) { for k in s.shortcuts.active { s.shortcuts.before_intro.push(k.number) } }
+    }
+    let host = r.window_handle(Win.Panel)
+    let pending = s.shortcuts.retiring.clone()
+    release_shortcuts(host, mut s.shortcuts, pending)
+    let draft: Vec<Registration> = []
+    let why = ""
+    let failed = false
+    let blocked = false
+    if s.translation_key_busy && s.previous_keys is .Some(old) && old.keys[TRANSLATE] != s.keys[TRANSLATE] {
+        finish_shortcut_edit(mut s, false)
+        refuse(mut s, "shortcut already in use")
+        r.invalidate(Win.Panel)
+        return
+    }
+    for (owner, chord) in wanted {
+        let duplicate = draft.any(|p| p.chord == chord || p.owner == owner)
+        if duplicate {
+            why = "${chord_text(chord, s.leader)} is already in use"
+        } else {
+            let (slot, status) = reserve_shortcut(host, mut s.shortcuts, owner, chord)
+            if status == 1 { draft.push(slot); continue }
+            why = registration_error(status, chord_text(chord, s.leader))
+        }
+        failed = true
+        if owner == hotkey_id(TRANSLATE) { s.translation_key_busy = true }
+        if starts(s) { start_missed(mut s); r.invalidate(Win.Start) }
+        // A previously unavailable, unrelated shortcut must not prevent a local edit.
+        if edit && (!s.shortcuts.requested.contains((owner, chord)) || s.shortcuts.active.any(|p| p.owner == owner)) {
+            blocked = true
+            break
+        }
+    }
+    let commit = !blocked
+    if edit && commit && !save_shortcut_edit(mut s, mut saved, dir) {
+        why = "could not save shortcut"
+        commit = false
+    }
+    // Replaying onboarding temporarily silences earlier bindings without giving them up.
+    for k in s.shortcuts.active {
+        if s.shortcuts.before_intro.contains(k.number) && !draft.any(|p| p.number == k.number) {
+            draft.push(Registration { number: k.number, owner: 0u32, chord: k.chord })
+        }
+    }
+    let drop = released_keys(s.shortcuts.active, draft, commit)
+    if commit {
+        s.shortcuts.active = draft
+        s.shortcuts.requested = wanted
+        s.shortcuts.missed = failed || s.translation_key_busy
+    }
+    if edit {
+        if !commit && s.previous_keys is .Some(old) {
+            for k in s.shortcuts.active {
+                if k.owner > 0u32 && k.owner <= ACTION_COUNT.to_u32() && s.keys[k.owner.to_u64() - 1] != old.keys[k.owner.to_u64() - 1] {
+                    why = "$why · kept ${chord_text(k.chord, old.leader)}"
+                    break
+                }
+            }
+        }
+        finish_shortcut_edit(mut s, commit)
+    }
+    let retiring = s.shortcuts.retiring.clone()
+    for id in drop { retiring.push(id) }
+    release_shortcuts(host, mut s.shortcuts, retiring)
+    if why.len() > 0 { refuse(mut s, why) }
+    if s.shortcuts.retiring.len() > 0 { refuse(mut s, "could not release shortcut") }
+    r.invalidate(Win.Panel)
 }
 
 fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>, desk: std.sync.Mutex<CellDesk>, bell: std.sync.Semaphore) -> u8 needs { Speaker, Keys, Ender, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
@@ -399,7 +603,12 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let signal_fd = if std.sys.Signals.poll_fd(signals) is .Some(fd) { fd.raw_fd() } else { -1 }
     let home = std.sys.Env.var("HOME") ?? ""
     let icons: Vec<u64> = []
-    let s = State { odo: ui.kit.Odometer.new(0, 3, 0.45), apps: scan_apps(home), rows: [], features: features_from(read_list("features")), choices: choices_from(read_list("choices")), monitor: new_monitor(), keys: chords_from(read_list("keys")), leader: leader_from(read_list("keys")), signal_fd, wanted: true }
+    let original_keys = read_prefs("keys")
+    let s = State { odo: ui.kit.Odometer.new(0, 3, 0.45), apps: scan_apps(home), rows: [], features: features_from(read_prefs("features")), choices: choices_from(read_prefs("choices")), monitor: new_monitor(), keys: chords_from(original_keys), leader: leader_from(original_keys), signal_fd, wanted: true }
+    s.added_keys = added_key_lines(original_keys)
+    let saved_keys = key_prefs(s)
+    let saved_features = feature_lines(s.features)
+    let saved_choices = choice_lines(s.choices)
     s.home = home.clone()
     s.decimal_comma = decimal_is_comma()
     s.ext.allowed = read_list("extensions")
@@ -438,6 +647,8 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     set_typing(mut s.snips, read_list("typing"))
     let typing = Typing {}
     rechord(mut s)
+    let added = s.added_keys.clone()
+    apply_translate_fallback(mut s, added)
     let box_turns: u64 = 0
     let bring_turns: u64 = 0
     let link_keys: Vec<(u64, Chord)> = []
@@ -456,10 +667,11 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     read_chat(mut s.chat, read_list("ask"))
     if s.features.contains(Feature.Improve) || s.features.contains(Feature.Ask) { load_ai_models(mut s.improve.ai) }
     for _ in 0..BUG_LEVELS { s.bugs.push(ui.ImageId.none()) }
-    s.taste = taste_from(read_list("look"))
+    s.taste = taste_from(read_prefs("look"))
     if !has_font(FONT_NAME) { s.usual_font = FONT_SPARE }
     if !has_font(s.taste.font) { s.taste.font = s.usual_font.clone() }
-    s.worn = Worn { theme: s.taste.theme, window: s.taste.window }
+    let saved_look = taste_lines(s.taste)
+    s.worn = worn_look(s.taste)
     refresh(mut s)
     // The first icons to load are the ones the list opens with.
     for r in s.rows { if app_of(r) is .Some(a) { icons.push(a) } }
@@ -476,15 +688,16 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let ready = false
     let coloured: Vec<u64> = []
     let next_icon: u64 = 0
-    let hotkeys: Vec<Option<Chord>> = []
-    for _ in 0..ACTION_COUNT { hotkeys.push(.None) }
+    let icon_colour = s.taste.icon_colour
     let meter = new_meter()
     let monitor_round: Option<Round> = .None
     let vein_meter = new_meter()
     let vein_round: Option<Round> = .None
     let scan_due = false
     let center = read_center()
+    fit_at_mouse(mut s)
     s.origin = origin_at(s, center)
+    let screen_due = 0u64
     let start_mouse = ui.app.Point { x: 0.0, y: 0.0 }
     let start_origin = s.origin
     let sounds = load_sounds(sounds_dir())
@@ -494,17 +707,39 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         let pool = Mac.push_pool()
         defer Mac.pop_pool(pool)
         let quitting = take_signals(mut s, signals)
-        if quitting { r.request_quit() }
+        if quitting || s.start.quits { r.request_quit() }
+        finish_ended_translation(mut s, r.should_exit())
         if s.drag_begin {
             s.drag_begin = false
             start_mouse = mouse()
             start_origin = s.origin
         }
+        let now_screen = std.sys.Clock.now()
+        if s.shown && !s.dragging && !is_box(s) && (s.resize.active || now_screen >= screen_due) {
+            screen_due = now_screen + 250 * MS
+            if refit_panel(mut s) { r.invalidate(Win.Panel) }
+        }
+        if s.resize.active {
+            if s.done || !s.shown { cancel_resize(mut s) } else {
+                let was = s.resize.preview
+                resize_to(mut s, mouse())
+                if s.resize.released || was != s.resize.preview {
+                    if s.resize.released && finish_resize(mut s) { center = save_center(s) }
+                    if in_settings(s) && s.settings.pane { reveal_row(mut s.settings.items, item_lay(s), s.settings.sel) }
+                    r.invalidate(Win.Panel)
+                }
+            }
+        }
         if s.dragging { drag_to(mut s, start_mouse, start_origin) }
         if s.drag_end {
             s.drag_end = false
-            if is_box(s) { s.improve.bite.moved = true } else { center = save_center(s) }
+            if is_box(s) { s.improve.bite.moved = true } else {
+                let _ = refit_panel(mut s)
+                fit_origin(mut s)
+                center = save_center(s)
+            }
         }
+        if ready && editing_shortcut(s) { sync_hotkeys(mut s, mut r, mut saved_keys, link_dir, true) }
         let emoji_output_wait = run_emoji_output(mut s, mut r)
         let clip_wait = run_clipboard(mut s, mut r)
         let emoji_wait = std.num.min<u64>(emoji_output_wait, run_emoji(mut s, mut r, emoji_ask, emoji_replies))
@@ -530,24 +765,29 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if s.ext.shows_folder { s.ext.shows_folder = false; show_programs(mut s) }
         // An update restarts Muỗi, which ends every function and forgets what it printed.
         hold_update(mut s, std.sys.Clock.now())
-        if ready && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) { r.request_quit() }
+        if ready && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) {
+            r.request_quit()
+            finish_ended_translation(mut s, true)
+        }
         sound(mut s, mut sounds)
         if !quitting { run_system_commands(mut s, mut r, system, mut system_busy, mut quick_pending) }
-        if s.done && s.shown {
+        let closing_panel = s.done && s.shown
+        if closing_panel {
             hide_system_commands(mut s)
+            finish_ended_translation(mut s, true)
             s.shown = false
             leave_access(mut s)
-            s.had_focus = false
             s.dragging = false
-            if s.worn != (Worn { theme: s.taste.theme, window: s.taste.window }) { change_look(mut s, mut r, mut icons, mut next_icon) }
+            discard_dimensions(mut s)
+            if s.worn != worn_look(s.taste) { change_look(mut s, mut r, mut icons, mut next_icon) }
             s.flow = Flow {}
             if s.launch.len() > 0 { open_app(s.launch, "", home) }
             s.launch = ""
             if s.caps.on { s.caps.ask = CapsAsk.Check }
             forget_chat(mut s)
             s.notes.stale = s.features.contains(Feature.Notes)
-            // Clears the last search now, so the next open does not start with a frame of it.
-            refresh(mut s)
+            // Clear the last search now. Only sample the front app and accessibility settings on open.
+            open_view(mut s, View.Open)
             r.invalidate(Win.Panel)
         }
         s.done = false
@@ -561,6 +801,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if intro_on_open(s) { begin_start(mut s) }
         let start_wait = keep_start(mut s, mut r, std.sys.Clock.now())
         if s.start.quits { r.request_quit() }
+        // An update or onboarding can also request exit after signals were drained.
+        let allow_translation = !r.should_exit()
+        let translate_wait = if allow_translation { run_translation(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         start_wait = std.num.min<u64>(start_wait, run_cells(mut s, mut r, desk, bell, std.sys.Clock.now()))
         run_fill_page(mut s)
         // While ⌘C is on its way for a link or a snippet, the app behind has to stay in front.
@@ -571,6 +814,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             if ready { refresh(mut s) }
             open_files(mut s, files)
             if s.next != View.Open { open_view(mut s, s.next) }
+            if allow_translation && s.next == View.Translate && s.access.step == AccessStep.Idle { capture_translation(mut s) }
             if s.notes.landing.id != 0 { let sheet = s.notes.landing.clone(); s.notes.landing = Sheet {}; show_page(mut s, sheet); s.notes.boot_page = AIMS }
             if s.notes.chosen { s.notes.chosen = false; show_folder(mut s, Page.Of(Feature.Notes), Item.Folder) }
             if s.files.picked { s.files.picked = false; show_folder(mut s, Page.Of(Feature.Files), Item.AddRoot) }
@@ -586,6 +830,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             s.clip.zone = zone_seconds()
             s.clip.now = std.sys.Clock.wall().ns / 1_000_000_000
             scan_due = ready
+            fit_at_mouse(mut s)
             s.origin = place(s, center)
             // No fade: macOS can hold a window's alpha changes back for half a second.
             s.shown = true
@@ -605,6 +850,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             scan_due = false
             if rescan(mut s, home, mut icons) { r.invalidate(Win.Panel) }
         }
+        if closing_panel { finish_panel_focus(mut s, r) }
         let note_wait = if ready { run_notes(mut s, mut r, mut grip, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         // Telex must reach a note and stay away from a search.
         if latin != wants_latin(s) {
@@ -615,11 +861,13 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         sound(mut s, mut sounds)
         if s.caps.ask != CapsAsk.None { run_caps(mut s); r.invalidate(Win.Panel) }
         if ready {
-            let quiet = s.settings.recording || starts(s)
-            sync_hotkeys(mut s, mut r, mut hotkeys)
-            sync_chords(mut s, mut r, LINK_HOTKEY, if quiet { [] } else { wanted_links(s) }, mut link_keys)
-            sync_chords(mut s, mut r, EXT_HOTKEY, if quiet { [] } else { s.ext.chords.clone() }, mut ext_keys)
-            sync_chords(mut s, mut r, FN_HOTKEY, if quiet { [] } else { s.fns.chords.clone() }, mut fn_keys)
+            let programs_changed = s.links.chords != link_keys || s.ext.chords != ext_keys || s.fns.chords != fn_keys
+            if programs_changed {
+                link_keys = s.links.chords.clone()
+                ext_keys = s.ext.chords.clone()
+                fn_keys = s.fns.chords.clone()
+            }
+            sync_hotkeys(mut s, mut r, mut saved_keys, link_dir, programs_changed)
         }
         let poured = s.flow.kind != Pour.None
         if s.shown && flow_to(mut s, std.sys.Clock.now()) {
@@ -629,7 +877,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         }
         // The turn that ends it draws once more, or its last drops would stay on screen.
         if poured || s.flow.kind != Pour.None { r.invalidate(Win.Panel) }
-        if run_gulp(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel) }
+        if !s.resize.active && run_gulp(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel) }
         if ready {
             let was = s.glass
             if s.glass.turn(wants_glass(s) && !is_pouring(s), is_light(paint(s)), std.sys.Clock.now(), s.reduced) { dress_window(r, Win.Panel, s.glass) }
@@ -638,11 +886,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
         if s.taste_changed {
             s.taste_changed = false
-            write_list("look", taste_lines(s.taste))
-        }
-        if s.keys_changed {
-            s.keys_changed = false
-            write_list("keys", changed_lines(s.keys, s.leader))
+            save_prefs("look", mut saved_look, taste_lines(s.taste))
         }
         if s.start.changed {
             s.start.changed = false
@@ -662,13 +906,23 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         }
         if s.prefs_changed {
             s.prefs_changed = false
-            write_list("features", feature_lines(s.features))
-            write_list("choices", choice_lines(s.choices))
+            save_prefs("features", mut saved_features, feature_lines(s.features))
+            save_prefs("choices", mut saved_choices, choice_lines(s.choices))
         }
         if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter, mut monitor_round) } else { monitor_round = .None }
-        let vein_wait = if ready { run_veins(mut s, mut r, mut vein_meter, mut vein_round) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let vein_wait = if ready && !s.resize.active { run_veins(mut s, mut r, mut vein_meter, mut vein_round) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         if ready && s.flow.kind == Pour.None && !s.gulp.moves { run_icons(mut s, mut r) }
-        if ready && s.shown { load_colour(mut s, mut r, mut coloured) }
+        if icon_colour != s.taste.icon_colour {
+            icon_colour = s.taste.icon_colour
+            // Refresh both samples in the first batch, ahead of the rest of the app list.
+            for a in preview_apps(s, 2) {
+                let .Some(i) = icons.find_index(|id| id == a) else { continue }
+                let _ = icons.remove(i) catch { std.NotFound => continue }
+                let _ = icons.insert(0, a) catch { std.NotFound => continue }
+            }
+            next_icon = 0
+        }
+        if ready && s.shown && (icon_colour == 1 || s.view == View.Clipboard) { load_colour(mut s, mut r, mut coloured) }
         let picturing = ready && s.flow.kind == Pour.None && load_pic(mut s, mut r)
         if !ready && r.is_open(Win.Panel) {
             // The first panel is not one that turns to glass.
@@ -682,13 +936,13 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         } else if ready && wants_icons(s, next_icon, icons.len()) && (s.flow.kind == Pour.None && !is_pouring(s) || next_icon < ICONS_PER_TURN) {
             // Under the blood only the icons in view, so that it keeps its pace.
             {
-                let end = std.num.min<u64>(icons.len(), next_icon + if s.shown { ICONS_PER_SHOWN_TURN } else { ICONS_PER_TURN })
+                let end = std.num.min<u64>(icons.len(), next_icon + ICON_BATCH)
                 for k in next_icon..end {
                     let a = icons[k]
                     let rgba = icon_rgba(s.apps[a].path, ICON_PX)
                     if rgba.len() == 0 { continue }
                     release(mut r, s.apps[a].dither)
-                    s.apps[a].dither = upload(mut r, styled_icon(rgba, ICON_PX, paint(s)), ICON_PX)
+                    s.apps[a].dither = upload(mut r, list_icon_pixels(move rgba, ICON_PX, paint(s), icon_colour), ICON_PX)
                 }
                 next_icon = end
             }
@@ -703,8 +957,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if monitor_round is .Some(_) { link_wait = std.num.min<u64>(link_wait, 1) }
         link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(ext_wait, fn_wait))
         let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(clip_wait, improve_wait), emoji_wait)))
+        r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
     }
+    finish_ended_translation(mut s, true)
     restore_input(input)
     keep_notes(mut s)
     end_typing(mut s, mut typing, near)
@@ -713,8 +968,92 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     0
 }
 
+fn finish_panel_focus(mut s: State, r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    // Hide and reopen can share a turn. The host then stays visible and sends no new focus event.
+    if !s.shown || !s.had_focus { s.had_focus = false; return }
+    let .Some(panel) = r.window(Win.Panel) else { s.had_focus = false; return }
+    s.had_focus = panel.focused
+}
+
+test "monitor focus survives a same-turn reopen until a peer takes key" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        s.shown = true
+        open_view(mut s, View.Monitor)
+        assert r.next(mut s, shell, draw, on)
+        let host = r.window_handle(Win.Panel)
+        assert ui.WindowHost.post_event(host, ui.engine.EV_FOCUS.to_u64(), 0, 0, 0) != 0
+        assert r.next(mut s, shell, draw, on)
+        assert s.had_focus
+        for _ in 0..2 {
+            assert ui.WindowHost.post_event(host, ui.engine.EV_HOTKEY.to_u64(), 0, hotkey_id(MONITOR).to_i64(), 0) != 0
+        }
+        assert r.next(mut s, shell, draw, on)
+        assert s.done && s.wanted && s.next == View.Monitor
+        s.done = false
+        s.shown = false
+        open_view(mut s, View.Open)
+        s.wanted = false
+        open_view(mut s, s.next)
+        s.shown = true
+        finish_panel_focus(mut s, r)
+        assert s.had_focus
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Note(.Front(true)), mut cmds)
+        assert s.notes.front && s.had_focus && !s.done
+        on(mut s, .Note(.Front(false)), mut cmds)
+        assert !s.notes.front && s.had_focus && !s.done
+        s.dragging = true
+        on(mut s, .Focus(false), mut cmds)
+        assert !s.done && s.had_focus
+        s.dragging = false
+        assert ui.WindowHost.post_event(host, ui.engine.EV_BLUR.to_u64(), 0, 0, 0) != 0
+        assert r.next(mut s, shell, draw, on)
+        assert s.done && !s.wanted
+        finish_panel_focus(mut s, r)
+        assert !s.had_focus
+    }
+}
+
+test "monitor focus is not invented on a first open or carried across a real hide" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        s.shown = true
+        assert r.next(mut s, shell, draw, on)
+        let host = r.window_handle(Win.Panel)
+        let cmds = ui.Cmds.new<Msg>()
+        finish_panel_focus(mut s, r)
+        on(mut s, .Focus(false), mut cmds)
+        assert !s.had_focus && !s.done
+        assert ui.WindowHost.post_event(host, ui.engine.EV_FOCUS.to_u64(), 0, 0, 0) != 0
+        assert r.next(mut s, shell, draw, on)
+        assert s.had_focus
+        s.shown = false
+        finish_panel_focus(mut s, r)
+        assert !s.had_focus
+        assert ui.WindowHost.post_event(host, ui.engine.EV_BLUR.to_u64(), 0, 0, 0) != 0
+        assert r.next(mut s, shell, draw, on)
+        s.shown = true
+        on(mut s, .Focus(false), mut cmds)
+        assert !s.done
+        assert ui.WindowHost.post_event(host, ui.engine.EV_FOCUS.to_u64(), 0, 0, 0) != 0
+        assert r.next(mut s, shell, draw, on)
+        assert s.had_focus
+        assert ui.WindowHost.post_event(host, ui.engine.EV_BLUR.to_u64(), 0, 0, 0) != 0
+        assert r.next(mut s, shell, draw, on)
+        assert s.done
+    }
+}
+
 test "on the first page and in flight only the icons of the first list load, and the others right after" {
     let s = test_state([])
+    s.shown = false
+    assert wants_icons(s, 0, 40) && !wants_icons(s, ICONS_PER_TURN, 40)
+    s.shown = true
     for (step, flies, all) in [(StartStep.Off, 0u64, true), (StartStep.Intro, 0, false), (StartStep.Key, 0, true), (StartStep.Dark, 0, true), (StartStep.Files, 0, true), (StartStep.Off, 1, false), (StartStep.Off, 900, false)] {
         s.start.step = step
         s.start.flies = flies
@@ -729,7 +1068,7 @@ test "the first runner turn can acknowledge an update with its intro active" {
         defer std.test.TempDir.close_quiet(move tmp)
         let s = test_state([])
         s.update.app = "${tmp.path()}/Muoi.app"
-        s.update.version = "1.1.2"
+        s.update.version = "$NEWS_OF.2"
         let dir = update_dir(s.update.app)
         std.sys.Fs.create_dir(dir)?
         read_start(mut s.update, UPDATED_FLAG, "1.0.0")
@@ -744,7 +1083,7 @@ test "the first runner turn can acknowledge an update with its intro active" {
         assert std.sys.Fs.exists("$dir/runs")? && s.update.from == "1.0.0" && s.note == ""
         on_start(mut s, .Skip)
         greet(mut s, 1_000_000_000)
-        assert s.note == "updated to 1.1.2" && news_waits(s)
+        assert s.note == "updated to $NEWS_OF.2" && news_waits(s)
     }
 }
 

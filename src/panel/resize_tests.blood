@@ -1,0 +1,273 @@
+namespace muoi
+
+test "custom dimensions round-trip independently from presets and reset" {
+    let s = test_state([])
+    assert win_w(s) == 560.0 && win_h(s) == 520.0
+    for i in 0..WINDOWS.len() {
+        let t = Taste { window: i }
+        assert taste_from(taste_lines(t)) == t
+        assert taste_text(t, WINDOW) == WINDOWS[i]
+    }
+    s.taste = taste_from(["window-points=760x560", "window=custom"])
+    s.worn = worn_look(s.taste)
+    assert win_w(s) == 760.0 && win_h(s) == 560.0
+    assert taste_from(taste_lines(s.taste)) == s.taste
+    wear(mut s, WINDOW, 2)
+    s.taste = taste_from(taste_lines(s.taste))
+    assert s.taste.window == 2 && s.taste.custom.w == 760
+    open_view(mut s, View.Settings)
+    show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+    reset_key(mut s)
+    assert s.taste.window == 1 && s.taste.custom.w == 0
+}
+
+test "invalid saved window pairs fall back to medium" {
+    for bad in ["", "760", "760x", "0x490", "479x440", "1201x720", "800x439", "800x901", "760.5x600", "-760x600", "900x500x5", "999999999999999999999x440"] {
+        assert taste_from(["window=custom", "window-points=$bad"]) == Taste {}
+    }
+}
+
+test "display and Compact transitions never commit the clamped height" {
+    let s = test_state([])
+    s.taste = Taste { window: 3, compact: true }
+    s.worn = worn_look(s.taste)
+    s.resize.visible = ui.Rect { x: -1024.0, y: 20.0, w: 1024.0, h: 640.0 }
+    s.origin = ui.app.Point { x: -900.0, y: 20.0 }
+    roll(mut s)
+    assert s.rolled && win_h(s) == 640.0 && !s.taste_changed
+    assert !begin_resize(mut s, 400.0, 0.0)
+    assert begin_resize(mut s, 799.0, 1.0)
+    resize_to(mut s, ui.app.Point { x: -51.0, y: 600.0 })
+    assert win_w(s) == 850.0 && win_h(s) == 640.0 && !s.taste_changed
+    assert finish_resize(mut s)
+    assert s.taste.custom == (PanelSize { w: 850, h: 720 })
+    s.resize.visible.h = 1000.0
+    s.unrolled = true
+    s.taste_changed = false
+    roll(mut s)
+    assert !s.rolled && win_h(s) == 720.0 && !s.taste_changed
+}
+
+test "Look opens custom from the keyboard without committing a draft" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_view(mut s, View.Settings)
+    show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+    s.taste.window = 3
+    s.worn = worn_look(s.taste)
+    on(mut s, .Right, mut cmds)
+    assert s.dimensions.open && win_w(s) == 800.0 && !s.taste_changed
+    on(mut s, .Size(.Step(-1.0, 0.0)), mut cmds)
+    on(mut s, .Size(.Step(0.0, 10.0)), mut cmds)
+    assert win_w(s) == 799.0 && win_h(s) == 730.0
+    on(mut s, .Escape, mut cmds)
+    assert !s.dimensions.open && s.taste.window == 3 && !s.taste_changed && !s.drag_end
+    on(mut s, .Wear(WINDOW, CUSTOM_WINDOW), mut cmds)
+    on(mut s, .Size(.Step(10.0, 0.0)), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.taste.custom == (PanelSize { w: 810, h: 720 }) && s.taste_changed
+}
+
+test "direct resize defers multiple releases and cancels to the original preset and origin" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    s.origin = ui.app.Point { x: -900.0, y: 100.0 }
+    s.resize.visible = ui.Rect { x: -1280.0, y: 0.0, w: 1280.0, h: 900.0 }
+    open_view(mut s, View.Settings)
+    show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+    on(mut s, .Wear(WINDOW, CUSTOM_WINDOW), mut cmds)
+    on(mut s, .Size(.Grab(10.0, 510.0)), mut cmds)
+    assert s.resize.active && s.resize.left && s.resize.bottom
+    resize_to(mut s, ui.app.Point { x: -940.0, y: 80.0 })
+    assert win_w(s) == 610.0 && win_h(s) == 550.0
+    assert !finish_resize(mut s) && !s.taste_changed && !s.drag_end
+    assert s.dimensions.open && s.taste.window == 1 && s.origin.x == -950.0
+    on(mut s, .Size(.Grab(608.0, 200.0)), mut cmds)
+    resize_to(mut s, ui.app.Point { x: -302.0, y: 420.0 })
+    assert !finish_resize(mut s) && win_w(s) == 650.0
+    assert taste_lines(s.taste).len() == 0 && !s.taste_changed && !s.drag_end
+    on(mut s, .Size(.Grab(2.0, 200.0)), mut cmds)
+    resize_to(mut s, ui.app.Point { x: -998.0, y: 420.0 })
+    on(mut s, .Escape, mut cmds)
+    assert !s.dimensions.open && !s.resize.active && !s.taste_changed && !s.drag_end
+    assert win_w(s) == 560.0 && win_h(s) == 520.0 && s.taste.window == 1
+    assert s.origin.x == -900.0 && s.origin.y == 100.0
+}
+
+test "direct resize restores a saved custom pair on cancel and preserves a clamped axis on restart" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    s.taste = taste_from(["window=custom", "window-points=760x810"])
+    s.worn = worn_look(s.taste)
+    s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1024.0, h: 640.0 }
+    open_size_editor(mut s)
+    on(mut s, .Size(.Step(0.0, -10.0)), mut cmds)
+    assert win_h(s) == 630.0
+    on(mut s, .Escape, mut cmds)
+    assert win_h(s) == 640.0 && s.taste.custom.h == 810 && !s.taste_changed && !s.drag_end
+    open_size_editor(mut s)
+    assert begin_resize(mut s, 758.0, 320.0)
+    resize_to(mut s, ui.app.Point { x: 798.0, y: 320.0 })
+    assert !finish_resize(mut s) && win_w(s) == 800.0 && !s.taste_changed
+    on(mut s, .Open, mut cmds)
+    assert s.taste_changed && !s.dimensions.open
+    let restarted = test_state([])
+    restarted.taste = taste_from(taste_lines(s.taste))
+    restarted.worn = worn_look(restarted.taste)
+    assert restarted.taste.window == CUSTOM_WINDOW
+    assert win_w(restarted) == 800.0 && win_h(restarted) == 810.0
+}
+
+test "direct resize draws live dimensions and routes arrows shift and return without a field" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        open_view(mut s, View.Settings)
+        show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+        open_size_editor(mut s)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        assert contains_drawn(w.slab.v.decl.bytes.view_of(), "560 × 520 pt")
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Left, mods: ui.Mods {} }, draw_panel, sent_on)
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Down, mods: ui.Mods { shift: true } }, draw_panel, sent_on)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        assert contains_drawn(w.slab.v.decl.bytes.view_of(), "559 × 510 pt")
+        assert !s.taste_changed
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter, mods: ui.Mods {} }, draw_panel, sent_on)
+        assert s.taste_changed && s.taste.custom == (PanelSize { w: 559, h: 510 })
+    }
+}
+
+test "the panel background routes edge gestures separately from movement" {
+    provide { ui.WindowHost } {
+        let s = test_state(["Mail"])
+        s.shown = true
+        s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1400.0, h: 900.0 }
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_MOVE, ui.engine.EV_UP] {
+            let x: f32 = if s.resize.active { 540.0 } else { 558.0 }
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: 4160, t_ns: 9 }, mut w, mut s, draw_panel, sent_on)
+        }
+        assert s.resize.active && s.resize.right && s.resize.released && !s.dragging
+        assert !s.taste_changed
+        resize_to(mut s, ui.app.Point { x: 540.0, y: 260.0 })
+        assert finish_resize(mut s) && s.taste.custom.w == 542
+    }
+}
+
+test "Compact edges resize during the opening pour and never turn into window moves" {
+    let s = test_state(["Mail"])
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    s.taste.compact = true
+    s.origin = ui.app.Point { x: 120.0, y: 180.0 }
+    s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 }
+    roll(mut s)
+    let _ = run_gulp(mut s, MS)
+    assert s.rolled
+    s.query = "m"
+    roll(mut s)
+    let _ = run_gulp(mut s, 2 * MS)
+    assert is_pouring(s)
+    on(mut s, .Size(.Grab(557.0, 30.0)), mut cmds)
+    assert s.resize.active && s.resize.right && !s.dragging && !s.drag_begin
+    assert !is_pouring(s) && !s.drag_end && !s.taste_changed
+    resize_to(mut s, ui.app.Point { x: 691.0, y: 670.0 })
+    assert win_w(s) == 574.0 && s.origin.x == 120.0 && s.origin.y == 180.0
+    on(mut s, .Drag(2u8), mut cmds)
+    assert s.resize.released && !s.drag_end && !s.taste_changed
+    assert finish_resize(mut s) && s.taste.custom == (PanelSize { w: 574, h: 520 })
+    s.taste_changed = false
+    s.flow = Flow { kind: Pour.Bath }
+    on(mut s, .Size(.Grab(572.0, 30.0)), mut cmds)
+    on(mut s, .Drag(2u8), mut cmds)
+    assert !s.dragging && !s.drag_begin && !s.drag_end && !s.taste_changed
+}
+
+test "a moved panel fits the visible display before its centre is saved" {
+    let s = test_state([])
+    s.origin = ui.app.Point { x: -1580.0, y: -220.0 }
+    s.resize.visible = ui.Rect { x: -1280.0, y: -100.0, w: 1280.0, h: 700.0 }
+    fit_origin(mut s)
+    assert s.origin.x == -1280.0 && s.origin.y == -100.0
+    assert !s.taste_changed && s.taste.window == 1
+}
+
+test "clicking an edge after an odd point step does not resize or save" {
+    let s = test_state([])
+    s.origin = ui.app.Point { x: 525.5, y: 210.5 }
+    s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 1000.0 }
+    assert begin_resize(mut s, 556.0, 516.0)
+    resize_to(mut s, ui.app.Point { x: 1082.0, y: 215.0 })
+    assert !finish_resize(mut s) && !s.taste_changed && s.taste.window == 1
+}
+
+test "edges and corners keep the opposite edge fixed and commit only on release" {
+    for x in [1.0f32, 280.0, 559.0] {
+        for y in [1.0f32, 260.0, 519.0] {
+            let s = test_state([])
+            s.origin = ui.app.Point { x: 100.0, y: 100.0 }
+            s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 }
+            if x == 280.0 && y == 260.0 { assert !begin_resize(mut s, x, y); continue }
+            assert begin_resize(mut s, x, y)
+            let p = ui.app.Point { x: 100.0 + x + (if x < 10.0 { -20.0 } else { 20.0 }), y: 620.0 - y + (if y < 10.0 { 20.0 } else { -20.0 }) }
+            resize_to(mut s, p)
+            assert win_w(s) == (if x == 280.0 { 560.0 } else { 580.0 })
+            assert win_h(s) == (if y == 260.0 { 520.0 } else { 540.0 })
+            assert s.origin.x == (if x < 10.0 { 80.0 } else { 100.0 })
+            assert s.origin.y == (if y > 510.0 { 80.0 } else { 100.0 })
+            assert !s.taste_changed && s.taste.window == 1
+            cancel_resize(mut s)
+            assert !s.taste_changed && win_w(s) == 560.0 && s.origin.y == 100.0
+            assert begin_resize(mut s, x, y)
+            assert !finish_resize(mut s) && !s.taste_changed
+            assert begin_resize(mut s, x, y)
+            resize_to(mut s, p)
+            assert finish_resize(mut s) && s.taste_changed && s.taste.window == CUSTOM_WINDOW
+            assert s.worn == worn_look(s.taste) && s.flow.kind == Pour.None
+        }
+    }
+}
+
+test "resize upgrade matched custom without a valid pair falls back to medium" {
+    let old: Vec<str> = ["window=large", "text=17"]
+    let plus: Vec<str> = ["schema=1", "window-base=large", "window=custom"]
+    for extra in ["", "window-points=99999x720", "window-points=801X600", "window-points=640x439"] {
+        let lines = plus.clone()
+        if extra.len() > 0 { lines.push(extra.clone()) }
+        let loaded = taste_from(joined_prefs("look", old, lines))
+        assert loaded.window == 1 && loaded.custom == (PanelSize {}) && loaded.size == 17
+        assert old[0] == "window=large" && lines[1] == "window-base=large"
+    }
+}
+
+test "resize upgrade uses the last valid pair even after malformed data" {
+    let old: Vec<str> = ["window=huge"]
+    let plus: Vec<str> = ["schema=1", "window=custom", "window-base=huge", "window-points=650x500", "window-points=836x601", "window-points=836x", "window-points=836x999"]
+    let loaded = taste_from(joined_prefs("look", old, plus))
+    assert loaded.window == CUSTOM_WINDOW && loaded.custom == (PanelSize { w: 836, h: 601 })
+    let before = taste_lines(loaded)
+    let after = loaded.clone()
+    after.custom = PanelSize { w: 720, h: 540 }
+    let saved = saved_parts("look", old, plus, before, taste_lines(after))
+    assert saved.0 == old && saved.1.contains("window-base=huge")
+    assert taste_from(joined_prefs("look", saved.0, saved.1)) == after
+}
+
+test "resize upgrade honours a changed legacy preset including absent medium" {
+    let old: Vec<str> = ["window=large"]
+    let custom = Taste { window: CUSTOM_WINDOW, custom: PanelSize { w: 760, h: 560 } }
+    let saved = saved_parts("look", old, [], old, taste_lines(custom))
+    assert saved.0 == old && taste_from(joined_prefs("look", saved.0, saved.1)) == custom
+    let small = taste_from(joined_prefs("look", ["window=small"], saved.1))
+    let medium = taste_from(joined_prefs("look", [], saved.1))
+    assert small.window == 0 && medium.window == 1
+    assert small.custom == custom.custom && medium.custom == custom.custom
+    assert requested_size(worn_look(medium)) == (PanelSize { w: 560, h: 520 })
+}

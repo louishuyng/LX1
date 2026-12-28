@@ -43,6 +43,7 @@ fn bindings(s: State) -> Vec<(u64, Msg)> {
     }
     if !shared { out.push((COMPLETE, Msg.Complete)) }
     for f in s.features {
+        if f == Feature.Translate && s.translation_key_busy { continue }
         if feature_view(f) is .Some(view) { out.push((feature_keys(f)[0], Msg.Summon(view))) }
         if f == Feature.ForceQuit { out.push((FORCE, Msg.Force)) }
         if f == Feature.Google { out.push((GOOGLE, Msg.Google)) }
@@ -52,10 +53,9 @@ fn bindings(s: State) -> Vec<(u64, Msg)> {
 }
 
 /// The shortcut `key` has system-wide: the panel's and each view's always, one that types text
-/// while the panel shows. None while recording, so that pressing the old one is recorded.
+/// while the panel shows. Recording routes existing registrations to the recorder.
 fn global_chord(s: State, live: Vec<(u64, Msg)>, key: u64) -> Option<Chord> {
     if starts(s) { return start_hotkey(s, key) }
-    if s.settings.recording { return .None }
     if key == OPEN { return s.keys[OPEN] }
     let .Some(chord) = s.keys[key] else { return .None }
     for (bound, msg) in live {
@@ -64,39 +64,192 @@ fn global_chord(s: State, live: Vec<(u64, Msg)>, key: u64) -> Option<Chord> {
     .None
 }
 
-/// Registers the system-wide shortcuts that changed since `current`. One that another app holds stays
-/// where it is, for when that app lets it go.
-fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut current: Vec<Option<Chord>>) needs { ui.WindowHost } {
-    let host = r.window_handle(Win.Panel)
-    let live = bindings(s)
-    let changed: Vec<u64> = []
-    for key in 0..ACTION_COUNT {
-        if global_chord(s, live, key) == current[key] { continue }
-        let _ = ui.WindowHost.unregister_hotkey(host, hotkey_id(key).to_u64())
-        changed.push(key)
+/// Offer the default once, after every source of saved shortcuts has been read.
+/// Even a saved shortcut that could not be restored takes precedence over the offer.
+fn apply_translate_fallback(mut s: State, added_keys: Vec<str>) {
+    if !s.features.contains(Feature.Translate) || added_keys.any(|line| line.starts_with("translate=")) { return }
+    if s.keys[TRANSLATE].is_some() { return }
+    let .Some(chord) = default_chord(TRANSLATE, s.leader) else { return }
+    if !translation_key_taken(s, chord) { s.keys[TRANSLATE] = .Some(chord) }
+}
+
+fn translation_key_taken(s: State, chord: Chord) -> bool {
+    refusal(s.keys, TRANSLATE, chord).is_some()
+        || s.links.chords.any(|p| p.1 == chord)
+        || s.fns.keys.any(|p| p.1.len() > 0 && read_chord(p.1) == .Some(chord))
+        || s.ext.owned.any(|o| o.chord.len() > 0 && read_chord(o.chord) == .Some(chord))
+}
+
+/// Saved shortcuts precede Translate, including programs not yet discovered by their workers.
+fn check_translation_key(mut s: State, changed: bool) {
+    let key: Option<Chord> = if s.features.contains(Feature.Translate) { s.keys[TRANSLATE] } else { .None }
+    if !changed && key == s.translation_key_checked { return }
+    s.translation_key_checked = key
+    s.translation_key_busy = false
+    let .Some(chord) = key else { return }
+    s.translation_key_busy = translation_key_taken(s, chord)
+}
+
+/// Carbon registrations have their own ids. Reusing a live id would release it first.
+@derive(Copy, Eq)
+pub struct Registration { number: u32, owner: u32, chord: Chord }
+
+pub struct Shortcuts {
+    active: Vec<Registration> = []
+    retiring: Vec<u32> = []
+    before_intro: Vec<u32> = []
+    in_intro: bool = false
+    next: u32 = 100000u32
+    requested: Vec<(u32, Chord)> = []
+    missed: bool = false
+    shown: bool = false
+}
+
+fn released_keys(old: Vec<Registration>, draft: Vec<Registration>, commit: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !commit {
+        for k in draft { if !old.any(|p| p.number == k.number) { out.push(k.number) } }
+    } else {
+        for k in old { if !draft.any(|p| p.number == k.number) { out.push(k.number) } }
     }
-    // Every old one is free by now, so two actions can swap shortcuts.
-    for key in changed {
-        current[key] = global_chord(s, live, key)
-        let .Some(chord) = current[key] else { continue }
-        let .Some(code) = key_code(chord.key) else { continue }
-        if ui.WindowHost.register_hotkey(host, hotkey_id(key).to_u64(), code, ui.engine.mac_mod_bits(chord.mods).to_u64()) != 0 { continue }
-        if starts(s) { start_missed(mut s); r.invalidate(Win.Start); continue }
-        refuse(mut s, "${chord_text(chord, s.leader)} is taken by another app")
-        r.invalidate(Win.Panel)
+    out
+}
+
+fn registered_id(s: State, owner: u32) -> u32 {
+    for k in s.shortcuts.active { if k.owner == owner { return k.number } }
+    if s.shortcuts.next == 100000u32 { owner } else { 0u32 }
+}
+
+fn bind_registered(s: State, mut v: ui.View<Msg>, owner: u32, move msg: Msg) {
+    let id = registered_id(s, owner)
+    if id == 0u32 { return }
+    let key = ui.KeyIn.Hotkey { id }
+    if s.settings.recording { v.key(key, ui.Mods {}, .Record(Chord { key, mods: ui.Mods {} })) }
+    else { v.key(key, ui.Mods {}, move msg) }
+}
+
+fn recording_chord(s: State, chord: Chord) -> Option<Chord> {
+    if chord.key is .Hotkey { id } {
+        for k in s.shortcuts.active { if k.number == id { return .Some(k.chord) } }
+        return .None
+    }
+    .Some(chord)
+}
+
+fn shortcut_requests(s: State) -> Vec<(u32, Chord)> {
+    let live = bindings(s)
+    let out: Vec<(u32, Chord)> = []
+    for key in 0..ACTION_COUNT {
+        if global_chord(s, live, key) is .Some(chord) { out.push((hotkey_id(key), chord)) }
+    }
+    if starts(s) { return out }
+    if s.features.contains(Feature.Links) {
+        for (id, chord) in s.links.chords { out.push((LINK_HOTKEY + id.to_u32(), chord)) }
+    }
+    for (id, chord) in s.ext.chords { out.push((EXT_HOTKEY + id.to_u32(), chord)) }
+    for (id, chord) in s.fns.chords { out.push((FN_HOTKEY + id.to_u32(), chord)) }
+    out
+}
+
+fn registration_error(code: u64, key: str) -> str {
+    match code {
+        2 => "shortcut limit reached (32)"
+        3 => "macOS uses $key"
+        4 => "could not check $key"
+        5 => "$key is unavailable"
+        _ => "could not register $key"
     }
 }
 
-/// Registers the shortcuts of links or extensions, numbered from `first`, when they are not `current`.
-fn sync_chords(mut s: State, mut r: ui.app.Runner<Win, Msg>, first: u32, wanted: Vec<(u64, Chord)>, mut current: Vec<(u64, Chord)>) needs { ui.WindowHost } {
-    if wanted == current { return }
-    let host = r.window_handle(Win.Panel)
-    for (id, _) in current { let _ = ui.WindowHost.unregister_hotkey(host, first.to_u64() + id) }
-    current = wanted.clone()
-    for (id, chord) in wanted {
-        let .Some(code) = key_code(chord.key) else { continue }
-        if ui.WindowHost.register_hotkey(host, first.to_u64() + id, code, ui.engine.mac_mod_bits(chord.mods).to_u64()) != 0 { continue }
-        refuse(mut s, "${chord_text(chord, s.leader)} is taken by another app")
-        r.invalidate(Win.Panel)
+fn reserve_shortcut(host: u64, mut book: Shortcuts, owner: u32, chord: Chord) -> (Registration, u64) needs { ui.WindowHost } {
+    for k in book.active {
+        if k.chord == chord { return (Registration { number: k.number, owner, chord }, 1) }
     }
+    let slot = Registration { number: book.next, owner, chord }
+    let .Some(code) = key_code(chord.key) else { return (slot, 0) }
+    if book.next >= 2147483647u32 { return (slot, 0) }
+    book.next += 1u32
+    (slot, ui.WindowHost.register_hotkey(host, slot.number.to_u64(), code, ui.engine.mac_mod_bits(chord.mods).to_u64()))
+}
+
+/// Failed removals stay counted by the host and have no binding in the view.
+fn release_shortcuts(host: u64, mut book: Shortcuts, numbers: Vec<u32>) needs { ui.WindowHost } {
+    let pending: Vec<u32> = []
+    for number in numbers {
+        if ui.WindowHost.unregister_hotkey(host, number.to_u64()) == 0 { pending.push(number) }
+    }
+    book.retiring = pending
+}
+
+test "shortcut transaction retains the working key when a leader batch fails" {
+    let a = Chord { key: char_key(109u32), mods: LEADER }
+    let b = Chord { key: char_key(118u32), mods: LEADER }
+    let old: Vec<Registration> = [Registration { number: 7u32, owner: 1u32, chord: a }]
+    let draft: Vec<Registration> = [Registration { number: 8u32, owner: 1u32, chord: b }]
+    assert released_keys(old, draft, false) == [8u32]
+    assert released_keys(old, draft, true) == [7u32]
+    assert released_keys(old, old, true).len() == 0
+}
+
+test "shortcut transaction routes recording by live registration and ignores stale ids" {
+    let s = translation_state()
+    let chord = Chord { key: char_key(109u32), mods: LEADER }
+    s.shortcuts.active = [Registration { number: 700u32, owner: hotkey_id(MONITOR), chord }]
+    assert registered_id(s, hotkey_id(MONITOR)) == 700u32
+    assert recording_chord(s, Chord { key: .Hotkey { id: 700u32 }, mods: ui.Mods {} }) == .Some(chord)
+    assert recording_chord(s, Chord { key: .Hotkey { id: 699u32 }, mods: ui.Mods {} }).is_none()
+    assert registration_error(2, "⌥T") == "shortcut limit reached (32)"
+    assert registration_error(3, "⌥T") == "macOS uses ⌥T"
+    assert registration_error(0, "⌥T") == "could not register ⌥T"
+}
+
+test "shortcut transaction leaves trash contextual and respects disabled shortcuts" {
+    let s = translation_state()
+    assert TRASH == 28 && action_id(TRASH) == "trash"
+    assert s.keys[TRASH] == .Some(Chord { key: .Backspace, mods: ui.Mods { cmd: true } })
+    assert !shortcut_requests(s).any(|p| p.0 == hotkey_id(TRASH))
+    assert may_share(TRASH, CLIP_FORGET)
+    assert chords_from(["trash=none"])[TRASH].is_none()
+    assert chords_from(["trash=ctrl+opt+b"])[TRASH] == read_chord("ctrl+opt+b")
+    s.features = []
+    let old = s.keys.clone()
+    give_key(mut s, OPEN, Chord { key: char_key(109u32), mods: LEADER })
+    assert s.keys == old && !s.keys_changed
+}
+
+test "translate hotkey yields to saved keys even before extensions and functions load" {
+    let s = translation_state()
+    let key = Chord { key: char_key(116u32), mods: LEADER }
+    apply_translate_fallback(mut s, [])
+    check_translation_key(mut s, false)
+    assert global_chord(s, bindings(s), TRANSLATE) == .Some(key)
+    s.fns.keys = [("example", "opt+t")]
+    check_translation_key(mut s, true)
+    assert global_chord(s, bindings(s), TRANSLATE).is_none()
+    s.fns.keys = []
+    s.ext.owned = [Owned { id: "example", on: false, chord: "opt+t" }]
+    check_translation_key(mut s, true)
+    assert s.translation_key_busy
+    s.ext.owned = []
+    s.links.chords = [(7, key)]
+    check_translation_key(mut s, true)
+    assert s.translation_key_busy
+    s.links.chords = []
+    check_translation_key(mut s, true)
+    assert !s.translation_key_busy
+}
+
+test "a failed translate registration does not remove or retry saved keys" {
+    let s = translation_state()
+    apply_translate_fallback(mut s, [])
+    let keys = s.keys.clone()
+    check_translation_key(mut s, false)
+    s.translation_key_busy = true
+    check_translation_key(mut s, false)
+    assert s.keys == keys && !s.keys_changed
+    assert s.shortcuts.active.len() == 0 && s.keys[MONITOR] == keys[MONITOR]
+    assert global_chord(s, bindings(s), TRANSLATE).is_none()
+    s.keys[TRANSLATE] = .None
+    check_translation_key(mut s, true)
+    assert global_chord(s, bindings(s), TRANSLATE).is_none()
 }

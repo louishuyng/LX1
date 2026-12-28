@@ -1,0 +1,131 @@
+/// The visible frame limits the current presentation, never the saved preference.
+namespace muoi
+
+@derive(Copy)
+pub struct PanelResize {
+    visible: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    active: bool = false
+    released: bool = false
+    left: bool = false
+    right: bool = false
+    bottom: bool = false
+    top: bool = false
+    initial: PanelSize = PanelSize {}
+    preview: PanelSize = PanelSize {}
+    origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
+    pointer: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }
+}
+
+fn fitted_size(s: State) -> PanelSize {
+    if s.resize.active { return s.resize.preview }
+    let size = if s.dimensions.open { s.dimensions.draft } else { requested_size(s.worn) }
+    let vis = s.resize.visible
+    if vis.w >= 1.0 && vis.h >= 1.0 {
+        size.w = std.num.min<u64>(size.w, vis.w.to_u64())
+        size.h = std.num.min<u64>(size.h, vis.h.to_u64())
+    }
+    size
+}
+
+fn fit_origin(mut s: State) {
+    let v = s.resize.visible
+    if is_box(s) || v.w < 1.0 || v.h < 1.0 { return }
+    s.origin.x = std.num.clamp<f32>(s.origin.x, v.x, v.x + v.w - win_w(s))
+    s.origin.y = std.num.clamp<f32>(s.origin.y, v.y, v.y + v.h - win_h(s))
+}
+
+fn fit_at_mouse(mut s: State) needs { Mac } {
+    let m = mouse()
+    s.resize.visible = screen_at(m.x, m.y).1
+}
+
+/// AppKit snaps the frame to the point grid. Use that same origin for pointer deltas
+/// or a click after an odd-sized keyboard step can look like a one-point drag.
+fn panel_origin(s: State) -> ui.app.Point {
+    if is_box(s) { return s.origin }
+    ui.app.Point { x: std.f32.round(s.origin.x), y: std.f32.round(s.origin.y) }
+}
+
+fn begin_resize(mut s: State, x: f32, y: f32) -> bool {
+    if is_box(s) || s.flow.kind == Pour.Bath { return false }
+    let w = win_w(s)
+    let h = if s.rolled { bar_h(s) } else { win_h(s) }
+    let edge: f32 = if s.dimensions.open { 15.0 } else { 7.0 }
+    let left = x <= edge
+    let right = x >= w - edge
+    let top = !s.rolled && y <= edge
+    let bottom = !s.rolled && y >= h - edge
+    if !left && !right && !top && !bottom { return false }
+    // When the list is still opening, the edge belongs to resizing, not moving.
+    if is_pouring(s) { s.gulp.land(); s.gulp.last = 0 }
+    let initial = fitted_size(s)
+    let at = panel_origin(s)
+    s.resize = PanelResize {
+        visible: s.resize.visible, active: true, left, right, top, bottom, initial, preview: initial, origin: s.origin
+        pointer: ui.app.Point { x: at.x + x, y: at.y + win_h(s) - y }
+    }
+    if s.flow.kind == Pour.Drip { s.flow = Flow {} }
+    true
+}
+
+fn cancel_resize(mut s: State) {
+    if s.resize.active { s.origin = s.resize.origin }
+    s.resize = PanelResize { visible: s.resize.visible }
+}
+
+fn drag_points(start: f32, delta: f32, available: f32, low: f32, high: f32) -> u64 {
+    let limit = std.num.min<f32>(high, std.f32.floor(available))
+    if limit < low || start < low || delta == 0.0 { return start.to_u64() }
+    std.num.clamp<f32>(std.f32.round(start + delta), low, limit).to_u64()
+}
+
+/// Screen coordinates stay stable when dragging the left or bottom edge changes the origin.
+fn resize_to(mut s: State, m: ui.app.Point) {
+    let d = s.resize
+    let v = d.visible
+    let w = d.initial.w.to_f32()
+    let h = d.initial.h.to_f32()
+    let dx = m.x - d.pointer.x
+    let dy = m.y - d.pointer.y
+    if d.left || d.right {
+        let room_x = if d.left { d.origin.x + w - v.x } else { v.x + v.w - d.origin.x }
+        s.resize.preview.w = drag_points(w, if d.left { -dx } else { dx }, room_x, 480.0, 1200.0)
+        if d.left { s.origin.x = d.origin.x + w - s.resize.preview.w.to_f32() }
+    }
+    if d.top || d.bottom {
+        let room_y = if d.bottom { d.origin.y + h - v.y } else { v.y + v.h - d.origin.y }
+        s.resize.preview.h = drag_points(h, if d.bottom { -dy } else { dy }, room_y, 440.0, 900.0)
+        if d.bottom { s.origin.y = d.origin.y + h - s.resize.preview.h.to_f32() }
+    }
+}
+
+/// True only when the main loop should persist the centre after a manual resize.
+fn finish_resize(mut s: State) -> bool {
+    let d = s.resize
+    if !d.active || d.initial == d.preview { cancel_resize(mut s); return false }
+    let chosen = if s.dimensions.open { s.dimensions.draft } else { requested_size(s.worn) }
+    if d.preview.w != d.initial.w { chosen.w = d.preview.w }
+    if d.preview.h != d.initial.h { chosen.h = d.preview.h }
+    if !panel_points(chosen.w, chosen.h) { cancel_resize(mut s); return false }
+    s.resize = PanelResize { visible: d.visible }
+    if s.dimensions.open { s.dimensions.draft = chosen; return false }
+    commit_size(mut s, chosen)
+    true
+}
+
+fn commit_size(mut s: State, chosen: PanelSize) {
+    s.taste.custom = chosen
+    s.taste.window = CUSTOM_WINDOW
+    s.worn = worn_look(s.taste)
+    s.taste_changed = true
+}
+
+fn refit_panel(mut s: State) -> bool needs { Mac } {
+    let v = screen_at(s.origin.x + win_w(s) / 2.0, s.origin.y + win_h(s) / 2.0).1
+    let was = s.resize.visible
+    if v.x == was.x && v.y == was.y && v.w == was.w && v.h == was.h { return false }
+    cancel_resize(mut s)
+    s.resize.visible = v
+    fit_origin(mut s)
+    true
+}

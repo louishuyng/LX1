@@ -262,7 +262,7 @@ class Docs:
             return '<a href="%s"%s>%s</a>' % (esc(to), "" if to[0] == "/" else ' rel="noopener"', words)
         reader = Reader(file.path, link, lambda url, line, alt: self.picture(url, file.path, line, alt), draw,
                         lambda ats, line: self.ways(ats, file.path, line), shift=1 - page.level, names=file.names)
-        out = reader.read(lines)
+        out = reader.read(lines, sections=True)
         page.toc = reader.heads
         return out
 
@@ -299,9 +299,23 @@ class Docs:
             near.append('<a class="%s" href="%s"><small>%s</small>%s</a>' % (kind, p.at, word, esc(p.name)) if p else "<span></span>")
         toc = ""
         if len(page.toc) > 1:
-            rows = "".join('<li class="l%d"><a href="#%s">%s</a></li>' % (level, name, esc(words)) for level, name, words in page.toc)
-            toc = ('<details class="toc"><summary>On this page</summary><ul>%s</ul></details>'
-                   '<nav class="toc wide" aria-label="On this page"><b>On this page</b><ul>%s</ul></nav>' % (rows, rows))
+            rows = []
+            step = sub = 0
+            for level, name, words in page.toc:
+                if level == 2:
+                    step += 1
+                    sub = 0
+                else:
+                    sub += 1
+                number = f"{step:02d}.{sub}" if sub else f"{step:02d}"
+                rows.append('<li class="l%d"><a href="#%s"><span class="number">%s</span><span>%s</span></a></li>'
+                            % (level, name, number, esc(words)))
+            toc = ('<details class="toc"><summary>'
+                   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h9M8 18h11M3 6h.2M3 12h.2M3 18h.2"/></svg>'
+                   '<span class="label">On this page</span><span class="current"><span class="number"></span>'
+                   '<span class="title">%d sections</span></span>'
+                   '<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+                   '</summary><ul>%s</ul></details>' % (len(page.toc), "".join(rows)))
         over = self.parent(page)
         path = '<a href="/docs/">docs</a><span aria-hidden="true">/</span>' + (
             '<a href="%s">%s</a>' % (over.at, esc(over.name.lower())) if over else "<span>%s</span>" % esc(page.group.lower()))
@@ -426,11 +440,13 @@ class Store:
                  ("author", '<a href="https://github.com/%s" rel="nofollow ugc noopener">%s</a>' % (d["author"], d["author"])),
                  ("licence", esc(d["license"])), ("oldest Muỗi", esc(d["from"]))]
         example = "/docs/examples/%s/" % d["id"]
+        guide = self.site.docs.at.get(example)
         return self.site.fill(
             "extension.html", ID=d["id"], TITLE=esc(d["title"]), LOWER=esc(d["title"].lower()), ABOUT=esc(d["about"]), AUTHOR=esc(d["author"]),
+            CLIP=self.site.docs.clip(guide) if guide else "",
             ICON=d["icon"], SHOTS="".join("<li>%s</li>" % draw(object_of("%s/shots/%s" % (folder, f)), d["title"]) for f in shots), USES=uses,
             FACTS="".join("<div><dt>%s</dt><dd>%s</dd></div>" % f for f in facts), SOURCE="%s/tree/main/%s" % (REPO, folder), REPO=REPO,
-            EXAMPLE='<p><a href="%s">how it is made</a></p>' % example if example in self.site.docs.at else "",
+            EXAMPLE='<p><a href="%s">how it is made</a></p>' % example if guide else "",
             README=self.stranger(folder + "/README.md", read(folder + "/README.md")),
             NEWS=self.stranger(folder + "/CHANGELOG.md", read(folder + "/CHANGELOG.md")))
 
@@ -507,6 +523,7 @@ class Site:
         links = "".join('<a href="%s"%s>%s</a>' % (to, ' aria-current="%s"' % ("page" if at == to else "true") if to == section else "", word)
                         for to, word in (("/docs/", "docs"), ("/store/", "store")))
         text = self.fill("frame.html", HEAD="\n".join(head), KIND=kind, BASE=self.base, MAIN=main, LINKS=links, EXTRA=extra, BAR=bar, REPO=REPO,
+                         RELEASEAPI=" https://api.github.com/repos/louishuyng/muoi/releases/latest" if kind == "home" else "",
                          MENU='<a class="menu" id="x-menu" href="#x-pages" aria-label="All pages"><svg viewBox="0 0 24 24" aria-hidden="true">'
                               '<path d="M4 7h16M4 12h11M4 17h16"/></svg></a>' if kind == "docs" else "",
                          CSS=self.css, JS=self.js, DELA=self.fonts["dela.woff2"], REDDIT=self.fonts["reddit.woff2"],
@@ -550,7 +567,7 @@ class Site:
     def home(self, words):
         """site/home/: index.html is what stands in <main>, the rest is copied to /home/.
         An item of a list is left out while its page waits, and when its extension is withdrawn.
-        <li class="release"></li> becomes the version, or nothing without --release."""
+        <li class="release"></li> links to the latest stable GitHub release."""
         extra, folder = "", os.path.join(HERE, "home")
         for name in ("home.css", "home.js"):
             if os.path.isfile(os.path.join(folder, name)):
@@ -569,11 +586,13 @@ class Site:
                "applicationCategory": "UtilitiesApplication", "operatingSystem": "macOS 15 or later, Apple silicon",
                "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "license": REPO + "/blob/main/LICENSE",
                "downloadUrl": REPO + "/releases/latest", "sameAs": REPO}
-        now = ""
+        label, target = "Latest release", "latest"
         if self.release:
             version, big = self.release[0], "%.1f MB" % (self.release[1] / 1e6)
             app.update(softwareVersion=version, fileSize=big)
-            now = "<li>Version %s</li>" % esc(version)
+            if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+                label, target = "Version " + version, "tag/v" + version
+        now = '<li><a data-release href="%s/releases/%s">%s</a></li>' % (REPO, target, label)
         main = read("site/home/index.html").replace('<li class="release"></li>', now)
         for at in self.docs.waiting | {"/store/%s/" % name for name in self.store.withdrawn}:
             main = re.sub(r'\n?<li><a href="%s">.*?</a></li>' % re.escape(at), "", main)
