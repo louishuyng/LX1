@@ -59,7 +59,7 @@ fn page_groups(s: State, page: Page) -> Vec<Group> {
     let on = s.features
     match page {
         .General => [Group { name: "call", items: [Item.Key(OPEN), Item.Leader, Item.Caps] }, Group { name: "sound", items: [Item.Choice(SOUND)] }, Group { name: "macOS", items: [Item.Access] }, Group { name: "Raycast", items: [Item.Import] }, Group { name: "version", items: [Item.Version, Item.Choice(UPDATES), Item.News, Item.Start] }]
-        .Look => [Group { name: "colour", items: [Item.Taste(THEME), Item.Taste(BACKGROUND)] }, Group { name: "text", items: [Item.Taste(TYPEFACE), Item.Taste(TEXT)] }, Group { name: "window", items: [Item.Taste(STYLE), Item.Taste(WINDOW)] }]
+        .Look => [Group { name: "colour", items: [Item.Taste(THEME), Item.Taste(BACKGROUND), Item.Taste(GLASS_GLOW)] }, Group { name: "text", items: [Item.Taste(TYPEFACE), Item.Taste(TEXT)] }, Group { name: "window", items: [Item.Taste(STYLE), Item.Taste(WINDOW)] }, Group { name: "motion", items: [Item.Taste(MOSQUITO_MODE), Item.Taste(COMPACT_POUR)] }, Group { name: "icons", items: [Item.Taste(ICON_COLOUR), Item.Taste(ICON_SIZE)] }]
         .Keys => {
             let far: Vec<u64> = []
             let near: Vec<u64> = [DOWN, UP, COMPLETE, ACTIONS, SETTINGS]
@@ -155,7 +155,10 @@ fn item_about(s: State, page: Page, item: Item) -> str {
         .Root(k) => root_about(s, k)
         .AddRoot => "in a window of macOS"
         .Level => "few, usual or all"
-        .Taste(i) => if i == TYPEFACE || i == BACKGROUND { "" } else { taste_text(s.taste, i) }
+        .Taste(i) => if i == WINDOW && (s.resize.active || s.taste.window == CUSTOM_WINDOW) {
+            let size = fitted_size(s)
+            "${size.w} × ${size.h} pt"
+        } else if i == TYPEFACE || i >= BACKGROUND { "" } else { taste_text(s.taste, i) }
         .Account => if is_connected(s) { account_text(s) } else { "uses your own plan" }
         .Usage => "opens in your browser"
         .ApiKey => "for ask, billed by use"
@@ -204,7 +207,12 @@ fn option_contains(s: State, item: Item, typed: str) -> bool {
             1 => STYLES.any(|name| setting_contains(name, typed))
             2 => setting_contains(s.taste.font, typed)
             3 => SIZES.any(|size| setting_contains("$size", typed))
-            4 => WINDOWS.any(|name| setting_contains(name, typed))
+            4 => WINDOWS.any(|name| setting_contains(name, typed)) || setting_contains("custom", typed)
+            6 => MOSQUITO_MODES.any(|name| setting_contains(name, typed))
+            7 => ICON_COLOURS.any(|name| setting_contains(name, typed))
+            8 => ICON_SIZES.any(|name| setting_contains(name, typed))
+            9 => setting_contains("compact pour", typed) || setting_contains("animation", typed)
+            10 => setting_contains("glass glow", typed)
             _ => BACKGROUNDS.any(|name| setting_contains(name, typed)) || setting_contains(solid_reason(s.solid_for), typed)
         }
         .Key(i) => if s.keys[i] is .Some(chord) { setting_contains(chord_text(chord, s.leader), typed) } else { setting_contains("none", typed) }
@@ -221,6 +229,7 @@ fn matching_setting(s: State, page: Page, typed: str) -> Option<u64> {
     for group in page_groups(s, page) {
         if group.items.len() > 0 && setting_contains(group.name, typed) { return .Some(at) }
         for item in group.items {
+            if item == Item.Taste(STYLE) && typed == "compact" { return .Some(at) }
             if setting_contains(item_label(s, page, item), typed) { return .Some(at) }
             if detail.is_none() && (option_contains(s, item, typed) || setting_contains(item_about(s, page, item), typed)) { detail = .Some(at) }
             at += 1
@@ -291,7 +300,7 @@ test "settings search finds section titles, explanations and option values witho
         change_setting(mut s, mut cmds)
         assert open_item(s) == .Some(Item.Choice(SOUND))
     }
-    for (query, i) in [("compact", STYLE), ("solid", BACKGROUND), ("huge", WINDOW), ("swamp", THEME)] {
+    for (query, i) in [("compact", STYLE), ("solid", BACKGROUND), ("huge", WINDOW), ("swamp", THEME), ("animated", MOSQUITO_MODE), ("grayscale", ICON_COLOUR), ("icon size", ICON_SIZE)] {
         on(mut s, .Query(query.clone()), mut cmds)
         assert open_page(s) == .Some(Page.Look)
         sideways(mut s, true)
@@ -424,7 +433,9 @@ fn taste_row(s: State, i: u64) -> u64 {
 }
 
 fn wear(mut s: State, i: u64, at: u64) {
+    if i == WINDOW && at == CUSTOM_WINDOW { open_size_editor(mut s); return }
     set_taste(mut s.taste, i, at)
+    if i == TEXT && showing_look(s) { reveal_row(mut s.settings.items, item_lay(s), s.settings.sel) }
     s.taste_changed = true
 }
 
@@ -436,7 +447,8 @@ fn step_taste(mut s: State, i: u64, next: bool, around: bool) {
         s.taste_changed = true
         return
     }
-    let n = match i { 0 => THEMES.len(), 1 => STYLES.len(), 3 => SIZES.len(), 4 => WINDOWS.len(), _ => BACKGROUNDS.len() }
+    let n = match i { 0 => THEMES.len(), 1 => STYLES.len(), 3 => SIZES.len(), 4 => WINDOWS.len() + 1, 6 => MOSQUITO_MODES.len(), 7 => ICON_COLOURS.len(), 8 => ICON_SIZES.len(), 9 => 2, 10 => 2, _ => BACKGROUNDS.len() }
+    if i == WINDOW && around && s.taste.window == CUSTOM_WINDOW { open_size_editor(mut s); return }
     let at = taste_at(s.taste, i)
     wear(mut s, i, if around && next && at + 1 == n { 0 } else { step(at, next, n) })
 }
@@ -473,8 +485,9 @@ fn toggle_feature(mut s: State, f: Feature) {
     s.note = "${feature_name(f)} is ${if on { "off" } else { "on" }}"
 }
 
-fn record(mut s: State, chord: Chord, mut cmds: ui.Cmds<Msg>) {
+fn record(mut s: State, incoming: Chord, mut cmds: ui.Cmds<Msg>) {
     if !s.settings.recording { return }
+    let .Some(chord) = recording_chord(s, incoming) else { return }
     if s.links.form is .Some(_) {
         record_link(mut s, chord)
         focus_view(s, mut cmds)
@@ -500,7 +513,7 @@ fn record(mut s: State, chord: Chord, mut cmds: ui.Cmds<Msg>) {
     s.note = ""
     let .Some(.Key(i)) = open_item(s) else { return }
     if chord != (Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }) {
-        if refusal(live_keys(s.keys, s.features), i, chord) is .Some(why) {
+        if refusal(s.keys, i, chord) is .Some(why) {
             refuse(mut s, why)
             focus_view(s, mut cmds)
             return
@@ -516,10 +529,17 @@ fn record(mut s: State, chord: Chord, mut cmds: ui.Cmds<Msg>) {
     focus_view(s, mut cmds)
 }
 
-/// Makes `chord` the shortcut of `i`. A feature that is off gives its own up for good.
+pub struct KeyEdit { keys: Vec<Option<Chord>>, leader: ui.Mods, added: Vec<str>, caps: Caps }
+
+fn remember_keys(mut s: State) {
+    if s.previous_keys.is_none() { s.previous_keys = .Some(KeyEdit { keys: s.keys.clone(), leader: s.leader, added: s.added_keys.clone(), caps: s.caps.clone() }) }
+}
+
 fn give_key(mut s: State, i: u64, chord: Chord) {
-    for k in 0..ACTION_COUNT { if k != i && !may_share(i, k) && s.keys[k] == .Some(chord) { s.keys[k] = .None } }
+    if refusal(s.keys, i, chord) is .Some(why) { refuse(mut s, why); return }
+    remember_keys(mut s)
     s.keys[i] = .Some(chord)
+    if i >= OLD_ACTIONS { record_added_key(mut s, i, write_chord(chord)) }
     s.keys_changed = true
 }
 
@@ -550,6 +570,7 @@ fn set_leader(mut s: State, mods: ui.Mods) {
     for i in 0..ACTION_COUNT {
         if keys[i] != s.keys[i] && keys[i] is .Some(chord) && link_with(s, chord, 0) is .Some(name) { refuse(mut s, "${chord_text(chord, mods)} is used by ${cut(name, 24)}"); return }
     }
+    remember_keys(mut s)
     s.keys = keys
     s.leader = mods
     if s.caps.on && mods != LEADER { s.caps.ask = CapsAsk.Off }
@@ -561,6 +582,7 @@ fn set_leader(mut s: State, mods: ui.Mods) {
 /// that is not needed goes away when it is the default already.
 fn reset_key(mut s: State) {
     if open_item(s) is .Some(.Taste(i)) {
+        if i == WINDOW { s.taste.custom = PanelSize {} }
         if i == TYPEFACE { s.taste.font = s.usual_font.clone() } else { set_taste(mut s.taste, i, taste_at(Taste {}, i)) }
         s.taste_changed = true
         return
@@ -580,12 +602,15 @@ fn reset_key(mut s: State) {
     }
     s.settings.armed = false
     if to is .Some(chord) {
-        if refusal(live_keys(s.keys, s.features), i, chord) is .Some(why) {
+        if link_with(s, chord, 0) is .Some(name) { refuse(mut s, "used by ${cut(name, 24)}"); return }
+        if refusal(s.keys, i, chord) is .Some(why) {
             refuse(mut s, "${chord_text(chord, s.leader)} is $why")
             return
         }
     }
+    remember_keys(mut s)
     s.keys[i] = to
+    if i >= OLD_ACTIONS { record_added_key(mut s, i, if to is .None { "none" } else { "" }) }
     s.keys_changed = true
 }
 

@@ -154,12 +154,102 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 
 <p align="center">
   <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-translate-still.webp">
+    <img src="docs/media/clip-translate.webp" alt="A sample translation shows Xin chào. beside Hello. in the Vietnamese and English panes." width="800">
+  </picture><br>
+  <b><a href="docs/translate.md">Translate on your Mac</a></b><br>
+  Type <code>/translate</code>, enter your text and press <kbd>↵</kbd> to copy the result.
+</p>
+
+<p align="center">
+  <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-snippets-still.webp">
     <img src="docs/media/clip-snippets.webp" alt="At the letters ;ty a roll of paper opens under a mosquito and says Thank you for dinner. You were delicious. The snippets page in Muỗi shows that text, and then it stands in a plain text window" width="800">
   </picture><br>
   <b>Fill in a snippet</b><br>
   Save a text once with a keyword such as <code>;ty</code>. Type the keyword in any app, and it becomes the text.
   That is off until you turn it on. You can also find a snippet by its name and press <kbd>↵</kbd>.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-functions-still.webp">
+    <img src="docs/media/clip-functions.webp" alt="A printer feeds out name: Fern. The Say Hello script takes Fern as input and prints name: Fern." width="800">
+  </picture><br>
+  <b><a href="docs/functions.md">Run a function</a></b><br>
+  Type the script’s name, fill in what it asks for and press <kbd>↵</kbd> to run it.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-import-still.webp">
+    <img src="docs/media/clip-import.webp" alt="A suitcase takes Thanks and leaves Greeting behind. After Greeting is unticked, the result shows that only Thanks came over." width="800">
+  </picture><br>
+  <b><a href="docs/import.md">Import from Raycast</a></b><br>
+  Press <kbd>Space</kbd> to tick or untick a row, then <kbd>↵</kbd> to import. Press <kbd>⌘Z</kbd> to undo before leaving the result.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-quick-links-still.webp">
+    <img src="docs/media/clip-quick-links.webp" alt="A pin lands on a harbor chart. Muỗi saves Harbor Map under my links." width="800">
+  </picture><br>
+  <b><a href="docs/quick-links.md">Save a quick link</a></b><br>
+  Type <code>/links</code> and press <kbd>⌘N</kbd>. Give the address a name and press <kbd>⌘↵</kbd> to save it.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-google-still.webp">
+    <img src="docs/media/clip-google.webp" alt="A magnifying glass finds a starfish. Muỗi shows the Google shortcut beside tide pool field guide." width="800">
+  </picture><br>
+  <b><a href="docs/google.md">Search Google</a></b><br>
+  Type your search and press <kbd>⌘G</kbd> to open Google in your default browser.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-system-commands-still.webp">
+    <img src="docs/media/clip-system-commands.webp" alt="The lid closes on a bin marked 12. Muỗi asks whether to delete 12 items. Esc returns to the Trash row without deleting them." width="800">
+  </picture><br>
+  <b><a href="docs/system-commands.md">System commands</a></b><br>
+  Type <code>trash</code> and press <kbd>⇧⌘⌫</kbd> to review the count. Press <kbd>Esc</kbd> to keep everything.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-settings-still.webp">
+    <img src="docs/media/clip-settings.webp" alt="A needle swings across a sound meter. Typing sound in Settings finds the actions row." width="800">
+  </picture><br>
+  <b><a href="docs/settings.md">Find a setting</a></b><br>
+  Press <kbd>⌘,</kbd>, type <code>sound</code> and press <kbd>↵</kbd> to jump to the setting.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-look-and-sound-still.webp">
+    <img src="docs/media/clip-look-and-sound.webp" alt="A drop lights a lantern. In Look, switching Glow on lights the edge of the panel." width="800">
+  </picture><br>
+  <b><a href="docs/look-and-sound.md#choose-a-background">Light the edges of Glass</a></b><br>
+  In <i>look</i>, choose <i>glass</i> for the background, then turn on <i>glow</i> to see the change.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-resize-still.webp">
+    <img src="docs/media/clip-resize.webp" alt="A caliper opens. The window grows from 560 × 520 to 720 × 600 pt as the corner moves." width="800">
+  </picture><br>
+  <b><a href="docs/look-and-sound.md#size-the-window">Size the window</a></b><br>
+  In <i>look</i> → <i>window size</i>, choose <i>custom…</i> and drag a corner. Press <kbd>↵</kbd> to save or <kbd>Esc</kbd> to cancel.
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-shortcuts-still.webp">
+    <img src="docs/media/clip-shortcuts.webp" alt="The V key bounces off M. Muỗi shows that Monitor already uses ⌥M. Esc leaves Clipboard on ⌥V." width="800">
+  </picture><br>
+  <b><a href="docs/settings.md#change-a-shortcut">Check a shortcut</a></b><br>
+  Select a row in <i>shortcuts</i> and press <kbd>↵</kbd>. Muỗi can’t detect every conflict. For a shortcut under <i>from any app</i>, switch to another app and try it. If both apps respond or Muỗi doesn’t, choose different keys.
 </p>
 
 <p align="center">
@@ -194,7 +284,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Import from Raycast** | Preview quick links, snippets or a folder of scripts. Press <kbd>↵</kbd> to bring over what you ticked. Undo with <kbd>⌘Z</kbd> before leaving the result. Scripts stay where they are | Type `import from Raycast` or open *general* in settings |
 | **Functions** | Runs a script of your own by its name, asks for what it needs and shows what it prints. Reads the same header as Raycast's Script Commands. [Write a function](docs/functions.md) | Type its name, `new function` or `/functions` |
 | **Google** | Searches what you typed in your default browser | Type, then <kbd>⌘G</kbd> or click its tab |
-| **Look and sound** | Five themes, a full or compact window, any font on your Mac, and short sounds or none | <kbd>⌘,</kbd> |
+| **[Look and sound](docs/look-and-sound.md)** | Preview five themes, fonts, app icons and the mosquito. Choose full or compact, turn off the compact pour or mute sounds. | <kbd>⌘,</kbd> |
 | **Settings** | Turns each feature on or off and changes every shortcut | <kbd>⌘,</kbd> |
 | **Updates** | Installs a new version while nobody uses Muỗi, and shows what it brought | On its own, or off in settings |
 

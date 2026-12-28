@@ -1,0 +1,336 @@
+/// Translation owns only the current edit. The main loop lends it a session while the page is visible.
+namespace muoi
+
+@derive(Eq)
+pub enum TranslateMsg { Write(str), Compose(str, u64), Key(Chord), Point(u64, bool), Turn(bool, bool), Choose(u64) }
+@derive(Copy, Eq)
+pub enum TranslationWork { Idle, Capture, Delay, Waiting }
+
+pub struct Translation {
+    finish_previous: bool = false
+    pad: Pad = Pad {}
+    source: str = ""
+    target: str = "en"
+    detected: str = ""
+    result: str = ""
+    status: str = ""
+    work: TranslationWork = TranslationWork.Idle
+    due: u64 = 0
+    copy: str = ""
+    paste: bool = false
+    left: u64 = 0
+    right: u64 = 0
+}
+
+fn translation_label(i: u64) -> str {
+    match i {
+        0 => "copy translation"
+        2 => "swap languages"
+        3 => "change source language"
+        4 => "change target language"
+        _ => ""
+    }
+}
+
+fn translating(s: State) -> bool { s.view == View.Translate && !is_slash(s.query) }
+
+fn translate_key(i: u64) -> Option<Chord> {
+    match i {
+        0 => .Some(Chord { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+        2 => .Some(Chord { key: char_key(115u32), mods: ui.Mods { cmd: true, shift: true } })
+        3 | 4 => .Some(Chord { key: char_key(if i == 3 { 49u32 } else { 50u32 }), mods: ui.Mods { cmd: true } })
+        _ => .None
+    }
+}
+
+fn translation_actions(t: Translation) -> Vec<Action> {
+    let out: Vec<Action> = []
+    if t.result.len() > 0 {
+        out.push(Action.Translate(0))
+        out.push(Action.Translate(2))
+    }
+    out.push(Action.Translate(3))
+    out.push(Action.Translate(4))
+    out
+}
+
+fn changed_translation(mut t: Translation) {
+    t.result = ""
+    t.detected = ""
+    t.status = ""
+    t.copy = ""
+    t.right = 0
+    t.due = 0
+    if t.pad.text.len() > 16384 { t.status = "use a shorter text" }
+    t.work = if t.status.len() == 0 && t.pad.mark.is_none() && std.text.trim(t.pad.text).len() > 0 { TranslationWork.Delay } else { TranslationWork.Idle }
+}
+
+fn translation_action(mut t: Translation, i: u64) {
+    if i < 3 && t.result.len() == 0 { return }
+    match i {
+        0 => { t.copy = t.result.clone(); return }
+        2 => {
+            let source = if t.source.len() > 0 { t.source.clone() } else { t.detected.clone() }
+            if source.len() == 0 { return }
+            t.source = t.target.clone()
+            t.target = source
+            t.pad = new_pad(t.result, t.result.len())
+            t.left = 0
+        }
+        3 => t.source = if t.source == "" { "vi" } else if t.source == "vi" { "en" } else { "" }
+        4 => t.target = if t.target == "en" { "vi" } else { "en" }
+        _ => return
+    }
+    changed_translation(mut t)
+}
+
+fn edit_translation(mut s: State, m: TranslateMsg) {
+    let before = s.translate.pad.edits
+    match m {
+        .Write(text) => s.translate.pad.write(text)
+        .Compose(text, at) => s.translate.pad.compose(text, at)
+        .Point(at, extend) => s.translate.pad.go(std.num.min<u64>(at, s.translate.pad.text.len()), extend)
+        .Choose(i) => { translation_action(mut s.translate, i); return }
+        .Turn(right, down) => {
+            let at = if right { s.translate.right } else { s.translate.left }
+            let count = translation_lines(if right { s.translate.result } else { s.translate.pad.text }, translate_cols(s)).len()
+            let rows = translate_rows(s)
+            let last = if count > rows { count - rows } else { 0 }
+            let next = if down { std.num.min<u64>(at + 2, last) } else if at > 1 { at - 2 } else { 0 }
+            if right { s.translate.right = next } else { s.translate.left = next }
+            return
+        }
+        .Key(k) => {
+            if k.key is .Enter && k.mods.cmd { return }
+            if k.key is .Enter && k.mods.shift { s.translate.pad.write("\n") }
+            else if k.key is .Char { ch } && k.mods.cmd && ch == 118u32 { s.translate.paste = true }
+            else if k.key is .Char { ch } && k.mods.cmd && ch == 99u32 { s.translate.copy = s.translate.pad.selected() }
+            else if !k.mods.cmd && (k.key is .Up || k.key is .Down) {
+                let lines = translation_lines(s.translate.pad.text, translate_cols(s))
+                let row = translate_row(lines, s.translate.pad.caret)
+                let col = drawn_columns(s.translate.pad.text, lines[row].0, s.translate.pad.caret)
+                let next = if k.key is .Down { std.num.min<u64>(row + 1, lines.len() - 1) } else if row > 0 { row - 1 } else { 0 }
+                let at = translate_at(s.translate.pad.text, lines[next], col.to_f32())
+                s.translate.pad.go(at, k.mods.shift)
+            }
+            else if k.mods.cmd && (k.key is .Left || k.key is .Right) { s.translate.pad.step(Unit.Line, k.key is .Right, k.mods.shift) }
+            else { let _ = s.translate.pad.press(k.key, k.mods) }
+        }
+    }
+    if before != s.translate.pad.edits { changed_translation(mut s.translate) }
+    reveal_translation(mut s)
+}
+
+fn receive_translation(mut t: Translation, reply: str, language: str) {
+    let work = t.work
+    if work == TranslationWork.Capture {
+        t.pad = new_pad(reply, reply.len())
+        changed_translation(mut t)
+        if reply.len() == 0 { t.status = "no readable selection · type or paste" }
+    } else if work == TranslationWork.Waiting {
+        t.work = TranslationWork.Idle
+        t.detected = language.clone()
+        if reply.starts_with("=") && reply.len() > 1 { t.result = reply[1..reply.len()].clone(); t.status = "" }
+        else { t.status = if reply.starts_with("!") { reply[1..reply.len()].clone() } else { "translation unavailable" } }
+    }
+}
+
+test "translation clears old actions on an edit and ignores a late result" {
+    let t = Translation { pad: new_pad("Hello", 5), work: TranslationWork.Waiting }
+    receive_translation(mut t, "=Xin chào", "en")
+    assert t.copy == "" && !translation_actions(t).contains(Action.Translate(1))
+    translation_action(mut t, 2)
+    assert t.pad.text == "Xin chào" && t.target == "en" && t.result == ""
+    receive_translation(mut t, "=late", "vi")
+    assert t.result == "" && t.copy == "" && !translation_actions(t).contains(Action.Translate(0))
+}
+
+test "translation ignores retired actions and copies only on request" {
+    let t = Translation { result: "Xin chào" }
+    translation_action(mut t, 1)
+    assert t.work == TranslationWork.Idle && t.copy == "" && t.result == "Xin chào"
+    assert !translation_actions(t).contains(Action.Translate(1))
+    translation_action(mut t, 0)
+    assert t.copy == "Xin chào"
+}
+
+test "translate only fills an unconfigured slot after loading saved owners" {
+    let s = translation_state()
+    assert s.keys[TRANSLATE].is_none()
+    let t = Chord { key: char_key(116u32), mods: LEADER }
+    s.features = []
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE].is_none()
+    s.features = [Feature.Translate]
+    s.links.chords = [(7, t)]
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE].is_none()
+    s.links.chords = []
+    s.ext.owned = [Owned { id: "example", on: false, chord: "opt+t" }]
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE].is_none()
+    s.ext.owned = []
+    s.fns.keys = [("example", "opt+t")]
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE].is_none()
+    s.fns.keys = []
+    s.keys[MONITOR] = .Some(t)
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE].is_none() && s.keys[MONITOR] == .Some(t)
+    s.keys[MONITOR] = .None
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE] == .Some(t) && !s.keys_changed
+}
+
+test "translate respects explicit intent even if the effective slot is empty" {
+    let s = translation_state()
+    for line in ["translate=none", "translate=opt+t", "translate=ctrl+j"] {
+        s.added_keys = [line.clone()]
+        let saved = s.added_keys.clone()
+        apply_translate_fallback(mut s, saved)
+        assert s.keys[TRANSLATE].is_none() && s.added_keys == [line.clone()] && !s.keys_changed
+    }
+    s.keys[TRANSLATE] = read_chord("ctrl+j")
+    let added = s.added_keys.clone()
+    apply_translate_fallback(mut s, added)
+    assert s.keys[TRANSLATE] == read_chord("ctrl+j")
+    s.features = []
+    check_translation_key(mut s, true)
+    assert global_chord(s, bindings(s), TRANSLATE).is_none()
+    assert s.keys[TRANSLATE] == read_chord("ctrl+j") && s.added_keys == ["translate=ctrl+j"]
+}
+
+test "translate keeps Option T across leader changes and honors explicit removal" {
+    let key = Chord { key: char_key(116u32), mods: ui.Mods { opt: true } }
+    let s = translation_state()
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE] == .Some(key)
+    assert lead(mut s.keys, LEADER, HYPER).is_none()
+    assert s.keys[TRANSLATE] == .Some(key)
+    let off = chords_from(["translate=none"])
+    assert lead(mut off, LEADER, HYPER).is_none() && off[TRANSLATE].is_none()
+    let existing = chords_from(["monitor=opt+t"])
+    assert existing[MONITOR] == .Some(key) && existing[TRANSLATE].is_none()
+    assert !is_local(TRANSLATE)
+    assert refusal(default_chords(), TRANSLATE, Chord { key: char_key(116u32), mods: LEADER }).is_none()
+    assert action_id(TRANSLATE) == "translate"
+    let keys = chords_from(["translate=opt+t"])
+    assert keys[TRANSLATE] == .Some(Chord { key: char_key(116u32), mods: LEADER })
+    assert live_keys(keys, [Feature.Improve])[TRANSLATE].is_none()
+}
+
+fn translation_state() -> State {
+    State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [Feature.Translate], choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+}
+
+test "translation skips unavailable selection access and never enters Improve" {
+    let s = translation_state()
+    open_view(mut s, View.Translate)
+    need_access(mut s, View.Translate, .None)
+    assert on_access(mut s, Msg.Escape)
+    assert !s.done && translating(s) && s.access.step == AccessStep.Idle
+    assert s.translate.copy == "" && s.translate.work == TranslationWork.Idle
+}
+
+test "translation selection cannot overwrite manual input or survive close" {
+    let s = translation_state()
+    open_view(mut s, View.Translate)
+    s.translate.work = TranslationWork.Capture
+    edit_translation(mut s, TranslateMsg.Write("Xin chào"))
+    receive_translation(mut s.translate, "late selection", "")
+    assert s.translate.pad.text == "Xin chào" && s.translate.copy == ""
+    open_view(mut s, View.Open)
+    assert s.translate.pad.text == "" && s.translate.work == TranslationWork.Idle
+}
+
+test "translation copy only on explicit enter with a current result" {
+    let s = translation_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    open_view(mut s, View.Translate)
+    s.translate.work = TranslationWork.Capture
+    receive_translation(mut s.translate, "Xin chào.", "")
+    assert s.translate.copy == "" && s.translate.work == TranslationWork.Delay
+    on(mut s, .Open, mut cmds)
+    assert s.translate.copy == ""
+    s.translate.work = TranslationWork.Waiting
+    receive_translation(mut s.translate, "=Hello.", "vi")
+    assert s.translate.copy == "" && press_of(s, "⌘↵").is_none()
+    let cmd = Chord { key: ui.KeyIn.Enter, mods: ui.Mods { cmd: true } }
+    for a in translation_actions(s.translate) { assert chord_of(s, a) != .Some(cmd) }
+    on(mut s, .Translate(.Key(cmd)), mut cmds)
+    assert s.translate.copy == "" && s.translate.pad.text == "Xin chào." && s.translate.result == "Hello."
+    on(mut s, .Menu, mut cmds)
+    find_action(mut s, "copy")
+    let rows = menu_rows(s)
+    assert rows.len() == 1 && rows[0].0 == Action.Translate(0)
+    find_action(mut s, "paste")
+    assert menu_rows(s).len() == 0
+    find_action(mut s, "")
+    on(mut s, .Escape, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.translate.copy == "Hello."
+    on(mut s, .Translate(.Write("!")), mut cmds)
+    receive_translation(mut s.translate, "=late", "vi")
+    assert s.translate.copy == "" && s.translate.result == ""
+    open_view(mut s, View.Open)
+    receive_translation(mut s.translate, "=after close", "vi")
+    assert s.translate.copy == "" && s.translate.result == ""
+}
+test "translation panel routes return but not command return even in filtered actions" {
+    provide { ui.WindowHost } {
+        for menu in [false, true] {
+            let s = translation_state()
+            s.shown = true
+            open_view(mut s, View.Translate)
+            s.translate = Translation { pad: new_pad("Hi", 2), result: "Chào", detected: "en", target: "vi" }
+            if menu { toggle_menu(mut s); find_action(mut s, "copy") }
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            w.input_with(mut s, .Focus { id: if menu { find_id() } else { translate_id() } }, draw_panel, sent_on)
+            for mods in [1u32, 0u32] {
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: 13, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, sent_on)
+                if s.menu.fired is .Some(_) { on(mut s, .Fire, mut ui.Cmds.new<Msg>()) }
+                assert s.translate.pad.text == "Hi" && s.translate.result == "Chào"
+                if mods == 1u32 { assert s.translate.copy == "" && s.menu.open == menu }
+                else { assert s.translate.copy == "Chào" }
+            }
+        }
+    }
+}
+
+test "translation panel commands change source target menu and swap" {
+    let s = translation_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    open_view(mut s, View.Translate)
+    on(mut s, .Act(.Translate(3)), mut cmds)
+    assert s.translate.source == "vi"
+    on(mut s, .Act(.Translate(4)), mut cmds)
+    assert s.translate.target == "vi"
+    on(mut s, .Act(.Translate(4)), mut cmds)
+    on(mut s, .Menu, mut cmds)
+    assert s.menu.open
+    on(mut s, .Escape, mut cmds)
+    assert !s.menu.open
+    on(mut s, .Translate(.Write("Xin")), mut cmds)
+    on(mut s, .Translate(.Write(" chào.")), mut cmds)
+    assert s.translate.pad.text == "Xin chào."
+    s.translate.work = TranslationWork.Waiting
+    receive_translation(mut s.translate, "=Hello.", "vi")
+    on(mut s, .Act(.Translate(2)), mut cmds)
+    assert s.translate.source == "en" && s.translate.target == "vi" && s.translate.pad.text == "Hello."
+}
+
+test "translation ignores results during composition and after clearing" {
+    let s = translation_state()
+    edit_translation(mut s, TranslateMsg.Compose("ô", 2))
+    assert s.translate.work == TranslationWork.Idle
+    edit_translation(mut s, TranslateMsg.Write("ỗi"))
+    assert s.translate.work == TranslationWork.Delay
+    s.translate.pad.select_all()
+    edit_translation(mut s, TranslateMsg.Key(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods {} }))
+    assert s.translate.work == TranslationWork.Idle && s.translate.result == ""
+}

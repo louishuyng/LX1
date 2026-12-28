@@ -24,6 +24,8 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | The names of files and folders where you let it look, and when the ones that fit your search were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library` unless you choose a folder inside it, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
 | CPU, memory and disk use of running processes | For the monitor while it is open, and twice for the veins each time the app list appears. Never saved |
 | The text you selected, and the field it is in | For *improve*, only when you press its key. Password fields are refused |
+| Your [translation](translate.md), source text and language pair | Apple Translation processes the text on this Mac. Muỗi never sends it to an AI account. Apple may collect usage and performance data, including the app ID and language pair, [not the text](https://developer.apple.com/documentation/translation/translationsession). |
+| The selected text, its range and the field in the source app | Only the *translate* shortcut (⌥T if available, unless changed or removed) asks Accessibility for this selection. Muỗi skips password fields and fields it can’t verify. Translate never writes to the source app. It copies the result to the clipboard only when you ask. |
 | What you open from the panel, and what you typed for it, when that is 12 letters or fewer | For *suggestions*. Shortcuts, the Dock and Google searches are not counted |
 | When macOS last saw each app open | To have *suggestions* before it has learned any. Read once an hour and never saved |
 | The Markdown files in your notes folder, `~/Notes` until you choose another one | For *notes*: when Muỗi starts, each time the panel closes, and while a note or the list of notes is on screen. The text stays in memory for the search. The main list finds a note by its title only |
@@ -37,7 +39,7 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 
 | It stores | Where |
 |---|---|
-| Favorites, shortcuts, options, the look you chose and the window position, and that the intro is over | macOS defaults, `dev.louishuyng.muoi` |
+| Favorites, shortcuts, options, the look you chose, window size and position, and that the intro is over | macOS defaults, `dev.louishuyng.muoi`. [New settings](adr/0004-keep-new-settings-separate.md) use separate lists in the same place so an older version cannot erase them. |
 | The last 16 emoji you pasted, and the skin tone you chose | macOS defaults, `dev.louishuyng.muoi` |
 | The clipboard history: the last 300 items, or the number you chose, and your favorites | `~/Library/Application Support/dev.louishuyng.muoi/clipboard`, readable by your account only |
 | Your notes, as Markdown files | `~/Notes`, or the folder you chose. Muỗi makes it when you write the first note |
@@ -64,7 +66,7 @@ An extension is a program of its own. It can read your files and go online, and 
 
 A function is a script of your own, and it runs as you. It can read your files and go online, and this page does not cover what it does. Muỗi asks before the first run of a script that it did not write itself, and again when any script changed. A function gets what you filled in and none of Muỗi's own permissions, and never your clipboard, the text you selected or a token. What you filled in and what the script printed stay in memory, at most until you quit Muỗi, and are never saved. A password is dropped when the run starts, but while the script runs, every account on this Mac can read it.
 
-What you ask and what the AI answers are never saved. Closing the panel forgets them.
+What you ask and what the AI answers are never saved. Closing the panel forgets them. Leaving *translate* also discards its text and selection. It does not use the recovery file for *improve*. Copy and paste in the editor use the system clipboard only when requested.
 
 The clipboard history is not encrypted. Muỗi skips what an app marks as secret or temporary, as password managers do. It cannot recognise a password that you copied from anywhere else. To delete one item, press <kbd>⌘⌫</kbd>. To delete all of them, press <kbd>⌘K</kbd> and choose *delete everything*.
 

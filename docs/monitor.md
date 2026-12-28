@@ -8,7 +8,14 @@ Press <kbd>⌥M</kbd> from any app, or type `/monitor`, to see which running app
 
 CPU shows how much processor time the app is using. Memory shows how much memory it holds. Disk shows the rate of reads and writes, not the space the app occupies. A CPU value of *…* means Muỗi needs another reading. The veins on the main screen are lines that represent app memory and pulse with CPU activity.
 
-CPU is the initial sort. Press <kbd>⌃S</kbd> to cycle through CPU, memory and disk. Press <kbd>Tab</kbd> to cycle through *all apps*, *high cpu*, *high memory*, *using disk* and *idle*. Muỗi does not reorder the list while the action menu is open.
+> [!TIP]
+> CPU is the initial sort. Press <kbd>⌃S</kbd> to cycle through CPU, memory and disk. Press <kbd>Tab</kbd> to cycle through *all apps*, *high cpu*, *high memory*, *using disk* and *idle*. Muỗi does not reorder the list while the action menu is open.
+
+## Compare with Activity Monitor
+
+Select an app and check *processes* in its details. Muỗi adds up CPU time and physical memory footprints for the processes macOS attributes to that app. A row for one process in Activity Monitor can therefore show less. Muỗi skips processes it cannot read or match to a listed app.
+
+For CPU, compare the same group of processes over the same interval. Muỗi updates every second by default. Activity Monitor defaults to five seconds. Choose **View → Update Frequency** in Activity Monitor to [change the interval](https://support.apple.com/en-ae/guide/activity-monitor/actmntr2224/mac). Short spikes can still fall into different samples.
 
 ## Stop an app
 
@@ -22,7 +29,8 @@ Save your work first if the app still responds. Select it and press <kbd>⌘K</k
 | Quit normally | <kbd>⌃Q</kbd> |
 | Force quit | <kbd>⌃⇧Q</kbd> |
 
-If normal quit fails, press <kbd>⌃⇧Q</kbd> once. When Muỗi says *again, unsaved work is lost*, check the app name before pressing it again. The second press is confirmation. If *force quit* is missing, check that the selected app is still running and that *force quit* is enabled.
+> [!WARNING]
+> If normal quit fails, press <kbd>⌃⇧Q</kbd> once. When Muỗi says *again, unsaved work is lost*, check the app name before pressing it again. The second press is confirmation. If *force quit* is missing, check that the selected app is still running and that *force quit* is enabled.
 
 ![Monitor’s action menu warns that unsaved work is lost.](media/steps/monitor-confirm.webp "Check the app name before confirming.")
 

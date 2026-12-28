@@ -6,7 +6,7 @@ Anyone may send a pull request. This page says what GitHub checks before a merge
 
 | Check | It is red when |
 |---|---|
-| `check` | types, the rules of the folders, the proof or a test fails, or the app does not build |
+| `check` | types, folder rules, proofs, tests or either app build fail, a launcher or sliced Monitor timing is missing, or its p95 reaches 5 ms |
 | `memory` | a test reads wrong memory or overflows a number |
 | `budget` | the app gets too big or too slow, a search finds the wrong thing first, the app does not start, or a test is gone |
 | `extension` | an extension breaks a [rule of the store](publish-an-extension.md#rules). It runs only when `extensions/` changes |
@@ -44,6 +44,16 @@ Measured on 26 December 2026 with version 1.0.0, on GitHub's `macos-15` machine 
 - **Not in the budget:** how long the app takes to show. Nothing in the app says when it is ready, and its processor time in the first seconds went from 0.37 to 0.63 s with no change.
 
 GitHub's numbers differ from those of your Mac, because the compiler links another SDK. Compare only numbers of one machine.
+
+## Investigate a slow panel
+
+Use [the native trial](../tools/panel-trial.py) on a trusted Mac with the display awake. Alternate the two builds on that Mac and keep each mode separate. [Google Benchmark explains why run order matters](https://google.github.io/benchmark/random_interleaving.html). Do not compare the trial's private profile with a normal profile that indexes files and records clipboard history.
+
+- For a long turn, use `sample` on the trial process to locate a wait. Use [Time Profiler and Thread State Trace](https://developer.apple.com/videos/play/wwdc2023/10248/) to distinguish CPU work from blocking. A stack sample alone cannot explain a specific slow turn.
+- For missing frames, compare [animation hitches](https://developer.apple.com/videos/play/tech-talks/10856/) with [Metal System Trace](https://developer.apple.com/videos/play/wwdc2020/10603/) where available. Use [presentedTime](https://developer.apple.com/documentation/metal/mtldrawable/presentedtime?language=objc) rather than command submission to date a displayed frame.
+- For growth after hiding, compare `footprint` and `vmmap -summary` at the same point in successive runs. Use [Allocations and VM Tracker](https://developer.apple.com/documentation/xcode/analyzing-the-memory-usage-of-your-metal-app) to separate heap growth from graphics resources. [Leaks](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/ManagingMemory/Articles/FindingLeaks.html) will not flag a cache the app can still reach.
+
+Check installed templates with `xcrun xctrace list templates`. Keep recordings separate from timing runs.
 
 ## Who may let what through
 

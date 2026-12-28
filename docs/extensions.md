@@ -6,6 +6,8 @@ Three complete ones are in [extensions](../extensions), all in Ruby: *Ports*, *H
 
 ![The Extensions list has Blood Rush selected above Homebrew and Ports, followed by a separate store row.](media/steps/extension-find.webp "The example Extensions list shows Blood Rush, Homebrew, and Ports.")
 
+See [the Hello example](#start-with-one-file) for the fields in `muoi.json` and [the store’s file list](publish-an-extension.md#files) for the extra fields it requires. To test local changes, [run the extension from your checkout](publish-an-extension.md#from-zero-to-accepted). If it fails, check [limits and error output](#limits).
+
 ## Start with one file
 
 1. In Muỗi, press <kbd>⌘,</kbd> for settings. Select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*. Muỗi creates `~/.config/muoi/extensions` if needed and opens it.
@@ -51,6 +53,32 @@ The store asks for [more fields](publish-an-extension.md#files). An extension of
 The program starts in its own folder. It can find tools from Homebrew, `/usr/local/bin`, `~/.local/bin` and mise.
 
 What it saves belongs in the folder that `MUOI_DATA` names in its environment: `~/.config/muoi/extension-data/<id>`. Muỗi makes it before the program starts, and only your account can open it. It is not part of the extension's own files, so saving there does not make Muỗi ask again.
+
+## Try it
+
+From the repository root, run `make try id=my-tool` for an extension you wrote in `extensions/my-tool`. This creates a link under `~/.config/muoi/extensions`. It will not replace an existing folder or link.
+
+Open Muỗi, type the extension title and check the command and folder before allowing it. Edit the program, close the extension and open it again. Muỗi checks the extension files and asks again if they changed. Keep saved data in `MUOI_DATA`, outside the linked folder.
+
+Before submitting, run `make check-extension id=my-tool`. This checks the package, not the interaction you just tried.
+
+## Debug it
+
+From the repository root, replay a selection in the sample program:
+
+```sh
+printf '%s\n' '{"on":"pick","screen":"words","id":"hello","action":"read"}' | /usr/bin/ruby extensions/_template/main.rb
+```
+
+Expect a page titled *hello* containing “What you say when you meet someone.” To see the list instead, send `{"on":"open"}`.
+
+Write one JSON object per line to standard output and flush it. Send diagnostics to standard error. If the program exits without an answer, check the last line of standard error shown by Muỗi. See [Limits](#limits).
+
+## muoi.json
+
+For a local extension, set `muoi` to 1, match `id` to the folder name, give it a nonblank `title` and supply a nonempty `run` array. The first entry names the program. Each remaining entry is one argument. No shell expands them. The local reader accepts a manifest up to 65,536 bytes. `about` is optional locally.
+
+See [Hello](#start-with-one-file) for a working manifest. For the store, include `about`, `version`, `author`, `license`, `category`, `words`, `uses` and `from` as shown in [Files](publish-an-extension.md#files). Check the [store rules](publish-an-extension.md#rules) for field limits and allowed commands.
 
 ## What Muỗi sends
 

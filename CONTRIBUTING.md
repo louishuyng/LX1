@@ -20,13 +20,23 @@ cd muoi
 make check
 ```
 
-`make check` runs the type checker, the rules of the folders, a proof of the update and every test. The first run takes longer because it fetches the packages.
+`make check` runs the type checker, the folder rules, the update proof and the tests. It also runs `python3 tools/test-translate-cancel.py` to check that closing Translate cancels pending Paste Back work. This test uses a simulated text field and needs no Accessibility permission. The first run takes longer because it fetches the packages.
 
 With Blood 0.0.22, `make app` builds a temporary copy of the locked packages with [a panel fix](tools/blood-0.0.22.patch) for [Blood #3631](https://github.com/anomalyco/blood/issues/3631). It leaves the package cache untouched. The next compiler version skips this step. When upgrading, repeat the rapid close and reopen test with Glass and Solid, then remove the patch and build helper.
 
 Run `MUOI_PERF_GATE=1 MUOI_SAMPLE_PROCESSES=1 BLOOD_NO_VERDICT_CACHE=1 blood test . -k performance --release --show-output` on an idle Mac. The launcher handlers and batched Monitor sampler must each finish 95% of turns in under 5 ms. Neither test measures the time to display a frame.
 
-Run `python3 tools/panel-trial.py` separately. It opens real windows with synthetic input and private profiles for Glass and Solid. Leave the Mac alone while it runs. It flags warm opens or closes at 1 second, p95 at 100 ms, or an 8 MiB rise in median RSS between cycles 16–30 and 76–90. These are regression thresholds, not proof that the app never leaks.
+CI requires timing samples from all seven launcher cases and the sliced Monitor scan. It compiles the patched app with `python3 tools/panel-trial.py --build-only`. It does not measure native frames, memory or CPU.
+
+Only run trusted builds on your own Mac. The native trial times each synthetic message through the next loop turn, including waits. It reports AppKit hide time (`orderOut`), Metal drawable acquisition (`drawable`) and time from acquisition to display (`present`) separately. A missing presentation timestamp counts as unavailable. None of these numbers measures keystroke-to-screen latency.
+
+Run `python3 tools/panel-trial.py` on a Mac with a display. Leave it alone during the test. It opens real windows with synthetic input and private profiles for Glass and Solid in Full and Compact. It checks the view, AppKit visibility and key window on every step. Warm opens and closes must stay below 250 ms and their p95 below 100 ms. Hidden CPU must stay below 2% of one core, hidden physical footprint at or below 64 MiB and median RSS growth below 8 MiB between cycles 16–30 and 76–90. These regression limits do not guarantee the 50 MB target on a normal profile.
+
+Add `--monitor` to send Carbon events inside the trial process, not system keystrokes. The launcher runs alone. Each cycle reopens Monitor after a shortcut and two Escapes, switches views and sends two shortcuts in one turn. Clipboard history and file indexing stay off.
+
+Repeat with `--monitor-focus` to replace two shortcut dismissals with focus transfers: step 6 every cycle and step 11 on even cycles. Compare the two runs separately. On failure, the trace shows both windows (number, visible, key), the app’s key window, input-source timing and the preceding close. A zero key-window number cannot identify an external app.
+
+Run `python3 tools/panel-trial.py --spaces` only for a manual comparison with Spotlight. Wait for “Launcher ready”, then use ⌃⌥⇧⌘9 to open the launcher. Swipe to another desktop and back, cancel a swipe halfway, and cross into a full-screen app. Reopen immediately and type a test character after each change. Repeat with a floating note. The two-minute trace prints event times and window numbers, not text or screenshots. A recorded Space change alone does not mean the interaction passed.
 
 | Command | What it does |
 |---|---|
@@ -77,8 +87,20 @@ If people who use Muỗi will notice the change, add a line to [CHANGELOG.md](CH
 
 For maintainers. [Guard main](docs/guarding-main.md) has the settings that protect `main` and the tags. `main` is the only long-lived branch, and a release is a tag on it.
 
-1. Set the version in `app/Info.plist` and finish its part of `CHANGELOG.md`. When it brings something to try, set `NEWS_OF` and `new_things` in `src/update/news.blood`, which people see after the update.
-2. Merge it, and wait until the checks on `main` are green.
+### Before opening a release pull request
+
+Record the exact candidate revision, machine, macOS version and baseline. Review every feature, including unchanged ones. For each, record the result, evidence and any missing work. Do not open the release PR with unresolved critical bugs, missing required media or unverified checks. Repeat affected checks if the candidate changes.
+
+- **End to end:** Run `make check`. On a real Mac with disposable profiles, test fresh install, upgrade, rollback and restart. Exercise every feature with keys and pointer, including permission denials, cancellation and errors. Check rapid reopen, switching features and Spaces, focus, late replies, crashes and blank or stale frames. Use fixtures for destructive actions.
+- **Performance:** Run `make budget` against main, the uncached release tests and the native panel trials described above. Compare cold and warm latency, frame stalls, CPU and physical footprint during use and after hiding. Report RSS separately. Keep measurements and failure traces.
+- **CI:** Map each regression to a repeatable test. Check which tests the workflows actually run, not just compile. Add missing reliable checks and verify they catch a known failure. Record any checks that need a real display or gestures.
+- **Content:** Check every feature against the README, landing page and docs. Review each docs page for accurate steps, shortcuts, screenshots and a playable example. Check the artist’s feature clips, captions, posters and sound against the final UI. Run `python3 -m unittest discover site` and `python3 site/build.py --out <empty-directory>`. Review the rendered pages and links, not just the files.
+
+1. Prepare both sets of release notes before opening the PR:
+   - **GitHub:** Match the version in [Info.plist](app/Info.plist) and [package.blood](package.blood). Finish that version’s [changelog](CHANGELOG.md) entry and check the output of `make notes`.
+   - **In the app:** If the release adds something to try, set `NEWS_OF` to the release series (for example, `1.2` for `1.2.0`) and update `new_things` in [news.blood](src/update/news.blood). Give each item a short explanation, a demo and a destination that opens with ↵. Keep the current series and items for fixes alone.
+   - **Verify the upgrade:** Run `make check` and test an upgrade from the previous series with a disposable profile. Check that unread *What’s New* leads the list without taking the default selection. Try each item with ↵. After reading it, reopen the launcher and check that the unread row stays gone, including after a patch update in the same series.
+2. Open the PR with the evidence above. Merge it, and wait until the checks on `main` are green.
 3. Push the tag: `git tag -s v1.0.0 -m v1.0.0` and `git push origin v1.0.0`.
 
 The `release` workflow does the rest. It runs every check again, builds the app, signs it, has Apple notarize it, proves that the app and the image are ours, signs `update.txt` for the updater, makes the release public with its notes, and pushes the cask to `homebrew-muoi`. Muỗi on other Macs updates within a day.

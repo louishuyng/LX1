@@ -1,0 +1,215 @@
+namespace muoi
+
+/// Version 1.1.4 replaces whole arrays. Its last supported counts are frozen.
+/// New settings append to their tables, not necessarily to the screen.
+const OLD_ACTIONS: u64 = 67
+const PREF_SCHEMA: str = "schema=1"
+
+fn added_ids(name: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    match name {
+        "look" => {
+            for i in 6..TASTE_COUNT { ids.push(taste_id(i)) }
+            ids.push("window-points")
+            ids.push("window-base")
+        }
+        "keys" => for i in OLD_ACTIONS..ACTION_COUNT { ids.push(action_id(i)) }
+        "choices" => for i in 15..CHOICE_COUNT { ids.push(choice_id(i)) }
+        "features" => {
+            let all = all_features()
+            for i in 16..all.len() { ids.push(feature_id(all[i])) }
+        }
+        _ => {}
+    }
+    ids
+}
+
+fn pref_id(line: str) -> str {
+    let pair = std.text.split_once(line, "=") catch { std.NotFound { .. } => return "" }
+    pair.before.clone()
+}
+
+fn old_preset(lines: Vec<str>) -> str {
+    for line in lines {
+        if line == "window=small" { return "small" }
+        if line == "window=large" { return "large" }
+        if line == "window=huge" { return "huge" }
+    }
+    "medium"
+}
+
+fn added_pref(ids: Vec<str>, line: str) -> bool {
+    ids.contains(pref_id(line)) || line == "window=custom" && ids.contains("window-base")
+}
+
+fn known_schema(plus: Vec<str>) -> bool {
+    plus.len() > 0 && plus[0] == PREF_SCHEMA && !plus.any(|line| line.starts_with("schema=") && line != PREF_SCHEMA)
+}
+
+/// An early build wrote both sets together. A marker, even alone after a
+/// reset, takes precedence over any such lines left in the old array.
+fn pref_parts(name: str, old: Vec<str>, plus: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let ids = added_ids(name)
+    let base: Vec<str> = []
+    let more = plus.clone()
+    for line in old {
+        if !added_pref(ids, line) { base.push(line.clone()); continue }
+        if plus.len() > 0 { continue }
+        if more.len() == 0 { more.push(PREF_SCHEMA.clone()) }
+        more.push(line.clone())
+    }
+    if plus.len() == 0 && name == "look" && more.contains("window=custom") {
+        more.push("window-base=${old_preset(base)}")
+    }
+    (base, more)
+}
+
+fn joined_prefs(name: str, old: Vec<str>, plus: Vec<str>) -> Vec<str> {
+    let (base, more) = pref_parts(name, old, plus)
+    if !known_schema(more) { return base }
+    let ids = added_ids(name)
+    let custom = name == "look" && more.contains("window=custom") && more.contains("window-base=${old_preset(base)}")
+    if custom { base.retain(|line| !line.starts_with("window=")) }
+    for line in more {
+        if line == "window=custom" && custom || ids.contains(pref_id(line)) && !line.starts_with("window-base=") { base.push(line.clone()) }
+    }
+    base
+}
+
+/// Patch only edits, not the whole effective state. A missing font, a
+/// shortcut conflict or a newer value on disk is not an explicit reset.
+fn saved_parts(name: str, old: Vec<str>, plus: Vec<str>, before: Vec<str>, after: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let (base, more) = pref_parts(name, old, plus)
+    let ids = added_ids(name)
+    let changed: Vec<str> = []
+    for line in before { if !after.contains(line) { changed.push(pref_id(line)) } }
+    for line in after { if !before.contains(line) { changed.push(pref_id(line)) } }
+    let look = name == "look"
+    let custom = look && after.contains("window=custom")
+    let window = look && changed.contains("window")
+    let superseded = look && more.contains("window=custom") && !more.contains("window-base=${old_preset(base)}")
+    if window || superseded {
+        more.retain(|line| !line.starts_with("window=") && !line.starts_with("window-base="))
+    }
+    if custom && window {
+        if more.len() == 0 { more.push(PREF_SCHEMA.clone()) }
+        more.push("window=custom")
+        more.push("window-base=${old_preset(base)}")
+    }
+    base.retain(|line| custom && line.starts_with("window=") || !changed.contains(pref_id(line)))
+    more.retain(|line| line == "window=custom" || !changed.contains(pref_id(line)))
+    for line in after {
+        if !changed.contains(pref_id(line)) || look && line == "window=custom" { continue }
+        if ids.contains(pref_id(line)) {
+            if more.len() == 0 { more.push(PREF_SCHEMA.clone()) }
+            more.push(line.clone())
+        } else { base.push(line.clone()) }
+    }
+    (base, more)
+}
+
+fn added_key_lines(lines: Vec<str>) -> Vec<str> {
+    let ids = added_ids("keys")
+    let out: Vec<str> = []
+    for line in lines { if ids.contains(pref_id(line)) { out.push(line.clone()) } }
+    out
+}
+
+fn record_added_key(mut s: State, i: u64, text: str) {
+    let id = action_id(i)
+    s.added_keys.retain(|line| pref_id(line) != id)
+    if text.len() > 0 { s.added_keys.push("$id=$text") }
+}
+
+fn key_prefs(s: State) -> Vec<str> {
+    let lines = changed_lines(s.keys, s.leader)
+    for line in s.added_keys { lines.push(line.clone()) }
+    lines
+}
+
+test "upgrade preferences: rollback can change text without discarding the new look" {
+    let mixed: Vec<str> = ["window=large", "text=16", "mosquito=hidden", "compact-pour=off"]
+    let moved = saved_parts("look", mixed, [], mixed, ["window=large", "text=18", "mosquito=hidden", "compact-pour=off"])
+    assert moved.0 == ["window=large", "text=18"]
+    assert moved.1 == ["schema=1", "mosquito=hidden", "compact-pour=off"]
+    assert joined_prefs("look", ["window=large", "text=11"], moved.1) == ["window=large", "text=11", "mosquito=hidden", "compact-pour=off"]
+}
+
+test "upgrade preferences: reset does not bring back a draft value or drop an unknown setting" {
+    let old: Vec<str> = ["mosquito=hidden"]
+    let plus: Vec<str> = ["schema=1", "future=x", "mosquito=static"]
+    let before = joined_prefs("look", old, plus)
+    assert before == ["mosquito=static"]
+    let reset = saved_parts("look", old, plus, before, [])
+    assert reset.1 == ["schema=1", "future=x"]
+    assert joined_prefs("look", old, reset.1) == []
+    assert joined_prefs("look", old, ["schema=1"]) == []
+    assert joined_prefs("look", old, ["schema=2", "mosquito=hidden"]) == []
+}
+
+test "upgrade preferences: custom follows its old preset but not one picked during rollback" {
+    let old: Vec<str> = ["window=large"]
+    let custom: Vec<str> = ["window=custom", "window-points=836x601"]
+    let saved = saved_parts("look", old, [], old, custom)
+    assert saved.0 == old
+    let again = joined_prefs("look", ["window=large", "text=18"], saved.1)
+    assert again.contains("window=custom") && again.contains("text=18") && again.contains("window-points=836x601")
+    assert !again.contains("window=large")
+    assert joined_prefs("look", [], saved.1) == ["window-points=836x601"]
+    assert joined_prefs("look", ["window=small"], saved.1) == ["window=small", "window-points=836x601"]
+    let preset = saved_parts("look", old, saved.1, custom, ["window-points=836x601"])
+    assert preset.0 == [] && preset.1 == ["schema=1", "window-points=836x601"]
+    let reset = saved_parts("look", old, saved.1, custom, [])
+    assert reset.0 == [] && reset.1 == ["schema=1"]
+    let medium = saved_parts("look", [], [], [], custom)
+    assert medium.0 == [] && joined_prefs("look", [], medium.1).contains("window=custom")
+}
+
+test "upgrade preferences: only edited settings replace newer values on disk" {
+    let saved = saved_parts("choices", ["keep=100", "hot=50"], [], ["hot=10"], ["hot=10", "sound=0"])
+    assert saved.0 == ["keep=100", "hot=50", "sound=0"] && saved.1 == []
+    let look = saved_parts("look", [], ["schema=1", "icon-size=large"], ["icon-size=large"], [])
+    assert look.1 == ["schema=1"]
+}
+
+test "upgrade preferences: a new shortcut cannot displace an older shortcut" {
+    let saved: Vec<str> = ["open=opt+t", "emoji=opt+t", "monitor=none"]
+    let restored = restore_chords(saved, EMOJI)
+    assert restored[OPEN] == read_chord("opt+t") && restored[EMOJI] is .None && restored[MONITOR] is .None
+    assert restore_chords(["open=opt+g", "emoji=opt+t"], EMOJI)[EMOJI] == read_chord("opt+t")
+}
+
+test "upgrade preferences: every additional shortcut keeps explicit choices across conflicts" {
+    for i in OLD_ACTIONS..ACTION_COUNT {
+        let id = action_id(i)
+        if !is_optional(i) { continue }
+        let off: Vec<str> = ["schema=1", "$id=none"]
+        let saved = saved_parts("keys", [], [], [], ["$id=none"])
+        assert saved.0 == [] && saved.1 == off
+        assert chords_from(joined_prefs("keys", [], off))[i] is .None
+        let mine: Vec<str> = ["schema=1", "$id=opt+t"]
+        let taken = joined_prefs("keys", ["open=opt+t"], mine)
+        let s = test_state([])
+        s.keys = chords_from(taken)
+        s.added_keys = added_key_lines(taken)
+        assert s.keys[i] is .None && s.keys[OPEN] == read_chord("opt+t")
+        let before = key_prefs(s)
+        assert before.contains("$id=opt+t")
+        give_key(mut s, DOWN, Chord { key: char_key(110u32), mods: ui.Mods { ctrl: true } })
+        let edit = saved_parts("keys", ["open=opt+t"], mine, before, key_prefs(s))
+        assert edit.1 == mine && edit.0.contains("open=opt+t")
+        let free = joined_prefs("keys", [], edit.1)
+        assert chords_from(free)[i] == read_chord("opt+t")
+        assert chords_from(["$id=ctrl+opt+g"])[i] == read_chord("ctrl+opt+g")
+        assert chords_from(["open=opt+t"])[OPEN] == read_chord("opt+t")
+        assert chords_from([])[i] == default_chords()[i]
+        s.keys = chords_from([])
+        s.added_keys = []
+        assert key_prefs(s) == []
+        s.keys = chords_from(["$id=none"])
+        s.added_keys = added_key_lines(["$id=none"])
+        assert key_prefs(s) == ["$id=none"]
+        record_added_key(mut s, i, "")
+        assert key_prefs(s) == []
+    }
+}

@@ -22,6 +22,8 @@ python3 site/build.py --site https://muoi.app
 
 ## The release
 
+The home page checks GitHub’s latest public release when it opens or returns from the browser’s back-forward cache. Both version links open the matching GitHub release. If the check fails, they say “Latest release” and use GitHub’s latest-release redirect. The request sends no credentials or referrer.
+
 Publishing adds `--release FILE`, where the file is GitHub's answer about the newest release. The build stops unless that is the version in `app/Info.plist`, its `.dmg` is there, and `CHANGELOG.md` starts with it. Only then does home name the version, in the place of `<li class="release"></li>`.
 
 ## Files

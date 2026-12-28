@@ -26,6 +26,7 @@ Two skills hold the steps. Read the one that fits before you start:
 
 ## Before you say it is done
 
+- Before opening a release PR, complete the [release checklist](CONTRIBUTING.md#release) on the integrated candidate. Feature-level checks alone do not count. Prepare and verify both GitHub notes and in-app *What’s New*.
 - Run `make check`, or `make check-extension id=…` for an extension.
 - Run `make budget` when you touched search or added code of some size. Never raise a number in `bench/budget.txt` or delete a test to get past it: say what it costs and let the maintainer decide.
 - Say what you could not check. How a key press feels is for a person to try in the installed app.

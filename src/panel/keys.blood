@@ -71,7 +71,8 @@ const EMOJI: u64 = 63
 const EMOJI_PASTE: u64 = 64
 const EMOJI_COPY: u64 = 65
 const EMOJI_GROUP: u64 = 66
-const ACTION_COUNT: u64 = 67
+const TRANSLATE: u64 = 67
+const ACTION_COUNT: u64 = 68
 
 fn action_label(i: u64) -> str {
     match i {
@@ -141,6 +142,7 @@ fn action_label(i: u64) -> str {
         64 => "paste emoji"
         65 => "copy emoji"
         66 => "next group"
+        TRANSLATE => "translate selected text"
         _ => "stop"
     }
 }
@@ -214,6 +216,7 @@ fn action_id(i: u64) -> str {
         64 => "emoji-paste"
         65 => "emoji-copy"
         66 => "emoji-group"
+        TRANSLATE => "translate"
         _ => "function-stop"
     }
 }
@@ -281,6 +284,7 @@ fn default_chord(i: u64, leader: ui.Mods) -> Option<Chord> {
         54 => .Some(Chord { key: char_key(102u32), mods: ui.Mods { cmd: true } })
         EMOJI_PASTE => .Some(Chord { key: ui.KeyIn.Enter, mods: ui.Mods {} })
         EMOJI | EMOJI_COPY => .None
+        TRANSLATE => .Some(Chord { key: char_key(116u32), mods: ui.Mods { opt: true } })
         EMOJI_GROUP => .Some(Chord { key: ui.KeyIn.Tab, mods: ui.Mods {} })
         _ => .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true } })
     }
@@ -293,7 +297,7 @@ fn key_feature(i: u64) -> Option<Feature> {
 }
 
 /// Works only in its feature's view, where it wins over `COMPLETE`.
-fn is_local(i: u64) -> bool { i == FILTER || i == SORT || i == CLIP_KIND || i == CLIP_PIN || i == CLIP_FORGET || i == WAY || i == COPY_TEXT || i > LINKS && i != SNIPPETS && i != ASK && i != ASK_THIS && i != NOTES && i != EXTENSIONS && i != FUNCTIONS && i != ALL_FILES && i != EMOJI }
+fn is_local(i: u64) -> bool { i == FILTER || i == SORT || i == CLIP_KIND || i == CLIP_PIN || i == CLIP_FORGET || i == WAY || i == COPY_TEXT || i > LINKS && i != SNIPPETS && i != ASK && i != ASK_THIS && i != NOTES && i != EXTENSIONS && i != FUNCTIONS && i != ALL_FILES && i != EMOJI && i != TRANSLATE }
 
 /// The shortcuts for the selected row of any list.
 const ROW_KEYS: [u64; 7] = [FAVORITE, FINDER, COPY_ITEM, QUIT, TRASH, RERANK, RERANK_ALL]
@@ -337,7 +341,8 @@ fn types_text(chord: Chord) -> bool { chord.mods.opt && !chord.mods.cmd && !chor
 
 fn default_chords(leader: ui.Mods = LEADER) -> Vec<Option<Chord>> {
     let out: Vec<Option<Chord>> = []
-    for i in 0..ACTION_COUNT { out.push(default_chord(i, leader)) }
+    // Translate is offered only after saved shortcuts have had first pick.
+    for i in 0..ACTION_COUNT { out.push(if i == TRANSLATE { Option<Chord>.None } else { default_chord(i, leader) }) }
     out
 }
 
@@ -462,12 +467,17 @@ fn leader_from(saved: Vec<str>) -> ui.Mods {
 
 /// The defaults, replaced by the `saved` lines that still hold a usable shortcut. What the user
 /// recorded wins over the default of an action that came later.
-fn chords_from(saved: Vec<str>) -> Vec<Option<Chord>> {
+fn chords_from(saved: Vec<str>) -> Vec<Option<Chord>> { restore_chords(saved, OLD_ACTIONS) }
+
+fn restore_chords(saved: Vec<str>, first_new: u64) -> Vec<Option<Chord>> {
     let leader = leader_from(saved)
     let keys = default_chords(leader)
+    // A suggested shortcut may need to wait for links and programs to load.
+    let later: Vec<Option<Chord>> = []
+    for i in first_new..ACTION_COUNT { later.push(keys[i]); keys[i] = .None }
     let wanted: Vec<(u64, Chord)> = []
     for line in saved {
-        for i in 0..ACTION_COUNT {
+        for i in 0..first_new {
             let head = "${action_id(i)}="
             if !line.starts_with(head) { continue }
             let text = line[head.len()..line.len()].clone()
@@ -489,13 +499,27 @@ fn chords_from(saved: Vec<str>) -> Vec<Option<Chord>> {
         if refusal(keys, w.0, w.1) is .None { keys[w.0] = .Some(w.1); continue }
         if default_chord(w.0, leader) is .Some(usual) && refusal(keys, w.0, usual) is .None { keys[w.0] = .Some(usual) }
     }
+    // A previous release may have claimed a newer shortcut while we were away.
+    // Leave the saved line alone. Only the effective binding is unavailable.
+    for i in first_new..ACTION_COUNT {
+        let head = "${action_id(i)}="
+        let want = later[i - first_new]
+        for line in saved {
+            if !line.starts_with(head) { continue }
+            let text = line[head.len()..line.len()].clone()
+            if text == "none" && is_optional(i) { want = .None }
+            if read_chord(text) is .Some(chord) { want = .Some(chord) }
+        }
+        if want is .Some(chord) && refusal(keys, i, chord) is .None { keys[i] = .Some(chord) }
+    }
     keys
 }
 
+/// Only the old list can be inferred from bindings. New overrides come from key_prefs.
 fn changed_lines(keys: Vec<Option<Chord>>, leader: ui.Mods = LEADER) -> Vec<str> {
     let out: Vec<str> = []
     if leader != LEADER { out.push("leader=${write_mods(leader)}") }
-    for i in 0..ACTION_COUNT {
+    for i in 0..OLD_ACTIONS {
         if keys[i] == default_chord(i, leader) { continue }
         out.push("${action_id(i)}=${if keys[i] is .Some(chord) { write_chord(chord) } else { "none" }}")
     }
@@ -521,7 +545,7 @@ fn refusal(keys: Vec<Option<Chord>>, i: u64, chord: Chord) -> Option<str> {
     if key_code(chord.key) is .None { return .Some("that key cannot be used") }
     let alone = match chord.key {
         .F { .. } => true
-        .Tab => i != OPEN && i != MONITOR && i != FORCE && i != CLIPS && i != GOOGLE && i != IMPROVE && i != LINKS && i != SNIPPETS
+        .Tab => i != TRANSLATE && i != OPEN && i != MONITOR && i != FORCE && i != CLIPS && i != GOOGLE && i != IMPROVE && i != LINKS && i != SNIPPETS
         _ => false
     }
     if bare && !alone { return .Some("add ⌘, ⌥ or ⌃") }

@@ -68,16 +68,64 @@ if (pages) {
   menu.onkeydown = e => { if (e.key === ' ') { e.preventDefault(); menu.click(); } };
   wide.addEventListener('change', () => { drawer.close(); if (wide.matches) $$('details', pages).forEach(d => { d.open = true; }); });
 
-  const links = $$('.toc.wide a'), heads = links.map(a => document.getElementById(decodeURIComponent(a.hash.slice(1))));
-  const spy = () => {
-    if (!links.length || !links[0].offsetParent) return;
-    let on = 0;
-    heads.forEach((h, i) => { if (h.getBoundingClientRect().top < 130) on = i; });
-    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) on = links.length - 1;
-    links.forEach((a, i) => i === on ? a.setAttribute('aria-current', 'location') : a.removeAttribute('aria-current'));
-  };
-  addEventListener('scroll', spy, { passive: true });
-  spy();
+  const toc = $('details.toc');
+  if (toc) {
+    const summary = $('summary', toc), links = $$('a', toc);
+    const heads = links.map(a => document.getElementById(decodeURIComponent(a.hash.slice(1))));
+    let active = -1;
+    const spy = () => {
+      const edge = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
+      let on = heads.findLastIndex(h => h.getBoundingClientRect().top <= edge);
+      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) on = links.length - 1;
+      if (active === on) return;
+      if (active >= 0) links[active].removeAttribute('aria-current');
+      active = on;
+      if (on >= 0) links[on].setAttribute('aria-current', 'location');
+      $('.number', summary).textContent = on < 0 ? '' : links[on].firstElementChild.textContent;
+      $('.title', summary).textContent = on < 0 ? links.length + ' sections' : links[on].lastElementChild.textContent;
+    };
+    addEventListener('scroll', spy, { passive: true });
+    addEventListener('resize', spy);
+    document.fonts.ready.then(spy);
+    toc.addEventListener('toggle', () => {
+      if (!toc.open) return;
+      const list = $('ul', toc), link = links[active];
+      list.scrollTop = link ? link.offsetTop - (list.clientHeight - link.offsetHeight) / 2 : 0;
+    });
+    toc.addEventListener('click', e => { if (e.target.closest('a')) toc.open = false; });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && toc.open) { toc.open = false; summary.focus({ preventScroll: true }); }
+    });
+    const outside = e => { if (!toc.contains(e.target)) toc.open = false; };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+  }
+
+  const shortcuts = $$('.page kbd');
+  if (shortcuts.length) {
+    const names = { '⌘': 'Command', '⌥': 'Option', '⇧': 'Shift', '⌃': 'Control', '↵': 'Return', '⇥': 'Tab', '⌫': 'Delete',
+      '←': 'Left', '→': 'Right', '↑': 'Up', '↓': 'Down', '.': 'Period', ',': 'Comma', esc: 'Escape', Esc: 'Escape' };
+    for (const key of shortcuts) {
+      const chord = make('span', { className: 'chord' });
+      for (const symbol of key.textContent.match(/[⌘⌥⇧⌃]|[^⌘⌥⇧⌃]+/gu) || []) {
+        const title = Object.hasOwn(names, symbol) ? names[symbol] : symbol;
+        const cap = make('kbd', { title, textContent: symbol });
+        cap.dataset.symbol = symbol;
+        chord.append(cap);
+      }
+      key.replaceWith(chord);
+    }
+    const button = make('button', { type: 'button', className: 'key-names', textContent: 'Key names' });
+    button.setAttribute('aria-pressed', 'false');
+    button.onclick = () => {
+      const show = button.getAttribute('aria-pressed') !== 'true';
+      button.setAttribute('aria-pressed', String(show));
+      button.textContent = show ? '⌘ Symbols' : 'Key names';
+      $$('.chord kbd').forEach(k => { k.textContent = show ? k.title : k.dataset.symbol; });
+      fit();
+    };
+    $('.page .md').before(button);
+  }
 
   const asleep = id('asleep');
   new IntersectionObserver(([e], me) => {
@@ -94,7 +142,45 @@ const clips = new IntersectionObserver(seen => {
     else if (v.waits && !calm.matches && !navigator.connection?.saveData) { v.waits = false; v.play().catch(() => {}); }
   }
 }, { threshold: .6 });
-for (const v of $$('.clip video')) { v.waits = true; clips.observe(v); }
+for (const v of $$('.clip video')) {
+  if (v.closest('.item')) storeClip(v);
+  else { v.waits = true; clips.observe(v); }
+}
+
+// Store demos wait for a tap. Keep the screenshots usable even if neither file plays.
+function storeClip(video) {
+  const figure = video.closest('.clip');
+  const sources = $$('source', video);
+  const failed = new Set();
+  // With an explicit src, network and decoding failures both reach the video.
+  video.addEventListener('error', () => {
+    if (video.error?.code === 1) return;
+    const broken = video.currentSrc || video.src;
+    if (failed.has(broken)) return;
+    failed.add(broken);
+    const backup = sources.find(s => !failed.has(s.src));
+    if (backup) {
+      video.src = backup.src;
+      video.play().catch(() => {});
+      return;
+    }
+    if (document.activeElement === video) $('.reel ul', figure.parentElement).focus();
+    figure.hidden = true;
+  });
+  if (!sources.length) return;
+
+  const phone = matchMedia(sources[0].media);
+  const small = $('picture source', figure).srcset;
+  const large = $('picture img', figure).src;
+  function preferSize() {
+    video.poster = phone.matches ? small : large;
+    if (failed.size || !video.paused || video.currentTime) return;
+    // load() can override preload="none" before the first user gesture.
+    video.src = sources[phone.matches ? 0 : 1].src;
+  }
+  phone.addEventListener('change', preferSize);
+  preferSize();
+}
 
 // ---- Code: copy, and wrap when a line is longer than the box
 function fit() {

@@ -9,9 +9,12 @@ pub enum AccessStep { Idle, Asking, Leaving, Waiting, Granted, Back }
 @derive(Copy, Eq)
 pub enum AccessMsg { Pull, Stop }
 
+@derive(Copy, Eq)
+pub enum TranslationOrigin { None, Shortcut, Returning(i32) }
+
 /// `view` and `clip`: what to go back to, in the app at `app`. `later`: the user said not now, so ↵
 /// on a clip copies without asking again; `later_changed` asks to save it.
-pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, began: u64 = 0, due: u64 = 0, at: f32 = 0.0, lock: bool = false }
+pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", translation: TranslationOrigin = TranslationOrigin.None, later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, began: u64 = 0, due: u64 = 0, at: f32 = 0.0, lock: bool = false }
 
 const CARD_W: f32 = 520.0
 const CARD_H: f32 = 92.0
@@ -84,6 +87,7 @@ fn drag_out(path: str, event: Obj) -> bool needs { Mac, Drag } {
 fn picks_apps() -> bool needs { Board } { framework_text(c"kAXTrustedCheckTargetAllApplications") is .Some(_) }
 
 fn need_access(mut s: State, view: View, clip: Option<u64>) {
+    s.access.translation = TranslationOrigin.None
     s.menu = Menu {}
     s.note = ""
     s.cue = .Some(Cue.No)
@@ -107,6 +111,7 @@ fn use_clip(mut s: State, clip: u64) {
 }
 
 fn not_now(mut s: State) {
+    s.access.translation = TranslationOrigin.None
     s.access.step = AccessStep.Idle
     if s.access.lock { s.access.lock = false; return }
     // Without the permission there is no text to show, so the panel leaves.
@@ -119,16 +124,22 @@ fn not_now(mut s: State) {
 }
 
 /// The panel went away without an answer, so the next ↵ on a clip may ask again.
-fn leave_access(mut s: State) { if s.access.step == AccessStep.Asking { s.access.step = AccessStep.Idle; s.access.lock = false } }
+fn leave_access(mut s: State) {
+    if s.access.step == AccessStep.Asking {
+        s.access.translation = TranslationOrigin.None
+        s.access.step = AccessStep.Idle
+        s.access.lock = false
+    }
+}
 
 /// Takes the keys of the page that asks. True when `msg` was for it.
 fn on_access(mut s: State, msg: Msg) -> bool {
     match msg {
         .Access(.Pull) => { s.access.pull = true; true }
-        .Access(.Stop) => { s.access.step = AccessStep.Idle; s.access.lock = false; true }
+        .Access(.Stop) => { s.access.translation = TranslationOrigin.None; s.access.step = AccessStep.Idle; s.access.lock = false; true }
         .Open => {
             if s.access.step != AccessStep.Asking { return false }
-            s.access.app = s.uses.front.clone()
+            if s.access.view != View.Translate { s.access.app = s.uses.front.clone() }
             s.access.step = AccessStep.Leaving
             true
         }
@@ -189,6 +200,11 @@ fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, 
             4
         }
         .Waiting => {
+            if s.access.view == View.Translate && now >= s.access.began + GIVE_UP_NS {
+                s.access.translation = TranslationOrigin.None
+                s.access.step = AccessStep.Idle
+                return 1
+            }
             // Muỗi was called again: the page offers the same step once more.
             if s.shown { s.access.step = AccessStep.Asking; r.invalidate(Win.Panel); return 4 }
             if s.access.icon.is_none() && r.is_open(Win.Access) {
@@ -220,6 +236,7 @@ fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, 
         }
         .Back => {
             if s.access.app.len() > 0 && front_path() != s.access.app && now < s.access.began + BACK_NS { return 30 }
+            if s.access.view == View.Translate && now >= s.access.began + BACK_NS { s.access.translation = TranslationOrigin.None }
             return_from_access(mut s)
             1
         }
@@ -234,6 +251,7 @@ fn return_from_access(mut s: State) {
 }
 
 fn access_words(s: State) -> Vec<str> {
+    if s.access.view == View.Translate && !s.access.lock { return ["Allow Accessibility to read your selection.", "You can still type and copy without it."] }
     if s.snips.waits && !s.access.lock { return ["Muỗi can fill in snippets while you type.", "macOS wants your yes for that, once.", "", "Muỗi then hears the keys you press in every app, but", "not in password fields, and never saves or sends them."] }
     if s.access.lock { return ["Muỗi presses ⌃⌘Q when you ask to lock the screen.", "macOS wants your yes for that, once."] }
     let lines: Vec<str> = match s.access.view {

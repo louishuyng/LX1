@@ -10,6 +10,33 @@
     clamp = (x, a, b) => Math.min(b, Math.max(a, x)),
     wait = ms => new Promise(r => setTimeout(r, ms));
   home.classList.add('js');
+  const releases = $$('a[data-release]', home);
+  async function refreshRelease() {
+    if (!releases.length) return;
+    const latest = 'https://github.com/louishuyng/muoi/releases/latest';
+    let label = 'Latest release', url = latest;
+    try {
+      const response = await fetch('https://api.github.com/repos/louishuyng/muoi/releases/latest', {
+        credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-cache',
+        signal: AbortSignal.timeout(5000)
+      });
+      if (!response.ok) throw new Error('Release unavailable');
+      const {tag_name: tag, draft, prerelease} = await response.json();
+      if (draft === false && prerelease === false && typeof tag === 'string' && /^v\d+\.\d+\.\d+$/.test(tag)) {
+        label = 'Version ' + tag.slice(1);
+        url = 'https://github.com/louishuyng/muoi/releases/tag/' + tag;
+      }
+    } catch {
+      // Keep the GitHub redirect usable offline or when the API rate limit is reached.
+    }
+    for (const link of releases) {
+      link.textContent = label;
+      link.href = url;
+    }
+  }
+  refreshRelease();
+  window.addEventListener('pageshow', event => { if (event.persisted) refreshRelease(); });
+
   const live = () => !calm.matches,
     now = () => performance.now() / 1000,
     off = e => {

@@ -1,6 +1,6 @@
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -5350,6 +5350,20 @@
+@@ -5350,6 +5350,30 @@
      return m;
  }
 
@@ -16,6 +16,16 @@
 +    fresh.drawableSize = old.drawableSize;
 +    fresh.maximumDrawableCount = old.maximumDrawableCount;
 +    m->layer = fresh;
++    if (m->encode_pending) return;
++    for (uint32_t i = 0; i < RING_COUNT; ++i) {
++        if (!slot_is_gpu_idle(m, i)) continue;
++        release_idle_buffer(&m->glyph_stage[i], true);
++        release_idle_buffer(&m->icon_stage[i], true);
++    }
++    m->blur_tex_a = nil;
++    m->blur_tex_b = nil;
++    m->blur_w = 0u;
++    m->blur_h = 0u;
 +}
 +
  void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale) {
@@ -55,6 +65,53 @@
          } else if (s->no_key) {
              [s->window orderFrontRegardless];
          } else if (s->is_panel && !s->activating) {
+@@ -3504,7 +3513,7 @@
+ static uint64_t unregister_hotkey_shell(MacShell *s, uint32_t id) {
+     int i = hotkey_slot(s, id);
+     if (i < 0) return 0;
+-    if (s->hotkeys[i].ref) UnregisterEventHotKey(s->hotkeys[i].ref);
++    if (s->hotkeys[i].ref && UnregisterEventHotKey(s->hotkeys[i].ref) != noErr) return 0;
+     s->hotkeys[i] = (HotkeySlot){ 0 };
+     return 1;
+ }
+@@ -3518,10 +3527,10 @@
+ uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
+     BORROW_SHELL(s, host);
+     if (!s || id > UINT32_MAX || key_code > UINT32_MAX) return 0;
+-    (void)unregister_hotkey_shell(s, (uint32_t)id);
++    if (hotkey_slot(s, (uint32_t)id) >= 0) return 0;
+     int free_i = -1;
+     for (int i = 0; i < MAX_HOTKEYS && free_i < 0; i++) if (!s->hotkeys[i].used) free_i = i;
+-    if (free_i < 0) return 0;
++    if (free_i < 0) return 2;
+     EventHotKeyRef ref = NULL;
+     if (!s->headless) {
+         if (!s->hotkey_handler) {
+@@ -3533,9 +3542,23 @@
+         if (mods & UI_MOD_SHIFT) carbon |= shiftKey;
+         if (mods & UI_MOD_OPT) carbon |= optionKey;
+         if (mods & UI_MOD_CTRL) carbon |= controlKey;
++        // Symbolic keys expose neither the owning app nor its command.
++        CFArrayRef list = NULL;
++        if (CopySymbolicHotKeys(&list) != noErr || !list) return 4;
++        NSArray *keys = CFBridgingRelease(list);
++        for (NSDictionary *key in keys) {
++            if (![key[(__bridge NSString *)kHISymbolicHotKeyEnabled] boolValue]) continue;
++            NSNumber *code = key[(__bridge NSString *)kHISymbolicHotKeyCode];
++            NSNumber *flags = key[(__bridge NSString *)kHISymbolicHotKeyModifiers];
++            if (code && flags && code.unsignedIntValue == key_code &&
++                flags.unsignedIntValue == carbon) return 3;
++        }
+         OSType sig = (OSType)atomic_load_explicit(&s->hotkey_sig, memory_order_acquire);
+         EventHotKeyID hk = { .signature = sig, .id = (UInt32)id };
+-        if (RegisterEventHotKey((UInt32)key_code, carbon, hk, GetApplicationEventTarget(), 0, &ref) != noErr || !ref) return 0;
++        OSStatus result = RegisterEventHotKey((UInt32)key_code, carbon, hk,
++                                              GetApplicationEventTarget(), 0, &ref);
++        if (result == eventHotKeyExistsErr) return 5;
++        if (result != noErr || !ref) return 0;
+     }
+     s->hotkeys[free_i] = (HotkeySlot){ .used = true, .id = (uint32_t)id, .ref = ref };
+     return 1;
 --- a/pkg/ui/mac/ui_abi.h
 +++ b/pkg/ui/mac/ui_abi.h
 @@ -76,6 +76,7 @@

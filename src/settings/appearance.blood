@@ -7,13 +7,34 @@ const NOTCH: f32 = 18.0
 const DESK_W: f32 = 1512.0
 const DESK_H: f32 = 982.0
 
-fn preview_h(s: State, rows: u64) -> f32 { head_h(s) + 8.0 + rows.to_f32() * row_h(s) + 6.0 }
+const SAMPLE_BAND: f32 = 38.0
 
-/// The open list as it will look, when `left` has the height for it.
+fn preview_h(s: State, rows: u64) -> f32 { head_h(s) + 8.0 + rows.to_f32() * row_h(s) + 6.0 + (if s.fonts.picking { 0.0 } else { SAMPLE_BAND }) }
+
+/// Keep a selected app and its neighbour visible, or one app on the shortest windows.
+fn look_reserve(s: State, space: f32) -> f32 {
+    let two = preview_h(s, 2) + 12.0
+    if space - two >= (ITEM_H + CAPTION_H) * zoom(s) { two } else { preview_h(s, 1) + 12.0 }
+}
+
+fn showing_look(s: State) -> bool {
+    in_settings(s) && (!is_narrow(s) || s.settings.pane) && open_page(s) == .Some(Page.Look)
+}
+
+/// Use the same apps for the image queue and the preview, even with pinned links or snippets.
+fn preview_apps(s: State, count: u64) -> Vec<u64> {
+    let apps: Vec<u64> = []
+    for i in 0..s.apps.len() {
+        if apps.len() == count { break }
+        if !s.apps[i].gone { apps.push(i) }
+    }
+    apps
+}
+
+/// Compact opens as a bar. Show its expanded results when trying the icon and mosquito controls.
 fn look_preview(s: State, left: f32, lk: Look, mut v: ui.View<Msg>) {
-    if s.taste.compact { if left >= head_h(s) + 14.0 { bar_preview(s, lk, mut v) }; return }
-    if left < preview_h(s, 1) + 12.0 { return }
-    draw_preview(s, ((left - 12.0 - preview_h(s, 0)) / lk.row).to_u64(), lk, mut v)
+    if s.taste.compact && open_item(s) == .Some(Item.Taste(STYLE)) { bar_preview(s, left, lk, mut v); return }
+    draw_preview(s, rows_in(s, left - 12.0 - preview_h(s, 0) + 0.5), lk, mut v)
 }
 
 fn swatches(s: State, lk: Look, mut v: ui.View<Msg>) {
@@ -53,10 +74,16 @@ fn styles(s: State, lk: Look, mut v: ui.View<Msg>) {
 }
 
 fn screens(s: State, lk: Look, mut v: ui.View<Msg>) {
-    v.row("windows", ui.Box { w: .Hug, h: .Hug, gap: 7.0 }) { mut v =>
-        for i in 0..WINDOWS.len() {
-            let (w, h) = window_size(i)
-            screen("w$i", s.taste.window == i, w / DESK_W * 33.0, h / DESK_H * 21.0, false, Msg.Wear(WINDOW, i), lk, mut v)
+    v.col("window-size", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+        v.row("windows", ui.Box { w: .Hug, h: .Fixed(35.0 * lk.k), align: .Center, gap: 7.0 }) { mut v =>
+            for i in 0..WINDOWS.len() {
+                let (w, h) = window_size(i)
+                screen("w$i", s.taste.window == i, w / DESK_W * 33.0, h / DESK_H * 21.0, false, Msg.Wear(WINDOW, i), lk, mut v)
+            }
+        }
+        v.row("custom", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            v.on_click(.Wear(WINDOW, CUSTOM_WINDOW))
+            button("edit", "custom…", if s.taste.window == CUSTOM_WINDOW { Cap.Main } else { Cap.Plain }, lk, mut v)
         }
     }
 }
@@ -88,29 +115,46 @@ fn preview_head(s: State, lk: Look, mut v: ui.View<Msg>) {
     let big = ui.Font.sized(text_pt(s) + 2.0, FONT)
     v.row("head", ui.Box { w: .Fill, h: .Fixed(head_h(s)), align: .Center, gap: 10.0 }) { mut v =>
         mark(lk, mut v)
-        v.text("h", "find anything, or / for features", v.style(ui.Style { color: .Some(c(lk.p.muted)), font: big }))
+        v.text("h", "find anything", v.style(ui.Style { color: .Some(c(lk.p.muted)), font: big }))
     }
+}
+
+fn preview_mosquito(s: State, list: Vec<u64>, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let w = page_w(s) - 24.0
+    let fill = if s.taste.mosquito == 0 { s.veins.fill } else { 0.0 }
+    if fill > 0.0 && list.len() > 0 {
+        let app = s.apps[list[0]]
+        let (fits, _) = name_room(s, w - 2.0, app, lk)
+        let x = 54.0 + 26.0 * lk.k + v.measure_text(cut(app.name, fits), ui.Font.sized(text_pt(s), FONT))
+        let src = Source { app: list[0], lines: 1, beat: 0.16, x, y: lk.row / 2.0, listed: true }
+        let lines = strands([src], w, h, SAMPLE_BAND, w - 56.0 * lk.k, [])
+        v.canvas_static("sample-vein", ui.Size { w, h }) { mut cx => draw_strand(mut cx, lines[0], 0.0, fill, 1.0, c(lk.p.accent)) }
+    }
+    draw_mosquito(w, h, SAMPLE_BAND, fill, lk, mut v)
 }
 
 /// The open list with `rows` rows, in the look being tried.
 fn draw_preview(s: State, rows: u64, lk: Look, mut v: ui.View<Msg>) {
-    let list = filter(s, "")
+    let drawing = !s.fonts.picking && s.taste.mosquito != 2
+    let h = rows.to_f32() * lk.row + (if s.fonts.picking { 0.0 } else { SAMPLE_BAND })
+    let list = preview_apps(s, if drawing { rows } else { rows_in(s, h) })
     v.spacer("gap", .Fill, .Fixed(12.0))
     v.col("preview", ui.Box { style: frame_style(lk, mut v), w: .Fill, h: .Fixed(preview_h(s, rows)), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         v.decorative()
         preview_head(s, lk, mut v)
         hairline(lk, mut v, "line")
-        v.stack("list", ui.Box { w: .Fill, h: .Fixed(rows.to_f32() * lk.row), pad: ui.Insets { top: 6.0 } }) { mut v =>
+        v.stack("list", ui.Box { w: .Fill, h: .Fixed(h), pad: ui.Insets { top: 6.0 } }) { mut v =>
             v.col("bar", ui.Box { w: .Fill, h: .Fill }) { mut v => still_row(page_w(s) - 24.0, lk.row, false, lk, mut v) }
             v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                for i in 0..std.num.min<u64>(rows, list.len()) { if app_of(list[i]) is .Some(a) { app_row(s, i, a, list[i].hits, page_w(s) - 26.0, false, lk.on_row(i == 0), ui.StyleId.none(), mut v) } }
+                for i in 0..list.len() { app_row(s, i, list[i], [], page_w(s) - 26.0, false, lk.on_row(i == 0), ui.StyleId.none(), mut v) }
             }
+            if drawing { preview_mosquito(s, list, h, lk, mut v) }
         }
     }
 }
 
-fn bar_preview(s: State, lk: Look, mut v: ui.View<Msg>) {
-    v.spacer("gap", .Fill, .Fixed(12.0))
+fn bar_preview(s: State, left: f32, lk: Look, mut v: ui.View<Msg>) {
+    v.spacer("gap", .Fill, .Fixed(left - head_h(s) - 2.0))
     v.col("bar", ui.Box { style: frame_style(lk, mut v), w: .Fill, h: .Fixed(head_h(s) + 2.0), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
         v.decorative()
         preview_head(s, lk, mut v)

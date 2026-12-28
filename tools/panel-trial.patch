@@ -1,7 +1,7 @@
 --- a/src/main.blood
 +++ b/src/main.blood
 @@ -390,7 +390,7 @@
-     next_icon = 0
+     r.invalidate(Win.Panel)
  }
 
 -fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>, desk: std.sync.Mutex<CellDesk>, bell: std.sync.Semaphore) -> u8 needs { Speaker, Keys, Ender, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
@@ -12,34 +12,48 @@
 @@ -457,6 +457,8 @@
      if s.features.contains(Feature.Improve) || s.features.contains(Feature.Ask) { load_ai_models(mut s.improve.ai) }
      for _ in 0..BUG_LEVELS { s.bugs.push(ui.ImageId.none()) }
-     s.taste = taste_from(read_list("look"))
-+    s.taste.compact = true
+     s.taste = taste_from(read_prefs("look"))
++    s.taste.compact = std.sys.Env.var("COMPACT") == .Some("1")
 +    s.taste.solid = std.sys.Env.var("SOLID") == .Some("1")
      if !has_font(FONT_NAME) { s.usual_font = FONT_SPARE }
      if !has_font(s.taste.font) { s.taste.font = s.usual_font.clone() }
-     s.worn = Worn { theme: s.taste.theme, window: s.taste.window }
-@@ -490,9 +492,61 @@
+     let saved_look = taste_lines(s.taste)
+@@ -490,9 +492,93 @@
      let sounds = load_sounds(sounds_dir())
      let system_busy = false
      let quick_pending = 0u64
 +    let seq = 0u64
++    let monitor_trial = std.sys.Env.var("MONITOR_TRIAL") == .Some("1")
++    let focus_trial = std.sys.Env.var("FOCUS_TRIAL") == .Some("1")
++    let posted = false
++    let spaces = std.sys.Env.var("SPACE_TRIAL") == .Some("1")
++    let dispatch_ns = 0u64
 +    let last = std.sys.Clock.now()
 +    let pid = (std.num.parse_i64(std.sys.Env.var("TRIAL_PID") ?? "") ?? 0).to_i32()
 +    let phase = "boot"
 +    let target = View.Open
 +    let mem = zeros64(64)
++    let base = zeros32(2)
++    assert Proc.timebase(mut base) == 0 && base[1] > 0
 +    let until_trial = last + 8_000_000_000
 +    let count = std.num.parse_u64(std.sys.Env.var("TRIAL_COUNT") ?? "") ?? 100
      while r.next(mut s, shell, draw, on) {
          let pool = Mac.push_pool()
          defer Mac.pop_pool(pool)
 +        let tick = std.sys.Clock.now()
-+        if ready && tick >= until_trial && seq <= count * 6 {
++        let was_posted = posted
++        if spaces {
++            if tick - last >= 120_000_000_000 { r.request_quit() }
++        } else if posted { posted = false }
++        else if ready && tick >= until_trial && seq <= count * 6 {
++            let native = ui.WindowHost.post_event(r.window_handle(Win.Panel), 0, 0, 0, 0)
++            std.sys.Stdio.eprintln("window,$seq,$native,${monitor_round.is_some()}")
++            std.sys.Stdio.eprintln("focus,$seq,${s.had_focus},${s.done},${s.wanted},${view_word(s.next)}")
 +            let _ = Proc.usage(pid, 4, mut mem)
 +            if r.window(Win.Panel) is .Some(info) {
 +                std.sys.Stdio.eprintln("geometry,$seq,${info.h},${s.rolled},${s.glass.on},${s.gulp.moves},${s.glass.k}")
 +            }
-+            std.sys.Stdio.eprintln("sample,$seq,$phase,${tick-last},${s.shown},${view_word(s.view)},${mem[9]},${mem[8]},${mem[30]},${s.monitor.readings},${s.settings.items.at},${s.slide.at}")
++            std.sys.Stdio.eprintln("sample,$seq,$phase,${tick-last},${s.shown},${view_word(s.view)},${mem[9]},${mem[8]},${mem[30]},${s.monitor.readings},${s.settings.items.at},${s.slide.at},$tick,${mem[R_USER]+mem[R_SYSTEM]},${base[0]},${base[1]}")
 +            if seq == count * 6 {
 +                seq += 1
 +                until_trial = tick + 8_000_000_000
@@ -47,7 +61,25 @@
 +                let step = seq % 12
 +                let run = seq / 12
 +                last = std.sys.Clock.now()
-+                if step == 0 {
++                dispatch_ns = 0
++                if monitor_trial {
++                    let host = r.window_handle(Win.Panel)
++                    let key = registered_id(s, hotkey_id(MONITOR)).to_i64()
++                    phase = if step == 1 || step == 4 || step == 6 || step == 11 { "close" } else if step == 3 { "escape" } else if step == 8 { "switch" } else if step == 10 { "pair" } else { "open" }
++                    posted = true
++                    if step == 3 || step == 4 {
++                        assert ui.WindowHost.post_event(host, ui.engine.EV_KEY.to_u64(), 0, 27, 0) != 0
++                    } else if focus_trial && (step == 6 || step == 11 && run % 2 == 0) {
++                        assert ui.WindowHost.post_event(host, ui.engine.EV_BLUR.to_u64(), 0, 0, 0) != 0
++                    } else if step == 8 {
++                        let view = [View.Settings, View.Clipboard, View.Notes][run % 3]
++                        let _ = r.send(mut s, Win.Panel, .Go(view), on)
++                        posted = false
++                    } else {
++                        assert ui.WindowHost.post_event(host, ui.engine.EV_HOTKEY.to_u64(), 0, key, 0) != 0
++                        if step == 10 { assert ui.WindowHost.post_event(host, ui.engine.EV_HOTKEY.to_u64(), 0, key, 0) != 0 }
++                    }
++                } else if step == 0 {
 +                    target = if run % 3 == 2 { View.Monitor } else { View.Open }
 +                    phase = "open"
 +                    let _ = r.send(mut s, Win.Panel, if target == View.Open { Msg.Toggle } else { Msg.Summon(target) }, on)
@@ -74,21 +106,130 @@
 +            }
 +        } else if seq > count * 6 && tick >= until_trial {
 +            let _ = Proc.usage(pid, 4, mut mem)
-+            std.sys.Stdio.eprintln("idle,${mem[9]},${mem[8]},${mem[30]}")
++            std.sys.Stdio.eprintln("idle,${mem[9]},${mem[8]},${mem[30]},$tick,${mem[R_USER]+mem[R_SYSTEM]}")
 +            r.request_quit()
 +        }
          let quitting = take_signals(mut s, signals)
-         if quitting { r.request_quit() }
-         if s.drag_begin {
-@@ -704,6 +758,11 @@
+         if quitting || s.start.quits { r.request_quit() }
+         finish_ended_translation(mut s, r.should_exit())
+@@ -611,6 +697,8 @@
+         // Telex must reach a note and stay away from a search.
+         if latin != wants_latin(s) {
+             latin = !latin
++            let input_begin = std.sys.Clock.now()
+             if latin { input = use_latin_input() } else { restore_input(input); input = .None }
++            std.sys.Stdio.eprintln("input,$latin,${std.sys.Clock.now()-input_begin}")
+         }
+         run_job(mut s, mut r)
+@@ -704,6 +791,12 @@
          link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(ext_wait, fn_wait))
          let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(clip_wait, improve_wait), emoji_wait)))
+         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
 +        if ready && seq > 0 && seq <= count * 6 {
-+            std.sys.Stdio.eprintln("work,$seq,${std.sys.Clock.now()-last}")
++            dispatch_ns += std.sys.Clock.now() - (if was_posted { tick } else { last })
++            if !posted { std.sys.Stdio.eprintln("work,$seq,$dispatch_ns") }
 +            r.wake_now()
 +        }
-+        if seq == 0 || seq > count * 6 { r.set_idle_wait_ms(50) }
++        if !spaces && seq == 0 { r.set_idle_wait_ms(50) }
      }
+     finish_ended_translation(mut s, true)
      restore_input(input)
-     keep_notes(mut s)
+--- a/tools/build-panel.sh
++++ b/tools/build-panel.sh
+@@ -29,3 +29,96 @@
+ fi
+ git apply "$root/tools/blood-0.0.22.patch"
++git apply <<'TRACE'
++--- a/pkg/ui/mac/shell_mac.m
+++++ b/pkg/ui/mac/shell_mac.m
++@@ -969,2 +969,3 @@
++     inbox_push(s, (HostEvent){ .kind = UI_EV_HOTKEY, .a = (int32_t)hk.id, .t_ns = shell_now_ns(s) });
+++    fprintf(stderr, "hotkey,%.6f\n", CACurrentMediaTime());
++     post_wakeup_event();
++@@ -2211,2 +2212,12 @@
++     [NSApp finishLaunching];
+++    for (NSNotificationName name in @[NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification]) {
+++        [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *n) {
+++            NSWindow *w = n.object;
+++            fprintf(stderr, "key,%d,%d,%.6f,%ld,%ld\n", (int)[name isEqual:NSWindowDidBecomeKeyNotification],
+++                    (int)w.isKeyWindow, CACurrentMediaTime(), (long)w.windowNumber, (long)NSApp.keyWindow.windowNumber);
+++        }];
+++    }
+++    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+++        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+++            fprintf(stderr, "space,%.6f\n", CACurrentMediaTime()); }];
++     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
++@@ -2515,3 +2517,5 @@
++             set_display_link_active(s, false);
+++            double hideStart = CACurrentMediaTime();
++             [s->window orderOut:nil];
+++            fprintf(stderr, "orderOut,%.3f,%.6f,%ld\n", 1000 * (CACurrentMediaTime() - hideStart), hideStart, (long)s->window.windowNumber);
++             if (s->is_panel && s->metal && s->metal_view) {
++@@ -2528,3 +2532,4 @@
++         } else if (s->is_panel && !s->activating) {
+++            fprintf(stderr, "reveal,%.6f,%ld\n", CACurrentMediaTime(), (long)s->window.windowNumber);
++             [s->window orderFrontRegardless];
++             [s->window makeKeyWindow];
++@@ -2693,4 +2706,32 @@
++ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
++     BORROW_SHELL(s, host);
++     if (!s) return 0;
+++    static NSPanel *peer;
+++    if (kind == 0) {
+++        fprintf(stderr, "panels,%.6f,%ld,%d,%d,%ld,%d,%d,%ld\n", CACurrentMediaTime(),
+++                (long)s->window.windowNumber, (int)s->window.isVisible, (int)s->window.isKeyWindow,
+++                (long)peer.windowNumber, (int)peer.isVisible, (int)peer.isKeyWindow,
+++                (long)NSApp.keyWindow.windowNumber);
+++        return (s->window.isVisible ? 1 : 0) | (s->window.isKeyWindow ? 2 : 0);
+++    }
+++    if (kind == UI_EV_BLUR) {
+++        if (!getenv("FOCUS_TRIAL") || strcmp(getenv("FOCUS_TRIAL"), "1")) return 0;
+++        if (!peer) peer = [[UiPanel alloc] initWithContentRect:NSMakeRect(0,0,1,1)
+++            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+++            backing:NSBackingStoreBuffered defer:NO];
+++        [peer orderFrontRegardless];
+++        [peer makeKeyWindow];
+++        return peer.isKeyWindow;
+++    }
+++    if (kind == UI_EV_HOTKEY) {
+++        if (peer.isVisible) [peer orderOut:nil];
+++        EventHotKeyID hk = { atomic_load(&s->hotkey_sig), (UInt32)a };
+++        EventRef ev = NULL;
+++        if (CreateEvent(NULL, kEventClassKeyboard, kEventHotKeyPressed, GetCurrentEventTime(),
+++                        kEventAttributeNone, &ev) != noErr) return 0;
+++        OSStatus status = SetEventParameter(ev, kEventParamDirectObject, typeEventHotKeyID, sizeof(hk), &hk);
+++        if (!status) status = SendEventToEventTarget(ev, GetApplicationEventTarget());
+++        ReleaseEvent(ev);
+++        return status == noErr;
+++    }
++     HostEvent ev = { .kind = (uint32_t)kind, .mods = (uint32_t)mods, .a = (int32_t)a, .b = (int32_t)b, .t_ns = shell_now_ns(s) };
++@@ -3110,2 +3144,3 @@
++                     } else if (t == NSEventTypeKeyDown) {
+++                        fprintf(stderr, "keydown,%.6f,%ld\n", CACurrentMediaTime(), (long)e.window.windowNumber);
++                         uint32_t mods = translate_mods(e.modifierFlags);
++@@ -3546,6 +3589,10 @@
++         EventHotKeyID hk = { .signature = sig, .id = (UInt32)id };
+++        bool launcher = id == 100000 && getenv("SPACE_TRIAL") && !strcmp(getenv("SPACE_TRIAL"), "1");
+++        if (launcher && (key_code != 25 || carbon != (controlKey | optionKey | shiftKey | cmdKey))) exit(2);
++         OSStatus result = RegisterEventHotKey((UInt32)key_code, carbon, hk,
++-                                              GetApplicationEventTarget(), 0, &ref);
+++                                              GetApplicationEventTarget(), launcher ? kEventHotKeyExclusive : 0, &ref);
+++        if (launcher && (result != noErr || !ref)) exit(3);
++         if (result == eventHotKeyExistsErr) return 5;
++         if (result != noErr || !ref) return 0;
+++        if (launcher) { puts("Launcher ready: Control-Option-Shift-Command-9"); fflush(stdout); }
++     }
++--- a/pkg/ui/mac/metal_mac.m
+++++ b/pkg/ui/mac/metal_mac.m
++@@ -6450,3 +6450,9 @@
++             m->layer.presentsWithTransaction = sync_transaction ? YES : NO;
+++            double request = CACurrentMediaTime();
++             drawable = [m->layer nextDrawable];
+++            double acquired = CACurrentMediaTime();
+++            fprintf(stderr, "drawable,%.3f\n", 1000 * (acquired - request));
+++            [drawable addPresentedHandler:^(id<MTLDrawable> frame) {
+++                fprintf(stderr, "present,%.3f,%.6f,%.6f\n", frame.presentedTime > 0 ? 1000 * (frame.presentedTime - acquired) : -1.0, acquired, frame.presentedTime);
+++            }];
++             if (!drawable) {
++TRACE
+ "$blood" build muoi.main -o "$out"

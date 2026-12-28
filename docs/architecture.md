@@ -45,6 +45,7 @@ flowchart TD
 | `wheel.blood` | Which list the wheel turns, and which row the keys are on |
 | `features.blood` | The list of features, their names, shortcuts and options |
 | `keys.blood`, `hotkeys.blood` | Shortcuts: defaults, how they are shown and saved, and which ones work now |
+| `preferences.blood` | What 1.1.4 can save, what lives in separate lists and which edits reach disk |
 | `import.blood`, `import_page.blood` | The import page, its shortcuts and what came over on this visit |
 | `import_files.blood`, `import_work.blood` | The shared Raycast reader, preview, save and undo. The functions thread reads the chosen files and folder |
 | `menu.blood` | The ⌘K menu: the actions of the selected row, their shortcuts and the filter |
@@ -184,5 +185,5 @@ flowchart TD
 - **A picture belongs to one window.** The floating note has its own copies of the key signs, uploaded with `upload_to`.
 - **A talk with the AI is never written to disk.** `forget_chat` drops it when the panel closes.
 - **The original text is on disk before Muỗi pastes over it.** See `keep_last` in `improve.blood`.
-- **Settings live in the app's defaults,** under `dev.louishuyng.muoi`.
+- **Settings live in the app's defaults,** under `dev.louishuyng.muoi`. Append new IDs to the tables. [ADR 4](adr/0004-keep-new-settings-separate.md) explains why the new entries stay out of the lists that 1.1.4 replaces.
 - **`SIGUSR1` shows or hides the panel.** Use it to open Muỗi from another tool: `pkill -USR1 -x Muoi`.

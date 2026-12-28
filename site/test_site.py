@@ -47,11 +47,21 @@ class OurMarkdown(unittest.TestCase):
             ("- a\n- b\n  c", "<ul><li>a</li><li>b c</li></ul>"),
             ("- a\n\n  b\n- c", "<ul><li><p>a</p>\n<p>b</p></li><li>c</li></ul>"),
             ("3. a", '<ol start="3"><li>a</li></ol>'),
-            ("> [!WARNING]\n> hot", '<aside class="careful"><b>careful</b><p>hot</p></aside>'),
+            ("> [!WARNING]\n> hot", '<aside class="careful"><b>Warning</b><p>hot</p></aside>'),
+            ("> [!TIP]\n> try", '<aside class="tip"><b>Tip</b><p>try</p></aside>'),
+            ("> [!NOTE]\n> why", '<aside class="note"><b>Note</b><p>why</p></aside>'),
         ):
             self.assertEqual(ours(text), html)
         self.assertIn('data-of="B"', ours("| A | B |\n|---|---|\n| 1 | a \\| b |"))
         self.assertIn("a | b", ours("| A | B |\n|---|---|\n| 1 | a \\| b |"))
+
+    def test_docs_sections_keep_the_intro_and_subheadings(self):
+        reader = Reader("a.md", None)
+        html = reader.read([(1, "Intro"), (2, "## One"), (3, "### Detail"), (4, "## Two")], sections=True)
+        self.assertTrue(html.startswith("<p>Intro</p>\n<section>"))
+        self.assertEqual(html.count("<section>"), 2)
+        self.assertIn("</h3>\n</section>\n<section>\n<h2", html)
+        self.assertTrue(html.endswith("</section>"))
 
     def test_stops_with_file_and_line(self):
         for text, line, words in (
@@ -71,7 +81,7 @@ class OurMarkdown(unittest.TestCase):
             ("a ![b](c.webp \"d\")", 1, "a line of its own"),
             ("see https://example.org", 1, "write a link"),
             ("- a\nb", 2, "spaces"),
-            ("> [!TIP]\n> a", 1, "known are"),
+            ("> [!UNKNOWN]\n> a", 1, "known are"),
             ("   a", 1, "starts with a space"),
         ):
             with self.assertRaises(Stop, msg=text) as e:
@@ -231,6 +241,12 @@ class WholeSite(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.out, "robots.txt")))
         self.assertIn('href="/muoi/docs/"', self.built("404.html"))
 
+    def test_subheadings_do_not_renumber_the_timeline(self):
+        self.assertEqual(self.build()[1], [])
+        page = self.built("docs/snippets/index.html")
+        self.assertIn('<span class="number">03.1</span><span>Where Muỗi does not listen</span>', page)
+        self.assertIn('<span class="number">04</span><span>Fill in parts of the text</span>', page)
+
     def test_a_page_that_waits_is_nowhere(self):
         pages = json.loads(self.text("site/pages.json"))
         pages["groups"][1]["pages"].append(dict(at="/docs/tomorrow/", name="Tomorrow", asks="When?", title="Tomorrow", about="Not yet.",
@@ -280,6 +296,10 @@ class WholeSite(unittest.TestCase):
         self.stops('site/pages.json: /docs/: "words" is a list of words')
 
     def test_a_clip_loads_nothing_before_it_is_seen(self):
+        pages = json.loads(self.text("site/pages.json"))
+        privacy = next(p for g in pages["groups"] for p in g["pages"] if p["at"] == "/docs/privacy/")
+        privacy.pop("clip", None)
+        self.put("site/pages.json", json.dumps(pages))
         self.invent("site/clips/extensions.webp", webp(800, 500))
         for name in ("extensions-s.webp", "extensions-s.mp4"):
             if os.path.exists(self.path("site/clips/" + name)):
@@ -368,6 +388,24 @@ class WholeSite(unittest.TestCase):
         for to in ("/muoi/docs/functions/answers/", "/muoi/docs/functions/#what-it-may-do", build.REPO + "/blob/main/docs/architecture.md", "/muoi/docs/functions/"):
             self.assertIn('href="%s"' % to, html)
 
+    def test_store_uses_only_its_own_example_before_the_screens(self):
+        pages = json.loads(self.text("site/pages.json"))
+        for group in pages["groups"]:
+            for page in group["pages"]:
+                if page["at"] == "/docs/examples/ports/":
+                    page.pop("clip", None)
+        self.put("site/pages.json", json.dumps(pages))
+        self.assertEqual(self.build()[1], [])
+        store = self.built("store/blood-rush/index.html")
+        guide = self.built("docs/examples/blood-rush/index.html")
+        start = guide.index('<figure class="clip">')
+        clip = guide[start:guide.index("</figure>", start) + len("</figure>")]
+        self.assertIn("<video", clip)
+        self.assertLess(store.index(clip), store.index('class="reel"'))
+        ports = self.built("store/ports/index.html")
+        self.assertNotIn("<video", ports)
+        self.assertIn('class="reel"', ports)
+
     def test_an_extension_that_is_not_right_stops(self):
         name, good = "extensions/ports/muoi.json", json.loads(self.text("extensions/ports/muoi.json"))
         for change, words in (({"id": "homebrew"}, "“id”"), ({"author": 'a"b'}, "“author”"), ({"category": "games"}, "“category”"),
@@ -402,7 +440,6 @@ class WholeSite(unittest.TestCase):
         with open(self.path("app/Info.plist"), "wb") as f:
             plistlib.dump({"CFBundleShortVersionString": "9.8.7"}, f)
         self.put("CHANGELOG.md", "# Changelog\n\nNews.\n\n## 9.8.7\n\n- a\n")
-        self.put("site/home/index.html", self.text("site/home/index.html") + '<ul><li class="release"></li><li>free</li></ul>\n')
         file = {"name": "Muoi-9.8.7.dmg", "size": 5139867, "state": "uploaded"}
         good = {"tag_name": "v9.8.7", "draft": False, "prerelease": False, "assets": [file]}
         said = os.path.join(self.tmp, "release.json")
@@ -424,11 +461,17 @@ class WholeSite(unittest.TestCase):
             now()
         self.assertIn("ahead of the app", str(e.exception))
         self.assertEqual(self.build()[1], [])
-        self.assertIn("<ul><li>free</li></ul>", self.built("index.html"))
+        releases = "https://github.com/louishuyng/muoi/releases/"
+        self.assertEqual(self.built("index.html").count('<li><a data-release href="' + releases + 'latest">Latest release</a></li>'), 2)
         self.assertNotIn("softwareVersion", self.built("index.html"))
         self.assertEqual(self.build(release=("9.8.7", 5139867))[1], [])
-        self.assertIn("<ul><li>Version 9.8.7</li><li>free</li></ul>", self.built("index.html"))
+        self.assertEqual(self.built("index.html").count('<li><a data-release href="' + releases + 'tag/v9.8.7">Version 9.8.7</a></li>'), 2)
+        self.assertIn("connect-src 'self' https://api.github.com/repos/louishuyng/muoi/releases/latest;", self.built("index.html"))
+        self.assertIn("connect-src 'self';", self.built("store/index.html"))
+        self.assertIn("connect-src 'self';", self.built("docs/index.html"))
         self.assertIn('"softwareVersion": "9.8.7", "fileSize": "5.1 MB"', self.built("index.html"))
+        self.assertEqual(self.build(release=("9.8.7-rc1", 5139867))[1], [])
+        self.assertEqual(self.built("index.html").count('<li><a data-release href="' + releases + 'latest">Latest release</a></li>'), 2)
 
     def test_the_check_finds_what_a_build_could_get_wrong(self):
         self.build()

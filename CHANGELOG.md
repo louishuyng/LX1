@@ -2,6 +2,23 @@
 
 What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
 
+## 1.2.0
+
+- **Translate:** Translate Vietnamese and English on your Mac. Type in the panel or select text and use ⌥T if available. Choose a different shortcut in Settings.
+- **Custom window size:** Choose Custom in Look and drag a corner or edge. The dimensions update as you drag. Press Return to save or Escape to cancel.
+- **Shortcuts:** If registration fails, Muỗi keeps your previous shortcut and shows a warning.
+- **Settings:** With a Look control selected, Backspace resets it without deleting your search text.
+
+- **Live preview:** In Settings → Look, the preview stays below the controls as you scroll. Try a change without closing Settings.
+- **Glass:** Muỗi no longer draws two white outlines around the window.
+- **Glass Glow:** Turn on Glow in Settings → Look to light the window edges in your theme colour. Glow is off by default. Switching to Solid hides it without changing your preference.
+- **Improve Text:** The text sits directly on the panel instead of in a black box. The mosquito has its own space beside the text.
+- **Mosquito:** Keep the animation, show a still engraving or hide it to fit more results.
+- **Compact pour:** Turn off the falling blood in Look → Motion to reveal results immediately as you type.
+- **App icons:** Choose grayscale, colour on selection or full colour in the launcher and Monitor. Pick small, medium or large icons (16, 18 or 22 pt).
+
+Your existing settings stay the same. The defaults are an animated mosquito and medium icons that show colour on selection.
+
 ## 1.1.4
 
 - **Settings search:** Find settings by section, description or option. Search for “sound”, “volume” or “âm thanh” to see the sound setting in General. Press → to focus the result without changing it.
