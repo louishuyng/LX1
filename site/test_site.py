@@ -241,6 +241,18 @@ class WholeSite(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.out, "robots.txt")))
         self.assertIn('href="/muoi/docs/"', self.built("404.html"))
 
+    def test_changelog_has_its_own_navigation_at_the_original_address(self):
+        self.assertEqual(self.build()[1], [])
+        link = 'href="/muoi/docs/changelog/"'
+        for path in ("index.html", "docs/index.html", "store/index.html"):
+            self.assertIn(link + '>changelog</a>', self.built(path))
+        page = self.built("docs/changelog/index.html")
+        self.assertIn(link + ' aria-current="page">changelog</a>', page)
+        self.assertNotIn('id="x-pages"', page)
+        self.assertNotIn('class="near"', page)
+        self.assertIn('class="toc"', page)
+        self.assertNotIn(link, self.built("docs/index.html").split('id="x-pages"')[1].split('</nav>')[0])
+
     def test_subheadings_do_not_renumber_the_timeline(self):
         self.assertEqual(self.build()[1], [])
         page = self.built("docs/snippets/index.html")

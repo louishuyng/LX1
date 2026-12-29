@@ -130,6 +130,9 @@ class Page:
         self.words = " ".join([self.title] + fields.get("words", []))
 
 
+CHANGELOG = "/docs/changelog/"
+
+
 class Docs:
     def __init__(self, site):
         self.site, self.files, self.pages, self.waiting = site, {}, [], set()
@@ -137,6 +140,7 @@ class Docs:
             for fields in group["pages"]:
                 self.add(fields, group["group"])
         self.at = {p.at: p for p in self.pages}
+        self.guide = [p for p in self.pages if p.at != CHANGELOG]
         if len(self.at) != len(self.pages):
             raise Stop("site/pages.json: an address is there twice")
 
@@ -291,12 +295,13 @@ class Docs:
         return "\n".join(out).strip() + "\n"
 
     def html(self, page):
-        k = self.pages.index(page)
         body = self.body(page)
         near = []
-        for kind, word, p in (("prev", "previous", self.pages[k - 1] if k else None),
-                              ("next", "next", self.pages[k + 1] if k + 1 < len(self.pages) else None)):
-            near.append('<a class="%s" href="%s"><small>%s</small>%s</a>' % (kind, p.at, word, esc(p.name)) if p else "<span></span>")
+        if page.at != CHANGELOG:
+            k = self.guide.index(page)
+            for kind, word, p in (("prev", "previous", self.guide[k - 1] if k else None),
+                                  ("next", "next", self.guide[k + 1] if k + 1 < len(self.guide) else None)):
+                near.append('<a class="%s" href="%s"><small>%s</small>%s</a>' % (kind, p.at, word, esc(p.name)) if p else "<span></span>")
         toc = ""
         if len(page.toc) > 1:
             rows = []
@@ -323,9 +328,14 @@ class Docs:
         store = example and self.site.store.at.get(example[1])
         shown = '<p class="also"><a href="/store/%s/">%s in the store</a></p>' % (store["id"], esc(store["title"])) if store else ""
         name = 'Muỗi d<span class="bit">o</span>cs' if page.at == "/docs/" else esc(page.name)
-        return self.site.fill("docs.html", NAV=self.nav(page), PATH=path, MD=self.md(page), NAME=name, ASKS=esc(page.asks), TOC=toc, CLIP=self.clip(page),
-                              BODY=body + shown, NEAR="".join(near), EDIT="%s/edit/main/%s" % (REPO, page.file.path),
-                              FULL=self.site.art("belly-full.webp"), ASLEEP=self.site.art("blink-2.webp"))
+        side = ""
+        if page.at == CHANGELOG:
+            path = '<a href="%s/releases">GitHub releases</a>' % REPO
+        else:
+            side = self.site.fill("sidebar.html", NAV=self.nav(page), FULL=self.site.art("belly-full.webp"), ASLEEP=self.site.art("blink-2.webp"))
+        links = '<nav class="near" aria-label="Next pages">%s</nav>' % "".join(near) if near else ""
+        return self.site.fill("docs.html", SIDE=side, PATH=path, MD=self.md(page), NAME=name, ASKS=esc(page.asks), TOC=toc, CLIP=self.clip(page),
+                              BODY=body + shown, NEAR=links, EDIT="%s/edit/main/%s" % (REPO, page.file.path))
 
     def clip(self, page):
         """The clip of a page. Without a script, or with Reduce Motion, it is a still picture with controls."""
@@ -354,7 +364,7 @@ class Docs:
 
     def nav(self, page):
         out, group = [], None
-        for p in self.pages:
+        for p in self.guide:
             if p.group != group:
                 out.append("%s<details open><summary>%s</summary><ul>" % ("</ul></details>" if group else "", esc(p.group)))
                 group = p.group
@@ -519,9 +529,9 @@ class Site:
             data = {"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": steps}
         if data:
             head.append('<script type="application/ld+json">%s</script>' % json.dumps(data, ensure_ascii=False).replace("<", "\\u003c"))
-        section = {"docs": "/docs/", "store": "/store/"}.get(kind)
+        section = {"docs": "/docs/", "store": "/store/", "changelog": CHANGELOG}.get(kind)
         links = "".join('<a href="%s"%s>%s</a>' % (to, ' aria-current="%s"' % ("page" if at == to else "true") if to == section else "", word)
-                        for to, word in (("/docs/", "docs"), ("/store/", "store")))
+                        for to, word in (("/docs/", "docs"), ("/store/", "store"), (CHANGELOG, "changelog")))
         text = self.fill("frame.html", HEAD="\n".join(head), KIND=kind, BASE=self.base, MAIN=main, LINKS=links, EXTRA=extra, BAR=bar, REPO=REPO,
                          RELEASEAPI=" https://api.github.com/repos/louishuyng/muoi/releases/latest" if kind == "home" else "",
                          MENU='<a class="menu" id="x-menu" href="#x-pages" aria-label="All pages"><svg viewBox="0 0 24 24" aria-hidden="true">'
@@ -550,7 +560,10 @@ class Site:
             over = self.docs.parent(page)
             trail = [("Docs", "/docs/" if page.at != "/docs/" else "")] + ([(over.name, over.at)] if over else []) + (
                 [(page.name, "")] if page.at != "/docs/" else [])
-            self.page(page.at, "docs", self.docs.html(page), page.title, page.about, trail, self.docs.md(page), self.day(page.file.path))
+            kind = "changelog" if page.at == CHANGELOG else "docs"
+            if kind == "changelog":
+                trail = [(page.name, "")]
+            self.page(page.at, kind, self.docs.html(page), page.title, page.about, trail, self.docs.md(page), self.day(page.file.path))
             self.write(self.docs.md(page).lstrip("/"), self.docs.markdown(page))
 
         words = object_of("site/pages.json")

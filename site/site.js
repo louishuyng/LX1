@@ -68,6 +68,15 @@ if (pages) {
   menu.onkeydown = e => { if (e.key === ' ') { e.preventDefault(); menu.click(); } };
   wide.addEventListener('change', () => { drawer.close(); if (wide.matches) $$('details', pages).forEach(d => { d.open = true; }); });
 
+  const asleep = id('asleep');
+  new IntersectionObserver(([e], me) => {
+    if (!e.isIntersecting) return;
+    me.disconnect();
+    play(asleep, [['blink-2', 700], ['blink-1', 90], ['you', 900], ['blink-1', 110], ['blink-2', 0]]);
+  }, { threshold: .9 }).observe(asleep);
+}
+
+if ($('.page')) {
   const toc = $('details.toc');
   if (toc) {
     const summary = $('summary', toc), links = $$('a', toc);
@@ -128,12 +137,6 @@ if (pages) {
     $('.page .md').before(button);
   }
 
-  const asleep = id('asleep');
-  new IntersectionObserver(([e], me) => {
-    if (!e.isIntersecting) return;
-    me.disconnect();
-    play(asleep, [['blink-2', 700], ['blink-1', 90], ['you', 900], ['blink-1', 110], ['blink-2', 0]]);
-  }, { threshold: .9 }).observe(asleep);
 }
 
 // ---- Clips: one plays once when it is in view, without sound. It loads then, and stops when it is out of view.
