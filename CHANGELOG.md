@@ -1,6 +1,6 @@
 # Changelog
 
-New features, improvements and fixes for Muỗi on Mac.
+New features, improvements and fixes for Muỗi on Mac and the web.
 
 ## 1.3.0
 
@@ -28,6 +28,10 @@ New features, improvements and fixes for Muỗi on Mac.
 - **Notes:** Switch between basic typing and Vim mode. Add a language such as `python` to a Markdown code block for syntax highlighting. Move the cursor outside the block to see its language badge.
 - **Floating notes:** Notes open in floating windows by default on new installations. Upgrading keeps your setting.
 - **Functions:** Each run starts with empty text fields and the first option in each dropdown.
+
+- **Website:** Try the launcher on the home page. Type a query, pick a result and switch between the five themes.
+
+- **Docs and Extensions:** Find a guide in the Setlist sidebar without losing your place in the article. Choose **Key names** to read shortcuts in Docs, extension guides and this changelog. JSON examples are formatted for reading. **Copy line** keeps each protocol message on one line.
 
 ## 1.2.1
 

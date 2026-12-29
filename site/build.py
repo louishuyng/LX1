@@ -88,7 +88,7 @@ def history():
 
 
 def released(path):
-    """(version, size of its .dmg) from GitHub's answer about the newest release, saved in the file `path`.
+    """(version, size of its .dmg, UTC publication day) from GitHub's newest release in `path`.
     Stops when that is not the app of this repository, so that no page speaks of a version nobody can download."""
     try:
         version = plistlib.loads(read("app/Info.plist", raw=True))["CFBundleShortVersionString"]
@@ -104,7 +104,11 @@ def released(path):
     first = re.search(r"^## (.+)$", read("CHANGELOG.md"), re.M)
     if not first or first[1].strip() != version:
         raise Stop("CHANGELOG.md starts with “%s”, and %s is released. The docs may be ahead of the app" % (first and first[1], version))
-    return version, files["Muoi-%s.dmg" % version]
+    try:
+        day = date.fromisoformat(said["published_at"].split("T")[0]).isoformat()
+    except (AttributeError, KeyError, ValueError) as e:
+        raise Stop("The GitHub release needs a valid published_at date") from e
+    return version, files["Muoi-%s.dmg" % version], day
 
 
 def spoken(day):
@@ -321,6 +325,8 @@ class Docs:
             n, heading = lines[start]
             version = heading[3:].strip()
             day, title = RELEASES.get(version, ("", ""))
+            if self.site.release and version == self.site.release[0]:
+                day = self.site.release[2]
             stamp = '<time datetime="%s">%s</time>' % (day, spoken(day)) if day else '<span>Preview</span>'
             out.append('<section class="release-note">' + reader.heading(n, heading))
             out.append('<div class="stamp">%s</div>' % stamp)

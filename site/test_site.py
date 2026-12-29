@@ -536,14 +536,20 @@ class WholeSite(unittest.TestCase):
             plistlib.dump({"CFBundleShortVersionString": "9.8.7"}, f)
         self.put("CHANGELOG.md", "# Changelog\n\nNews.\n\n## 9.8.7\n\n- a\n")
         file = {"name": "Muoi-9.8.7.dmg", "size": 5139867, "state": "uploaded"}
-        good = {"tag_name": "v9.8.7", "draft": False, "prerelease": False, "assets": [file]}
+        good = {"tag_name": "v9.8.7", "draft": False, "prerelease": False, "assets": [file],
+                "published_at": "2026-12-30T00:01:00Z"}
         said = os.path.join(self.tmp, "release.json")
 
         def now(**change):
             with open(said, "w", encoding="utf-8") as f:
                 json.dump(dict(good, **change), f)
             return build.released(said)
-        self.assertEqual(now(), ("9.8.7", 5139867))
+        release = now()
+        self.assertEqual(release, ("9.8.7", 5139867, "2026-12-30"))
+        with self.assertRaisesRegex(Stop, "published_at"):
+            now(published_at=None)
+        self.assertEqual(self.build(release=release)[1], [])
+        self.assertIn('<time datetime="2026-12-30">30 Dec 2026</time>', self.built("docs/changelog/index.html"))
         for change, words in (({"tag_name": "v9.8.6"}, "the newest release is v9.8.6"), ({"draft": True}, "Release the app first"),
                               ({"prerelease": True}, "Release the app first"), ({"assets": []}, "has no Muoi-9.8.7.dmg"),
                               ({"assets": [dict(file, state="starter")]}, "has no Muoi-9.8.7.dmg"),
@@ -559,13 +565,13 @@ class WholeSite(unittest.TestCase):
         releases = "https://github.com/louishuyng/muoi/releases/"
         self.assertEqual(self.built("index.html").count('<li><a data-release href="' + releases + 'latest">Latest release</a></li>'), 2)
         self.assertNotIn("softwareVersion", self.built("index.html"))
-        self.assertEqual(self.build(release=("9.8.7", 5139867))[1], [])
+        self.assertEqual(self.build(release=release)[1], [])
         self.assertEqual(self.built("index.html").count('<li><a data-release href="' + releases + 'tag/v9.8.7">Version 9.8.7</a></li>'), 2)
         self.assertIn("connect-src 'self' https://api.github.com/repos/louishuyng/muoi/releases/latest;", self.built("index.html"))
         self.assertIn("connect-src 'self';", self.built("store/index.html"))
         self.assertIn("connect-src 'self';", self.built("docs/index.html"))
         self.assertIn('"softwareVersion": "9.8.7", "fileSize": "5.1 MB"', self.built("index.html"))
-        self.assertEqual(self.build(release=("9.8.7-rc1", 5139867))[1], [])
+        self.assertEqual(self.build(release=("9.8.7-rc1", 5139867, "2026-12-30"))[1], [])
         self.assertEqual(self.built("index.html").count('<li><a data-release href="' + releases + 'latest">Latest release</a></li>'), 2)
 
     def test_shared_fonts(self):
