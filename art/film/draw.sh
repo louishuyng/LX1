@@ -7,7 +7,7 @@ commit=4982c8d23843a44d4dc08d55c7491c714a113e03 # Bloodshot still changes a lot,
 art=$(cd "$(dirname "$0")" && pwd); shot=$art/../../build/bloodshot; show=$2; mkdir -p "$1"; out=$(cd "$1" && pwd); shift 2
 if [ -n "$TAKES" ]; then TAKES=$(cd "$TAKES" && pwd); export MUOI_TAKES=$TAKES; fi
 case $show in
-  film|hero|narrow|social|icon) ;;
+  film|hero|narrow|social|icon|translate|functions|import|quick-links|google|system-commands|settings|look-and-sound|resize|shortcuts) ;;
   *) [ -n "$TAKES" ] && [ -d "$TAKES/$show" ] || { echo "draw.sh: $show is a clip and needs recordings of the app. Set TAKES to a folder that holds $show/. art/film/README.md says how to record it." >&2; exit 1; };;
 esac
 

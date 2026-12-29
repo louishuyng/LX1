@@ -32,8 +32,47 @@ fn take_ended_translation(mut s: State, quitting: bool) -> Option<Obj> {
     old
 }
 
+// A sheet taking key suppresses a second panel blur when the user switches apps.
+// Keep checking until the panel itself is key again.
+fn reconcile_translation_focus(mut s: State, focus: i64, ending: bool) {
+    s.translate.check_focus = !ending && focus == 2 && s.translate.work == TranslationWork.Preparing
+    if focus == 1 { s.had_focus = true }
+    else if !s.translate.check_focus { s.done = true; s.translate = Translation {} }
+}
+
 fn finish_ended_translation(mut s: State, quitting: bool) needs { Mac } {
+    if !quitting && s.translate.check_focus {
+        let focus = if s.translator is .Some(service) { Mac.preparation_focus(service) } else { 0 }
+        reconcile_translation_focus(mut s, focus, false)
+    }
     if take_ended_translation(mut s, quitting) is .Some(service) { Mac.end_translation(service) }
+}
+
+test "translation preparation keeps only a key consent sheet and rechecks dismissal or timeout" {
+    for i in 0..5 {
+        let s = translation_state()
+        let cmds = ui.Cmds.new<Msg>()
+        s.shown = true
+        open_view(mut s, View.Translate)
+        s.translate = Translation { pad: new_pad("Bonjour", 7), work: TranslationWork.Preparing, due: 42 }
+        on(mut s, .Focus(true), mut cmds)
+        on(mut s, .Focus(false), mut cmds)
+        assert s.translate.check_focus
+        if i != 0 {
+            reconcile_translation_focus(mut s, 2, false)
+            assert !s.done && s.translate.check_focus && s.translate.pad.text == "Bonjour"
+        }
+        if i < 2 { reconcile_translation_focus(mut s, 0, false) }
+        else if i == 2 { reconcile_translation_focus(mut s, 2, true) }
+        else {
+            s.had_focus = false
+            reconcile_translation_focus(mut s, 1, i == 3)
+            assert !s.done && s.had_focus && !s.translate.check_focus
+            assert s.translate.pad.text == "Bonjour"
+            continue
+        }
+        assert s.done && s.translate.pad.text == ""
+    }
 }
 
 test "translation teardown takes the active service once on blur close leave or quit" {
@@ -207,12 +246,17 @@ fn capture_translation(mut s: State) needs { Board, Ax, Mac, Drag, Keys, std.sys
 }
 
 fn send_translation(service: Obj, t: Translation) -> bool needs { Mac } {
-    let .Some(text) = ns(t.pad.text) else { return false }
-    defer Mac.release(text)
-    let .Some(source) = ns(t.source) else { return false }
+    let preparing = t.work == TranslationWork.Preparing
+    let .Some(source) = ns(if preparing { t.detected } else { t.source }) else { return false }
     defer Mac.release(source)
     let .Some(target) = ns(t.target) else { return false }
     defer Mac.release(target)
+    if preparing {
+        Mac.prepare_translation(service, source, target)
+        return true
+    }
+    let .Some(text) = ns(t.pad.text) else { return false }
+    defer Mac.release(text)
     Mac.translate_text(service, text, source, target)
     true
 }
@@ -236,9 +280,43 @@ test "translation copies only on request to a named fixture board" {
     }
 }
 
+// Copy and Swap appear above the language actions when a reply arrives.
+fn accept_translation_reply(mut s: State, reply: str, language: str) {
+    let before = if s.menu.open { menu_rows(s) } else { [] }
+    receive_translation(mut s.translate, reply, language)
+    if s.menu.sel >= before.len() { return }
+    let selected = before[s.menu.sel].0
+    let rows = menu_rows(s)
+    for i in 0..rows.len() {
+        if rows[i].0 == selected { s.menu.sel = i; return }
+    }
+}
+
+test "translation reply keeps the selected language action in the open menu" {
+    for i in 0..2u64 {
+        let s = translation_state()
+        open_view(mut s, View.Translate)
+        s.translate.work = TranslationWork.Waiting
+        toggle_menu(mut s)
+        s.menu.sel = i
+        let action = menu_rows(s)[i].0
+        accept_translation_reply(mut s, "=Hello", "fr")
+        assert menu_rows(s)[s.menu.sel].0 == action
+        assert s.translate.copy == ""
+    }
+}
+
+// The shortcut's Boot runs against the previous panel, before the editor has an input route.
+fn seat_translation(mut s: State) -> bool {
+    if s.translate.seated || s.access.step != AccessStep.Idle || s.menu.open { return false }
+    s.translate.seated = true
+    true
+}
+
 fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Board, Mac, Drag, Keys, ui.WindowHost } {
     finish_ended_translation(mut s, false)
     if !s.shown || s.done || !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if seat_translation(mut s) { let _ = r.send(mut s, Win.Panel, .Boot, on) }
     if s.translate.paste {
         s.translate.paste = false
         if Board.items(Board.general(Board.class())) is .Some(items) && text_on_board(items) is .Some(text) {
@@ -257,10 +335,24 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
         s.translate.copy = ""
         r.invalidate(Win.Panel)
     }
+    let wait = ui.app.DEFAULT_IDLE_WAIT_MS
+    if s.access.step == AccessStep.Idle && s.translate.languages.len() == 0 && !s.translate.languages_failed {
+        if s.translate.languages_due == 0 {
+            if s.translator.is_none() { s.translator = translation_service() }
+            s.translate.languages_due = now + 10_000_000_000
+        }
+        if s.translator is .Some(service) && Mac.translation_languages(service) is .Some(rows) {
+            read_translation_languages(mut s.translate, Mac.utf8(rows) ?? "")
+            r.invalidate(Win.Panel)
+        } else if now >= s.translate.languages_due || s.translator.is_none() {
+            s.translate.languages_failed = true
+            r.invalidate(Win.Panel)
+        } else { wait = 25 }
+    }
     let work = s.translate.work
     if work == TranslationWork.Idle {
         if s.translate.due == 0 && s.translator is .Some(service) { Mac.cancel_translation(service); s.translate.due = 1 }
-        return ui.app.DEFAULT_IDLE_WAIT_MS
+        return wait
     }
     if work == TranslationWork.Delay {
         if s.translate.due == 0 {
@@ -277,7 +369,15 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
         return ui.app.DEFAULT_IDLE_WAIT_MS
     }
     if work == TranslationWork.Capture && s.translate.due == 0 { s.translate.due = now + 2_000_000_000 }
-    if work == TranslationWork.Delay {
+    if work == TranslationWork.Preparing && !s.reduced {
+        s.translate.phase = (now % 2_400_000_000).to_f32() / 2_400_000_000.0
+        r.invalidate(Win.Panel)
+    }
+    if work == TranslationWork.Preparing && s.translate.due == 0 {
+        s.translate.due = now + 300_000_000_000
+        if !send_translation(service, s.translate) { receive_translation(mut s.translate, "#retry", "") }
+        r.invalidate(Win.Panel)
+    } else if work == TranslationWork.Delay {
         s.translate.due = now + 30_000_000_000
         if send_translation(service, s.translate) {
             s.translate.work = TranslationWork.Waiting
@@ -285,14 +385,24 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
         } else { s.translate.work = TranslationWork.Idle; s.translate.status = "translation unavailable" }
         r.invalidate(Win.Panel)
     } else if now >= s.translate.due {
+        if work == TranslationWork.Preparing {
+            reconcile_translation_focus(mut s, Mac.preparation_focus(service), true)
+            if !s.done { accept_translation_reply(mut s, "#retry", "") }
+        } else {
+            s.translate.work = TranslationWork.Idle
+            s.translate.status = "timed out · edit to retry"
+        }
         Mac.cancel_translation(service)
-        s.translate.work = TranslationWork.Idle
-        s.translate.status = "timed out · edit to retry"
         r.invalidate(Win.Panel)
     } else if Mac.translation_reply(service) is .Some(value) {
         let reply = Mac.utf8(value) ?? ""
         let language = Mac.utf8(Mac.detected_language(service)) ?? ""
-        receive_translation(mut s.translate, reply, language)
+        if work == TranslationWork.Preparing {
+            // A reply may precede AppKit's sheet dismissal. Keep it until focus settles or time runs out.
+            reconcile_translation_focus(mut s, Mac.preparation_focus(service), false)
+            if s.translate.check_focus { return 25 }
+        }
+        if !s.done { accept_translation_reply(mut s, reply, language) }
         Mac.cancel_translation(service)
         reveal_translation(mut s)
         r.invalidate(Win.Panel)

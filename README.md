@@ -152,114 +152,157 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 </table>
 <br clear="all">
 
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-translate-still.webp">
-    <img src="docs/media/clip-translate.webp" alt="A sample translation shows Xin chào. beside Hello. in the Vietnamese and English panes." width="800">
-  </picture><br>
-  <b><a href="docs/translate.md">Translate on your Mac</a></b><br>
-  Type <code>/translate</code>, enter your text and press <kbd>↵</kbd> to copy the result.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-snippets-still.webp">
-    <img src="docs/media/clip-snippets.webp" alt="At the letters ;ty a roll of paper opens under a mosquito and says Thank you for dinner. You were delicious. The snippets page in Muỗi shows that text, and then it stands in a plain text window" width="800">
-  </picture><br>
-  <b>Fill in a snippet</b><br>
-  Save a text once with a keyword such as <code>;ty</code>. Type the keyword in any app, and it becomes the text.
-  That is off until you turn it on. You can also find a snippet by its name and press <kbd>↵</kbd>.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-functions-still.webp">
-    <img src="docs/media/clip-functions.webp" alt="A printer feeds out name: Fern. The Say Hello script takes Fern as input and prints name: Fern." width="800">
-  </picture><br>
-  <b><a href="docs/functions.md">Run a function</a></b><br>
-  Type the script’s name, fill in what it asks for and press <kbd>↵</kbd> to run it.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-import-still.webp">
-    <img src="docs/media/clip-import.webp" alt="A suitcase takes Thanks and leaves Greeting behind. After Greeting is unticked, the result shows that only Thanks came over." width="800">
-  </picture><br>
-  <b><a href="docs/import.md">Import from Raycast</a></b><br>
-  Press <kbd>Space</kbd> to tick or untick a row, then <kbd>↵</kbd> to import. Press <kbd>⌘Z</kbd> to undo before leaving the result.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-quick-links-still.webp">
-    <img src="docs/media/clip-quick-links.webp" alt="A pin lands on a harbor chart. Muỗi saves Harbor Map under my links." width="800">
-  </picture><br>
-  <b><a href="docs/quick-links.md">Save a quick link</a></b><br>
-  Type <code>/links</code> and press <kbd>⌘N</kbd>. Give the address a name and press <kbd>⌘↵</kbd> to save it.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-google-still.webp">
-    <img src="docs/media/clip-google.webp" alt="A magnifying glass finds a starfish. Muỗi shows the Google shortcut beside tide pool field guide." width="800">
-  </picture><br>
-  <b><a href="docs/google.md">Search Google</a></b><br>
-  Type your search and press <kbd>⌘G</kbd> to open Google in your default browser.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-system-commands-still.webp">
-    <img src="docs/media/clip-system-commands.webp" alt="The lid closes on a bin marked 12. Muỗi asks whether to delete 12 items. Esc returns to the Trash row without deleting them." width="800">
-  </picture><br>
-  <b><a href="docs/system-commands.md">System commands</a></b><br>
-  Type <code>trash</code> and press <kbd>⇧⌘⌫</kbd> to review the count. Press <kbd>Esc</kbd> to keep everything.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-settings-still.webp">
-    <img src="docs/media/clip-settings.webp" alt="A needle swings across a sound meter. Typing sound in Settings finds the actions row." width="800">
-  </picture><br>
-  <b><a href="docs/settings.md">Find a setting</a></b><br>
-  Press <kbd>⌘,</kbd>, type <code>sound</code> and press <kbd>↵</kbd> to jump to the setting.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-look-and-sound-still.webp">
-    <img src="docs/media/clip-look-and-sound.webp" alt="A drop lights a lantern. In Look, switching Glow on lights the edge of the panel." width="800">
-  </picture><br>
-  <b><a href="docs/look-and-sound.md#choose-a-background">Light the edges of Glass</a></b><br>
-  In <i>look</i>, choose <i>glass</i> for the background, then turn on <i>glow</i> to see the change.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-resize-still.webp">
-    <img src="docs/media/clip-resize.webp" alt="A caliper opens. The window grows from 560 × 520 to 720 × 600 pt as the corner moves." width="800">
-  </picture><br>
-  <b><a href="docs/look-and-sound.md#size-the-window">Size the window</a></b><br>
-  In <i>look</i> → <i>window size</i>, choose <i>custom…</i> and drag a corner. Press <kbd>↵</kbd> to save or <kbd>Esc</kbd> to cancel.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-shortcuts-still.webp">
-    <img src="docs/media/clip-shortcuts.webp" alt="The V key bounces off M. Muỗi shows that Monitor already uses ⌥M. Esc leaves Clipboard on ⌥V." width="800">
-  </picture><br>
-  <b><a href="docs/settings.md#change-a-shortcut">Check a shortcut</a></b><br>
-  Select a row in <i>shortcuts</i> and press <kbd>↵</kbd>. Muỗi can’t detect every conflict. For a shortcut under <i>from any app</i>, switch to another app and try it. If both apps respond or Muỗi doesn’t, choose different keys.
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-whats-new-still.webp">
-    <img src="docs/media/clip-whats-new.webp" alt="The mosquito sleeps while Muỗi 0.9 becomes 1.0, then a page shows what is new" width="800">
-  </picture><br>
-  <b>Updates while you sleep</b><br>
-  A new version installs itself while nobody uses Muỗi, and shows what it brought. You can turn that off.
-</p>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-translate-still.webp">
+        <img src="docs/media/clip-translate.webp" alt="A mosquito leans in to bite. “Đừng đốt tôi.” becomes “Don’t bite me.” It pulls back, looks both ways and flies off." width="100%">
+      </picture><br>
+      <b><a href="docs/translate.md">Translate on your Mac</a></b><br>
+      Type <code>/translate</code>, enter your text and press <kbd>↵</kbd> to copy the result.
+    </td>
+  </tr>
+</table>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-snippets-still.webp">
+        <img src="docs/media/clip-snippets.webp" alt="At the letters ;ty a roll of paper opens under a mosquito and says Thank you for dinner. You were delicious. The snippets page in Muỗi shows that text, and then it stands in a plain text window" width="100%">
+      </picture><br>
+      <b>Fill in a snippet</b><br>
+      Save a text once with a keyword such as <code>;ty</code>. Type the keyword in any app, and it becomes the text.
+      That is off until you turn it on. You can also find a snippet by its name and press <kbd>↵</kbd>.
+    </td>
+  </tr>
+</table>
+<br clear="all">
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-functions-still.webp">
+        <img src="docs/media/clip-functions.webp" alt="The mosquito runs say-hello Fern and gets a greeting back: Hello, Fern!" width="100%">
+      </picture><br>
+      <b><a href="docs/functions.md">Run a function</a></b><br>
+      Type the script’s name, fill in what it asks for and press <kbd>↵</kbd> to run it.
+    </td>
+  </tr>
+</table>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-import-still.webp">
+        <img src="docs/media/clip-import.webp" alt="The mosquito imports Thanks and leaves Greeting behind." width="100%">
+      </picture><br>
+      <b><a href="docs/import.md">Import from Raycast</a></b><br>
+      Press <kbd>Space</kbd> to tick or untick a row, then <kbd>↵</kbd> to import. Press <kbd>⌘Z</kbd> to undo before leaving the result.
+    </td>
+  </tr>
+</table>
+<br clear="all">
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-quick-links-still.webp">
+        <img src="docs/media/clip-quick-links.webp" alt="The mosquito follows a quick link from my links to Harbor Map." width="100%">
+      </picture><br>
+      <b><a href="docs/quick-links.md">Save a quick link</a></b><br>
+      Type <code>/links</code> and press <kbd>⌘N</kbd>. Give the address a name and press <kbd>⌘↵</kbd> to save it.
+    </td>
+  </tr>
+</table>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-google-still.webp">
+        <img src="docs/media/clip-google.webp" alt="The mosquito searches Google for tide pools and spots a starfish." width="100%">
+      </picture><br>
+      <b><a href="docs/google.md">Search Google</a></b><br>
+      Type your search and press <kbd>⌘G</kbd> to open Google in your default browser.
+    </td>
+  </tr>
+</table>
+<br clear="all">
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-system-commands-still.webp">
+        <img src="docs/media/clip-system-commands.webp" alt="Delete 12 items? The mosquito hits Escape and saves all twelve." width="100%">
+      </picture><br>
+      <b><a href="docs/system-commands.md">System commands</a></b><br>
+      Type <code>trash</code> and press <kbd>⇧⌘⌫</kbd> to review the count. Press <kbd>Esc</kbd> to keep everything.
+    </td>
+  </tr>
+</table>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-settings-still.webp">
+        <img src="docs/media/clip-settings.webp" alt="The mosquito buzzes louder and louder until someone switches sound off." width="100%">
+      </picture><br>
+      <b><a href="docs/settings.md">Find a setting</a></b><br>
+      Press <kbd>⌘,</kbd>, type <code>sound</code> and press <kbd>↵</kbd> to jump to the setting.
+    </td>
+  </tr>
+</table>
+<br clear="all">
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-look-and-sound-still.webp">
+        <img src="docs/media/clip-look-and-sound.webp" alt="The mosquito lights up when Glow turns on." width="100%">
+      </picture><br>
+      <b><a href="docs/look-and-sound.md#choose-a-background">Light the edges of Glass</a></b><br>
+      In <i>look</i>, choose <i>glass</i> for the background, then turn on <i>glow</i> to see the change.
+    </td>
+  </tr>
+</table>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-resize-still.webp">
+        <img src="docs/media/clip-resize.webp" alt="The mosquito stretches as the size changes from 560 × 520 to 720 × 600 pt." width="100%">
+      </picture><br>
+      <b><a href="docs/look-and-sound.md#size-the-window">Size the window</a></b><br>
+      In <i>look</i> → <i>window size</i>, choose <i>custom…</i> and drag a corner. Press <kbd>↵</kbd> to save or <kbd>Esc</kbd> to cancel.
+    </td>
+  </tr>
+</table>
+<br clear="all">
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-shortcuts-still.webp">
+        <img src="docs/media/clip-shortcuts.webp" alt="The mosquito jumps from ⌥V to ⌥M. That shortcut is taken, so it bounces back." width="100%">
+      </picture><br>
+      <b><a href="docs/settings.md#change-a-shortcut">Check a shortcut</a></b><br>
+      Select a row in <i>shortcuts</i> and press <kbd>↵</kbd>. Muỗi can’t detect every conflict. For a shortcut under <i>from any app</i>, switch to another app and try it. If both apps respond or Muỗi doesn’t, choose different keys.
+    </td>
+  </tr>
+</table>
+<table align="left">
+  <tr>
+    <td width="380" valign="top">
+      <picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/clip-whats-new-still.webp">
+        <img src="docs/media/clip-whats-new.webp" alt="The mosquito sleeps while Muỗi 0.9 becomes 1.0, then a page shows what is new" width="100%">
+      </picture><br>
+      <b>Updates while you sleep</b><br>
+      A new version installs itself while nobody uses Muỗi, and shows what it brought. You can turn that off.
+    </td>
+  </tr>
+</table>
+<br clear="all">
 
 <details>
 <summary><b>Every feature and its key</b></summary>
@@ -277,6 +320,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Calculator** | Works out a sum or converts a unit while you type, and copies the answer | Type `80 + 10%` or `5 km in miles`, then <kbd>↵</kbd> |
 | **Improve** | Rewrites the text you selected in any app with your own ChatGPT plan, shows what changed, and replaces it when you agree | Select text, then <kbd>⌥I</kbd> |
 | **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
+| **Translate** | Translates typed or selected text on your Mac. Search source languages with <kbd>⌘1</kbd> or target languages with <kbd>⌘2</kbd>. Press <kbd>↵</kbd> to copy the result | Type `/translate` or use <kbd>⌥T</kbd> if available |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
 | **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from. Turn on *fill in while you type*, and typing its keyword in any app becomes the text | Type `/snippets`, then <kbd>⌘N</kbd> |

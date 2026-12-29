@@ -20,7 +20,7 @@ cd muoi
 make check
 ```
 
-`make check` runs the type checker, the folder rules, the update proof and the tests. It also runs `python3 tools/test-translate-cancel.py` to check that closing Translate cancels pending Paste Back work. This test uses a simulated text field and needs no Accessibility permission. The first run takes longer because it fetches the packages.
+`make check` runs the type checker, the folder rules, the update proof and the tests. It also runs `python3 tools/test-translate-cancel.py` to check that closing Translate cancels a pending read of selected text. This test uses a simulated text field and needs no Accessibility permission. The first run takes longer because it fetches the packages.
 
 With Blood 0.0.22, `make app` builds a temporary copy of the locked packages with [a panel fix](tools/blood-0.0.22.patch) for [Blood #3631](https://github.com/anomalyco/blood/issues/3631). It leaves the package cache untouched. The next compiler version skips this step. When upgrading, repeat the rapid close and reopen test with Glass and Solid, then remove the patch and build helper.
 
