@@ -4,7 +4,7 @@ Open Muỗi, type `/translate` and press <kbd>↵</kbd>. Type or paste on the le
 
 Try `Hẹn gặp bạn vào thứ Sáu.` Choose Vietnamese on the left and English on the right. Read the translation on the right.
 
-Click the source language or press ⌘1 to cycle through automatic detection, Vietnamese and English. Click the target or press ⌘2 to switch between English and Vietnamese. If detection guesses wrong, choose the source yourself. Press ⌘⇧S to swap the languages and edit the result as the new source.
+Click the source language or press ⌘1 to cycle through the languages Apple Translation supports on this Mac and return to *detect*. Click the target or press ⌘2 to cycle through output languages. If detection guesses wrong, choose the source yourself. Press ⌘⇧S to swap the languages and edit the result as the new source.
 
 Press ↵ to copy the result. Press ⌘K to find actions by name. Leaving the page forgets the text.
 
@@ -22,4 +22,6 @@ Press ↵ to copy the translation. Switch back to your app, check where you want
 
 ## Offline Languages
 
-Translate needs macOS 15 or later and both languages installed on the Mac. If a pack is missing, download it in System Settings under Keyboard, then edit the sentence to try again. Coverage depends on your Mac. Muỗi does not download packs automatically or send the text to a cloud translator. See [privacy](privacy.md).
+If the language list doesn’t load, press ⌘2 to retry without losing your text. Once the list loads, press ⌘2 again to change the target.
+
+Translate needs macOS 15 or later. The list includes languages you haven’t installed yet. Muỗi checks each pair before translating. If Apple doesn’t support the pair, choose a different language. If a pack is missing, download it in System Settings → Keyboard → Translation Languages, then edit the sentence to try again. Muỗi does not download packs automatically or send the text to a cloud translator. See [privacy](privacy.md).

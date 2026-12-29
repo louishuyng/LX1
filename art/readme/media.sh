@@ -21,6 +21,16 @@ improve 1.0 5
 search 0.5 2
 notes 0.5 5
 ask 0.5 1
+translate 0.25 1.5
+functions 0.25 2.45
+import 0.25 1.85
+quick-links 0.25 1.55
+google 0.25 2.25
+system-commands 0.25 1.35
+settings 0.25 1.65
+look-and-sound 0.25 1.65
+resize 0.25 1.95
+shortcuts 0.25 1.25
 extensions 0.5 1
 whats-new 0.5 0
 EOF_CLIPS

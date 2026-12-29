@@ -98,7 +98,8 @@ if (pages) {
     });
     const outside = e => { if (!toc.contains(e.target)) toc.open = false; };
     document.addEventListener('pointerdown', outside);
-    document.addEventListener('focusin', outside);
+    // WebKit can focus <main> between pressing a link and clicking it.
+    document.addEventListener('focusin', e => { if (!e.target.contains(toc)) outside(e); });
   }
 
   const shortcuts = $$('.page kbd');

@@ -61,6 +61,8 @@ final class MuoiTranslation: NSObject {
     @objc static func shared() -> MuoiTranslation { instance }
 
     private var generation = 0
+    private var catalog: String?
+    private var catalogTask: Task<Void, Never>?
     private var task: Task<Void, Never>?
     private var host: NSView?
     @objc private(set) var reply: String?
@@ -77,6 +79,9 @@ final class MuoiTranslation: NSObject {
     }
 
     @objc func finish() {
+        catalogTask?.cancel()
+        catalogTask = nil
+        catalog = nil
         cancelWork()
     }
 
@@ -100,7 +105,9 @@ final class MuoiTranslation: NSObject {
         task = Task { [self, weak panel, weak parent] in
             guard generation == id else { return }
             let source = await Task.detached {
-                from.isEmpty ? NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue ?? "" : from
+                guard from.isEmpty else { return from }
+                guard let detected = NLLanguageRecognizer.dominantLanguage(for: text) else { return "" }
+                return Locale.Language(identifier: detected.rawValue).minimalIdentifier
             }.value
             guard generation == id else { return }
             language = source
@@ -138,5 +145,37 @@ final class MuoiTranslation: NSObject {
                 reply = "!return to Translate and try again"
             }
         }
+    }
+
+    // Editing cancels a translation, not the language list for the open page.
+    @objc var translationLanguages: String? {
+        if catalogTask == nil {
+            catalogTask = Task {
+                let rows = await Self.languageRows()
+                guard !Task.isCancelled else { return }
+                catalog = rows
+            }
+        }
+        if catalog == "" {
+            catalogTask = nil
+            catalog = nil
+            return ""
+        }
+        return catalog
+    }
+
+    private nonisolated static func languageRows() async -> String {
+        let languages = await LanguageAvailability().supportedLanguages
+        let english = Locale(identifier: "en")
+        let codes = Set(languages.map(\.minimalIdentifier))
+        let rows = codes.map { code in
+            (code, english.localizedString(forIdentifier: code) ?? code)
+        }.sorted { a, b in
+            let first = ["en", "vi"]
+            let i = first.firstIndex(of: a.0) ?? first.count
+            let j = first.firstIndex(of: b.0) ?? first.count
+            return i == j ? a.1 < b.1 : i < j
+        }
+        return rows.map { "\($0.0)\t\($0.1)" }.joined(separator: "\n")
     }
 }

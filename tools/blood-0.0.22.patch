@@ -1,6 +1,6 @@
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -5350,6 +5350,30 @@
+@@ -5350,6 +5350,41 @@
      return m;
  }
 
@@ -28,11 +28,30 @@
 +    m->blur_h = 0u;
 +}
 +
++void ui_metal_drop_idle_glyphs(UiMetal *m) {
++    if (!m || m->encode_pending || !m->atlas_tex) return;
++    for (uint32_t i = 0; i < RING_COUNT; ++i) if (!slot_is_gpu_idle(m, i)) return;
++    // The next text frame recreates the texture and repacks glyphs before drawing.
++    m->last_frame.valid = false;
++    atomic_store(&m->offscreen_fresh, false);
++    m->atlas_tex = nil;
++    m->glyph_fallback_tex = nil;
++    atomic_fetch_or(&m->atlas_reset_bits, ATLAS_RESET_OTHER);
++}
++
  void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale) {
      if (!m) return;
      float next_scale = (isfinite(scale) && scale > 0.0f) ? scale : m->scale;
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
+@@ -22,6 +22,7 @@
+ #error "pkg/ui/mac requires -fobjc-arc"
+ #endif
+ #import <Cocoa/Cocoa.h>
++#import <malloc/malloc.h>
+ #import <Carbon/Carbon.h>
+ #import <QuartzCore/CAMetalLayer.h>
+ #import <QuartzCore/CADisplayLink.h>
 @@ -2357,6 +2357,7 @@
              if (s->activating) mask &= ~NSWindowStyleMaskNonactivatingPanel;
              UiPanel *panel = [[UiPanel alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
@@ -49,7 +68,15 @@
              }
              win = panel;
          } else {
-@@ -2514,6 +2514,15 @@
+@@ -2510,10 +2511,35 @@
+     if (wake && !s->headless && !tl_live_poll.in_appkit_send) post_wakeup_event();
+     if (s->headless || !s->window) return 1;
++    // A reveal or another hide supersedes the pending process-wide trim.
++    static _Atomic uint64_t visibility_epoch;
++    static atomic_flag trimming = ATOMIC_FLAG_INIT;
++    uint64_t epoch = atomic_fetch_add(&visibility_epoch, 1) + 1;
+     @autoreleasepool {
+         if (!visible) {
              shell_clear_pointer_latch(s);
              set_display_link_active(s, false);
              [s->window orderOut:nil];
@@ -61,6 +88,18 @@
 +                ui_metal_replace_layer(s->metal, (__bridge void *)fresh);
 +                s->metal_view.layer = fresh;
 +                [CATransaction commit];
++                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++                    if (epoch != atomic_load(&visibility_epoch)) return;
++                    for (NSWindow *window in NSApp.windows) if (window.visible) return;
++                    BORROW_SHELL(hidden, host);
++                    if (!hidden || ui_shell_core_is_visible(&hidden->core)) return;
++                    ui_metal_drop_idle_glyphs(hidden->metal);
++                    if (atomic_flag_test_and_set(&trimming)) return;
++                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++                        if (epoch == atomic_load(&visibility_epoch)) malloc_zone_pressure_relief(NULL, 0);
++                        atomic_flag_clear(&trimming);
++                    });
++                });
 +            }
          } else if (s->no_key) {
              [s->window orderFrontRegardless];
@@ -114,11 +153,12 @@
      return 1;
 --- a/pkg/ui/mac/ui_abi.h
 +++ b/pkg/ui/mac/ui_abi.h
-@@ -76,6 +76,7 @@
+@@ -76,6 +76,8 @@
  // Metal renderer internal C interface (metal_mac.m -> shell_mac.m).
  typedef struct UiMetal UiMetal;
  UiMetal *ui_metal_create(void *ca_metal_layer_or_null, uint32_t width_pt, uint32_t height_pt, float scale, bool headless);
 +void     ui_metal_replace_layer(UiMetal *m, void *layer);
++void     ui_metal_drop_idle_glyphs(UiMetal *m);
  void     ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale);
  uint64_t ui_metal_render(
      UiMetal *m,

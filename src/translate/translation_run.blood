@@ -236,9 +236,43 @@ test "translation copies only on request to a named fixture board" {
     }
 }
 
+// Copy and Swap appear above the language actions when a reply arrives.
+fn accept_translation_reply(mut s: State, reply: str, language: str) {
+    let before = if s.menu.open { menu_rows(s) } else { [] }
+    receive_translation(mut s.translate, reply, language)
+    if s.menu.sel >= before.len() { return }
+    let selected = before[s.menu.sel].0
+    let rows = menu_rows(s)
+    for i in 0..rows.len() {
+        if rows[i].0 == selected { s.menu.sel = i; return }
+    }
+}
+
+test "translation reply keeps the selected language action in the open menu" {
+    for i in 0..2u64 {
+        let s = translation_state()
+        open_view(mut s, View.Translate)
+        s.translate.work = TranslationWork.Waiting
+        toggle_menu(mut s)
+        s.menu.sel = i
+        let action = menu_rows(s)[i].0
+        accept_translation_reply(mut s, "=Hello", "fr")
+        assert menu_rows(s)[s.menu.sel].0 == action
+        assert s.translate.copy == ""
+    }
+}
+
+// The shortcut's Boot runs against the previous panel, before the editor has an input route.
+fn seat_translation(mut s: State) -> bool {
+    if s.translate.seated || s.access.step != AccessStep.Idle || s.menu.open { return false }
+    s.translate.seated = true
+    true
+}
+
 fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Board, Mac, Drag, Keys, ui.WindowHost } {
     finish_ended_translation(mut s, false)
     if !s.shown || s.done || !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if seat_translation(mut s) { let _ = r.send(mut s, Win.Panel, .Boot, on) }
     if s.translate.paste {
         s.translate.paste = false
         if Board.items(Board.general(Board.class())) is .Some(items) && text_on_board(items) is .Some(text) {
@@ -257,10 +291,24 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
         s.translate.copy = ""
         r.invalidate(Win.Panel)
     }
+    let wait = ui.app.DEFAULT_IDLE_WAIT_MS
+    if s.access.step == AccessStep.Idle && s.translate.languages.len() == 0 && !s.translate.languages_failed {
+        if s.translate.languages_due == 0 {
+            if s.translator.is_none() { s.translator = translation_service() }
+            s.translate.languages_due = now + 10_000_000_000
+        }
+        if s.translator is .Some(service) && Mac.translation_languages(service) is .Some(rows) {
+            read_translation_languages(mut s.translate, Mac.utf8(rows) ?? "")
+            r.invalidate(Win.Panel)
+        } else if now >= s.translate.languages_due || s.translator.is_none() {
+            s.translate.languages_failed = true
+            r.invalidate(Win.Panel)
+        } else { wait = 25 }
+    }
     let work = s.translate.work
     if work == TranslationWork.Idle {
         if s.translate.due == 0 && s.translator is .Some(service) { Mac.cancel_translation(service); s.translate.due = 1 }
-        return ui.app.DEFAULT_IDLE_WAIT_MS
+        return wait
     }
     if work == TranslationWork.Delay {
         if s.translate.due == 0 {
@@ -292,7 +340,7 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
     } else if Mac.translation_reply(service) is .Some(value) {
         let reply = Mac.utf8(value) ?? ""
         let language = Mac.utf8(Mac.detected_language(service)) ?? ""
-        receive_translation(mut s.translate, reply, language)
+        accept_translation_reply(mut s, reply, language)
         Mac.cancel_translation(service)
         reveal_translation(mut s)
         r.invalidate(Win.Panel)
