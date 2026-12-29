@@ -171,21 +171,28 @@ class Reader:
         if self.still:
             out.append("<pre>%s</pre>" % esc(code))
             return i + 1
-        shown = self.json(code, n) if lang == "json" and not self.loose else None
-        if shown and self.screen:
-            out.append('<figure class="shot">%s<figcaption>Drawn from the line below.</figcaption></figure>' % self.screen(shown))
+        line = ""
+        if lang == "json" and not self.loose:
+            value = self.json(code, n)
+            if isinstance(value, dict) and ("show" in value or "on" in value):
+                # The extension protocol reads one object per line, even for nested screens.
+                line = ' data-line="%s"' % esc(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+                if self.screen and "show" in value:
+                    out.append('<figure class="shot">%s<figcaption>Drawn from the JSON below.</figcaption></figure>' % self.screen(value))
+            if "\n" not in code:
+                code = json.dumps(value, ensure_ascii=False, indent=2)
         out.append('<div class="code"><div class="cap"><span class="file">%s</span><button type="button" class="wrap" '
-                   'aria-pressed="false" hidden>wrap</button><button type="button" class="copy">copy</button></div>'
-                   "<pre><code>%s</code></pre></div>" % (LANGUAGES[lang], paint(code, lang)))
+                   'aria-pressed="false" hidden>wrap</button><button type="button" class="copy"%s>%s</button></div>'
+                   "<pre><code%s>%s</code></pre></div>" % (LANGUAGES[lang], line, "Copy line" if line else "copy",
+                                                          ' class="json"' if lang == "json" else "", paint(code, lang)))
         return i + 1
 
     def json(self, code, n):
-        """Every JSON in our docs has to be right. One that is a screen gets its picture."""
+        """Every JSON example in our docs has to be valid."""
         try:
-            value = json.loads(code)
+            return json.loads(code)
         except ValueError as e:
             self.stop(n, "this JSON is wrong: %s" % e)
-        return value if isinstance(value, dict) and "show" in value else None
 
     def table(self, lines, i, out):
         rows = []
@@ -299,11 +306,11 @@ class Reader:
                 if end < 0:
                     out.append(self.unknown(n, m[0], "%s has no end" % m[0]))
                 else:
-                    inner = esc(s[at:end]) if m["tag"] == "kbd" else self.inline(s[at:end], n)
+                    inner = esc(s[at:end].replace("⇥", "Tab")) if m["tag"] == "kbd" else self.inline(s[at:end], n)
                     out.append("<kbd>%s</kbd>" % inner if m["tag"] == "kbd" else '<span class="small">%s</span>' % inner)
                     at = end + len(close)
             elif m["key"]:
-                out.append("<kbd>%s</kbd>" % m["key"])
+                out.append("<kbd>%s</kbd>" % m["key"].replace("⇥", "Tab"))
             elif m["pic"]:
                 hit = self.PICTURE.match(s, m.start())
                 if not hit:

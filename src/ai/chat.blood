@@ -3,12 +3,6 @@ namespace muoi
 
 /// Bytes of earlier questions and answers that go along with a new one.
 const MOST_BEFORE: u64 = 40_000
-/// How long a new word stays wet, and how much of that it is all blood.
-const DRY_MS: u64 = 1500
-const WET_MS: u64 = 450
-/// Words this close in time dry together.
-const WET_STEP_MS: u64 = 60
-const FALL_DROP_MS: f32 = 500.0
 
 const HELPER: str = "You answer questions typed into a small launcher window on a Mac. Lead with the answer and keep it short: a few sentences, or a short list. Write plain Markdown: paragraphs, lists, and fenced blocks for code or commands. No tables, images or HTML. Answer in the language of the question. You cannot see the screen or files, run commands or look things up on the web; say so when the question needs it."
 
@@ -21,7 +15,7 @@ pub enum ChatWork { None, Answer, SaveKey, DropKey }
 
 pub struct Turn { question: str, answer: str = "", trouble: Option<Trouble> = .None, claude: bool = false }
 
-/// `typed`: bytes of the last answer on show. `wet`: up to which byte they were by which millisecond.
+/// `typed`: bytes of the last answer on show.
 /// `pending`: a question that waits for an AI account. `waiting`: the user is in the browser to sign in.
 /// `connecting`: the page that takes a Claude key is open, and `key` is what it holds.
 pub struct Chat {
@@ -39,11 +33,8 @@ pub struct Chat {
     refocus: bool = false
     copies: bool = false
     typed: u64 = 0
-    wet: Vec<(u64, u64)> = []
     began: u64 = 0
-    ms: f32 = 0.0
     ended: u64 = 0
-    fallen: f32 = 1.0
     lines: Vec<Line> = []
     laid: Laid = Laid {}
     slide: Slide = Slide {}
@@ -117,11 +108,8 @@ fn send_question(mut s: State, text: str) {
     s.chat.work = ChatWork.Answer
     s.chat.pending = ""
     s.chat.typed = 0
-    s.chat.wet = []
     s.chat.began = 0
-    s.chat.ms = 0.0
     s.chat.ended = 0
-    s.chat.fallen = 0.0
     s.chat.sticks = true
     s.note = ""
 }
@@ -222,7 +210,6 @@ fn forget_chat(mut s: State) {
     s.chat.turns = []
     s.chat.lines = []
     s.chat.laid = Laid {}
-    s.chat.wet = []
     s.chat.pending = ""
     s.chat.waiting = false
     s.chat.connecting = false
@@ -261,7 +248,7 @@ fn ask_trouble(t: Trouble, claude: bool, keyed: bool) -> (str, str) {
     match t {
         .SignedOut => ("ChatGPT signed you out", "↵ signs in again")
         .NoConsent => ("Muỗi may not use your ChatGPT plan yet", "↵ asks ChatGPT for it")
-        .NotEligible => ("this ChatGPT account can't be used outside ChatGPT", if keyed { "⇥ picks Claude" } else { "⇥ connects Claude" })
+        .NotEligible => ("this ChatGPT account can't be used outside ChatGPT", if keyed { "Tab picks Claude" } else { "Tab connects Claude" })
         .LimitReached => if claude { ("your Claude API key has no credit left", "↵ asks ChatGPT instead") } else { ("your ChatGPT plan has no more questions for now", if keyed { "↵ asks Claude instead" } else { "↵ connects Claude, or try again later" }) }
         .Busy => ("$who is busy", "↵ tries again")
         .Offline => ("no connection", "↵ tries again")
@@ -275,7 +262,6 @@ fn write_answer(mut s: State, now: u64) -> bool {
     if s.chat.turns.len() == 0 { return false }
     if s.chat.began == 0 { s.chat.began = now }
     let ms = (now - s.chat.began) / 1_000_000
-    s.chat.ms = ms.to_f32()
     let last = s.chat.turns[s.chat.turns.len() - 1]
     let all = last.answer.len()
     if s.chat.typed < all {
@@ -283,21 +269,15 @@ fn write_answer(mut s: State, now: u64) -> bool {
         let to = if s.reduced { all } else { std.num.min<u64>(all, s.chat.typed + std.num.max<u64>(1, left / 14)) }
         while splits_char(last.answer, to) { to += 1 }
         s.chat.typed = to
-        let n = s.chat.wet.len()
-        if n > 0 && ms < s.chat.wet[n - 1].1 + WET_STEP_MS { s.chat.wet[n - 1].0 = to } else { s.chat.wet.push((to, ms)) }
     }
-    if s.reduced { s.chat.wet = [] }
-    s.chat.wet.retain(|w| ms < w.1 + DRY_MS)
-    let writing = is_answering(s) || s.chat.typed < all
-    if writing { return !s.reduced || s.chat.typed < all }
+    if s.chat.typed < all { return true }
+    if is_answering(s) { return false }
     if s.chat.ended == 0 {
         s.chat.ended = now
         // An answer that came at once was watched.
         if ms > LONG_WAIT_MS && last.trouble is .None { s.cue = .Some(Cue.Done) }
     }
-    let was = s.chat.fallen
-    s.chat.fallen = if s.reduced { 1.0 } else { std.num.min<f32>(1.0, (now - s.chat.ended).to_f32() / 1_000_000.0 / FALL_DROP_MS) }
-    s.chat.wet.len() > 0 || was < 1.0
+    false
 }
 
 /// Lays the talk out again when it grew or the panel's look changed.
@@ -323,7 +303,7 @@ fn turn_lines(s: State, i: u64, cols: u64) -> Vec<Line> {
     if i > 0 { out.push(Line { kind: LineKind.Blank, pieces: [], turn: i }) }
     for row in bit_lines(t.question, whole(t.question), cols) { out.push(Line { kind: LineKind.Question, pieces: row.clone(), turn: i }) }
     let shown = if is_last { t.answer[0..std.num.min<u64>(s.chat.typed, t.answer.len())].clone() } else { t.answer.clone() }
-    let lines = markdown(shown, cols - 3, is_last && (is_answering(s) || s.chat.typed < t.answer.len()))
+    let lines = markdown(shown, cols, is_last && (is_answering(s) || s.chat.typed < t.answer.len()))
     for k in 0..lines.len() {
         let line = lines[k].clone()
         line.turn = i
@@ -426,18 +406,15 @@ test "closing forgets everything that was said" {
     assert s.chat.turns.len() == 0 && s.chat.work == ChatWork.None && s.chat.lines.len() == 0
 }
 
-test "a new word is wet at first, and the drop falls once all is written" {
+test "the answer stops animating as soon as the last character appears" {
     let s = chat_state()
     send_question(mut s, "one?")
     s.improve.ai.replies = [Reply.Text("word"), Reply.Done]
     let _ = hear_answer(mut s)
     let now: u64 = 1_000_000_000
-    while s.chat.typed < 4 { assert write_answer(mut s, now); now += 12_000_000 }
-    assert s.chat.wet.len() > 0
-    assert write_answer(mut s, now)
-    now += 3_000_000_000
-    let _ = write_answer(mut s, now)
-    assert s.chat.wet.len() == 0 && s.chat.fallen == 1.0 && !write_answer(mut s, now + 12_000_000)
+    while s.chat.typed < 3 { assert write_answer(mut s, now); now += 12_000_000 }
+    assert !write_answer(mut s, now) && s.chat.typed == 4
+    assert s.chat.ended == now && !write_answer(mut s, now + 12_000_000)
 }
 
 test "the search bar's question starts a new talk" {

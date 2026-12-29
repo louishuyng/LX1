@@ -17,7 +17,7 @@ The Homebrew extension sends one list item per package it shows. Install Homebre
 3. Selecting a row and choosing *read* sends a line like this. The program looks up the package by ID and sends a page with installed and latest versions.
 
    ```json
-   {"on":"pick","screen":"packages","id":"formula tree","action":"read"}
+   { "on": "pick", "screen": "packages", "id": "formula tree", "action": "read" }
    ```
 
 The *copy the update command* action sends `{"do":"copy","text":"brew upgrade --formula tree"}`. It does not run that command. See [A list](../extensions.md#a-list) for the screen format.

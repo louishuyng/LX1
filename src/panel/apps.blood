@@ -42,6 +42,20 @@ fn add_app(mut apps: Vec<App>, dir: str, file: str, home: str) {
     apps.push(App { name, path, folder })
 }
 
+/// MuoiUninstall leaves this folder beside the app after an interrupted move.
+fn uninstall_staging(name: str) -> bool {
+    let prefix = "Muoi Recovery "
+    if name.len() != prefix.len() + 36 || !name.starts_with(prefix) { return false }
+    let id = std.bytes.of_str(name[prefix.len()..name.len()])
+    for i in 0..36 {
+        let c = id[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != 45u8 { return false }
+        } else if !(c >= 48u8 && c <= 57u8 || c >= 65u8 && c <= 70u8) { return false }
+    }
+    true
+}
+
 /// `.app` bundles in `dir` and one level of its subfolders.
 fn scan_dir(mut apps: Vec<App>, dir: str, home: str) needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
@@ -50,6 +64,7 @@ fn scan_dir(mut apps: Vec<App>, dir: str, home: str) needs { std.sys.Fs } {
         if is_app(e.name) {
             add_app(mut apps, dir, e.name, home)
         } else if e.kind is .Dir {
+            if (dir == "/Applications" || dir == "$home/Applications") && uninstall_staging(e.name) { continue }
             let sub = "$dir/${e.name}"
             let inner = std.sys.Fs.list(sub) catch { std.sys.IoError { .. } => continue }
             for f in inner {
@@ -176,4 +191,25 @@ fn same_app(a: str, b: str) -> bool {
 fn is_pinned(pins: Vec<str>, path: str) -> bool {
     for p in pins { if same_app(p, path) { return true } }
     false
+}
+
+test "app scan skips uninstall staging until restore" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-scan")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/Applications"
+        let staged = "$dir/Muoi Recovery 12345678-ABCD-4321-9876-ABCDEF123456/Fieldnote.app"
+        let neighbor = "$dir/Muoi Recovery 12345678-ABCD-4321-9876-ABCDEF12345Z/Neighbor.app"
+        std.sys.Fs.make_dir_all(staged)?
+        std.sys.Fs.make_dir_all(neighbor)?
+        let apps: Vec<App> = []
+        scan_dir(mut apps, dir, home)
+        assert apps.len() == 1 && apps[0].path == neighbor
+        let restored = "$dir/Fieldnote.app"
+        std.sys.Fs.rename(staged, restored)?
+        apps.clear()
+        scan_dir(mut apps, dir, home)
+        assert apps.len() == 2 && (apps[0].path == restored || apps[1].path == restored)
+    }
 }

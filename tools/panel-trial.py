@@ -160,8 +160,12 @@ mode.add_argument("--spaces", action="store_true", help="record timings during m
 args = parser.parse_args()
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for path in ("src", "app"):
+    for path in ("src", "app", "art/icons"):
         shutil.copytree(path, root / path)
+    for name in ("blood-rush", "homebrew", "ports"):
+        icon = Path("extensions") / name / "icon.png"
+        (root / icon.parent).mkdir(parents=True)
+        shutil.copy(icon, root / icon)
     (root / "tools").mkdir()
     for path in ("package.blood", "package.lock", "Makefile", "tools/build-panel.sh", "tools/blood-0.0.22.patch"):
         shutil.copy(path, root / path)

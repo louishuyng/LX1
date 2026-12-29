@@ -32,6 +32,8 @@ ln -s "$HOME/scripts/tea-timer.sh" "$HOME/.config/muoi/functions/"
 
 Type `import from Raycast`, choose *scripts* and select the folder that contains the script. No export is needed. Choose each subfolder separately.
 
+![After importing, type the title. Here Say Hello appears in the search results.](media/steps/function-find.webp)
+
 Check the [header](#the-header) and the first line, such as `#!/bin/sh`. The script needs a title and permission to run. Muỗi ignores `icon` and `refreshTime`. It runs the command only when you ask.
 
 Press Space to exclude a script, then Return to [import the selected scripts](import.md#bring-them-over). Muỗi links to each original file. Moving it breaks the link. Review the command before allowing its first run.
@@ -39,6 +41,8 @@ Press Space to exclude a script, then Return to [import the selected scripts](im
 ## The header
 
 Comments at the top of the file say what the function is. They start with `#` or `//`. The first line says what runs the file, such as `#!/bin/bash` or `#!/usr/bin/env python3`.
+
+![The script page shows the name and text argument read from the Say Hello header.](media/steps/function-made.webp)
 
 ```sh
 #!/bin/bash
@@ -106,6 +110,8 @@ A nonzero exit code marks a run as failed. The page shows plain text. Muỗi rem
 
 ## Keys
 
+![Tea Timer with 45s entered and Green selected. Press ⌘↵ to run from either field.](media/steps/function-answer.webp)
+
 | Key | What it does |
 |---|---|
 | <kbd>↵</kbd> | Goes to the next answer, or runs it from the last one |
@@ -127,9 +133,11 @@ A nonzero exit code marks a run as failed. The page shows plain text. Muỗi rem
 - It gets none of Muỗi's permissions or tokens.
 - It gets only these variables: `HOME`, `PATH`, `LANG`, `USER`, `LOGNAME`, `TMPDIR`, `PYTHONUNBUFFERED` and `PYTHONDONTWRITEBYTECODE`. `PATH` holds Homebrew, `/usr/local/bin`, `~/.local/bin` and mise. For the rest of your own setup, start the script with `#!/bin/zsh -l`.
 - It gets nothing to read on standard input, so a script that waits for typing goes on with an empty line or ends.
-- Muỗi keeps your answers and the result in memory until you quit it. It saves neither.
+- Each new run starts with empty text fields and the first choice in each dropdown. Muỗi keeps the result in memory until you quit. It saves neither answers nor results to disk.
 
 ## When it does not work
+
+![A successful run of Say Hello prints name: Fern. Compare the output with the argument you entered.](media/steps/function-output.webp)
 
 | Muỗi says | Do this |
 |---|---|

@@ -1,0 +1,379 @@
+namespace muoi
+
+// Keep only the literal prefix in pending: Escape, clicks and focus changes
+// already cancel it. A completed command has at most two counts and one target.
+struct VimKeys { op: str = "", key: str = "", arg: str = "", count: u64 = 1, numbered: bool = false }
+
+fn vim_count(keys: str, start: u64) -> (u64, u64) {
+    let pos = start
+    let n = 0u64
+    while pos < keys.len() {
+        let b = std.text.byte(keys, pos)
+        if b < 48u8 || b > 57u8 || n == 0 && b == 48u8 { break }
+        n = std.num.min<u64>(10000, n * 10 + b.to_u64() - 48)
+        pos += 1
+    }
+    (pos, n)
+}
+
+fn vim_parse(keys: str, visual: bool) -> VimKeys {
+    let (pos, n) = vim_count(keys, 0)
+    let cmd = VimKeys { count: std.num.max<u64>(1, n), numbered: n > 0 }
+    if pos == keys.len() { return cmd }
+    let end = char_after(keys, pos)
+    let first = keys[pos..end].clone()
+    if !visual && (first == "d" || first == "y" || first == "c") {
+        cmd.op = first.clone()
+        let (next, times) = vim_count(keys, end)
+        if times > 0 {
+            cmd.numbered = true
+            cmd.count = std.num.min<u64>(10000, cmd.count * times)
+        }
+        if next == keys.len() { return cmd }
+        pos = next
+        end = char_after(keys, pos)
+    }
+    let key = keys[pos..end].clone()
+    if key == "g" || key == "f" || key == "F" || key == "t" || key == "T" ||
+        cmd.op == "" && key == "r" || cmd.op != "" && (key == "a" || key == "i") {
+        if end == keys.len() { return cmd }
+        cmd.arg = keys[end..keys.len()].clone()
+    }
+    cmd.key = key.clone()
+    cmd
+}
+
+fn vim_class(t: str, at: u64, big: bool) -> u64 {
+    if at >= t.len() || is_gap(t, at) || std.text.byte(t, at) == 10u8 { return 0 }
+    if big || is_letter(t, at) || std.text.byte(t, at) == 95u8 { return 1 }
+    2
+}
+
+fn vim_word(t: str, at: u64, key: str, count: u64, op: str) -> u64 {
+    let big = key == "W" || key == "B" || key == "E"
+    let change = op == "c" && (key == "w" || key == "W") && vim_class(t, at, big) != 0
+    let pos = at
+    for i in 0..count {
+        if key == "b" || key == "B" {
+            if pos == 0 { break }
+            pos = char_before(t, pos)
+            while pos > 0 && vim_class(t, pos, big) == 0 { pos = char_before(t, pos) }
+            let kind = vim_class(t, pos, big)
+            while pos > 0 && vim_class(t, char_before(t, pos), big) == kind { pos = char_before(t, pos) }
+        } else if key == "e" || key == "E" || change {
+            if pos == t.len() { break }
+            if !change || i > 0 { pos = char_after(t, pos) }
+            while pos < t.len() && vim_class(t, pos, big) == 0 { pos = char_after(t, pos) }
+            let kind = vim_class(t, pos, big)
+            while pos < t.len() && vim_class(t, char_after(t, pos), big) == kind { pos = char_after(t, pos) }
+        } else {
+            let start = pos
+            let kind = vim_class(t, pos, big)
+            while kind != 0 && vim_class(t, pos, big) == kind { pos = char_after(t, pos) }
+            while pos < t.len() && vim_class(t, pos, big) == 0 {
+                if std.text.byte(t, pos) == 10u8 {
+                    if pos > start && (op != "" && i + 1 == count || std.text.byte(t, pos - 1) == 10u8) { break }
+                }
+                pos = char_after(t, pos)
+            }
+        }
+    }
+    pos
+}
+
+fn vim_indent(t: str, start: u64) -> u64 {
+    let pos = start
+    while pos < t.len() && is_gap(t, pos) { pos = char_after(t, pos) }
+    pos
+}
+
+fn vim_rows(t: str, at: u64, down: bool, count: u64) -> u64 {
+    let pos = line_from(t, at)
+    for _ in 0..count {
+        if down {
+            let end = line_to(t, pos)
+            if end == t.len() { break }
+            pos = end + 1
+        } else {
+            if pos == 0 { break }
+            pos = line_from(t, pos - 1)
+        }
+    }
+    pos
+}
+
+fn vim_vertical(mut v: NoteVim, t: str, at: u64, down: bool, count: u64) -> u64 {
+    if !v.vertical {
+        v.column = 0
+        let pos = line_from(t, at)
+        while pos < at { pos = char_after(t, pos); v.column += 1 }
+    }
+    v.vertical = true
+    let to = vim_rows(t, at, down, count)
+    let stop = line_to(t, to)
+    let left = v.column
+    while to < stop && left > 0 { to = char_after(t, to); left -= 1 }
+    vim_cursor(t, to)
+}
+
+fn vim_seek(t: str, at: u64, target: str, back: bool, till: bool, again: bool, count: u64) -> Option<u64> {
+    if target == "" { return .None }
+    let pos = at
+    let left = count
+    while left > 0 {
+        if back {
+            if pos == 0 { return .None }
+            pos = char_before(t, pos)
+        } else {
+            if pos == t.len() { return .None }
+            pos = char_after(t, pos)
+        }
+        if pos == t.len() || std.text.byte(t, pos) == 10u8 { return .None }
+        if t[pos..char_after(t, pos)] == target {
+            if again && till && (back && char_after(t, pos) == at || !back && char_before(t, pos) == at) { continue }
+            left -= 1
+        }
+    }
+    if !till { return .Some(pos) }
+    if back { .Some(char_after(t, pos)) } else { .Some(char_before(t, pos)) }
+}
+
+struct VimSpan { lo: u64, hi: u64, line: bool = false, valid: bool = true }
+
+fn vim_object(t: str, at: u64, cmd: VimKeys) -> VimSpan {
+    let none = VimSpan { lo: at, hi: at, valid: false }
+    let start = line_from(t, at)
+    let end = line_to(t, at)
+    let around = cmd.key == "a"
+    let lo = at
+    let hi = at
+    if cmd.arg == "w" || cmd.arg == "W" {
+        if at == end { return none }
+        let big = cmd.arg == "W"
+        let kind = vim_class(t, at, big)
+        while lo > start && vim_class(t, char_before(t, lo), big) == kind { lo = char_before(t, lo) }
+        for _ in 0..cmd.count {
+            if around { hi = vim_indent(t, hi) }
+            if hi >= end { break }
+            let part = vim_class(t, hi, big)
+            while hi < end && vim_class(t, hi, big) == part { hi = char_after(t, hi) }
+        }
+        if around && kind != 0 {
+            let stop = vim_indent(t, hi)
+            if stop == hi { while lo > start && is_gap(t, lo - 1) { lo -= 1 } }
+            hi = stop
+        }
+        return VimSpan { lo, hi }
+    }
+    for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("<", ">"), ("\"", "\""), ("'", "'"), ("`", "`")] {
+        if cmd.arg != open && cmd.arg != close && !(open == "(" && cmd.arg == "b") && !(open == "{" && cmd.arg == "B") { continue }
+        let depth = 0u64
+        if open == close {
+            lo = start
+            while lo < end {
+                if t[lo..char_after(t, lo)] == open {
+                    hi = char_after(t, lo)
+                    while hi < end && t[hi..char_after(t, hi)] != close { hi = char_after(t, hi) }
+                    if hi >= at { break }
+                    lo = hi
+                }
+                lo = char_after(t, lo)
+            }
+            if lo >= end || hi >= end { return none }
+        } else {
+            while true {
+                if lo < t.len() {
+                    let ch = t[lo..char_after(t, lo)].clone()
+                    if ch == open {
+                        if depth == 0 { break }
+                        depth -= 1
+                    } else if ch == close && lo != at { depth += 1 }
+                }
+                if lo == 0 { return none }
+                lo = char_before(t, lo)
+            }
+            hi = char_after(t, lo)
+            while hi < t.len() {
+                let ch = t[hi..char_after(t, hi)].clone()
+                if ch == close {
+                    if depth == 0 { break }
+                    depth -= 1
+                } else if ch == open { depth += 1 }
+                hi = char_after(t, hi)
+            }
+            if hi == t.len() { return none }
+        }
+        if around { hi = char_after(t, hi) } else { lo = char_after(t, lo) }
+        return VimSpan { lo, hi }
+    }
+    none
+}
+
+// A movement returns a cursor; an operator consumes the same motion as a
+// half-open range. Only linewise ranges leave the final separator to vim_take.
+fn vim_span(mut v: NoteVim, t: str, at: u64, cmd: VimKeys) -> VimSpan {
+    let key = cmd.key.clone()
+    let count = cmd.count
+    let op = cmd.op.clone()
+    let none = VimSpan { lo: at, hi: at, valid: false }
+    if key == "i" || key == "a" { return vim_object(t, at, cmd) }
+    let to = at
+    let line = false
+    let inclusive = false
+    if key == op {
+        to = vim_rows(t, at, true, count - 1)
+        line = true
+    } else if key == "G" || key == "g" && cmd.arg == "g" {
+        to = if key == "G" && !cmd.numbered { line_from(t, t.len()) } else { vim_rows(t, 0, true, count - 1) }
+        to = vim_indent(t, to)
+        line = true
+    } else if key == "j" || key == "k" {
+        to = vim_vertical(mut v, t, at, key == "j", count)
+        if to == at { return none }
+        line = true
+    } else if key == "0" || key == "^" {
+        to = line_from(t, at)
+        if key == "^" { to = vim_indent(t, to) }
+    } else if key == "$" {
+        to = line_to(t, vim_rows(t, at, true, count - 1))
+        if op == "" { v.vertical = true; v.column = NOTE_LIMIT }
+    } else if key == "h" || key == "l" {
+        let start = line_from(t, at)
+        let end = line_to(t, at)
+        for _ in 0..count {
+            if key == "h" && to > start { to = char_before(t, to) }
+            else if key == "l" && to < end { to = char_after(t, to) }
+            else { break }
+        }
+    } else if key == "w" || key == "W" || key == "b" || key == "B" || key == "e" || key == "E" {
+        to = vim_word(t, at, key, count, op)
+        inclusive = key == "e" || key == "E" || op == "c" && (key == "w" || key == "W") && vim_class(t, at, true) != 0
+    } else if key == "f" || key == "F" || key == "t" || key == "T" || key == ";" || key == "," {
+        let again = key == ";" || key == ","
+        if !again {
+            v.target = cmd.arg.clone()
+            v.back = key == "F" || key == "T"
+            v.till = key == "t" || key == "T"
+        }
+        let back = v.back != (key == ",")
+        match vim_seek(t, at, v.target, back, v.till, again, count) {
+            .None => return none
+            .Some(pos) => { to = pos }
+        }
+        inclusive = !back
+    } else if key == "n" || key == "N" {
+        to = vim_find(t, at, v.last, key == "N")
+    } else { return none }
+    if op == "" { return VimSpan { lo: vim_cursor(t, to), hi: to } }
+    let lo = std.num.min<u64>(at, to)
+    let hi = std.num.max<u64>(at, to)
+    if line { return VimSpan { lo: line_from(t, lo), hi: line_to(t, hi), line: true } }
+    if inclusive && hi < t.len() { hi = char_after(t, hi) }
+    if op == "d" && hi > line_to(t, lo) && lo <= vim_indent(t, line_from(t, lo)) {
+        if hi > 0 && std.text.byte(t, hi - 1) == 10u8 && !inclusive && key != "$" {
+            return VimSpan { lo: line_from(t, lo), hi: hi - 1, line: true }
+        }
+        if hi == line_to(t, hi) { return VimSpan { lo: line_from(t, lo), hi, line: true } }
+    }
+    VimSpan { lo, hi, valid: lo != hi || key == "$" }
+}
+
+test "note vim changes and open above group typing without merging the previous edit" {
+    for keys in ["ciw", "2cc", "O", "s", "S", "c$", "ci("] {
+        let s = Sheet { pad: pad_from("(|xế)\nnext") }
+        vim_command(mut s, "x")
+        for i in 0..keys.len() { vim_command(mut s, keys[i..i + 1].clone()) }
+        assert s.vim.mode == VimMode.Insert
+        for part in ["một", " ", "hai"] { s.pad.write(part) }
+        assert vim_escape(mut s)
+        vim_command(mut s, "u")
+        assert s.pad.text == "(ế)\nnext"
+        vim_command(mut s, "u")
+        assert s.pad.text == "(xế)\nnext"
+    }
+}
+
+test "note vim grammar combines counts and motions" {
+    for (keys, expected) in [("2d3w", "bảy"), ("diw", " hai ba bốn năm sáu bảy"), ("d$", ""), ("cw", " hai ba bốn năm sáu bảy")] {
+        let s = Sheet { pad: pad_from("|ế hai ba bốn năm sáu bảy") }
+        for i in 0..keys.len() { vim_command(mut s, keys[i..i + 1].clone()) }
+        assert s.pad.text == expected
+        if keys == "cw" { s.pad.write("một"); assert vim_escape(mut s) }
+        vim_command(mut s, "u")
+        assert s.pad.text == "ế hai ba bốn năm sáu bảy"
+    }
+}
+
+test "note vim matches Normal edits and cursor positions from Vim" {
+    for (before, keys, expected) in [
+        ("ế hai ba bốn năm sáu bảy", "2d3w", "|bảy"),
+        ("aếbc", "dtế", "|ếbc"),
+        ("aếbc", "dfế", "|bc"),
+        ("aếbc", "$$dFế", "a|c"),
+        ("aếbc", "$$dTế", "aế|c"),
+        ("aếbc", "dtx", "|aếbc"),
+        ("c\n  ế", "dd", "  |ế"),
+        ("  ế\nc", "Gdd", "  |ế"),
+        ("a\nb\nc", "2cc", "|\nc"),
+        ("aếb", "daw", "|"),
+        ("aế, b", "diW", "| b"),
+        ("một hai ba", "2ciw", "|hai ba"),
+        ("một hai ba", "2daw", "|ba"),
+        ("a\nb\nc", "Gdgg", "|"),
+        ("a\nb\nc", "dG", "|"),
+        ("a\nb\nc", "d2G", "|c"),
+        ("a\nb\nc", "2d$", "|c"),
+        ("a\n\nb", "2w", "a\n\n|b"),
+        ("a\n\nb", "2dw", "|b"),
+        ("a\nb", "2dw", "|"),
+        ("a\nb", "dw", "|\nb"),
+        ("a\nb", "cw", "|\nb"),
+        ("ế hai", "cw", "| hai"),
+        ("ế hai", "ciw", "| hai"),
+        ("ế hai", "diw", "| hai"),
+        ("ế hai", "d$", "|"),
+        ("ế,hai ba", "w", "ế|,hai ba"),
+        ("ế,hai ba", "e", "ế|,hai ba"),
+        ("ế,hai ba", "E", "ế,ha|i ba"),
+        ("ế,hai ba", "W", "ế,hai |ba"),
+        ("ế,hai ba", "$$B", "ế,hai |ba"),
+        ("  ế,hai ba", "^", "  |ế,hai ba"),
+        ("aếbếc", "fế;,", "a|ếbếc"),
+        ("aếbếc", "tế;", "aế|bếc"),
+        ("aếbếc", "$$Tế", "aếbế|c"),
+        ("aếbếc", "$$Fế", "aếb|ếc"),
+        ("aếbếc", "2rư", "ư|ưbếc"),
+        ("aếbếc", "lX", "|ếbếc"),
+        ("aếbếc", "x.", "|bếc"),
+        ("aếbếc", "lD", "|a"),
+        ("aếbếc", "2s", "|bếc"),
+        ("aếbếc", "S", "|"),
+        ("aếbếc", "O", "|\naếbếc"),
+        ("aếbếc", "yyp", "aếbếc\n|aếbếc"),
+        ("aếbếc", "yyP", "|aếbếc\naếbếc"),
+        ("aếbếc\nb\nc", "2dd", "|c"),
+        ("aếbếc\nb\nc", "d2d", "|c"),
+        ("aếbếc\nb\nc", "2yyP", "|aếbếc\nb\naếbếc\nb\nc"),
+        ("aếbếc\nb\nc", "3Ggg", "|aếbếc\nb\nc"),
+        ("aếbếc\nb\nc", "3G", "aếbếc\nb\n|c"),
+        ("aếbếc\nb\nc", "2gg", "aếbếc\n|b\nc"),
+        ("aếbếc\nb\nc", "3J", "aếbếc b| c"),
+        ("aếbếc\nb\n12345", "3ljj", "aếbếc\nb\n123|45"),
+        ("(ế, ba)", "di(", "(|)"),
+        ("'ế' ba", "ci'", "|'' ba")
+    ] {
+        let s = Sheet { pad: new_pad(before, 0) }
+        let pos = 0u64
+        while pos < keys.len() {
+            let end = char_after(keys, pos)
+            vim_command(mut s, keys[pos..end].clone())
+            pos = end
+        }
+        if s.vim.mode == VimMode.Insert { assert vim_escape(mut s) }
+        assert pad_text(s.pad) == expected
+        if before != s.pad.text && keys != "x." {
+            vim_command(mut s, "u")
+            assert s.pad.text == before
+        }
+    }
+}

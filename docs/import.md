@@ -4,6 +4,8 @@ Bring your quick links, snippets and scripts from Raycast to Muỗi. You see wha
 
 Type `import from Raycast` in the main list, or open settings and choose *general* → *import from Raycast*.
 
+![After importing a script, type its title to check that Muỗi can find it. This example finds Say Hello.](media/steps/function-find.webp)
+
 ## Get the files ready
 
 | To bring over | In Raycast | In Muỗi, choose |
@@ -52,4 +54,4 @@ Shortcuts, aliases, clipboard history and extensions stay in Raycast.
 
 Muỗi does not look into folders inside the one you choose. Choose each of them in turn. A script that Raycast runs again on a timer runs in Muỗi only when you run it.
 
-Muỗi holds up to 500 quick links, 1,000 snippets and 200 functions. See [Compared with Raycast](../README.md#compared-with-raycast) for what each app does, and [Privacy](privacy.md) for what Muỗi reads.
+Muỗi holds up to 500 quick links, 1,000 snippets and 200 functions. See [Compared with Raycast](raycast.md) for what each app does, and [Privacy](privacy.md) for what Muỗi reads.

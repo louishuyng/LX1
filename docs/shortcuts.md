@@ -1,5 +1,9 @@
 # Every shortcut
 
+Press <kbd>⌘K</kbd> and highlight an action with the arrow keys. Choose *change key* or press <kbd>Tab</kbd> by default to record a shortcut without running the action. Press <kbd>Esc</kbd> to cancel. Fixed actions such as opening a row with Return have no *change key* button. The copy shortcut is shared across views.
+
+Choose *settings* in the same menu to open Settings without recording a key.
+
 Find the view you are in, then use the key listed there. Keys can do different things in different views. To change a key, press <kbd>⌘,</kbd>, select *shortcuts* and press <kbd>↵</kbd>.
 
 ![The Shortcuts pane highlights Clipboard and shows the Change action.](media/steps/settings-shortcuts.webp "Clipboard is selected with ⌥V.")
@@ -23,14 +27,14 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 |---|---|
 | <kbd>↵</kbd> | Use the selected result |
 | <kbd>⌘1</kbd> to <kbd>⌘9</kbd> | Use the result in that numbered row |
-| <kbd>⌃J</kbd>, <kbd>⌃K</kbd> | Move down, up. The down and up arrow keys also work. |
+| <kbd>⌃J</kbd>, <kbd>⌃K</kbd> | Move down or up in lists, menus, forms and Find in a floating note. The arrow keys still work if you change these shortcuts. |
 | <kbd>Tab</kbd> | Complete a name |
 | <kbd>⌘K</kbd> | Show actions |
 | <kbd>⌘,</kbd> | Open settings |
 | <kbd>⌘P</kbd> | Add or remove a favorite app |
 | <kbd>⌘↵</kbd>, <kbd>⇧⌘C</kbd> | Show in Finder, copy the selected path or the [result of a sum](calculator.md) |
 | <kbd>⌃Q</kbd>, <kbd>⌃⇧Q</kbd> | Quit, force quit the selected app |
-| <kbd>⌘⌫</kbd> | Move an eligible selection to Trash when the search is empty |
+| <kbd>⌘⌫</kbd> | With the search empty, [review an app before uninstalling it](list.md#uninstall-an-application) |
 | <kbd>⇧⌘⌫</kbd> | With [*Trash*](system-commands.md) selected, count what is in it and ask before emptying it |
 | <kbd>⌘R</kbd>, <kbd>⇧⌘R</kbd> | Reset the selected ranking, reset all rankings |
 | <kbd>⌘F</kbd> | Open all file results, then enter their filters |
@@ -46,6 +50,7 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 | Clipboard | <kbd>⇧⌘C</kbd>, <kbd>⌘⌫</kbd> | Copy, delete one clip |
 | Clipboard | <kbd>⇧⌘⌫</kbd> | Delete everything after confirmation |
 | [Emoji](emoji.md) | <kbd>↵</kbd>, <kbd>⇧⌘C</kbd>, <kbd>Tab</kbd> | Paste, copy, next group |
+| Emoji | <kbd>⌃H</kbd>, <kbd>⌃L</kbd> | Move left or right in the grid when the menu is closed. A shortcut you set takes priority. |
 | [Quick links](quick-links.md) | <kbd>Tab</kbd>, <kbd>⌘N</kbd>, <kbd>⌘E</kbd> | Next tag, new link, edit link |
 | Quick links | <kbd>⌘P</kbd>, <kbd>⌘D</kbd>, <kbd>⇧⌘C</kbd> | Add or remove a favorite, duplicate, copy link |
 | Quick links | <kbd>⇧⌘H</kbd>, <kbd>⇧⌘U</kbd> | Toggle search visibility, toggle showing under every search |
@@ -60,8 +65,8 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 | [Translate](translate.md) | <kbd>⌘1</kbd>, <kbd>⌘2</kbd> | Change the source or target language |
 | Translate | <kbd>⇧↵</kbd>, <kbd>⇧⌘S</kbd> | Start a new line, swap languages and use the result as input |
 | Translate | <kbd>↵</kbd> | Copy the translation |
-| [Custom window size](look-and-sound.md#size-the-window) | <kbd>←</kbd> <kbd>→</kbd>, <kbd>↓</kbd> <kbd>↑</kbd> | Adjust width or height by 1 pt. Hold Shift for 10 pt. |
-| Custom window size | <kbd>↵</kbd>, <kbd>Esc</kbd> | Save the size, discard changes |
+| [Custom window size](look-and-sound.md#size-the-window) | <kbd>←</kbd> <kbd>→</kbd>, <kbd>↓</kbd> <kbd>↑</kbd> | Adjust width or height by 1 pt. Hold Shift with an arrow for 10 pt. Move down and move up (⌃J and ⌃K by default) also adjust height by 1 pt. |
+| Custom window size | <kbd>↵</kbd>, <kbd>Esc</kbd> | Save the size and position, or discard both changes |
 | [Ask](ask.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd>, <kbd>⌘N</kbd> | Switch AI, copy the finished answer, start a new question |
 | [Functions](functions.md) | <kbd>⌘N</kbd>, <kbd>⌘E</kbd>, <kbd>⇧⌘H</kbd> | New function, edit, toggle search visibility |
 | Functions | <kbd>⌘⌫</kbd>, <kbd>⌘.</kbd> | Move function to Trash, stop running function |

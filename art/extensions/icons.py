@@ -1,37 +1,21 @@
-"""The icons of the extension store, and the store's own sign for the settings. Usage: icons.py OUT  (writes into the folder OUT; needs rsvg-convert)
+"""Render store icons: python3 art/extensions/icons.py OUT [--razor-only].
 
-They are drawn with ../icons/shape.py, so they belong to the icons of the app: solid, with a bite taken out and blood in the bite.
-An extension's icon brings its own dark tile, because the file cannot follow the theme. The store's sign follows it, like every icon of the app.
+The three Razor SVG masters need only rsvg-convert. The template and
+settings sign also use ../icons/shape.py.
 """
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "icons"))
-from shape import box, circle, cut, drop, fill, grow, red, ring, seg, union, both, Y  # noqa: E402
-
 TILE, EDGE, IVORY, BLOOD = "#0d0c0b", "#34312d", "#f2ede4", "#e8324c"
 
 
-def bitten(body, blood, gap=1.1):
-    return fill(cut(body, grow(blood, gap), k=0.5)) + red(blood)
-
-
-def icons():
-    top = box(5.0, 1.6, 19.0, 16.6, 3.4)
-    key = union(top, cut(box(1.6, 3.2, 22.4, 22.4, 5.0), grow(top, 1.15), box(0, 0, 24, 5.4)))
-    plate = box(3.0, 1.6, 21.0, 22.4, 4.6)
-    slots = union(box(7.0, 5.0, 9.3, 11.0, 0.5), box(14.7, 5.9, 17.0, 11.0, 0.5))
-    foam = union(circle(6.0, 5.9, 2.9), circle(10.4, 4.7, 3.1), circle(14.6, 5.9, 2.8), seg(5.2, 7.0, 15.2, 7.0, 1.7), k=0.5)
-    mug = union(box(4.0, 10.1, 16.4, 22, 2.6), cut(ring(box(12.0, 11.4, 21.0, 19.4, 3.6), 1.25), box(0, 0, 15, 24)))
-    frame = cut(ring(box(3.3, 3.3, 20.7, 20.7, 4.4), 1.3), box(9.3, -2, 14.7, 26, 0), box(-2, 9.3, 26, 14.7, 0))
-    return {
-        "blood-rush": bitten(key, drop(12, 11.0, 2.7, 2.3), 1.05),
-        "ports": bitten(cut(plate, slots), drop(12, 17.6, 2.1, 2.1)),
-        "homebrew": fill(foam) + bitten(mug, drop(10.2, 17.4, 2.0, 2.3)),
-        "_template": fill(frame) + red(drop(12, 13.9, 3.3, 2.2)),
-    }
+def render(out, name, svg):
+    folder = out / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "icon.svg").write_bytes(svg)
+    subprocess.run(["rsvg-convert", "-w", "512", "-h", "512", str(folder / "icon.svg"), "-o", str(folder / "icon.png")], check=True)
 
 
 def store():
@@ -52,10 +36,15 @@ def tile(art, side=17.2):
 
 if __name__ == "__main__":
     out = Path(sys.argv[1])
-    for name, art in icons().items():
-        (out / name).mkdir(parents=True, exist_ok=True)
-        (out / name / "icon.svg").write_text(tile(art))
-        subprocess.run(["rsvg-convert", "-w", "512", "-h", "512", str(out / name / "icon.svg"), "-o", str(out / name / "icon.png")], check=True)
+    for name in ("ports", "blood-rush", "homebrew"):
+        render(out, name, Path(__file__).with_name(name + ".svg").read_bytes())
+    if sys.argv[2:] == ["--razor-only"]:
+        sys.exit(0)
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "icons"))
+    from shape import box, circle, cut, drop, fill, grow, red, ring, union, both, Y
+    frame = cut(ring(box(3.3, 3.3, 20.7, 20.7, 4.4), 1.3), box(9.3, -2, 14.7, 26, 0), box(-2, 9.3, 26, 14.7, 0))
+    render(out, "_template", tile(fill(frame) + red(drop(12, 13.9, 3.3, 2.2))).encode())
     art = store()
     (out / "store.svg").write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" color="{IVORY}">{art.replace("var(--red)", BLOOD)}</svg>\n')
     (out / "store.blood").write_text('const ART_STORE: str = "' + art.replace('"', '\\"') + '"\n')

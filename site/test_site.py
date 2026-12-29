@@ -37,10 +37,27 @@ def ours(text):
 
 
 class OurMarkdown(unittest.TestCase):
+    def test_formatted_json_keeps_inline_arrays(self):
+        page = ours('```json\n{\n  "show": "list",\n  "items": [{ "title": "Muỗi" }]\n}\n```')
+        self.assertIn('[{ &quot;title&quot;: &quot;Muỗi&quot; }]', re.sub(r"<[^>]+>", "", page))
+        self.assertIn('data-line="{&quot;show&quot;:&quot;list&quot;,&quot;items&quot;:[{&quot;title&quot;:&quot;Muỗi&quot;}]}"', page)
+
+    def test_json_is_indented_but_screens_copy_as_one_line(self):
+        page = ours('```json\n{"show":"list","items":[{"title":"Muỗi <x>"}]}\n```')
+        self.assertIn('\n  &quot;items&quot;', page)
+        self.assertIn('\n      &quot;title&quot;', page)
+        self.assertIn('data-line="{&quot;show&quot;:&quot;list&quot;,&quot;items&quot;:[{&quot;title&quot;:&quot;Muỗi &lt;x&gt;&quot;}]}"', page)
+        self.assertIn('>Copy line</button>', page)
+        self.assertIn('>Copy line</button>', ours('```json\n{"on":"pick","id":"1"}\n```'))
+        manifest = ours('```json\n{"muoi":1}\n```')
+        self.assertIn('\n  &quot;muoi&quot;', manifest)
+        self.assertNotIn('data-line=', manifest)
+
     def test_what_the_docs_use(self):
         for text, html in (
             ("one\ntwo", "<p>one two</p>"),
             ("a **b** *c* `d*e*`", "<p>a <strong>b</strong> <em>c</em> <code>d*e*</code></p>"),
+            ("⇥ or <kbd>⇧⇥</kbd> or `⇥`", "<p><kbd>Tab</kbd> or <kbd>⇧Tab</kbd> or <code>⇥</code></p>"),
             ("press <kbd>⌘↵</kbd> or ⌥M", "<p>press <kbd>⌘↵</kbd> or <kbd>⌥M</kbd></p>"),
             ("a < b & 2 * 3 * 4", "<p>a &lt; b &amp; 2 * 3 * 4</p>"),
             ("[`x`](b.md#c)", '<p><a href="b.md#c"><code>x</code></a></p>'),
@@ -194,6 +211,7 @@ class WholeSite(unittest.TestCase):
                 shutil.copytree(os.path.join(REAL, name), os.path.join(self.root, name), ignore=self.no_art)
             elif name.endswith(".md"):
                 shutil.copy(os.path.join(REAL, name), self.root)
+        shutil.copytree(os.path.join(REAL, "art", "punk"), os.path.join(self.root, "art", "punk"))
         old = build.ROOT, build.HERE, build.history
         self.addCleanup(lambda: [setattr(build, k, v) for k, v in zip(("ROOT", "HERE", "history"), old)])
         build.ROOT, build.HERE, build.history = self.root, os.path.join(self.root, "site"), dict
@@ -238,8 +256,33 @@ class WholeSite(unittest.TestCase):
     def test_is_right_at_a_root_and_in_a_folder(self):
         for address in ("https://example.org", "https://example.org/muoi"):
             self.assertEqual(self.build(address)[1], [])
+            home = self.built("index.html")
+            self.assertIn('id="audio"', home)
+            for name in ("index.html", "docs/index.html", "docs/changelog/index.html",
+                         "store/index.html", "store/ports/index.html", "404.html"):
+                page = self.built(name)
+                self.assertEqual(page.count('<nav aria-label="Site">'), 1, name)
+                header = page.split('<header class="bar">', 1)[1].split("</header>", 1)[0]
+                self.assertIn('class="word"', header)
+                self.assertEqual(re.findall(r'>([^<>]+)</a>', header),
+                                 ["Muỗi", "Docs", "Extensions", "changelog", "☆ Star on GitHub"])
+                self.assertEqual('id="audio"' in header, name == "index.html")
+                self.assertEqual('id="x-find"' in header, name != "index.html")
+                self.assertEqual('id="x-menu"' in header, name == "docs/index.html")
         self.assertFalse(os.path.exists(os.path.join(self.out, "robots.txt")))
         self.assertIn('href="/muoi/docs/"', self.built("404.html"))
+
+    def test_docs_index_opens_only_the_current_group(self):
+        self.assertEqual(self.build()[1], [])
+        page = self.built("docs/list/index.html")
+        index = page.split('id="x-pages"')[1].split('</nav>')[0]
+        self.assertEqual(index.count('<summary>'), 8)
+        self.assertEqual(index.count('<details open>'), 1)
+        self.assertIn('<strong>Setlist</strong>', index)
+        self.assertEqual(index.count('<svg aria-hidden="true"'), 8)
+        self.assertIn('</svg>Use Muỗi<span>21</span></summary>', index.split('<details open>')[1].split('<ul>')[0])
+        self.assertIn('aria-label="Find a guide"', index)
+        self.assertIn('href="/muoi/docs/list/" aria-current="page"><span aria-hidden="true">02</span>', index)
 
     def test_changelog_has_its_own_navigation_at_the_original_address(self):
         self.assertEqual(self.build()[1], [])
@@ -251,7 +294,29 @@ class WholeSite(unittest.TestCase):
         self.assertNotIn('id="x-pages"', page)
         self.assertNotIn('class="near"', page)
         self.assertIn('class="toc"', page)
+        contents = page.split('<details class="toc">', 1)[1].split('</details>', 1)[0]
+        self.assertIn('aria-label="Reading progress"', contents)
+        self.assertIn('<span class="number">01</span> / ', contents)
+        self.assertIn('href="#121"', contents)
         self.assertNotIn(link, self.built("docs/index.html").split('id="x-pages"')[1].split('</nav>')[0])
+
+    def test_preview_has_no_date_and_each_clip_belongs_to_its_version(self):
+        history = self.text("CHANGELOG.md")
+        if "## 1.3.0\n" not in history:
+            history = history.replace("## 1.2.1", "## 1.3.0\n\n- **Notes:** Vim mode.\n\n## 1.2.1", 1)
+            self.put("CHANGELOG.md", history)
+        self.build()
+        page = self.built("docs/changelog/index.html")
+        preview = page.split('<h2 id="130"', 1)[1].split("</section>", 1)[0]
+        self.assertIn(">Preview<", preview)
+        self.assertNotIn("<time", preview)
+        self.assertIn("notes-vim-s.mp4", preview)
+        self.assertIn('class="kind new">New', preview)
+        translate = page.split('<h2 id="120"', 1)[1].split("</section>", 1)[0]
+        self.assertIn('datetime="2026-12-28"', translate)
+        self.assertIn("guide-changelog.mp4", translate)
+        self.assertIn('class="kind fixed">Fixed', translate)
+        self.assertIn('class="kind improved">Improved', translate)
 
     def test_subheadings_do_not_renumber_the_timeline(self):
         self.assertEqual(self.build()[1], [])
@@ -307,6 +372,13 @@ class WholeSite(unittest.TestCase):
         self.put("site/pages.json", json.dumps(pages))
         self.stops('site/pages.json: /docs/: "words" is a list of words')
 
+    def test_notes_keeps_the_opening_demo_and_serves_the_vim_clip(self):
+        self.build()
+        page = self.built("docs/notes/index.html")
+        self.assertIn("/assets/clips/notes.mp4?v=", page)
+        self.assertRegex(page, r'href="/muoi/assets/clips/notes-vim\.mp4\?v=\w+"')
+        self.assertIn("https://example.org/muoi/assets/clips/notes-vim.mp4?v=", self.built("docs/notes.md"))
+
     def test_a_clip_loads_nothing_before_it_is_seen(self):
         pages = json.loads(self.text("site/pages.json"))
         privacy = next(p for g in pages["groups"] for p in g["pages"] if p["at"] == "/docs/privacy/")
@@ -341,6 +413,17 @@ class WholeSite(unittest.TestCase):
             os.rename(self.path("site/clips/" + name), self.path("site/clips/away"))
             self.stops("site/clips/%s: this file is missing" % name)
             os.rename(self.path("site/clips/away"), self.path("site/clips/" + name))
+
+    def test_every_guide_has_a_step_and_a_video(self):
+        self.build()
+        for group in json.loads(self.text("site/pages.json"))["groups"]:
+            for page in group["pages"]:
+                if not page["at"].startswith("/docs/"):
+                    continue
+                with self.subTest(page=page["at"]):
+                    html = self.built(page["at"].lstrip("/") + "index.html")
+                    self.assertIn('<figure class="pic">', html)
+                    self.assertEqual(html.count("<video "), 1)
 
     def test_a_picture_after_a_step(self):
         self.invent("docs/media/steps/a.webp", webp(1120, 1040))
@@ -485,6 +568,18 @@ class WholeSite(unittest.TestCase):
         self.assertEqual(self.build(release=("9.8.7-rc1", 5139867))[1], [])
         self.assertEqual(self.built("index.html").count('<li><a data-release href="' + releases + 'latest">Latest release</a></li>'), 2)
 
+    def test_shared_fonts(self):
+        self.assertEqual(self.build()[1], [])
+        css = self.built("assets/bar.css")
+        licence = self.built("assets/fonts-licence.txt")
+        for face in ("inter", "space-grotesk"):
+            for subset in ("latin", "vietnamese"):
+                name = f"{face}-{subset}.woff2"
+                self.assertIn(f"url({name}?v=", css)
+                self.assertIn(name, licence)
+                with open(os.path.join(self.out, "assets", name), "rb") as font:
+                    self.assertEqual(font.read(4), b"wOF2")
+
     def test_the_check_finds_what_a_build_could_get_wrong(self):
         self.build()
         page = os.path.join(self.out, "docs/privacy/index.html")
@@ -509,7 +604,7 @@ class WholeSite(unittest.TestCase):
             self.assertTrue([w for w in check(self.out, "https://example.org/muoi")[0] if words in w], words)
         with open(page, "w", encoding="utf-8") as f:
             f.write(good)
-        with open(os.path.join(self.out, "assets/reddit.woff2"), "ab") as f:
+        with open(os.path.join(self.out, "assets/inter-latin.woff2"), "ab") as f:
             f.write(b"0" * 600 * 1024)
         self.assertTrue([w for w in check(self.out, "https://example.org/muoi")[0] if "before the first scroll" in w])
 
@@ -518,6 +613,7 @@ class WholeSite(unittest.TestCase):
         with open(self.path("site/home/media/heavy.webp"), "wb") as f:
             f.write(b"0" * 600 * 1024)
         self.assertEqual(self.build()[1], [])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "home/media/heavy.webp")))
         self.put("site/home/home.js", "new Image().src = 'media/heavy.webp';")
         self.assertRegex("\n".join(self.build()[1]), r"^/: a phone loads \d+ KB before the first scroll$")
         self.put("site/home/home.js", "new Image().src = 'media/nothing.webp';")

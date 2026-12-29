@@ -1,9 +1,27 @@
 /// The pictures of extensions: `icon.png` in the folder of each, and those that came with the store's list.
 namespace muoi
 
-const PIC_PX: u64 = 80
+const PIC_PX: u64 = 112
+const STORE_MARK: f32 = 23.0
+const STORE_BADGE: f32 = 42.0
 /// pkg/ui holds 256 images per window, and most of them are app icons.
 const MOST_PICS: u64 = 40
+
+/// Only signed store offers use the bundled art. Local extensions keep their own icon.
+fn store_art(o: Offer) -> str { bundled_art(o.id, o.author, o.version) }
+
+fn bundled_art(id: str, author: str, version: str) -> str {
+    if author == "louishuyng" && version == "1.0" && (id == "blood-rush" || id == "homebrew" || id == "ports") { return id.clone() }
+    ""
+}
+
+fn installed_art(s: State, ext: Extension) -> str {
+    let .Some(i) = owned_at(s, ext.id) else { return "" }
+    if s.ext.owned[i].version != ext.version { return "" }
+    bundled_art(ext.id, ext.author, ext.version)
+}
+
+fn installed_pic(s: State, ext: Extension) -> str { pic_key(ext_pic(ext), "${ext.version} ${installed_art(s, ext)}") }
 
 fn ext_pic(ext: Extension) -> str { "${ext.dir}/icon.png" }
 
@@ -15,19 +33,19 @@ fn pic_of(s: State, key: str) -> ui.ImageId {
     ui.ImageId.none()
 }
 
-fn wanted_pics(s: State) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
+fn wanted_pics(s: State) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
     let named = false
     for r in s.rows { if r.target is .Extension(_) { named = true } }
-    if named || s.view == View.Settings { for e in s.ext.list { out.push((pic_key(ext_pic(e), e.version), ext_pic(e))) } }
-    if s.view == View.Store { for o in s.store.list { out.push((pic_key(icon_file(s.store.dir, o), o.version), icon_file(s.store.dir, o))) } }
+    if named || s.view == View.Settings { for e in s.ext.list { out.push((installed_pic(s, e), ext_pic(e), installed_art(s, e))) } }
+    if s.view == View.Store { for o in s.store.list { out.push((offer_pic(s, o), icon_file(s.store.dir, o), store_art(o))) } }
     out
 }
 
 /// Loads one picture that the panel shows and does not have. True when there was one to load.
 fn load_pic(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Mac, ui.WindowHost } {
     if !s.shown { return false }
-    for (key, path) in move wanted_pics(s) {
+    for (key, path, art) in move wanted_pics(s) {
         let known = false
         for (k, _) in s.store.pics { if k == key { known = true } }
         if known { continue }
@@ -35,7 +53,12 @@ fn load_pic(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Mac, u
             let (_, old) = s.store.pics.remove(0) catch { std.NotFound { .. } => return false }
             release(mut r, old)
         }
-        let rgba = file_rgba(path, PIC_PX, PIC_PX)
+        let rgba: Vec<u8> = []
+        if art.len() > 0 {
+            let root = brand_resources() ?? "."
+            rgba = file_rgba("$root/extensions/$art/icon.png", PIC_PX, PIC_PX)
+        }
+        if rgba.len() == 0 { rgba = file_rgba(path, PIC_PX, PIC_PX) }
         s.store.pics.push((key, if rgba.len() == 0 { ui.ImageId.none() } else { upload(mut r, rgba, PIC_PX) }))
         r.invalidate(Win.Panel)
         return true
@@ -44,14 +67,33 @@ fn load_pic(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Mac, u
 }
 
 /// The picture of an extension, or the sign of all extensions when it has none.
-fn draw_pic(s: State, key: str, large: bool, dim: bool, lk: Look, mut v: ui.View<Msg>) {
+fn draw_pic(s: State, key: str, large: bool, dim: bool, lk: Look, mut v: ui.View<Msg>, points: f32 = 0.0) {
     let image = pic_of(s, key)
     if image.is_none() { draw_icon(s, Icon.Extensions, large, dim, lk, mut v); return }
-    let side = std.f32.round((if large { 32.0 } else { 18.0 }) * lk.k)
+    let side = std.f32.round((if points > 0.0 { points } else if large { 32.0 } else { 18.0 }) * lk.k)
     v.row("pic", ui.Box { style: v.style(ui.Style { radius: side * 0.22, clip_children: true, opacity: if dim { 0.45 } else { 1.0 } }), w: .Fixed(side), h: .Fixed(side) }) { mut v =>
         v.decorative()
         v.image_styled("i", ui.Size { w: side, h: side }, image, ui.StyleId.none())
     }
 }
 
-fn draw_ext_pic(s: State, ext: Extension, large: bool, dim: bool, lk: Look, mut v: ui.View<Msg>) { draw_pic(s, pic_key(ext_pic(ext), ext.version), large, dim, lk, mut v) }
+fn draw_ext_pic(s: State, ext: Extension, large: bool, dim: bool, lk: Look, mut v: ui.View<Msg>) { draw_pic(s, installed_pic(s, ext), large, dim, lk, mut v) }
+
+test "installed store icons match the catalogue without replacing local icons" {
+    let s = test_state([])
+    s.view = View.Settings
+    for id in ["homebrew", "ports", "blood-rush"] {
+        let e = Extension { id: id.clone(), title: "Example", dir: "/example/$id", author: "louishuyng", version: "1.0" }
+        let local = installed_pic(s, e)
+        assert installed_art(s, e) == ""
+        own(mut s, Owned { id: id.clone(), version: "1.0" })
+        s.ext.list = [e.clone()]
+        let pics = wanted_pics(s)
+        assert pics.len() == 1
+        let (key, path, art) = pics[0]
+        assert key == installed_pic(s, e) && key != local && path == ext_pic(e)
+        assert art == id && art == store_art(test_offer(id, "1.0"))
+        e.version = "1.1"
+        assert installed_art(s, e) == ""
+    }
+}

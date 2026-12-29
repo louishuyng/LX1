@@ -59,18 +59,18 @@ flowchart TD
 | `access.blood` | Asking for the Accessibility permission when something needs it, and going back after |
 | `caps.blood` | Making Caps Lock a second ⌥ |
 | `sound.blood` | Which action sounds, and playing it |
-| `veins.blood` | The veins on the first screen: one line for each part of an open app's memory, and a pulse for its CPU |
-| `pour.blood`, `gulp.blood` | The blood that covers a change of theme or window size, and the blood that lets the list out of the compact bar |
+| `veins.blood` | The mascot under the launcher list and its brief hover in animated mode |
+| `compact.blood` | When the compact bar expands to show results |
 
 ### `start/`: the intro
 
 | File | What it holds |
 |---|---|
 | `start.blood` | Which screen is open, what was answered, what each key does, and the words |
-| `start_page.blood` | The intro window, its keyboard controls and layout, and the non-input overlay that hands it off to the panel |
-| `start_shapes.blood` | What the cells become: the word, key caps, folders, blocks and the panel, each as a list of lit cells |
+| `start_page.blood` | The intro window, keyboard controls and layout |
+| `start_shapes.blood` | Shortcut and choice previews |
 | `start_letters.blood` | The signs of the keys on a cap, as a table |
-| `start_cells.blood` | The points that leave one shape and form the next, the picture they make, and the thread that draws it |
+| `setup.blood` | Opening scene and live appearance preview |
 
 ### `look/`: how things are drawn
 
@@ -79,11 +79,11 @@ flowchart TD
 | `look.blood`, `taste.blood` | The colours, font and sizes of a frame, and the themes and sizes the user picks from |
 | `glass.blood` | Every number of the glass look, the background of a window, and the test that its words can be read over any page |
 | `scroll.blood` | How every list scrolls, and which rows show |
-| `flood.blood`, `drop.blood` | The selection every list shares, and the drop that marks a row |
+| `flood.blood`, `drop.blood` | The shared row highlight and its static Rails marker |
 | `keycaps.blood`, `controls.blood` | The one look of a key and of a button, and the switches and choices of settings |
 | `prose.blood` | Drawing Markdown: the lines of an answer and the boxes around code |
-| `icons.blood`, `icon_art.blood` | Muỗi's icons, drawn from SVG in the theme's colours |
-| `art.blood`, `engraving.blood` | Pixel art, and the large engraved mosquito |
+| `icons.blood`, `icon_art.blood` | Razor feature icons, drawn in the theme’s accent |
+| `art.blood`, `mascot.blood`, `dock_brand.blood` | Pixel art, the panel’s mascot texture and the mapping from saved theme to Dock icon |
 | `mesh.blood`, `pictures.blood` | Smooth shapes as triangles, and pictures on their way to the screen |
 
 ### `text/`: text without drawing
@@ -130,8 +130,8 @@ flowchart TD
 | `snippets/fill_page.blood` | The one question about filling in, the apps where Muỗi does not listen, and how both are saved |
 | `snippets/fill_run.blood` | When Muỗi may listen, and doing with macOS what `fill.blood` says. A thread of its own asks an app what stands before the caret |
 | `notes/notes.blood` | Notes as files |
-| `notes/note_rows.blood`, `note_view.blood`, `chart.blood` | The Markdown of a note as rows, drawing them, and Mermaid flowcharts |
-| `notes/notes_page.blood`, `note_keys.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |
+| `notes/note_rows.blood`, `note_syntax.blood`, `note_view.blood`, `chart.blood` | Markdown rows, fenced code highlighting, drawing and Mermaid flowcharts |
+| `notes/notes_page.blood`, `note_keys.blood`, `note_vim.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |
 | `notes/note_window.blood`, `notes_run.blood` | The window that floats, the lists of notes, and what notes need from the main loop |
 | `ai/ai.blood`, `task.blood`, `worker.blood` | One question at a time to either AI, answered by a thread of its own so that the panel never waits |
 | `ai/chat.blood`, `chat_page.blood` | Asking the AI: the talk, what each key does, and how the page is drawn |
@@ -158,7 +158,7 @@ flowchart TD
 - **A shortcut with ⌥ alone is registered system-wide while the panel shows.** An input method would otherwise turn ⌥M into `µ`.
 - **Saved names never change.** `feature_id`, `choice_id`, `action_id` and `taste_id` are keys in the user's settings.
 - **Colours and sizes come from `Look`.** A fixed colour breaks the light theme, and a fixed height breaks 18 pt text.
-- **A new theme or window size waits for the blood.** The page changes `taste`; `change_look` puts it on, as `worn`, when the blood covers the window.
+- **Apply the new look directly.** The page changes `taste`. The main loop calls `change_look` to update `worn` and the panel geometry.
 - **A token never leaves the Keychain and the worker thread.** A Claude key is in state only while its page is open. Neither is in defaults, logs or the arguments of a process.
 - **An extension runs without Muỗi's permissions.** Muỗi starts itself with `--run-extension`, and that process turns into the program after telling macOS that it answers for itself. Never start one in another way.
 - **An extension runs only with the files the user said yes to.** The hash is taken right before each start. Everything about the program happens on its own thread, so the panel never waits for it.

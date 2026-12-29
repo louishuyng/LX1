@@ -2,6 +2,14 @@
 /// is saved without losing one that was made elsewhere.
 namespace muoi
 
+fn note_vim_on(s: State) -> bool { s.choices[NOTE_VIM] == 1 }
+
+fn note_vim_changed(mut s: State) {
+    edit_page(mut s) { mut x => x.pad.settle(); x.pad.group = UndoGroup.Off; x.vim = NoteVim {} }
+    edit_float(mut s) { mut x => x.pad.settle(); x.pad.group = UndoGroup.Off; x.vim = NoteVim {} }
+    s.notes.vim_changed = floats(s)
+}
+
 const NOTE_LIMIT: u64 = 1024 * 1024
 const MOST_NOTES: u64 = 2000
 /// The line beside a title is looked for in this much of a note, on every frame of the list.
@@ -11,12 +19,40 @@ const SAVE_NS: u64 = 700_000_000
 
 /// `file`: its name in the folder. `stamp` and `size`: of the file when `text` was read. `title` and
 /// `flat`: the title, and all of the text as a search sees it.
-pub struct Note { id: u64, file: str, text: str, title: str, flat: str, stamp: i64, size: u64 }
+pub struct Note { id: u64, file: str, text: str, title: str, flat: str, stamp: i64, size: u64, tasks: NoteTasks = NoteTasks {} }
+
+pub struct NoteTasks { any: bool = false, left: u64 = 0 }
+
+fn NoteTasks.count(mut tasks: NoteTasks, done: bool) {
+    tasks.any = true
+    if !done { tasks.left += 1 }
+}
+
+fn NoteTasks.label(tasks: NoteTasks) -> str {
+    if !tasks.any { "" } else if tasks.left == 0 { "done" } else if tasks.left == 1 { "1 task left" } else { "${tasks.left} tasks left" }
+}
+
+/// Closed notes have no layout. Count once when the file changes, not while scrolling.
+fn note_tasks(text: str) -> NoteTasks {
+    let tasks = NoteTasks {}
+    if !std.text.contains(text, "[") { return tasks }
+    let code = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = line_to(text, at)
+        if is_fence(text, at, end) { code = !code } else if !code {
+            let head = line_head(text, at, end)
+            if head.body > head.box && head.number.is_none() { tasks.count(std.text.byte(text, head.box + 1) != 32u8) }
+        }
+        at = end + 1
+    }
+    tasks
+}
 
 /// A note that is open. `base`: what its file held when it was last read or written, and `seen`: the time
 /// and size it had then. `fresh`: it was made here, so its file takes the name of the title. `due`: clock
 /// time to save at, 0 with nothing new.
-pub struct Sheet { id: u64 = 0, file: str = "", pad: Pad = Pad {}, base: str = "", seen: Option<(i64, u64)> = .None, fresh: bool = false, due: u64 = 0, view: SheetView = SheetView {} }
+pub struct Sheet { id: u64 = 0, file: str = "", pad: Pad = Pad {}, base: str = "", seen: Option<(i64, u64)> = .None, fresh: bool = false, due: u64 = 0, view: SheetView = SheetView {}, vim: NoteVim = NoteVim {} }
 
 /// `all`: how many ids were given out. `closed`: sheets that wait to be saved and put away. `say`: what
 /// became of the last save.
@@ -56,7 +92,7 @@ fn slug_of(title: str) -> str {
 
 fn made_note(id: u64, file: str, text: str, stamp: i64, size: u64) -> Note {
     let title = note_title(text)
-    Note { id, file: file.clone(), title: if title.len() > 0 { title } else { std.text.replace(file, ".md", "") }, flat: plain(text), text: text.clone(), stamp, size }
+    Note { id, file: file.clone(), title: if title.len() > 0 { title } else { std.text.replace(file, ".md", "") }, flat: plain(text), text: text.clone(), stamp, size, tasks: note_tasks(text) }
 }
 
 fn Shelf.at(n: Shelf, id: u64) -> Option<u64> {
@@ -374,4 +410,17 @@ test "a search finds words in the title and in the text, without accents" {
     let long = made_note(4, "d.md", "T\none two three four five six seven eight nine ten needle", 0, 0)
     let (part, marks) = note_line(long, ["needle"], 20)
     assert std.text.contains(part, "needle") && columns(part) <= 20 && marks.len() == 6
+}
+
+test "checklist subtitles count tasks once, excluding code, in saved and live notes" {
+    let cases: Vec<(str, str)> = [
+        ("# Plan\n- tea\n```\n- [ ] example\n```", ""),
+        ("- [x] tea\n* [X] eggs", "done"),
+        ("- [x] tea\n  - [ ] milk and a very long line that wraps twice", "1 task left"),
+        ("+ [ ] tea\n- [ ] eggs\n- [x] milk", "2 tasks left")
+    ]
+    for (text, expected) in cases {
+        assert made_note(1, "plan.md", text, 1, 0).tasks.label() == expected
+        assert spread_note(text, set_for(10, .Some(0))).tasks.label() == expected
+    }
 }

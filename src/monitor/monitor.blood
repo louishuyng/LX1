@@ -158,14 +158,25 @@ fn draw_usage(s: State, lk: Look, mut v: ui.View<Msg>) {
                 v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     for seat in shown.seats { if app_of(s.rows[seat.i]) is .Some(a) { usage_row(s, seat.i, a, lk.on_row(seat.i == s.sel && !s.menu.open), mut v) } }
                 }
-                let line = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.4)) })
+                let top: f32 = 0.0
+                for u in s.monitor.usage { top = std.num.max<f32>(top, measure(u, s.monitor.sort)) }
+                let colors: [u32; 3] = if is_light(lk.p) { [0x006957, 0x885200, 0xb12b16] } else { [0x52e3c7, 0xffcb61, 0xff9274] }
+                let lines = [v.style(ui.Style { bg: .Some(c(colors[0])) }), v.style(ui.Style { bg: .Some(c(colors[1])) }), v.style(ui.Style { bg: .Some(c(colors[2])) })]
                 v.col("shares", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.decorative()
                     for seat in shown.seats {
-                        let share = if app_of(s.rows[seat.i]) is .Some(a) { share_of(s, a) } else { 0.0 }
-                        v.col("s${seat.i}", ui.Box { w: .Fill, h: .Fixed(lk.row), justify: .End, pad: ui.Insets { left: 28.0 + TILE * lk.k, bottom: 1.0 } }) { mut v =>
+                        let share: f32 = 0.0
+                        let level = 0u64
+                        if top > 0.0 && app_of(s.rows[seat.i]) is .Some(a) {
+                            if usage_of(s, a) is .Some(k) {
+                                let u = s.monitor.usage[k]
+                                share = measure(u, s.monitor.sort) / top
+                                level = usage_band(u, s.monitor.sort, s.choices)
+                            }
+                        }
+                        v.col("s${seat.i}", ui.Box { w: .Fill, h: .Fixed(lk.row), justify: .End, pad: ui.Insets { left: 28.0 + TILE * lk.k, bottom: 2.0 } }) { mut v =>
                             let w = v.spring("w", share * (list_w(s) - 36.0 - TILE * lk.k), ui.motion.SETTLE)
-                            if w >= 3.0 { v.rect("l", ui.Box { style: line, w: .Fixed(w), h: .Fixed(1.0) }) }
+                            if share > 0.0 && w >= 3.0 { v.rect("l", ui.Box { style: lines[level], w: .Fixed(w), h: .Fixed(2.5) }) }
                         }
                     }
                 }
@@ -181,7 +192,6 @@ fn usage_row(s: State, i: u64, a: u64, lk: Look, mut v: ui.View<Msg>) {
     let value = sorted_text(s, u)
     let app = s.apps[a]
     let fits = std.num.max<f32>(4.0, (list_w(s) - 36.0 - TILE * lk.k) / lk.em - value.len().to_f32() - 1.0).to_u64()
-    let over = s.monitor.sort < 2 && passes(u, s.monitor.sort + 1, s.choices)
     v.row("u$a", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
         v.on_click(.Select(i))
         v.spacer("gut", .Fixed(18.0), .Fixed(1.0))
@@ -189,21 +199,31 @@ fn usage_row(s: State, i: u64, a: u64, lk: Look, mut v: ui.View<Msg>) {
         v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
         if app.name.len() <= fits { name_stamps(app.name, s.rows[i].hits, lk, mut v) } else { v.text("name", cut(app.name, fits), lk.text) }
         v.spacer("fill", .Fill, .Fixed(1.0))
-        v.text("value", value, if over { lk.text } else { lk.muted })
+        v.text("value", value, lk.muted)
         v.spacer("end", .Fixed(8.0), .Fixed(1.0))
     }
 }
 
-/// The app's share of the highest value listed.
-fn share_of(s: State, app: u64) -> f32 {
-    let top: f32 = 0.0
-    for u in s.monitor.usage { top = std.num.max<f32>(top, measure(u, s.monitor.sort)) }
-    if usage_of(s, app) is .Some(k) && top > 0.0 { measure(s.monitor.usage[k], s.monitor.sort) / top } else { 0.0 }
+/// Length is relative to the busiest app. Colour follows the filter threshold.
+fn usage_band(u: Usage, sort: u64, choices: Vec<u64>) -> u64 {
+    if passes(u, sort + 1, choices) { return 2 }
+    let medium = match sort {
+        0 => u.cpu >= choices[HOT].to_f32() * 0.5
+        1 => u.mem >= choices[HEAVY] * 524288
+        _ => u.disk >= 51200.0
+    }
+    if medium { 1 } else { 0 }
 }
 
-fn bug_level(s: State) -> u64 {
-    let .Some(a) = selected_app(s) else { return 0 }
-    std.num.min<u64>(BUG_LEVELS - 1, (share_of(s, a) * (BUG_LEVELS - 1).to_f32() + 0.99).to_u64())
+test "monitor underlines follow half and full thresholds for each resource" {
+    let limits = default_choices()
+    limits[HOT] = 40
+    limits[HEAVY] = 2048
+    for sort in 0..3u64 {
+        assert usage_band(Usage { app: 0, cpu: 19.9, mem: GB - 1, disk: 51199.0 }, sort, limits) == 0
+        assert usage_band(Usage { app: 0, cpu: 20.0, mem: GB, disk: 51200.0 }, sort, limits) == 1
+        assert usage_band(Usage { app: 0, cpu: 40.0, mem: 2 * GB, disk: 102400.0 }, sort, limits) == 2
+    }
 }
 
 const BUG_SIDE: f32 = 78.0
@@ -226,7 +246,7 @@ fn draw_app(s: State, lk: Look, mut v: ui.View<Msg>) {
                 v.text("tag", tag, if tag == FILTERS[1] || tag == FILTERS[2] { lk.text } else { lk.muted })
             }
             v.spacer("fill", .Fill, .Fixed(1.0))
-            let bug = s.bugs[bug_level(s)]
+            let bug = lk.mascot
             if !bug.is_none() { v.image_styled("bug", ui.Size { w: BUG_SIDE, h: BUG_SIDE }, bug, ui.StyleId.none()) }
         }
         if graph_h > 20.0 {

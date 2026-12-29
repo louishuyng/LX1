@@ -39,7 +39,7 @@ Publishing adds `--release FILE`, where the file is GitHub's answer about the ne
 | `frame/` | The HTML around the pages |
 | `site.css`, `site.js` | One stylesheet and one script for all pages |
 | `clips/` | One clip for each feature: `NAME.mp4`, 1080 × 676 at 60 frames a second without sound, and `NAME.webp`, its still |
-| `art/` | Fonts, cut to the letters we use, their licences, the mosquito and the picture for sharing |
+| `art/` | Fonts, cut to the letters we use, their licences, the touch icon and the picture for sharing. The site reads the five stickers and Blood’s small mark from [art/punk](../art/punk/) |
 | `home/` | Home. See below |
 
 ## A page of the docs

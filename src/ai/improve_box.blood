@@ -1,22 +1,11 @@
-/// The small box beside the selected text: Muỗi drinks the words one by one, then writes the better
-/// ones in their place.
+/// The rewrite preview beside the selected text.
 namespace muoi
 
 const BOX_W: f32 = 460.0
 const BOX_LINES: u64 = 9
-/// Room over the first line, where the mosquito flies.
 const BOX_SKY: f32 = 8.0
-/// A sip is a word, or this many bytes of a script without spaces.
-const SIP: u64 = 12
-/// Words behind the mosquito that still show blood.
-const WAKE: u64 = 6
-const SOAK_MS: f32 = 420.0
-/// Quick enough to stay with the words, slow enough to be seen flying home.
-const FLIGHT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.13, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.13, bounce: 0.0 } }
-
-/// What the main loop, which has the clock, tells the box.
 @derive(Copy)
-pub struct Bite { began: u64 = 0, ms: f32 = 0.0, typed: u64 = 0, written: u64 = 0, soak: f32 = 0.0, moved: bool = false }
+pub struct Bite { typed: u64 = 0, moved: bool = false }
 
 /// The rest of improve text, such as signing in, uses the whole panel.
 fn is_box(s: State) -> bool { s.view == View.Improve && is_connected(s) && !s.improve.newcomer && s.access.step != AccessStep.Asking }
@@ -34,11 +23,66 @@ fn box_cols(s: State) -> u64 { std.num.max<f32>(4.0, (box_w(s) - 2.0 * PAD - box
 
 fn is_writing(s: State) -> bool { s.improve.step == Step.Asking && s.improve.new.len() > 0 || s.improve.step == Step.Ready && s.improve.bite.typed < s.improve.new.len() }
 
+/// Display offsets only. Copy, paste and further edits always use the clean reply.
+pub struct RewriteProof {
+    text: str = ""
+    changes: Vec<(u64, u64, bool)> = []
+}
+
+fn mark_rewrite(mut s: State) {
+    s.improve.marks = new_words(s.improve.old, s.improve.new)
+    s.improve.proof = rewrite_proof(s.improve.old, s.improve.new, s.improve.marks)
+}
+
+/// Unmarked words are the anchors from new_words. Walk them once, without a second comparison table.
+fn rewrite_proof(old: str, new: str, marks: Vec<(u64, u64)>) -> RewriteProof {
+    if new.len() == 0 || old == new { return RewriteProof {} }
+    let a = words_of(old)
+    let b = words_of(new)
+    if b.len() == 0 || a.len() > MOST_WORDS || b.len() > MOST_WORDS { return RewriteProof {} }
+    let proof = RewriteProof {}
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    let mark: u64 = 0
+    let at: u64 = 0
+    let extra: u64 = 0
+    while i < a.len() || j < b.len() {
+        let first = j
+        let start = i
+        while j < b.len() && mark < marks.len() && b[j].0 == marks[mark].0 { j += 1; mark += 1 }
+        while i < a.len() && (j == b.len() || old[a[i].0..a[i].1] != new[b[j].0..b[j].1]) { i += 1 }
+        if i > start {
+            let pos = if first < b.len() { b[first].0 } else { b[b.len() - 1].1 }
+            parts.push(new[at..pos].clone())
+            at = pos
+            for k in start..i {
+                if first == b.len() { parts.push(" "); extra += 1 }
+                let size = a[k].1 - a[k].0
+                proof.changes.push((pos + extra, pos + extra + size, true))
+                parts.push(old[a[k].0..a[k].1].clone())
+                extra += size
+                if first < b.len() { parts.push(" "); extra += 1 }
+            }
+        }
+        for k in first..j { proof.changes.push((b[k].0 + extra, b[k].1 + extra, false)) }
+        if j == b.len() { break }
+        i += 1
+        j += 1
+    }
+    parts.push(new[at..new.len()].clone())
+    proof.text = std.text.join(parts, "")
+    proof
+}
+
 /// The text on show, and where the new part of it ends. While Muỗi writes, the old words wait behind.
 fn box_text(s: State) -> (str, u64) {
     if s.improve.step == Step.Failed { return (s.improve.wrong.clone(), 0) }
     if s.improve.new.len() == 0 { return (s.improve.old.clone(), 0) }
-    if !is_writing(s) { return (s.improve.new.clone(), s.improve.new.len()) }
+    if !is_writing(s) {
+        if s.improve.proof.text.len() > 0 { return (s.improve.proof.text.clone(), s.improve.proof.text.len()) }
+        return (s.improve.new.clone(), s.improve.new.len())
+    }
     let new = s.improve.new[0..std.num.min<u64>(s.improve.bite.typed, s.improve.new.len())].clone()
     let old = words_of(s.improve.old)
     let have = words_of(new).len()
@@ -81,50 +125,18 @@ fn place(s: State, center: ui.app.Point) -> ui.app.Point needs { Mac } {
     beside(at, vis, win_w(s), win_h(s))
 }
 
-/// Milliseconds for one sip: a short text takes its time, a long one is drunk faster.
-fn sip_ms(sips: u64) -> f32 { std.num.max<f32>(22.0, std.num.min<f32>(110.0, 1500.0 / std.num.max<u64>(sips, 1).to_f32())) }
-
-fn sips_of(text: str) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    for (from, to) in words_of(text) {
-        let at = from
-        while to - at > SIP * 2 {
-            let end = at + SIP
-            while splits_char(text, end) { end += 1 }
-            out.push((at, end))
-            at = end
-        }
-        out.push((at, to))
-    }
-    out
-}
-
-/// Moves the bite to clock time `now`. True while the box changes by itself.
-fn bite(mut s: State, now: u64) -> bool {
+/// Advance the visible reply by whole characters.
+fn write_rewrite(mut s: State) -> bool {
     if !has_rewrite(s) { return false }
-    if s.improve.step == Step.Asking && s.improve.bite.began == 0 { s.improve.bite.began = now }
-    s.improve.bite.ms = (now - s.improve.bite.began).to_f32() / 1_000_000.0
     let all = s.improve.new.len()
     if s.improve.bite.typed < all {
-        // ChatGPT answers in gulps; the writing evens them out.
         let left = all - s.improve.bite.typed
         let to = if s.reduced { all } else { std.num.min<u64>(all, s.improve.bite.typed + std.num.max<u64>(1, left / 14)) }
         while splits_char(s.improve.new, to) { to += 1 }
         s.improve.bite.typed = to
         return true
     }
-    if s.improve.step == Step.Asking { return !s.reduced }
-    if s.improve.step != Step.Ready || s.improve.bite.soak >= 1.0 { return false }
-    if s.improve.bite.written == 0 { s.improve.bite.written = now }
-    s.improve.bite.soak = if s.reduced { 1.0 } else { std.num.min<f32>(1.0, (now - s.improve.bite.written).to_f32() / 1_000_000.0 / SOAK_MS) }
-    true
-}
-
-/// How a word looks: 0 is full of ink, 1 is drunk dry, and above that it still has blood.
-fn blood_left(i: u64, head: u64, again: bool) -> u64 {
-    if i > head { return if again { 1 } else { 0 } }
-    let behind = head - i
-    if behind < WAKE { 1 + WAKE - behind } else { 1 }
+    false
 }
 
 fn draw_box(s: State, lk: Look, mut v: ui.View<Msg>) {
@@ -144,67 +156,56 @@ fn box_top(s: State, lines: Vec<(u64, u64)>, head: u64) -> u64 {
     0
 }
 
-/// The sip the mosquito is at, and whether every word has been drunk before.
-fn sip_now(s: State, sips: u64) -> (u64, bool) { sip_at(s.improve.bite.ms, sips) }
-
-fn sip_at(ms: f32, sips: u64) -> (u64, bool) {
-    let turn = std.num.max<f32>(0.0, ms / sip_ms(sips)).to_u64()
-    let round = sips + WAKE
-    (turn % round, turn >= round)
-}
-
-/// The byte the mosquito is at, or nothing when it is home.
-fn bite_at(s: State, sips: Vec<(u64, u64)>, split: u64) -> Option<u64> {
-    if is_writing(s) { return .Some(split) }
-    if s.improve.step != Step.Asking || sips.len() == 0 || s.reduced { return .None }
-    let (head, _) = sip_now(s, sips.len())
-    .Some(sips[std.num.min<u64>(head, sips.len() - 1)].0)
-}
-
 fn draw_words(s: State, lk: Look, mut v: ui.View<Msg>) {
     let (text, split) = box_text(s)
     let lines = text_lines(text, box_cols(s))
-    let sips = sips_of(text)
-    let top = box_top(s, lines, bite_at(s, sips, split) ?? 0)
+    let top = box_top(s, lines, split)
     let pieces: Vec<(u64, u64, ui.StyleId, ui.StyleId)> = []
     let none = ui.StyleId.none()
+    let strike = v.style(ui.Style { bg: .Some(c(lk.p.accent)) })
     if s.improve.step == Step.Failed { pieces.push((0, text.len(), lk.accent, none)) } else if is_writing(s) {
         pieces.push((0, split, lk.text, none))
         pieces.push((split, text.len(), lk.muted, none))
-    } else if s.improve.step == Step.Asking && !s.reduced {
-        let f = ui.Font.sized(text_pt(s), FONT)
-        let (head, again) = sip_now(s, sips.len())
-        for i in 0..sips.len() {
-            let left = blood_left(i, head, again)
-            let ink = if left == 0 { lk.text } else if left == 1 { lk.muted } else {
-                let k = (left - 1).to_f32() / WAKE.to_f32()
-                v.style(ui.Style { color: .Some(c(blend(lk.p.muted, linked(lk.p), k))), font: f })
-            }
-            pieces.push((sips[i].0, sips[i].1, ink, none))
-        }
     } else {
-        let mark = v.style(ui.Style { bg: .Some(lk.tint(lk.p.accent, 0.32 * s.improve.bite.soak)), radius: 3.0 })
+        let mark = v.style(ui.Style { bg: .Some(lk.tint(lk.p.accent, 0.32)), radius: 3.0 })
         let at: u64 = 0
-        for (from, to) in s.improve.marks {
+        for (from, to, removed) in s.improve.proof.changes {
             if from > at { pieces.push((at, from, lk.text, none)) }
-            pieces.push((from, to, lk.text, mark))
+            if removed { pieces.push((from, to, lk.muted, strike)) } else { pieces.push((from, to, lk.text, mark)) }
             at = to
         }
         if at < text.len() { pieces.push((at, text.len(), if s.improve.new.len() > 0 { lk.text } else { lk.muted }, none)) }
     }
-    for i in std.num.min<u64>(top, lines.len())..std.num.min<u64>(lines.len(), top + BOX_LINES) {
-        v.row("l$i", ui.Box { w: .Fill, h: .Fixed(box_line_h(s)), align: .Center }) { mut v => draw_pieces(text, lines[i], pieces, none, lk, mut v) }
+    let shift = if s.improve.step == Step.Ready && !is_writing(s) { s.improve.turned } else { 0.0 }
+    let h = std.num.min<u64>(lines.len(), BOX_LINES).to_f32() * box_line_h(s)
+    let end = top + BOX_LINES + (if shift > 0.0 { 1u64 } else { 0u64 })
+    v.list("over", strip(h), slid(Window { seats: [], base: 0.0, shift, loose: 0.0 })) { mut v =>
+        v.col("rows", strip(h + shift)) { mut v =>
+            for i in std.num.min<u64>(top, lines.len())..std.num.min<u64>(lines.len(), end) {
+                v.row("l$i", ui.Box { w: .Fill, h: .Fixed(box_line_h(s)), align: .Center }) { mut v => draw_pieces(text, lines[i], pieces, strike, lk, mut v) }
+            }
+        }
     }
 }
 
-fn draw_pieces(text: str, line: (u64, u64), pieces: Vec<(u64, u64, ui.StyleId, ui.StyleId)>, none: ui.StyleId, lk: Look, mut v: ui.View<Msg>) {
+fn draw_pieces(text: str, line: (u64, u64), pieces: Vec<(u64, u64, ui.StyleId, ui.StyleId)>, strike: ui.StyleId, lk: Look, mut v: ui.View<Msg>) {
     let at = line.0
     for (from, to, ink, under) in pieces {
         if to <= at || from >= line.1 { continue }
         let left = std.num.max<u64>(from, at)
         let right = std.num.min<u64>(to, line.1)
         if left > at { v.text("g$at", shown_text(text, at, left), lk.text) }
-        if under == none { v.text("p$left", shown_text(text, left, right), ink) } else {
+        if under == strike {
+            let word = shown_text(text, left, right)
+            let w = v.measure_text(word, ui.Font.sized(13.0 * lk.k, FONT))
+            v.stack("d$left", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                v.row("old", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.decorative(); v.text("t", word, ink) }
+                v.row("rule", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                    v.decorative()
+                    v.rect("line", ui.Box { style: strike, w: .Fill, h: .Fixed(1.5 * lk.k) })
+                }
+            }
+        } else if under == ui.StyleId.none() { v.text("p$left", shown_text(text, left, right), ink) } else {
             v.row("m$left", ui.Box { style: under, w: .Hug, h: .Hug }) { mut v => v.text("t", shown_text(text, left, right), ink) }
         }
         at = right
@@ -215,28 +216,22 @@ fn draw_pieces(text: str, line: (u64, u64), pieces: Vec<(u64, u64, ui.StyleId, u
 fn draw_biter(s: State, lk: Look, mut v: ui.View<Msg>) {
     if s.taste.mosquito == 2 { return }
     let x: f32 = PAD
-    let y = 10.0 + box_text_h(s) + 1.0 + (head_h(s) - 12.0) / 2.0
-    if has_rewrite(s) {
-        let (text, split) = box_text(s)
-        if bite_at(s, sips_of(text), split) is .Some(at) {
-            let lines = text_lines(text, box_cols(s))
-            let top = box_top(s, lines, at)
-            for i in top..lines.len() {
-                if at > lines[i].1 && i + 1 < lines.len() { continue }
-                let f = ui.Font.sized(text_pt(s), FONT)
-                let to = std.num.max<u64>(lines[i].0, std.num.min<u64>(at, lines[i].1))
-                let progress = ui.clamp01(v.measure_text(shown_text(text, lines[i].0, to), f) / (box_w(s) - 2.0 * PAD - box_lane(s)))
-                x = PAD + 4.0 * progress
-                y = 10.0 + BOX_SKY + (i - top).to_f32() * box_line_h(s) + (box_line_h(s) - 12.0) / 2.0
-                break
-            }
+    let side = MARK_SIDE
+    let y = 10.0 + box_text_h(s) + 1.0 + (head_h(s) - side) / 2.0
+    if has_rewrite(s) && is_writing(s) && !s.reduced {
+        let (text, at) = box_text(s)
+        let lines = text_lines(text, box_cols(s))
+        let top = box_top(s, lines, at)
+        for i in top..lines.len() {
+            if at > lines[i].1 && i + 1 < lines.len() { continue }
+            side = 16.0
+            y = 10.0 + BOX_SKY + (i - top).to_f32() * box_line_h(s) + (box_line_h(s) - side) / 2.0
+            break
         }
     }
-    let left = v.spring("bx", x, FLIGHT)
-    let down = v.spring("by", y, FLIGHT)
-    v.col("biter", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max<f32>(0.0, left), top: std.num.max<f32>(0.0, down) } }) { mut v =>
+    v.col("rewriteMark", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.decorative()
-        mark(lk, mut v)
+        draw_mark(lk, side, mut v)
     }
 }
 
@@ -278,18 +273,89 @@ test "the box stays beside the text and on the screen" {
     assert contains(vis, whole.x, whole.y) && whole.y + 160.0 <= 860.0
 }
 
-test "words lose their blood behind the mosquito" {
-    assert blood_left(5, 3, false) == 0
-    assert blood_left(3, 3, false) == 1 + WAKE
-    assert blood_left(2, 3, false) == WAKE
-    assert blood_left(0, 9, false) == 1
-    assert blood_left(5, 3, true) == 1
+test "waiting for a rewrite leaves the selection still" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.view = View.Improve
+        s.improve.ai.account = Account.In("demo@example.invalid")
+        s.improve.newcomer = false
+        s.improve.step = Step.Asking
+        s.improve.old = std.text.repeat("original ", 90)
+        assert has_rewrite(s) && !write_rewrite(mut s)
+        let (text, split) = box_text(s)
+        assert text == s.improve.old && split == 0
+        assert box_top(s, text_lines(text, box_cols(s)), split) == 0
+    }
 }
 
-test "a script without spaces is drunk in sips" {
-    let text = "私は昨日新しいコーヒーを買いました ok"
-    let sips = sips_of(text)
-    assert sips.len() > 3
-    for (from, to) in sips { assert !splits_char(text, from) && !splits_char(text, to) }
-    assert text[sips[sips.len() - 1].0..text.len()] == "ok"
+test "a rewrite without spaces streams whole characters and stops at the last one" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.view = View.Improve
+        s.improve.ai.account = Account.In("demo@example.invalid")
+        s.improve.newcomer = false
+        s.improve.old = "original"
+        s.improve.new = "私は昨日新しいコーヒーを買いました ok"
+        s.improve.step = Step.Ready
+        s.reduced = false
+        assert write_rewrite(mut s) && is_writing(s)
+        while write_rewrite(mut s) { assert !splits_char(s.improve.new, s.improve.bite.typed) }
+        assert s.improve.bite.typed == s.improve.new.len() && !is_writing(s)
+        assert !write_rewrite(mut s)
+    }
+}
+
+test "improve proof keeps deleted words out of the replacement" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.improve.old = "The lanterns is ready for dusk."
+        s.improve.new = "The lanterns are ready for dusk."
+        s.improve.step = Step.Ready
+        s.improve.bite.typed = s.improve.new.len()
+        mark_rewrite(mut s)
+        let (text, _) = box_text(s)
+        assert text == "The lanterns is are ready for dusk."
+        assert s.improve.new == "The lanterns are ready for dusk."
+        assert s.improve.marks.len() == 1
+        assert s.improve.proof.changes[0] == (13, 15, true)
+        assert s.improve.proof.changes[1] == (16, 19, false)
+        s.improve.bite.typed = 3
+        let (partial, _) = box_text(s)
+        assert partial == s.improve.old
+        finish(mut s)
+        assert s.improve.proof.text.len() == 0 && s.improve.proof.changes.len() == 0
+    }
+}
+
+test "improve proof aligns repeated words and keeps the spacing around edits" {
+    for (old, new, want) in [
+        ("  rất rất tốt  ", "  rất tốt  ", "  rất rất tốt  "),
+        ("x y z", "x y", "x y z"),
+        ("x y", "a x y b", "a x y b"),
+        ("bỏ chữ cũ", "thêm từ mới", "bỏ chữ cũ thêm từ mới"),
+        ("a b c d e", "a f c g e", "a b f c d g e"),
+        ("日\n月", "日\n星", "日\n月 星")
+    ] {
+        let proof = rewrite_proof(old, new, new_words(old, new))
+        assert proof.text == want
+        let end: u64 = 0
+        for (from, to, _) in proof.changes {
+            assert from >= end && to <= want.len() && !splits_char(want, from) && !splits_char(want, to)
+            end = to
+        }
+    }
+    assert rewrite_proof(std.text.repeat("word ", MOST_WORDS + 1), "word", []).text.len() == 0
+}
+
+test "improve proof scroll reaches deletions beyond the clean reply" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.improve.old = std.text.repeat("removed ", 90)
+        s.improve.new = "Done."
+        s.improve.bite.typed = s.improve.new.len()
+        s.improve.step = Step.Ready
+        mark_rewrite(mut s)
+        turn_improve(mut s, 10000.0)
+        assert s.improve.top > 0 && s.improve.top + BOX_LINES == text_lines(s.improve.proof.text, box_cols(s)).len()
+    }
 }

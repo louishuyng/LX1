@@ -57,6 +57,7 @@ check:
 	$(MAKE) rules
 	$(MAKE) proofs
 	$(MAKE) check-translate
+	python3 tools/test-uninstall.py
 	$(BLOOD) test .
 
 .PHONY: check-translate
@@ -72,12 +73,19 @@ ifeq ($(BLOOD_VERSION),0.0.22)
 else
 	$(BLOOD) build muoi.main -o $(APP)/Contents/MacOS/Muoi
 endif
+	xcrun swiftc -O -parse-as-library -Xlinker -x app/Uninstall.swift -o $(APP)/Contents/MacOS/MuoiUninstall
+	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)/Contents/MacOS/MuoiUninstall
 	mkdir -p $(APP)/Contents/PlugIns/Translate.bundle/Contents/MacOS
 	cp app/Translate.plist $(APP)/Contents/PlugIns/Translate.bundle/Contents/Info.plist
-	xcrun swiftc -target $(shell uname -m)-apple-macosx15.0 -O -parse-as-library -Xlinker -bundle -module-name MuoiTranslate app/Translate.swift -o $(APP)/Contents/PlugIns/Translate.bundle/Contents/MacOS/Translate
+	xcrun swiftc -target $(shell uname -m)-apple-macosx15.0 -O -parse-as-library -Xlinker -x -Xlinker -bundle -module-name MuoiTranslate app/Translate.swift -o $(APP)/Contents/PlugIns/Translate.bundle/Contents/MacOS/Translate
 	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)/Contents/PlugIns/Translate.bundle
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
+	cp art/icons/M[67]?-app.png art/icons/M[67]?-head.png art/icons/M[67]?-body.png $(APP)/Contents/Resources/
+	for id in blood-rush homebrew ports; do \
+		mkdir -p "$(APP)/Contents/Resources/extensions/$$id" && \
+		cp "extensions/$$id/icon.png" "$(APP)/Contents/Resources/extensions/$$id/" || exit 1; \
+	done
 	cp app/emoji.tsv app/Unicode-LICENSE.txt $(APP)/Contents/Resources/
 	rm -rf $(APP)/Contents/Resources/sounds
 	cp -R app/sounds $(APP)/Contents/Resources/sounds

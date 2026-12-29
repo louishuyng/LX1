@@ -20,8 +20,8 @@ fn translation_service() -> Option<Obj> needs { Mac, Drag, Keys } {
 }
 
 fn take_ended_translation(mut s: State, quitting: bool) -> Option<Obj> {
-    if quitting || !s.shown || s.done || !translating(s) {
-        if s.translator.is_none() && !quitting { return .None }
+    if quitting || !s.shown || s.done || (!translating(s) && !translation_settings_open(s)) {
+        if s.translator.is_none() && !quitting && !s.translate.languages_failed { return .None }
         s.translate = Translation {}
     } else if s.translate.finish_previous {
         // Two view changes can arrive in one turn. Keep the new edit, not the old selection.
@@ -230,6 +230,7 @@ test "translate origin requires a hidden panel shortcut and forgets an escaped r
 
 fn capture_translation(mut s: State) needs { Board, Ax, Mac, Drag, Keys, std.sys.Clock } {
     if s.translate.finish_previous { finish_ended_translation(mut s, false) }
+    if !s.translate_prefs.selected { s.access.translation = TranslationOrigin.None; return }
     if s.access.translation == TranslationOrigin.None { return }
     if Ax.secret_typing() { s.access.translation = TranslationOrigin.None; s.translate.status = "password fields stay private"; return }
     let .Some(app) = Board.frontmost(Board.workspace(Board.workspace_class())) else { s.access.translation = TranslationOrigin.None; return }
@@ -247,7 +248,7 @@ fn capture_translation(mut s: State) needs { Board, Ax, Mac, Drag, Keys, std.sys
 
 fn send_translation(service: Obj, t: Translation) -> bool needs { Mac } {
     let preparing = t.work == TranslationWork.Preparing
-    let .Some(source) = ns(if preparing { t.detected } else { t.source }) else { return false }
+    let .Some(source) = ns(if preparing { t.detected } else if t.reversed_from != "" { t.reversed_from } else { t.source }) else { return false }
     defer Mac.release(source)
     let .Some(target) = ns(t.target) else { return false }
     defer Mac.release(target)
@@ -282,6 +283,19 @@ test "translation copies only on request to a named fixture board" {
 
 // Copy and Swap appear above the language actions when a reply arrives.
 fn accept_translation_reply(mut s: State, reply: str, language: str) {
+    if s.translate.work == TranslationWork.Waiting && language != "" {
+        // The bridge reports detection before rejecting an identical pair.
+        if s.translate.source == "" && language == s.translate.target && s.translate.reversed_from == "" && reply == "#reverse" {
+            s.translate.reversed_from = language.clone()
+            s.translate.target = reverse_target(language, s.last_translation_source)
+            s.translate.work = TranslationWork.Delay
+            s.translate.due = 1
+            return
+        }
+        if reply.starts_with("=") && reply.len() > 1 && language != s.translate.target && s.translate.reversed_from == "" {
+            s.last_translation_source = language.clone()
+        }
+    }
     let before = if s.menu.open { menu_rows(s) } else { [] }
     receive_translation(mut s.translate, reply, language)
     if s.menu.sel >= before.len() { return }
@@ -290,6 +304,59 @@ fn accept_translation_reply(mut s: State, reply: str, language: str) {
     for i in 0..rows.len() {
         if rows[i].0 == selected { s.menu.sel = i; return }
     }
+}
+
+test "translation defaults apply on each open without touching the clipboard or requesting disabled capture" {
+    let s = translation_state()
+    open_view(mut s, View.Translate)
+    assert s.translate.source == "" && s.translate.target == "vi"
+    s.translate_prefs.selected = false
+    s.translate_prefs.source = "fr"
+    s.translate_prefs.target = "ja"
+    open_view(mut s, View.Open)
+    s.shown = false
+    on(mut s, .Summon(View.Translate), mut ui.Cmds.new<Msg>())
+    assert s.access.translation == TranslationOrigin.None && s.next == View.Translate
+    open_view(mut s, s.next)
+    assert s.translate.source == "fr" && s.translate.target == "ja" && s.translate.copy == ""
+    s.translate.work = TranslationWork.Waiting
+    accept_translation_reply(mut s, "!change the target language", "ja")
+    assert s.translate.work == TranslationWork.Idle && s.translate.target == "ja"
+}
+
+test "translation reverses only auto detection and restores the preferred target on edits" {
+    let s = translation_state()
+    for target in ["vi", "en"] {
+        s.translate_prefs.target = target.clone()
+        open_view(mut s, View.Translate)
+        s.translate.work = TranslationWork.Waiting
+        accept_translation_reply(mut s, "#reverse", target)
+        assert s.translate.work == TranslationWork.Delay && s.translate.target != target
+        assert s.translate.target == (if target == "vi" { "en" } else { "vi" })
+    }
+    s.translate_prefs.target = "vi"
+    open_view(mut s, View.Translate)
+    s.translate.work = TranslationWork.Waiting
+    accept_translation_reply(mut s, "=Chào", "ja")
+    open_view(mut s, View.Open)
+    open_view(mut s, View.Translate)
+    s.translate.work = TranslationWork.Capture
+    accept_translation_reply(mut s, "Chào", "")
+    assert s.translate.pad.text == "Chào" && s.translate.work == TranslationWork.Delay
+    s.translate.work = TranslationWork.Waiting
+    accept_translation_reply(mut s, "#reverse", "vi")
+    assert s.translate.target == "ja" && s.translate_prefs.target == "vi"
+    s.translate.work = TranslationWork.Waiting
+    accept_translation_reply(mut s, "#missing", "vi")
+    translation_action(mut s.translate, 5)
+    assert s.translate.work == TranslationWork.Preparing
+    accept_translation_reply(mut s, "#installed", "vi")
+    assert s.translate.target == "ja" && s.translate.work == TranslationWork.Delay
+    s.translate.work = TranslationWork.Waiting
+    accept_translation_reply(mut s, "=こんにちは", "vi")
+    assert s.last_translation_source == "ja" && s.translate.copy == ""
+    edit_translation(mut s, .Write("!"))
+    assert s.translate.target == "vi" && s.translate.result == ""
 }
 
 test "translation reply keeps the selected language action in the open menu" {
@@ -306,6 +373,36 @@ test "translation reply keeps the selected language action in the open menu" {
     }
 }
 
+fn check_translation_access(mut s: State, trusted: bool) {
+    if s.translate.access_checked || !s.translate_prefs.selected || s.access.step != AccessStep.Idle { return }
+    s.translate.access_checked = true
+    if !trusted { need_access(mut s, View.Translate, .None) }
+}
+
+test "translation requests access once per editor and never forces a manual selection read" {
+    let s = translation_state()
+    s.access.app = "/Previous.app"
+    open_view(mut s, View.Translate)
+    check_translation_access(mut s, false)
+    assert s.access.step == AccessStep.Asking && s.access.app == "" && !seat_translation(mut s)
+    assert s.access.translation == TranslationOrigin.None && on_access(mut s, .Escape)
+    check_translation_access(mut s, false)
+    assert seat_translation(mut s) && s.translate_prefs.selected
+    edit_translation(mut s, .Write("Bonjour"))
+    assert s.translate.pad.text == "Bonjour"
+    open_view(mut s, View.Translate)
+    check_translation_access(mut s, false)
+    assert on_access(mut s, .Open) && s.access.step == AccessStep.Leaving
+    return_from_access(mut s)
+    open_view(mut s, View.Translate)
+    check_translation_access(mut s, true)
+    assert seat_translation(mut s) && s.access.translation == TranslationOrigin.None
+    s.translate_prefs.selected = false
+    open_view(mut s, View.Translate)
+    check_translation_access(mut s, false)
+    assert s.access.step == AccessStep.Idle && seat_translation(mut s)
+}
+
 // The shortcut's Boot runs against the previous panel, before the editor has an input route.
 fn seat_translation(mut s: State) -> bool {
     if s.translate.seated || s.access.step != AccessStep.Idle || s.menu.open { return false }
@@ -315,7 +412,14 @@ fn seat_translation(mut s: State) -> bool {
 
 fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Board, Mac, Drag, Keys, ui.WindowHost } {
     finish_ended_translation(mut s, false)
-    if !s.shown || s.done || !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if !s.shown || s.done { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if translation_settings_open(s) { return load_translation_languages(mut s, mut r, now) }
+    if !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.translate_prefs.selected && !s.translate.access_checked && s.access.step == AccessStep.Idle {
+        check_translation_access(mut s, can_paste())
+        if s.access.step == AccessStep.Asking { r.invalidate(Win.Panel) }
+    }
+    if s.access.step != AccessStep.Idle { return ui.app.DEFAULT_IDLE_WAIT_MS }
     if seat_translation(mut s) { let _ = r.send(mut s, Win.Panel, .Boot, on) }
     if s.translate.paste {
         s.translate.paste = false
@@ -335,20 +439,7 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
         s.translate.copy = ""
         r.invalidate(Win.Panel)
     }
-    let wait = ui.app.DEFAULT_IDLE_WAIT_MS
-    if s.access.step == AccessStep.Idle && s.translate.languages.len() == 0 && !s.translate.languages_failed {
-        if s.translate.languages_due == 0 {
-            if s.translator.is_none() { s.translator = translation_service() }
-            s.translate.languages_due = now + 10_000_000_000
-        }
-        if s.translator is .Some(service) && Mac.translation_languages(service) is .Some(rows) {
-            read_translation_languages(mut s.translate, Mac.utf8(rows) ?? "")
-            r.invalidate(Win.Panel)
-        } else if now >= s.translate.languages_due || s.translator.is_none() {
-            s.translate.languages_failed = true
-            r.invalidate(Win.Panel)
-        } else { wait = 25 }
-    }
+    let wait = load_translation_languages(mut s, mut r, now)
     let work = s.translate.work
     if work == TranslationWork.Idle {
         if s.translate.due == 0 && s.translator is .Some(service) { Mac.cancel_translation(service); s.translate.due = 1 }
@@ -408,4 +499,19 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
         r.invalidate(Win.Panel)
     }
     25
+}
+
+fn load_translation_languages(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, Drag, Keys, ui.WindowHost } {
+    if s.access.step != AccessStep.Idle || s.translate.languages.len() > 0 || s.translate.languages_failed { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.translate.languages_due == 0 {
+        if s.translator.is_none() { s.translator = translation_service() }
+        s.translate.languages_due = now + 10_000_000_000
+    }
+    if s.translator is .Some(service) && Mac.translation_languages(service) is .Some(rows) {
+        read_translation_languages(mut s.translate, Mac.utf8(rows) ?? "")
+    } else if now >= s.translate.languages_due || s.translator.is_none() {
+        s.translate.languages_failed = true
+    } else { return 25 }
+    r.invalidate(Win.Panel)
+    ui.app.DEFAULT_IDLE_WAIT_MS
 }

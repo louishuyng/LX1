@@ -2,22 +2,18 @@
 /// its own. The panel stays away until it is over.
 namespace muoi
 
-@derive(Copy, Eq) pub enum StartStep { Off, Intro, Key, Dark, Works, Lost, Files, Raycast }
+@derive(Copy, Eq) pub enum StartStep { Off, Intro, Key, Dark, Works, Lost, Leader, Look, Files, Suggestions, Ai, Raycast }
 
-@derive(Copy, Eq) pub enum StartMsg { Next, Back, Skip, Quit, Up, Down, Pick(u64), Press(Chord), Hold(ui.Mods), Front(bool), Ring(f32, f32) }
+@derive(Copy, Eq) pub enum StartMsg { Next, Back, Skip, Quit, Up, Down, Adjust(u64, bool), Pick(u64), Press(Chord), Hold(ui.Mods), Front(bool) }
 
 /// `one`: opened from the list for one question, and back to the list after it. `chord`: what the user pressed
 /// or said yes to, saved once it came back or the rest is skipped. `why`: why the last press cannot be it.
 /// `until`: when the dark screen ends without the key. `waits`: the files are read when the window is gone,
 /// because the questions of macOS would open behind it. `over`: a step was finished here, now or before.
 /// `changed`: set to save that. `frame`: the display it covers, looked at again at `looks`. `front`: it has the
-/// keyboard. `seen`: it had it once. `high`: it lies over the menu bar. `said`: what VoiceOver read last.
-/// `flow`: which way the cells go to the next screen. `stands`: the cells have their shape. `drew`: the window was
-/// there for a turn, so its words can come, and the thread of the cells may have memory to give back. `ring`: a
-/// click, in points. `flies`: 1 when the cells are to leave for the panel, then the time they left. `hurry`: a key
-/// was pressed meanwhile. `aloft`: seconds since. `brings`: the page where things from Raycast come in. While that
-/// is none, nobody is asked about Raycast.
-pub struct Start { step: StartStep = StartStep.Off, one: bool = false, chord: Option<Chord> = .None, works: bool = false, lost: bool = false, tried: Vec<str> = [], held: ui.Mods = ui.Mods {}, why: str = "", until: Option<u64> = .None, row_lost: u64 = 0, row_files: u64 = 0, row_bring: u64 = 0, waits: bool = false, quits: bool = false, over: bool = false, plain_open: bool = false, changed: bool = false, frame: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, looks: u64 = 0, front: bool = false, seen: bool = false, level_set: bool = false, raise: bool = false, said: Vec<str> = [], flow: Way = Way.On, stands: bool = false, drew: bool = false, ring: Option<(f32, f32)> = .None, flight: Option<StartFlight> = .None, flies: u64 = 0, hurry: bool = false, aloft: f32 = 0.0, brings: Option<View> = .Some(View.Import) }
+/// keyboard. `seen`: it had it once. `said`: what VoiceOver read last.
+/// `drew`: the window had its first turn. `brings`: where to import from Raycast, or none to skip the question.
+pub struct Start { setup: Setup = Setup {}, step: StartStep = StartStep.Off, one: bool = false, chord: Option<Chord> = .None, works: bool = false, lost: bool = false, tried: Vec<str> = [], held: ui.Mods = ui.Mods {}, why: str = "", until: Option<u64> = .None, row_lost: u64 = 0, row_files: u64 = 0, row_bring: u64 = 0, waits: bool = false, quits: bool = false, over: bool = false, plain_open: bool = false, changed: bool = false, frame: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, looks: u64 = 0, front: bool = false, seen: bool = false, level_set: bool = false, raise: bool = false, said: Vec<str> = [], drew: bool = false, brings: Option<View> = .Some(View.Import) }
 
 /// The dark screen waits this long for the key.
 const DARK_NS: u64 = 5_000_000_000
@@ -108,6 +104,71 @@ fn start_refusal(s: State, c: Chord) -> Option<str> {
     if link_with(s, c, 0) is .Some(name) { .Some("${start_key(c)} is used by ${cut(name, 24)}.") } else { .None }
 }
 
+/// Images belong to the intro window. Never pass panel texture IDs to it.
+pub struct Setup {
+    row: u64 = 0
+    leader: Option<u64> = .None
+    suggestions: Option<bool> = .None
+    connect: bool = false
+    ai_shown: bool = false
+    heads: Vec<ui.ImageId> = []
+    sample: Vec<ui.ImageId> = []
+    sample_key: Option<(u64, u64, u64)> = .None
+    body: ui.ImageId = ui.ImageId.none()
+    began: Option<u64> = .None
+    elapsed: f32 = 0.0
+    preview_theme: Option<u64> = .None
+    preview_at: u64 = 0
+    lift: f32 = 0.0
+}
+
+const SETUP_ITEMS: [u64; 9] = [STYLE, WINDOW, TEXT, THEME, BACKGROUND, GLASS_GLOW, ICON_COLOUR, ICON_SIZE, MOSQUITO_MODE]
+
+fn setup_value(t: Taste, id: u64) -> str {
+    let value = taste_text(t, id)
+    if id == TEXT { return "$value pt" }
+    if id == WINDOW {
+        let size = requested_size(worn_look(t))
+        return "$value  ${size.w} × ${size.h}"
+    }
+    if id == ICON_SIZE { return "$value  ${ICON_POINTS[t.icon_size].to_u64()} pt" }
+    value
+}
+
+fn choose_setup(mut s: State, id: u64, at: u64) {
+    let .Some(i) = SETUP_ITEMS.find_index(|item| item == id) else { return }
+    s.start.setup.row = i
+    if taste_at(s.taste, id) == at { return }
+    wear(mut s, id, at)
+    s.cue = .Some(Cue.Turn)
+}
+
+test "intro look changes only the current control and never repeats it after the shortcut" {
+    let s = new_start([])
+    let before = s.taste.clone()
+    send_start(mut s, [.Next, .Next])
+    call_start(mut s)
+    send_start(mut s, [.Next, .Next, .Pick(1)])
+    assert s.start.step == StartStep.Look && s.taste == before && !s.taste_changed && start_row(s) == 0
+    for i in 0..SETUP_ITEMS.len() {
+        assert start_row(s) == i
+        send_start(mut s, [.Down])
+        assert s.taste != before && start_row(s) == i
+        send_start(mut s, [.Up])
+        assert s.taste == before
+        send_start(mut s, [.Adjust(i, true)])
+        assert s.taste_changed && s.taste != before
+        send_start(mut s, [.Adjust(i, false)])
+        assert s.taste == before
+        send_start(mut s, [.Next])
+    }
+    assert s.start.step == StartStep.Files
+    send_start(mut s, [.Back])
+    assert s.start.step == StartStep.Look && start_row(s) == SETUP_ITEMS.len() - 1
+    for _ in 0..SETUP_ITEMS.len() { send_start(mut s, [.Back]) }
+    assert s.start.step == StartStep.Leader
+}
+
 /// The words of a screen: its title, its line, and a quieter one.
 struct StartWords { title: str = "", line: str = "", note: str = "" }
 
@@ -120,6 +181,10 @@ fn start_words(s: State) -> StartWords {
         .Dark => StartWords { line: "Press $key to bring this window back", note: "Esc to go back" }
         .Works => StartWords { title: "$key works", line: "It opens Muỗi from any app. You can change it in settings." }
         .Lost => StartWords { title: "$key did not reach Muỗi", line: "Another app may use it." }
+        .Leader => StartWords { title: "Leader key", line: "Choose how Muỗi shortcuts start.", note: s.start.why.clone() }
+        .Look => guide_look_words(SETUP_ITEMS[s.start.setup.row])
+        .Suggestions => StartWords { title: "Suggestions", line: "Show what you open most at the top of the list." }
+        .Ai => StartWords { title: "AI connection", line: if is_connected(s) { "Your account is connected." } else if s.start.setup.ai_shown { "Finish signing in, then continue." } else { "You can connect an account now or later." }, note: s.start.why.clone() }
         .Files => StartWords { title: SAYS[0].clone(), line: SAYS[1].clone() }
         .Raycast => StartWords { title: "Bring things over from Raycast?", line: "Quick links, snippets and scripts can come. Nothing has moved yet." }
     }
@@ -133,6 +198,16 @@ fn start_rows(s: State) -> Vec<(str, str)> {
             out.push(("record a new one", "Muỗi suggests ${start_key(start_offer(s))}"))
             out.push(("try once more", "this window dims again"))
         }
+        .Leader => return guide_leaders(s)
+        .Look => for id in SETUP_ITEMS { out.push((taste_label(id), setup_value(s.taste, id))) }
+        .Suggestions => {
+            out.push(("show suggestions", "put frequent items first"))
+            out.push(("hide suggestions", "leave them out of the list"))
+        }
+        .Ai => {
+            out.push(("continue", "keep your current settings"))
+            if !s.start.setup.ai_shown && !is_connected(s) { out.push(("connect an account", "start sign-in when you choose Next")) }
+        }
         .Files => for i in 0..WHERE.len() { out.push((WHERE[i].clone(), where_about(s, i))) }
         .Raycast => for i in 0..BRING.len { out.push((BRING[i].0.clone(), BRING[i].1.clone())) }
         _ => {}
@@ -143,6 +218,10 @@ fn start_rows(s: State) -> Vec<(str, str)> {
 fn start_row(s: State) -> u64 {
     match s.start.step {
         .Lost => s.start.row_lost
+        .Leader => s.start.setup.leader ?? guide_leader_index(s)
+        .Look => s.start.setup.row
+        .Suggestions => if (s.start.setup.suggestions ?? guide_suggestions(s)) { 0 } else { 1 }
+        .Ai => if s.start.setup.connect && !is_connected(s) { 1 } else { 0 }
         .Files => s.start.row_files
         .Raycast => s.start.row_bring
         _ => 0
@@ -153,19 +232,20 @@ fn pick_start(mut s: State, i: u64) {
     if i >= start_rows(s).len() { return }
     match s.start.step {
         .Lost => s.start.row_lost = i
+        .Leader => { s.start.setup.leader = .Some(i); s.start.why = "" }
+        .Suggestions => s.start.setup.suggestions = .Some(i == 0)
+        .Ai => { s.start.setup.connect = i == 1; s.start.why = "" }
         .Files => s.start.row_files = i
         .Raycast => s.start.row_bring = i
         _ => {}
     }
 }
 
-fn start_to(mut s: State, step: StartStep, flow: Way) {
+fn start_to(mut s: State, step: StartStep) {
     s.start.step = step
-    s.start.flow = flow
     s.start.held = ui.Mods {}
     s.start.why = ""
     s.start.until = .None
-    s.start.stands = false
 }
 
 /// One step is finished, so the next start of Muỗi does not begin again.
@@ -175,11 +255,10 @@ fn finish_step(mut s: State) {
     s.start.changed = true
 }
 
-/// Ends it, and the panel opens on `next`, under the cells that fly there. A folder is asked for without them.
+/// Hand the next opening to the panel.
 fn end_start(mut s: State, next: View) {
     finish_step(mut s)
-    let flies = if s.start.frame.w > 0.0 && !s.files.pick_folder { 1 } else { 0 }
-    s.start = Start { over: true, changed: s.start.changed, frame: s.start.frame, flies, drew: s.start.drew, level_set: s.start.level_set }
+    s.start = Start { over: true, changed: s.start.changed }
     s.next = next
     if s.keys[OPEN] is .None { s.links.say = "Open Muỗi from Applications." }
     s.wanted = true
@@ -203,7 +282,7 @@ fn start_arrived(mut s: State) {
     s.start.lost = false
     save_start_key(mut s)
     finish_step(mut s)
-    start_to(mut s, StartStep.Works, Way.On)
+    start_to(mut s, StartStep.Works)
 }
 
 /// The dark screen ended without the shortcut, or macOS refused it.
@@ -213,29 +292,38 @@ fn start_missed(mut s: State) {
     s.start.works = false
     s.start.lost = true
     s.start.row_lost = 0
-    start_to(mut s, StartStep.Lost, Way.On)
+    start_to(mut s, StartStep.Lost)
 }
 
 fn next_start(mut s: State) {
     match s.start.step {
         .Off | .Dark => {}
-        .Intro => start_to(mut s, StartStep.Key, Way.On)
+        .Intro => start_to(mut s, StartStep.Key)
         .Key => {
             s.start.chord = .Some(start_chord(s))
-            start_to(mut s, if s.start.works { StartStep.Files } else { StartStep.Dark }, Way.On)
+            start_to(mut s, if s.start.works { StartStep.Works } else { StartStep.Dark })
         }
-        .Works => if s.start.one { end_start(mut s, View.Open) } else { start_to(mut s, StartStep.Files, Way.On) }
-        .Lost => if s.start.row_lost == 1 { start_to(mut s, StartStep.Dark, Way.On) } else {
+        .Works => guide_after_works(mut s)
+        .Leader => guide_after_leader(mut s)
+        .Look => if s.start.setup.row + 1 < SETUP_ITEMS.len() {
+            guide_look(mut s, s.start.setup.row + 1)
+        } else { start_to(mut s, StartStep.Files) }
+        .Lost => if s.start.row_lost == 1 { start_to(mut s, StartStep.Dark) } else {
             s.start.chord = .None
-            start_to(mut s, StartStep.Key, Way.On)
+            start_to(mut s, StartStep.Key)
         }
         .Files => {
             if where_now(s) != .Some(s.start.row_files) { s.start.waits = true }
             choose_where(mut s, s.start.row_files)
-            if s.start.row_files == CHOSEN && s.files.roots.len() == 0 { s.files.pick_folder = true }
+            s.files.pick_folder = s.start.row_files == CHOSEN && s.files.roots.len() == 0
             finish_step(mut s)
-            if s.start.one || !asks_raycast(s) { end_start(mut s, View.Open) } else { start_to(mut s, StartStep.Raycast, Way.On) }
+            if s.start.one { end_start(mut s, View.Open) } else { start_to(mut s, StartStep.Suggestions) }
         }
+        .Suggestions => {
+            if s.start.setup.suggestions is .Some(enabled) && enabled != guide_suggestions(s) { guide_set_suggestions(mut s, enabled) }
+            start_to(mut s, StartStep.Ai)
+        }
+        .Ai => guide_after_ai(mut s)
         .Raycast => end_start(mut s, if s.start.row_bring == 0 { s.start.brings ?? View.Open } else { View.Open })
     }
 }
@@ -244,10 +332,16 @@ fn back_start(mut s: State) {
     match s.start.step {
         .Off => {}
         .Intro => skip_start(mut s)
-        .Key => if s.start.one { skip_start(mut s) } else { start_to(mut s, StartStep.Intro, Way.Back) }
-        .Dark | .Works | .Lost => start_to(mut s, StartStep.Key, Way.Back)
-        .Files => if s.start.one { skip_start(mut s) } else { start_to(mut s, StartStep.Key, Way.Back) }
-        .Raycast => start_to(mut s, StartStep.Files, Way.Back)
+        .Key => if s.start.one { skip_start(mut s) } else { start_to(mut s, StartStep.Intro) }
+        .Dark | .Works | .Lost => start_to(mut s, StartStep.Key)
+        .Leader => start_to(mut s, StartStep.Works)
+        .Look => if s.start.setup.row > 0 {
+            guide_look(mut s, s.start.setup.row - 1)
+        } else { start_to(mut s, StartStep.Leader) }
+        .Files => if s.start.one { skip_start(mut s) } else { guide_look(mut s, SETUP_ITEMS.len() - 1) }
+        .Suggestions => start_to(mut s, StartStep.Files)
+        .Ai => { s.start.setup.connect = false; start_to(mut s, StartStep.Suggestions) }
+        .Raycast => start_to(mut s, StartStep.Ai)
     }
 }
 
@@ -265,7 +359,7 @@ fn press_start(mut s: State, c: Chord) {
     s.start.chord = .Some(c)
     s.start.works = false
     s.start.lost = false
-    start_to(mut s, StartStep.Key, Way.Soft)
+    start_to(mut s, StartStep.Key)
 }
 
 fn on_start(mut s: State, m: StartMsg) {
@@ -275,27 +369,26 @@ fn on_start(mut s: State, m: StartMsg) {
         .Back => back_start(mut s)
         .Skip => skip_start(mut s)
         .Quit => s.start.quits = true
-        .Up => if i > 0 { pick_start(mut s, i - 1) }
-        .Down => pick_start(mut s, i + 1)
+        .Up => if s.start.step == StartStep.Look { adjust_setup(mut s, i, false) } else if i > 0 { pick_start(mut s, i - 1) }
+        .Down => if s.start.step == StartStep.Look { adjust_setup(mut s, i, true) } else { pick_start(mut s, i + 1) }
+        .Adjust(row, next) => adjust_setup(mut s, row, next)
         .Pick(k) => pick_start(mut s, k)
         .Press(c) => press_start(mut s, c)
         .Hold(mods) => if s.start.step == StartStep.Key { s.start.held = mods }
-        .Ring(x, y) => if s.start.step != StartStep.Dark { s.start.ring = .Some((x, y)) }
         .Front(on) => { s.start.front = on; if on { s.start.seen = true } }
     }
 }
 
 /// Whether the first start took `msg`. Nothing else may open the panel meanwhile.
 fn in_start(mut s: State, msg: Msg) -> bool {
-    if !starts(s) {
-        // All of these come by themselves, and the rest are keys and clicks.
-        let itself = msg is .Boot || msg is .Focus(_) || msg is .Tick || msg is .Settle(_) || msg is .Signal || msg is .Start(_) 
-        if msg is .Hold(mods) && mods == NO_KEYS { itself = true }
-        if s.start.flies > 0 && !itself { s.start.hurry = true }
-        return false
-    }
+    if !starts(s) { return false }
     match msg {
         .Start(m) => on_start(mut s, m)
+        .Wear(id, at) => {
+            if s.start.step != StartStep.Look { return false }
+            if id == THEME && at < THEMES.len() { choose_setup(mut s, id, at) }
+            if id == TEXT && at < SIZES.len() { choose_setup(mut s, id, at) }
+        }
         .Toggle => if s.start.step == StartStep.Dark { start_arrived(mut s); s.start.raise = true }
         .Summon(_) | .EmptyTrash => {}
         _ => return false
@@ -346,9 +439,14 @@ test "a new Mac goes through every screen, and the panel opens at the end" {
     call_start(mut s)
     assert s.start.step == StartStep.Works && start_words(s).title == "⌥⇧Space works"
     assert s.keys[OPEN] == .Some(start_chord(s)) && s.keys_changed && s.start.over && s.start.changed
-    send_start(mut s, [.Next])
+    walk_to_files(mut s)
     assert start_rows(s)[0] == ("home, without three folders", "not Desktop, Documents, Downloads") && start_rows(s).len() == 4
     send_start(mut s, [.Next])
+    assert s.start.step == StartStep.Suggestions && start_rows(s).len() == 2
+    send_start(mut s, [.Next])
+    assert s.start.step == StartStep.Ai && start_row(s) == 0 && s.improve.account == AccountAsk.None
+    send_start(mut s, [.Next])
+    assert s.improve.account == AccountAsk.None
     assert s.start.step == StartStep.Raycast && s.choices[FILES_ASKED] == ANSWERED && s.prefs_changed && !s.wanted
     send_start(mut s, [.Down, .Next])
     assert !starts(s) && s.wanted && s.next == View.Open && s.links.say == "" && s.start.changed
@@ -358,7 +456,7 @@ test "without Raycast there is no question about it, and with it the panel can o
     let s = new_start(["Clock"])
     assert start_key(start_chord(s)) == "⌥Space"
     s.start.step = StartStep.Files
-    send_start(mut s, [.Next])
+    send_start(mut s, [.Next, .Next, .Next])
     assert !starts(s) && s.wanted
     let r = new_start(["Raycast"])
     r.start.step = StartStep.Raycast
@@ -368,22 +466,29 @@ test "without Raycast there is no question about it, and with it the panel can o
     let none = new_start(["Raycast"])
     none.start.brings = .None
     none.start.step = StartStep.Files
-    send_start(mut none, [.Next])
+    send_start(mut none, [.Next, .Next, .Next])
     assert !starts(none) && none.wanted && none.next == View.Open
 }
 
 test "back goes to the screen before, and on the first one it skips" {
     let s = new_start(["Raycast"])
-    for (from, to) in [(StartStep.Raycast, StartStep.Files), (StartStep.Files, StartStep.Key), (StartStep.Lost, StartStep.Key), (StartStep.Works, StartStep.Key), (StartStep.Dark, StartStep.Key), (StartStep.Key, StartStep.Intro), (StartStep.Intro, StartStep.Off)] {
+    for (from, to) in [(StartStep.Raycast, StartStep.Ai), (StartStep.Ai, StartStep.Suggestions), (StartStep.Suggestions, StartStep.Files), (StartStep.Files, StartStep.Look), (StartStep.Leader, StartStep.Works), (StartStep.Lost, StartStep.Key), (StartStep.Works, StartStep.Key), (StartStep.Dark, StartStep.Key), (StartStep.Key, StartStep.Intro), (StartStep.Intro, StartStep.Off)] {
         s.start.step = from
         send_start(mut s, [.Back])
         assert s.start.step == to
+        if from == StartStep.Files {
+            for i in 0..SETUP_ITEMS.len() {
+                assert s.start.step == StartStep.Look && start_row(s) == SETUP_ITEMS.len() - 1 - i
+                send_start(mut s, [.Back])
+            }
+            assert s.start.step == StartStep.Leader
+        }
     }
     assert s.wanted && s.start.over
 }
 
 test "skip leaves from every screen and answers nothing" {
-    for step in [StartStep.Intro, StartStep.Key, StartStep.Lost, StartStep.Files, StartStep.Raycast] {
+    for step in [StartStep.Intro, StartStep.Key, StartStep.Lost, StartStep.Leader, StartStep.Look, StartStep.Files, StartStep.Suggestions, StartStep.Ai, StartStep.Raycast] {
         let s = new_start(["Raycast"])
         s.start.step = step
         send_start(mut s, [.Skip])
@@ -437,7 +542,7 @@ test "a new one is another than the one that failed" {
 test "only the shortcut on trial is held, only in the dark, and nothing else opens the panel" {
     let s = new_start([])
     let cmds = ui.Cmds.new<Msg>()
-    for step in [StartStep.Intro, StartStep.Key, StartStep.Works, StartStep.Lost, StartStep.Files] {
+    for step in [StartStep.Intro, StartStep.Key, StartStep.Works, StartStep.Lost, StartStep.Leader, StartStep.Look, StartStep.Files, StartStep.Suggestions, StartStep.Ai] {
         s.start.step = step
         for key in 0..ACTION_COUNT { assert global_chord(s, bindings(s), key) is .None }
         call_start(mut s)
@@ -478,7 +583,7 @@ test "no system command starts while the first start shows" {
         s.done = false
         // Nor on any of its screens, in the dark too.
         s.shown = false
-        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Files, StartStep.Raycast] {
+        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Leader, StartStep.Look, StartStep.Files, StartStep.Suggestions, StartStep.Ai, StartStep.Raycast] {
             s.start.step = step
             on(mut s, .EmptyTrash, mut cmds)
             assert !s.trash.request_count && !system_session_accepts(s, s.trash.epoch)
@@ -645,7 +750,8 @@ test "a previously used 1.0.0 keeps its saved answers through the intro" {
         else {
             send_start(mut s, [.Next, .Next])
             call_start(mut s)
-            send_start(mut s, [.Next, .Next])
+            walk_to_files(mut s)
+            send_start(mut s, [.Next, .Next, .Next])
             choices[FILES_ASKED] = ANSWERED
         }
         assert !starts(s) && s.start.over && s.start.changed
@@ -679,7 +785,8 @@ test "shown again it starts from what holds now, and walking through changes not
     send_start(mut s, [.Next, .Next])
     assert start_chord(s) == mine
     call_start(mut s)
-    send_start(mut s, [.Next, .Next, .Next])
+    walk_to_files(mut s)
+    send_start(mut s, [.Next, .Next, .Next, .Next])
     assert !starts(s) && s.keys == keys && s.choices == choices && s.features == features && !s.keys_changed && !s.start.changed
     send_start(mut left, [.Next, .Skip])
     assert left.keys == keys && left.choices == choices && !left.keys_changed
@@ -710,7 +817,7 @@ test "a question that waited goes back to the list after its answer" {
 test "macOS is asked for no folder while the window is in front" {
     let s = new_start(["Raycast"])
     s.start.step = StartStep.Files
-    send_start(mut s, [.Down, .Next])
+    send_start(mut s, [.Down, .Next, .Next, .Next])
     assert s.start.step == StartStep.Raycast && s.choices[FOLDERS] == ALL_OF_HOME && told_of(s) == Told.Off
     send_start(mut s, [.Next])
     assert told_of(s) != Told.Off
@@ -722,7 +829,7 @@ test "macOS is asked for no folder while the window is in front" {
     assert starts(s) && told_of(s) == Told.Off
     let c = new_start([])
     c.start.step = StartStep.Files
-    send_start(mut c, [.Down, .Down, .Down, .Down, .Up, .Next])
+    send_start(mut c, [.Down, .Down, .Down, .Down, .Up, .Next, .Next, .Next])
     assert c.choices[FOLDERS] == CHOSEN && c.files.pick_folder
 }
 
@@ -780,7 +887,7 @@ test "with Raycast on the Mac the last question comes by itself, and its first a
         if again { start_again(mut s) } else { begin_start(mut s) }
         assert asks_raycast(s)
         s.start.step = StartStep.Files
-        send_start(mut s, [.Next])
+        send_start(mut s, [.Next, .Next, .Next])
         assert s.start.step == StartStep.Raycast && s.start.row_bring == 0
         send_start(mut s, [.Next])
         assert !starts(s) && s.wanted && s.next == View.Import

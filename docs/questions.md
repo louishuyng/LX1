@@ -6,6 +6,8 @@ Use these answers to decide what to try next in Muỗi.
 
 Option is the leader key, the modifier that starts shortcuts such as <kbd>⌥M</kbd> for Monitor. It does not open Muỗi by itself. The shortcut that opens Muỗi is the one you chose in the [intro](install.md#the-first-start). To see or change it, look under *general* in settings.
 
+![Clipboard has ⌥V in Shortcuts. Press the two keys together.](media/steps/settings-shortcuts.webp)
+
 ## Can Muỗi search inside a file?
 
 File search matches names, not contents. For notes, search from [Notes](notes.md) to match text as well as titles.

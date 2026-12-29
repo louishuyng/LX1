@@ -6,10 +6,12 @@ Press <kbd>⌥M</kbd> from any app, or type `/monitor`, to see which running app
 
 ## Read the list
 
-CPU shows how much processor time the app is using. Memory shows how much memory it holds. Disk shows the rate of reads and writes, not the space the app occupies. A CPU value of *…* means Muỗi needs another reading. The veins on the main screen are lines that represent app memory and pulse with CPU activity.
+CPU shows how much processor time the app is using. Memory shows how much memory it holds. Disk shows the rate of reads and writes, not the space the app occupies. A CPU value of *…* means Muỗi needs another reading.
 
 > [!TIP]
 > CPU is the initial sort. Press <kbd>⌃S</kbd> to cycle through CPU, memory and disk. Press <kbd>Tab</kbd> to cycle through *all apps*, *high cpu*, *high memory*, *using disk* and *idle*. Muỗi does not reorder the list while the action menu is open.
+
+The underline shows the resource you sort by. The busiest app sets the longest line. Teal means below half the threshold, amber means at least half, and coral means at or above it. CPU and memory use your Monitor settings. Disk uses 100 KB/s. The outline marks the selected app.
 
 ## Compare with Activity Monitor
 

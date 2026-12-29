@@ -30,4 +30,5 @@ Two skills hold the steps. Read the one that fits before you start:
 - Run `make check`, or `make check-extension id=…` for an extension.
 - Run `make budget` when you touched search or added code of some size. Never raise a number in `bench/budget.txt` or delete a test to get past it: say what it costs and let the maintainer decide.
 - Say what you could not check. How a key press feels is for a person to try in the installed app.
-- Leave commits, pushes, releases and `make install` to the person you work for.
+- Leave commits, pushes and releases to the maintainer unless they explicitly authorise you to perform those actions for a named version. That authorisation applies only to that version. Follow the [release checklist](CONTRIBUTING.md#release), including all required reviews, checks and signing steps.
+- Leave `make install` to the maintainer.

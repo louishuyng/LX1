@@ -13,19 +13,17 @@ const HEAD_LINE: f32 = 0.30
 const ROW_RIM: f32 = 1.6
 const ROW_BAND: f32 = 4.0
 const BAND_BLOOD: f32 = 0.22
-/// The outer points of the panel, where macOS 26 bends the light and only a little tint may lie.
-const CUT: f32 = 3.0
-const CUT_TINT: f32 = 0.10
+
 const GLASS_IN_NS: f32 = 200_000_000.0
 
 /// A glass of macOS. `list` and `note`: how much of the theme's background lies over it. `dark` and `light`:
 /// the greys that a black, a middle and a white page become behind it, in dark and in light themes.
 @derive(Copy)
-struct Pane { list: f32, note: f32, cut: bool, dark: [f32; 3], light: [f32; 3] }
+struct Pane { list: f32, note: f32, dark: [f32; 3], light: [f32; 3] }
 
 /// Before macOS 26 the blur does not dim the page, so more tint lies over it.
 fn pane_of(liquid: bool) -> Pane {
-    if liquid { Pane { list: 0.55, note: 0.70, cut: true, dark: [15.0, 60.0, 94.0], light: [179.0, 219.0, 250.0] } } else { Pane { list: 0.84, note: 0.90, cut: false, dark: [0.0, 128.0, 255.0], light: [0.0, 128.0, 255.0] } }
+    if liquid { Pane { list: 0.55, note: 0.70, dark: [15.0, 60.0, 94.0], light: [179.0, 219.0, 250.0] } } else { Pane { list: 0.84, note: 0.90, dark: [0.0, 128.0, 255.0], light: [0.0, 128.0, 255.0] } }
 }
 
 /// A note can float for hours, so its window can be made solid on its own.
@@ -71,29 +69,40 @@ fn see_through(rgb: u32, a: f32) -> ui.Color {
     ui.Color { r: to_linear(channel(rgb, 16u32) / 255.0 * a) / a, g: to_linear(channel(rgb, 8u32) / 255.0 * a) / a, b: to_linear(channel(rgb, 0u32) / 255.0 * a) / a, a }
 }
 
-/// macOS supplies the glass edge. Only the optional theme glow sits over the tint.
-fn draw_pane(h: f32, cut: bool, lk: Look, mut v: ui.View<Msg>) {
+/// Bone lets a fifth as much desktop through, keeping the cream warm over black.
+fn glass_tint(p: Paint, tint: f32) -> f32 { if is_light(p) { 1.0 - (1.0 - tint) * 0.2 } else { tint } }
+
+fn sample_glow(p: Paint, w: f32, h: f32, spread: f32, mut v: ui.View<Msg>) {
+    let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+    let ink = c(p.accent)
+    v.canvas_static("light", ui.Size { w, h }) { mut cx =>
+        for i in 0..4u64 {
+            let a = spread * i.to_f32() / 4.0
+            let b = spread * (i + 1).to_f32() / 4.0
+            let outer = [pt(a, a), pt(w - a, a), pt(w - a, h - a), pt(a, h - a)]
+            let inner = [pt(b, b), pt(w - b, b), pt(w - b, h - b), pt(b, h - b)]
+            let lo = faint_ink(ink, 0.45 * a * a / (spread * spread))
+            let hi = faint_ink(ink, 0.45 * b * b / (spread * spread))
+            for j in 0..4u64 {
+                let k = (j + 1) % 4
+                cx.tri(outer[j], outer[k], inner[k], lo, lo, hi, sharp)
+                cx.tri(outer[j], inner[k], inner[j], lo, hi, hi, sharp)
+            }
+        }
+    }
+}
+
+/// Use the same tint to the edge so a dark desktop cannot show through as a rim.
+fn draw_pane(h: f32, lk: Look, mut v: ui.View<Msg>) {
     if lk.glass <= 0.0 {
-        v.rect("bg", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0 }), w: .Fill, h: .Fixed(h) })
+        v.rect("bg", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER }), w: .Fill, h: .Fixed(h) })
         return
     }
     v.stack("glass", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
         v.decorative()
-        if cut { v.rect("edge", ui.Box { style: v.style(ui.Style { bg: .Some(see_through(lk.p.bg, 1.0 - (1.0 - CUT_TINT) * lk.glass)), radius: CORNER }), w: .Fill, h: .Fill }) }
-        let inset = if cut { CUT } else { 0.0 }
-        v.stack("in", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(inset, inset) }) { mut v =>
-            v.rect("out", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true, radius: CORNER - inset }), w: .Fill, h: .Fill })
-            v.rect("bg", ui.Box { style: v.style(ui.Style { bg: .Some(see_through(lk.p.bg, lk.cover)), radius: CORNER - inset }), w: .Fill, h: .Fill })
-        }
-        if lk.glow {
-            for i in 0..4u64 {
-                let inset = i.to_f32() * 2.0
-                let strength = 1.0 - i.to_f32() / 4.0
-                let ink = see_through(lk.p.accent, 0.18 * strength * strength * lk.glass)
-                v.stack("glow$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(inset, inset) }) { mut v =>
-                    v.rect("tint", ui.Box { style: v.style(ui.Style { border: .Some(ink), border_w: 2.0, radius: CORNER - inset }), w: .Fill, h: .Fill })
-                }
-            }
+        v.stack("in", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.rect("out", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true, radius: CORNER }), w: .Fill, h: .Fill })
+            v.rect("bg", ui.Box { style: v.style(ui.Style { bg: .Some(see_through(lk.p.bg, lk.cover)), radius: CORNER }), w: .Fill, h: .Fill })
         }
     }
 }
@@ -137,7 +146,7 @@ test "words and the selected row can be read on glass over every grey page" {
         for theme in 0..THEMES.len() {
             let p = paint_of(theme)
             assert contrast(p.ink, GLASS_ROW[theme]) >= 4.5
-            for a in [g.list, g.note] {
+            for a in [g.list, g.note, glass_tint(p, g.list), glass_tint(p, g.note)] {
                 // The words on a key that is not the last one of a shortcut.
                 assert contrast(GLASS_MUTED[theme], blend(g.mid(p, a), p.ink, 0.1)) >= 4.5
                 for grey in 0..256u64 {
@@ -163,8 +172,8 @@ test "a ground without glass is the background of the theme" {
 test "the lines of blood on macOS 26 are the ones that were drawn for it" {
     let p = paint_of(0)
     let low = pane_of(true).low(p, 0.55)
-    assert blend(low, p.ink, LINE) == 0x4f4f4f && blend(low, p.ink, HEAD_LINE) == 0x6a6a6a
-    assert pane_of(true).mid(p, 0.55) == 0x212121
+    assert blend(low, p.ink, LINE) == 0x544f51 && blend(low, p.ink, HEAD_LINE) == 0x706a6a
+    assert pane_of(true).mid(p, 0.55) == 0x242224
 }
 
 test "a pale tint is made darker before it is laid over the glass" {

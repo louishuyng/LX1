@@ -28,7 +28,7 @@ fn actions_for(app: App, live: bool, on: Vec<Feature>) -> Vec<Action> {
     out
 }
 
-fn needs_confirm(a: Action) -> bool { a == Action.ForceQuit || a == Action.Trash || a == Action.ForgetAll || a == Action.DeleteSnippet || a == Action.DeleteLink || a == Action.DropNote || a == Action.UnlearnAll || a == Action.DropFn }
+fn needs_confirm(a: Action) -> bool { a == Action.ForceQuit || a == Action.ForgetAll || a == Action.DeleteSnippet || a == Action.DeleteLink || a == Action.DropNote || a == Action.UnlearnAll || a == Action.DropFn }
 
 fn action_text(s: State, a: Action, armed: bool) -> str {
     match a {
@@ -39,7 +39,8 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Pin => if selected_app(s) is .Some(app) && s.apps[app].pinned { "remove from favorites" } else { "add to favorites" }
         .Quit => "quit"
         .ForceQuit => if armed { "again, unsaved work is lost" } else { "force quit…" }
-        .Trash | .DropNote | .DropFn => if armed { "again to move it" } else { "move to Trash…" }
+        .Trash => "uninstall application…"
+        .DropNote | .DropFn => if armed { "again to move it" } else { "move to Trash…" }
         .Paste | .EmojiPaste => "paste"
         .Copy | .CopyOutput | .EmojiCopy => "copy"
         .CopyResult => "copy result"
@@ -66,7 +67,7 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Unlearn => "reset ranking"
         .Deed(i) => if ext_pane(s) is .Some(pane) && i < ext_actions(pane.screen).len() { cut(ext_actions(pane.screen)[i].title, 30) } else { "" }
         .UnlearnAll => if armed { "again to reset all" } else { "reset all rankings…" }
-        .Language(i) => if i == 0 { "Detect language" } else { s.translate.languages[i - 1].name.clone() }
+        .Language(i) => if i == 0 { if in_settings(s) { "Auto-detect" } else { "Detect language" } } else { s.translate.languages[i - 1].name.clone() }
         .Translate(i) => translation_label(i)
         .QuietApp(a) => s.apps[a].name.clone()
     }
@@ -133,6 +134,7 @@ fn selected_actions(s: State) -> Vec<Action> {
         return all
     }
     if translating(s) { return translation_actions(s.translate) }
+    if uninstall_filter(s) is .Some(_) { return [] }
     if s.view == View.Import { return bring_actions(s) }
     if shows_emoji(s) {
         return if s.access.step != AccessStep.Asking && picked_emoji(s.emoji) is .Some(_) { [Action.EmojiPaste, Action.EmojiCopy] } else { [] }
@@ -207,7 +209,12 @@ fn action_hits(text: str, typed: str) -> Option<(u64, Vec<u64>)> {
 /// The rows of the menu: the actions that fit what was typed, the best first.
 fn menu_rows(s: State) -> Vec<(Action, Vec<u64>)> {
     let typed = plain(std.text.trim(s.menu.typed))
-    if s.menu.language != 0 { return language_rows(s.translate, s.menu.language, typed) }
+    if s.menu.language != 0 {
+        let auto = in_settings(s) && s.menu.language == 3 && typed.starts_with("auto-") && "auto-detect".starts_with(typed)
+        let rows = language_rows(s.translate, s.menu.language, if auto { "auto detect" } else { typed })
+        if in_settings(s) { rows.retain(|r| r.0 is .Language(i) && allowed_setting_language(s, s.menu.language, i)) }
+        return rows
+    }
     let out: Vec<(Action, Vec<u64>)> = []
     let all = selected_actions(s)
     if typed.len() == 0 {
@@ -261,8 +268,22 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
     s.menu = Menu {}
     match action {
         .Language(row) => {
-            choose_language(mut s.translate, side, row)
+            if in_settings(s) { choose_setting_language(mut s, side, row) }
+            else if translating(s) && row <= s.translate.languages.len() && (side == 3 || side == 4 && row != 0) {
+                choose_language(mut s.translate, side, row, s.last_translation_source)
+                let source = s.translate.source
+                let target = if s.translate.reversed_from == "" { s.translate.target } else { s.translate.reversed_from }
+                if source != target && (source == "" || translate_pref_code(source)) && translate_pref_code(target) {
+                    s.translate_prefs.source = source.clone()
+                    s.translate_prefs.target = target.clone()
+                    s.prefs_changed = true
+                }
+            }
             focus_view(s, mut cmds)
+            return
+        }
+        .Trash => {
+            if selected_app(s) is .Some(app) { review_uninstall(mut s, app) }
             return
         }
         .EmptyTrash => { let _ = act_trash(mut s, .EmptyTrash, mut cmds); return }
@@ -407,29 +428,10 @@ fn quit_app(mut s: State, app: u64, force: bool) needs { Mac } {
     relist(mut s)
 }
 
-/// Quits the app, then moves its bundle to the Trash with macOS's own `trash`.
-fn trash_app(mut s: State, app: u64) needs { Mac, std.sys.Process } {
-    let path = s.apps[app].path.clone()
-    let _ = terminate(path, false)
-    let cmd = std.sys.command("/usr/bin/trash")
-    cmd.args = [path.clone()]
-    let moved = false
-    try {
-        let out = std.sys.Process.run_status(cmd)?
-        moved = out.status is .Code(0)
-    } catch { std.sys.IoError { .. } => {} }
-    if !moved {
-        refuse(mut s, "could not move ${s.apps[app].name} to Trash")
-        return
-    }
-    if s.apps[app].pinned {
-        let pins = read_list("pins")
-        pins.retain(|p| !same_app(p, path))
-        write_list("pins", pins)
-    }
-    if s.apps[app].running && s.open_n > 0 { s.open_n -= 1 }
-    s.apps[app].gone = true
-    relist(mut s)
+fn review_uninstall(mut s: State, app: u64) {
+    if s.uninstall.open || app >= s.apps.len() || s.apps[app].gone || !can_trash(s.apps[app].path) { return }
+    s.uninstall_epoch += 1
+    s.uninstall = Uninstall { open: true, name: s.apps[app].name.clone(), path: s.apps[app].path.clone(), status: "scan" }
 }
 
 fn find_id() -> ui.Id { ui.key("root").child("menuw").child("menu").child("find").child("qwrap").child("q") }
@@ -476,16 +478,49 @@ fn starts_with_keys(chord: Option<Chord>, held: ui.Mods) -> bool {
 
 fn find_row_h(s: State) -> f32 { std.f32.round(34.0 * zoom(s)) }
 
+// Settings opens upward so filtering keeps the bottom edge beside the control.
+fn setting_picker_edge(s: State) -> f32 {
+    let layout = item_lay(s)
+    let y = if s.settings.sel < layout.seats.len() { layout.seats[s.settings.sel].y - s.settings.items.at } else { 0.0 }
+    19.0 + head_h(s) + TITLE_H * zoom(s) + y
+}
+
 /// The rows that fit above the footer, at least one.
 fn menu_h(s: State) -> f32 {
     let row = row_h(s)
     if s.menu.language != 0 {
-        let available = win_h(s) - language_top(s) - find_row_h(s) - 32.0
+        let space = if in_settings(s) { setting_picker_edge(s) - head_h(s) - 19.0 } else { win_h(s) - language_top(s) }
+        let available = space - find_row_h(s) - 32.0
         let count = std.num.max<u64>(1, std.num.min<u64>(7, std.num.max<f32>(1.0, available / row).to_u64()))
         return std.num.max<u64>(1, std.num.min<u64>(menu_rows(s).len(), count)).to_f32() * row
     }
-    let most = std.num.max<f32>(2.0, (win_h(s) - foot_h(s) - 18.0 - 12.0 - 24.0 * zoom(s) - find_row_h(s) - 7.0 - 12.0) / row).to_u64()
+    let most = std.num.max<f32>(2.0, (win_h(s) - foot_h(s) - 18.0 - 12.0 - menu_tools_h(s) - 24.0 * zoom(s) - find_row_h(s) - 7.0 - 12.0) / row).to_u64()
     std.num.max<u64>(1, std.num.min<u64>(menu_rows(s).len(), most)).to_f32() * row
+}
+
+fn menu_tools_h(s: State) -> f32 { if s.menu.apps.len() > 0 || s.menu.language != 0 { 0.0 } else { find_row_h(s) } }
+
+fn menu_slot(s: State, rows: Vec<(Action, Vec<u64>)>) -> Option<u64> {
+    if !s.menu.open || s.menu.armed || s.menu.fired.is_some() || menu_tools_h(s) == 0.0 { return .None }
+    if s.menu.sel >= rows.len() { return .None }
+    let .Some(k) = action_key(rows[s.menu.sel].0) else { return .None }
+    if k == SETTINGS { .None } else { .Some(k) }
+}
+
+fn change_menu_key(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(k) = menu_slot(s, menu_rows(s)) else { return }
+    let page = if key_feature(k) is .Some(f) && k != COPY_ITEM && s.features.contains(f) { Page.Of(f) } else { Page.Keys }
+    go(mut s, View.Settings, mut cmds)
+    show_folder(mut s, page, Item.Key(k))
+    if open_item(s) == .Some(Item.Key(k)) { change_setting(mut s, mut cmds) }
+}
+
+fn menu_tool(id: str, label: str, keys: str, msg: Msg, lk: Look, mut v: ui.View<Msg>) {
+    v.row(id, ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+        v.on_click(msg.clone())
+        v.text("label", label, lk.text)
+        if keys.len() > 0 && caps_w(keys, lk) < 62.0 * lk.k { key_caps("caps", keys, NO_KEYS, false, lk, mut v) }
+    }
 }
 
 fn menu_lay(s: State) -> Lay {
@@ -497,7 +532,7 @@ fn menu_lay(s: State) -> Lay {
 fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
     if !s.menu.open { return }
     let box_st = v.style(ui.Style {
-        bg: .Some(lk.tint(lk.p.ink, 0.05)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: 8.0
+        bg: .Some(lk.tint(lk.p.ink, 0.05)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: CORNER
         pad: ui.Insets.xy(6.0, 6.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
     })
     let list = menu_rows(s)
@@ -510,7 +545,9 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
     if picking {
         v.col("dismiss", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(.Escape) }
     }
-    let anchor = if picking {
+    let anchor = if picking && in_settings(s) {
+        ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: win_h(s) - setting_picker_edge(s) } }
+    } else if picking {
         ui.Box { w: .Fill, h: .Fill, align: if s.menu.language == 3 { .Start } else { .End }, pad: ui.Insets { top: language_top(s), left: PAD, right: PAD } }
     } else { ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: foot_h(s) + 18.0 } } }
     v.col("menuw", anchor) { mut v =>
@@ -534,7 +571,7 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
                         for seat in shown.seats {
                             if !s.menu.armed || seat.i != s.menu.sel { continue }
                             v.col("armw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: seat.y } }) { mut v =>
-                                v.rect("arm", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)), radius: 6.0 }), w: .Fixed((w - 12.0) * fill), h: .Fixed(lk.row) })
+                                v.rect("arm", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)), radius: ROW_CORNER }), w: .Fixed((w - 12.0) * fill), h: .Fixed(lk.row) })
                             }
                         }
                         v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { menu_row(s, seat.i, list[seat.i].0, list[seat.i].1, held, lk, mut v) } }
@@ -545,6 +582,16 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
                 v.spacer("gap", .Fill, .Fixed(6.0))
                 hairline(lk, mut v, "rule")
                 find_row(s, find_h, lk, mut v)
+                if menu_tools_h(s) > 0.0 {
+                    v.row("tools", ui.Box { w: .Fill, h: .Fixed(menu_tools_h(s)), align: .Center, pad: ui.Insets { left: 18.0, right: 8.0 } }) { mut v =>
+                        if menu_slot(s, list).is_some() {
+                            let key = if bindings(s).any(|b| b.0 == COMPLETE) { key_of(s, COMPLETE) } else { "" }
+                            menu_tool("edit", "change key", key, Msg.Complete, lk, mut v)
+                        }
+                        v.spacer("fill", .Fill, .Fixed(1.0))
+                        menu_tool("settings", "settings", key_of(s, SETTINGS), Msg.Go(View.Settings), lk, mut v)
+                    }
+                }
             }
         }
     }
@@ -593,7 +640,9 @@ fn menu_row(s: State, i: u64, a: Action, hits: Vec<u64>, held: ui.Mods, lk: Look
         if a is .Language(row) {
             let t = s.translate
             let code = if row == 0 { "" } else { t.languages[row - 1].code }
-            let current = if s.menu.language == 3 { t.source } else { t.target }
+            let current = if in_settings(s) {
+                if s.menu.language == 3 { s.translate_prefs.source } else { s.translate_prefs.target }
+            } else if s.menu.language == 3 { t.source } else { t.target }
             let name = action_text(s, a, false)
             let width = std.num.min<f32>(MENU_W * lk.k, inner_w(s)) - 68.0
             let cols = std.num.max<f32>(4.0, width / lk.em).to_u64()
@@ -603,15 +652,78 @@ fn menu_row(s: State, i: u64, a: Action, hits: Vec<u64>, held: ui.Mods, lk: Look
             if row > 0 && name != t.languages[row - 1].native && used + 5 < cols {
                 v.text("native", cut(t.languages[row - 1].native, cols - used - 2), lk.muted)
             }
-            if current == code && t.missing && row != 0 { v.text("missing", "↓", lk.accent) }
+            if !in_settings(s) && current == code && t.missing && row != 0 { v.text("missing", "↓", lk.accent) }
             v.text("check", if current == code { " ✓" } else { "  " }, lk.accent)
             v.describe(if current == code { ui.SELECTED } else { ui.SELECTABLE }, name)
             return
         }
-        if armed { v.text("l", action_text(s, a, true), lk.text) } else { name_stamps(action_text(s, a, false), hits, lk, mut v) }
+        if armed {
+            // Keep the warning on accent even before the animated fill reaches it.
+            v.row("warning", ui.Box { style: lk.stamp, w: .Hug, h: .Hug }) { mut v =>
+                v.text("l", action_text(s, a, true), lk.stamp_text)
+            }
+        } else { name_stamps(action_text(s, a, false), hits, lk, mut v) }
         v.spacer("fill", .Fill, .Fixed(1.0))
         if keys.len() > 0 { key_caps("k", keys, if fits { held } else { NO_KEYS }, fired, lk, mut v) }
     }
+}
+
+test "Actions buttons open the recorder or Settings without running the highlighted action" {
+    provide { ui.WindowHost } {
+        for edit in [true, false] {
+            let s = notes_state()
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Menu, mut cmds)
+            on(mut s, .Down, mut cmds)
+            assert menu_slot(s, menu_rows(s)) == .Some(FLOAT_NOTE)
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            let x = win_w(s) - PAD - (if edit { MENU_W - 60.0 } else { 65.0 })
+            let y = win_h(s) - foot_h(s) - 24.0 - menu_tools_h(s) / 2.0
+            for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+                let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 9 }, mut w, mut s, draw_panel, sent_on)
+            }
+            assert in_settings(s) && !floats(s) && s.settings.recording == edit
+            if edit { assert open_item(s) == .Some(Item.Key(FLOAT_NOTE)) }
+        }
+    }
+}
+
+test "Actions records the filtered shortcut without executing it" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Menu, mut cmds)
+    assert menu_slot(s, menu_rows(s)) is .None
+    on(mut s, .Complete, mut cmds)
+    assert s.menu.open && !holds_note(s)
+    on(mut s, .Find("new note"), mut cmds)
+    assert menu_slot(s, menu_rows(s)) == .Some(NEW_NOTE)
+    on(mut s, .Complete, mut cmds)
+    assert in_settings(s) && !s.menu.open && s.settings.recording
+    assert open_item(s) == .Some(Item.Key(NEW_NOTE))
+    let chord = Chord { key: char_key(106u32), mods: ui.Mods { cmd: true, shift: true } }
+    on(mut s, .Record(chord), mut cmds)
+    assert s.keys[NEW_NOTE] == .Some(chord) && !s.settings.recording
+    open_view(mut s, View.Notes)
+    assert chord_of(s, Action.NewNote) == .Some(chord) && s.notes.shelf.list.len() == 2
+}
+
+test "Actions edits the shared copy key and leaves confirmations alone" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Menu, mut cmds)
+    on(mut s, .Find("copy path"), mut cmds)
+    on(mut s, .Complete, mut cmds)
+    assert open_page(s) == .Some(Page.Keys) && open_item(s) == .Some(Item.Key(COPY_ITEM))
+    open_view(mut s, View.Notes)
+    on(mut s, .Menu, mut cmds)
+    on(mut s, .Find("trash"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.menu.armed
+    on(mut s, .Complete, mut cmds)
+    assert s.menu.armed && !in_settings(s)
 }
 
 test "typing narrows the menu, and a word that starts with it comes first" {
@@ -647,6 +759,19 @@ test "apps on the sealed system volume cannot be moved to the Trash" {
     assert can_trash("/Applications/Zed.app")
 }
 
+test "uninstall search reviews one eligible app without launching or moving it" {
+    let s = test_state(["Mail", "Fieldnote", "Fieldwork"])
+    s.apps[0].path = "/System/Applications/Mail.app"
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("Uninstall Applications"), mut cmds)
+    assert names_of(s) == ["Fieldnote", "Fieldwork"]
+    on(mut s, .Query("uninstall work"), mut cmds)
+    assert names_of(s) == ["Fieldwork"]
+    on(mut s, .Open, mut cmds)
+    assert s.uninstall.open && s.uninstall.path == "/Applications/Fieldwork.app"
+    assert s.uninstall.mask == 0 && s.uninstall.status == "scan" && s.launch == "" && s.job is .None
+}
+
 test "a pin matches the same bundle through a linked folder" {
     assert same_app("/Applications/Applications/Aside.app", "/Applications/Aside.app")
     assert !same_app("/Applications/Rex Beta.app", "/Applications/Rex.app")
@@ -662,9 +787,9 @@ test "a shortcut works with the menu closed, and one that loses something asks f
     assert s.job is .Run { app: 1, action: .Quit } && !s.menu.open
     s.job = Job.None
     on(mut s, .Act(Action.Trash), mut cmds)
-    assert s.job is .None && s.menu.open && s.menu.armed
+    assert s.job is .None && !s.menu.open && s.uninstall.open && s.uninstall.name == "Slack"
     on(mut s, .Act(Action.Trash), mut cmds)
-    assert s.job is .Run { app: 1, action: .Trash } && !s.menu.open
+    assert s.job is .None && s.uninstall.status == "scan" && s.uninstall.mask == 0
 }
 
 test "typing in the menu leaves the search alone, and esc goes back step by step" {
@@ -787,6 +912,12 @@ test "a held key never confirms, deletes or force quits, and a new press does" {
                 }
                 let before = left_of(s)
                 let first = press_keys(mut s, key, mods, 5).len() + before - left_of(s)
+                if a == Action.Trash {
+                    assert first == 0 && s.uninstall.open && s.uninstall.status == "scan"
+                    let _ = press_keys(mut s, key, mods, 5)
+                    assert s.uninstall.status == "scan" && s.uninstall.mask == 0 && s.job is .None
+                    continue
+                }
                 let asked = s.menu.open && s.menu.armed
                 before = left_of(s)
                 let then = press_keys(mut s, key, mods, 5).len() + if left_of(s) < before { 1 } else { 0 }
@@ -914,5 +1045,13 @@ test "calculator return and the action menu queue the displayed result once" {
         s.keys[COPY_ITEM] = .Some(Chord { key: .Char { ch: 121u32 }, mods: ui.Mods { cmd: true } })
         let _ = press_keys(mut s, 121, 1u32, 0)
         assert s.job is .CopyResult(answer) && answer == "3,106856 miles"
+    }
+}
+
+test "Force Quit requires confirmation with readable warning text on accent" {
+    assert needs_confirm(Action.ForceQuit)
+    for theme in 0..THEMES.len() {
+        let p = paint_of(theme)
+        assert contrast(p.bg, p.accent) >= 4.5
     }
 }

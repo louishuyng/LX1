@@ -12,7 +12,7 @@ const TEXT_Y: f32 = 8.0
 /// What the name or the text is written in. `top`: the first byte that shows, and `over`: the points of its line that
 /// do not. `moved`: points scrolled since it opened. `goal`: the column that ↑ and ↓ keep to. `held`: the mouse went
 /// down in it. `most`: the bytes that can be saved.
-pub struct SnipBox { pad: Pad, most: u64, top: u64 = 0, over: f32 = 0.0, moved: f32 = 0.0, goal: Option<u64> = .None, held: bool = false }
+pub struct SnipBox { pad: Pad, most: u64, top: u64 = 0, over: f32 = 0.0, moved: f32 = 0.0, glide: f32 = 0.0, run: u64 = 0, direct: bool = false, goal: Option<u64> = .None, held: bool = false }
 
 /// `was`: the snippet as it was opened. `sure`: esc was the last key. `checked`: the keyword was left, so it says what
 /// is wrong with it. `stirred`: when the caret last moved, 0 for just now, and `dark`: it blinks.
@@ -204,7 +204,17 @@ fn turn_text(s: State, mut b: SnipBox, by: f32, shows: bool) {
     }
     at = std.num.max<f32>(0.0, std.num.min<f32>(at, lines.len().to_f32() * line - h))
     let first = std.num.min<u64>((at / line + 0.001).to_u64(), lines.len() - 1)
-    if known { b.moved += at - was.to_f32() * line - b.over }
+    let change = if known { at - was.to_f32() * line - b.over } else { 0.0 }
+    b.moved += change
+    if shows {
+        b.glide += change
+        if change != 0.0 { b.direct = false }
+    } else if !b.direct {
+        // Cancel any key glide once. Further wheel turns move the rows without moving the spring.
+        b.run += 1
+        b.glide = 0.0
+        b.direct = true
+    }
     b.top = lines[first].0
     b.over = std.num.max<f32>(0.0, at - first.to_f32() * line)
 }
@@ -220,7 +230,7 @@ fn first_seen(top: f32, line: f32, n: u64) -> u64 { std.num.min<u64>(std.num.max
 /// The part of the name that shows, with the caret in it.
 fn name_sight(s: State, b: SnipBox) -> (u64, u64) {
     let text = b.pad.text
-    let cols = std.num.max<f32>(8.0, (inner_w(s) - 45.0) / ((text_pt(s) + 2.0) * 0.605) - 7.0).to_u64()
+    let cols = std.num.max<f32>(8.0, (inner_w(s) - MARK_SIDE - 30.0) / ((text_pt(s) + 2.0) * 0.605) - 7.0).to_u64()
     let from = if drawn_columns(text, 0, text.len()) <= cols { 0 } else { std.num.min<u64>(b.top, b.pad.caret) }
     let over = drawn_columns(text, from, b.pad.caret)
     while over > cols { over -= drawn_columns(text, from, char_after(text, from)); from = char_after(text, from) }
@@ -235,7 +245,7 @@ fn name_sight(s: State, b: SnipBox) -> (u64, u64) {
     (from, to)
 }
 
-/// The keys of a note that mean something without Markdown. ⇥, and ↵ in the name, go on to the next field.
+/// The keys of a note that mean something without Markdown. Tab, and ↵ in the name, go on to the next field.
 fn snip_takes(c: Chord, one: bool) -> bool {
     let m = c.mods
     match c.key {
@@ -428,10 +438,10 @@ fn draw_snip_pad(s: State, f: SnippetForm, h: f32, lk: Look, mut v: ui.View<Msg>
     let font = ui.Font.sized(text_pt(s), NOTE_FACE)
     let em = v.measure_text("0", font)
     // The text stands on a box of its own, so nothing in it lies on the glass.
-    let box = v.style(ui.Style { bg: .Some(c(lk.p.bg)), border: .Some(lk.flat().tint(lk.p.ink, if on { 0.4 } else { 0.16 })), border_w: 1.0, radius: 8.0, clip_children: true })
+    let box = v.style(ui.Style { bg: .Some(c(lk.p.bg)), border: .Some(lk.flat().tint(lk.p.ink, if on { 0.4 } else { 0.16 })), border_w: 1.0, radius: CORNER, clip_children: true })
+    let behind = std.num.clamp<f32>(b.glide - v.spring("pad_at${b.run}", b.glide, GLIDE), -h, h)
+    let top = TEXT_Y + behind - b.over - first.to_f32() * line
     v.stack("pad", ui.Box { w: .Fill, h: .Fixed(h), style: box }) { mut v =>
-        let behind = std.num.clamp<f32>(b.moved - v.spring("at", b.moved, GLIDE), -h, h)
-        let top = TEXT_Y + behind - b.over - first.to_f32() * line
         let from = first_seen(top, line, lines.len())
         // A list may begin over the edge of the box, which cuts it off.
         v.list("over", ui.Box { w: .Fill, h: .Fixed(h), pad: ui.Insets { left: TEXT_X } }, ui.ListAt { first: 0, end: 1, anchor: 0, top: top + from.to_f32() * line, sticky: .None, count: 1 }) { mut v =>
@@ -450,7 +460,7 @@ fn draw_snip_pad(s: State, f: SnippetForm, h: f32, lk: Look, mut v: ui.View<Msg>
         }
     }
     v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "snippet text")
-    hear_box(f, 2, lines, ui.Rect { x: TEXT_X, y: TEXT_Y - b.over - first.to_f32() * line, w: em, h: line }, mut v)
+    hear_box(f, 2, lines, ui.Rect { x: TEXT_X, y: top, w: em, h: line }, mut v)
 }
 
 /// The bytes `line` of field `i`: the selection as a note has it, the words, and a line under what is being composed.
@@ -540,7 +550,7 @@ fn draw_snippet_form(s: State, f: SnippetForm, lk: Look, mut v: ui.View<Msg>) {
                     if i == 1 {
                         let (words, no, stands_out) = keyword_words(s, f)
                         v.row("about", ui.Box { w: .Fill, h: .Fixed(about), pad: ui.Insets { left: if no { 22.0 - 2.0 * DROP_X } else { 22.0 } } }) { mut v =>
-                            if no { v.canvas_static("no", ui.Size { w: 2.0 * DROP_X, h: about }) { mut cx => draw_drop(mut cx, 0.4 * about, 0.0, about, c(lk.p.accent)) } }
+                            if no { v.canvas_static("no", ui.Size { w: 2.0 * DROP_X, h: about }) { mut cx => draw_drop(mut cx, 0.4 * about, lk.theme, about, c(lk.p.accent)) } }
                             v.text("word", cut(words, ((w - 32.0) / lk.em).to_u64()), if stands_out { lk.text } else { lk.muted })
                         }
                     }
@@ -655,6 +665,6 @@ test "the text of a snippet stands on a box that no glass shows through" {
         open_snippet_form(mut s, Snippet { name: "Letter", text: "Dear Mai" })
         s.glass = Glazing { on: true, k: 1.0 }
         let y = 19.0 + head_h(s) + 3.0 * row_h(s) + 20.0 * zoom(s) + line_h(s) + 20.0
-        assert panel_pixel(s, 300.0, y) == [10u8, 10u8, 10u8, 255u8]
+        assert panel_pixel(s, 300.0, y) == [17u8, 13u8, 16u8, 255u8]
     }
 }

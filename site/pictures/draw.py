@@ -1,4 +1,4 @@
-"""Draw released Muỗi screens with invented data: python3 site/pictures/draw.py [feature]."""
+"""Draw the pinned scenarios with this checkout's UI: python3 site/pictures/draw.py [feature]."""
 
 import hashlib
 import json
@@ -136,8 +136,17 @@ def main():
     with tempfile.TemporaryDirectory(prefix="muoi-pictures-") as temp:
         raw = Path(temp)
         repo = raw / "repo"
-        run(["git", "clone", "--quiet", "--no-hardlinks", "--no-checkout", ROOT, repo])
-        run(["git", "checkout", "--quiet", "--detach", commit], cwd=repo)
+        # The release pins the examples. Render with the same sources and artwork as the app.
+        (repo / "src").mkdir(parents=True)
+        (repo / "art/icons").mkdir(parents=True)
+        run(["cp", "-R", ROOT / "src", ROOT / "package.blood", ROOT / "package.lock", repo])
+        layers = [ROOT / f"art/icons/M{n}-{part}.png" for n in range(66, 71) for part in ("head", "body")]
+        run(["cp", *layers, repo / "art/icons"])
+        if feature == "extensions-demo":
+            shots = repo / "extensions/blood-rush/shots"
+            shots.mkdir(parents=True)
+            run(["git", "archive", commit, "extensions/blood-rush/shots/1.json", "-o", raw / "shots.tar"], cwd=ROOT)
+            run(["tar", "-xf", raw / "shots.tar"], cwd=repo)
         stage = (PICTURES / "stage.blood").read_text().replace("__DRAW_OUTPUT__", str(raw))
         (repo / "src/show_stage.blood").write_text(stage)
         fixture = (PICTURES / (feature + ".blood")).read_text()

@@ -14,15 +14,13 @@ pub enum TranslationOrigin { None, Shortcut, Returning(i32) }
 
 /// `view` and `clip`: what to go back to, in the app at `app`. `later`: the user said not now, so ↵
 /// on a clip copies without asking again; `later_changed` asks to save it.
-pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", translation: TranslationOrigin = TranslationOrigin.None, later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, began: u64 = 0, due: u64 = 0, at: f32 = 0.0, lock: bool = false }
+pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", translation: TranslationOrigin = TranslationOrigin.None, later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), origin: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, began: u64 = 0, due: u64 = 0, lock: bool = false }
 
 const CARD_W: f32 = 520.0
 const CARD_H: f32 = 92.0
-const CARD_ICON: u64 = 96
 const ASK_NS: u64 = 1_000_000_000
 const GIVE_UP_NS: u64 = 600_000_000_000
-const POUR_MS: f32 = 420.0
-const SHOW_MS: f32 = 1100.0
+const SHOW_NS: u64 = 1_100_000_000
 const BACK_NS: u64 = 2_000_000_000
 const LEFT_DOWN: u64 = 1
 const LEFT_DRAGGED: u64 = 6
@@ -87,6 +85,11 @@ fn drag_out(path: str, event: Obj) -> bool needs { Mac, Drag } {
 fn picks_apps() -> bool needs { Board } { framework_text(c"kAXTrustedCheckTargetAllApplications") is .Some(_) }
 
 fn need_access(mut s: State, view: View, clip: Option<u64>) {
+    if view == View.Translate {
+        s.translate.access_checked = true
+        // Only a shortcut capture has a source app to return to.
+        s.access.app = ""
+    }
     s.access.translation = TranslationOrigin.None
     s.menu = Menu {}
     s.note = ""
@@ -135,6 +138,7 @@ fn leave_access(mut s: State) {
 /// Takes the keys of the page that asks. True when `msg` was for it.
 fn on_access(mut s: State, msg: Msg) -> bool {
     match msg {
+        .Act(.Translate(_)) | .Translate(_) => s.access.step == AccessStep.Asking && s.access.view == View.Translate
         .Access(.Pull) => { s.access.pull = true; true }
         .Access(.Stop) => { s.access.translation = TranslationOrigin.None; s.access.step = AccessStep.Idle; s.access.lock = false; true }
         .Open => {
@@ -193,7 +197,6 @@ fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, 
             s.access.origin = card_origin()
             s.access.icon = ui.ImageId.none()
             s.access.pull = false
-            s.access.at = 0.0
             s.access.began = now
             s.access.due = now + ASK_NS
             s.access.step = AccessStep.Waiting
@@ -207,8 +210,8 @@ fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, 
             }
             // Muỗi was called again: the page offers the same step once more.
             if s.shown { s.access.step = AccessStep.Asking; r.invalidate(Win.Panel); return 4 }
-            if s.access.icon.is_none() && r.is_open(Win.Access) {
-                s.access.icon = upload_to(mut r, Win.Access, icon_rgba(s.access.bundle, CARD_ICON), CARD_ICON, CARD_ICON)
+            if s.access.icon.is_none() && s.mascot.pixels.len() > 0 && r.is_open(Win.Access) {
+                s.access.icon = upload_to(mut r, Win.Access, s.mascot.pixels, MASCOT_PX, MASCOT_PX)
                 r.invalidate(Win.Access)
             }
             if s.access.pull {
@@ -220,15 +223,14 @@ fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, 
             if can_paste() {
                 s.access.step = AccessStep.Granted
                 s.access.began = now
-                return 4
+                r.invalidate(Win.Access)
+                return until(now + SHOW_NS)
             }
             if now > s.access.began + GIVE_UP_NS { s.access.step = AccessStep.Idle }
             ASK_NS / 1_000_000
         }
         .Granted => {
-            s.access.at = (now - s.access.began).to_f32() / 1_000_000.0
-            r.invalidate(Win.Access)
-            if s.access.at < SHOW_MS { return 4 }
+            if now < s.access.began + SHOW_NS { return until(s.access.began + SHOW_NS) }
             if s.access.app.len() > 0 { open_app(s.access.app, "", "") }
             s.access.began = now
             s.access.step = AccessStep.Back
@@ -251,7 +253,7 @@ fn return_from_access(mut s: State) {
 }
 
 fn access_words(s: State) -> Vec<str> {
-    if s.access.view == View.Translate && !s.access.lock { return ["Allow Accessibility to read your selection.", "You can still type and copy without it."] }
+    if s.access.view == View.Translate && !s.access.lock { return ["Accessibility required", "Allow Muỗi to read selected text", "in the active app."] }
     if s.snips.waits && !s.access.lock { return ["Muỗi can fill in snippets while you type.", "macOS wants your yes for that, once.", "", "Muỗi then hears the keys you press in every app, but", "not in password fields, and never saves or sends them."] }
     if s.access.lock { return ["Muỗi presses ⌃⌘Q when you ask to lock the screen.", "macOS wants your yes for that, once."] }
     let lines: Vec<str> = match s.access.view {
@@ -266,14 +268,14 @@ fn access_words(s: State) -> Vec<str> {
 }
 
 fn draw_access(s: State, lk: Look, mut v: ui.View<Msg>) {
-    invite(s, access_words(s), "↵ open System Settings", lk, mut v)
+    invite(s, access_words(s), if s.access.view == View.Translate { "Open System Settings ↵" } else { "↵ open System Settings" }, lk, mut v)
 }
 
 /// The card beside System Settings: Muỗi's icon to drag, and what to do with it.
 fn draw_card(s: State, picks: bool, mut v: ui.View<Msg>) {
     let lk = look(s, mut v)
     let card = v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0, clip_children: true })
-    let tile = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.06)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: 12.0 })
+    let tile = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.06)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: 4.0 })
     v.stack("card", ui.Box { style: card, w: .Fill, h: .Fill }) { mut v =>
         v.row("body", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 16.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
             v.row("tile", ui.Box { style: tile, w: .Fixed(64.0), h: .Fixed(64.0), align: .Center, justify: .Center }) { mut v =>
@@ -289,21 +291,11 @@ fn draw_card(s: State, picks: bool, mut v: ui.View<Msg>) {
                 v.text("t", "stop", lk.muted)
             }
         }
-        if s.access.step == AccessStep.Granted || s.access.step == AccessStep.Back { draw_yes(s, lk, mut v) }
-    }
-}
-
-/// Blood runs down the card, and the word is left in it.
-fn draw_yes(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let p = if s.reduced { 1.0 } else { std.num.min<f32>(1.0, s.access.at / POUR_MS) }
-    let y = (CARD_H + 30.0) * std.f32.pow(p, 1.8)
-    v.rect("blood", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }), w: .Fill, h: .Fixed(std.num.min<f32>(y, CARD_H)) })
-    if y < CARD_H {
-        v.canvas_static("runs", ui.Size { w: CARD_W, h: CARD_H }) { mut cx =>
-            for run in runs() { if run.x < CARD_W - run.r { hang(mut cx, run.x, y - 0.5, run.r * 0.6, std.num.min<f32>(run.len * p, CARD_H - y), c(lk.p.accent)) } }
+        if s.access.step == AccessStep.Granted || s.access.step == AccessStep.Back {
+            v.row("yes", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }), w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.text("t", "allowed, going back", lk.stamp_text)
+            }
         }
-    } else {
-        v.row("yes", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "allowed, going back", lk.stamp_text) }
     }
 }
 

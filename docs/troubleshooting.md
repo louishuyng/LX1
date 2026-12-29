@@ -2,6 +2,8 @@
 
 Match what you see to the symptom below, then try the fix before changing unrelated settings.
 
+![Only documents are selected. Clear the filters to include more file types.](media/steps/files-filters.webp)
+
 | Symptom or message | What it means | What to do |
 |---|---|---|
 | Muỗi does not appear | You skipped the shortcut in the intro, or a different app uses the same keys. | Launch Muỗi from Applications and [record a shortcut](install.md#give-muỗi-a-shortcut). |

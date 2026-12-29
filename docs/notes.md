@@ -2,13 +2,19 @@
 
 Type `/notes` and press <kbd>↵</kbd>, then press <kbd>⌘N</kbd> to write a note. Type a heading on the first line and write the note below it. Muỗi saves as you write, to a Markdown file in `~/Notes` by default.
 
-![The Tea time note is open in the panel with an unchecked Buy tea task.](media/steps/notes-write.webp "Open the selected note in the panel.")
+![The Tea time note is open in the panel with an unchecked Buy tea task.](media/steps/notes-write.webp "With Floating as the default, press ⌘↵ on a note to open it in the panel instead.")
 
 ## Write and find notes
 
-Use Markdown for headings, lists, code and Mermaid flowcharts. Write `- [ ] Buy tea` to make a task, then click its checkbox to mark it done. Search from `/notes` to match titles or body text. The main list finds notes by title only.
+Use Markdown for headings, lists, code and Mermaid flowcharts. Write `- [ ] Buy tea` to make a task, then click its checkbox to mark it done. Below each checklist title, Muỗi shows how many tasks are left, or *done* when all are checked. Search from `/notes` to match titles or body text. The main list finds notes by title only.
 
-In the notes list, <kbd>↵</kbd> opens the note on a page by default. Press <kbd>⌘↵</kbd> to float it in its own window. From another app, press <kbd>⌥N</kbd> to open Notes. If *open notes as* is set to *floating*, the shortcut shows or hides the last floating note instead.
+On a new installation, <kbd>↵</kbd> opens a note in a floating window. Upgrading keeps your current setting. Press <kbd>⌘↵</kbd> to open a floating note as a page, or a page as a floating note. When notes float, <kbd>⌥N</kbd> shows or hides the last floating note. In page mode, it opens Notes.
+
+Add a language after the opening three backticks, such as `ts` or `python`. Notes highlights keywords, values and comments as you type. Move the cursor outside the block to see the language badge and full name. Move back inside to edit the Markdown.
+
+Notes recognizes JavaScript (JSX), TypeScript (TSX), Python, Go, Rust, Swift, Blood, Java, Kotlin, C, C++, C#, shell scripts, SQL and JSON. Untagged and unrecognized blocks stay plain.
+
+In the floating window, click **+** or press <kbd>⌘N</kbd> to start a new note. Press <kbd>⌘P</kbd> to find a note, then use <kbd>⌃J</kbd> and <kbd>⌃K</kbd> to move down and up the results. Press <kbd>↵</kbd> to open the selected note.
 
 ![The notes list has Tea time selected.](media/steps/notes-list.webp "Press ↵ to open the selected note.")
 
@@ -22,9 +28,23 @@ In the notes list, <kbd>↵</kbd> opens the note on a page by default. Press <kb
 
 Use <kbd>⌘K</kbd> on a note in the list to see its actions. Confirm before moving a note to Trash. If you have typed search words, use the menu rather than relying on the delete shortcut.
 
+## Vim mode
+
+Click *Vim* in a note or turn on *Settings → Notes → Vim mode*. The switch applies to both floating notes and notes in the launcher. It starts off. Click the mode label to return to regular typing.
+
+With Vim on, a note opens in Normal mode. Press <kbd>i</kbd> to type and <kbd>Esc</kbd> to return to Normal. Use `h j k l` to move, `v` to select, `dd` to delete a line and `u` to undo. Use `yy` and `p` to copy and paste a line inside the note without changing the system clipboard.
+
+In Normal mode, press <kbd>Shift</kbd> + <kbd>C</kbd> to delete from the cursor through the end of the line and start typing in its place. The next line stays intact.
+
+Press <kbd>/</kbd>, type a word and press <kbd>Return</kbd> to find it in the current note. Use `n` and `N` to move between matches.
+
+![The camp checklist in Insert mode with the cursor after Bring water.](media/steps/notes-vim.webp "Press A to type at the end of the line.")
+
+[Watch the Vim edit (MP4, 9 seconds)](../site/clips/notes-vim.mp4): delete a duplicate line with `dd`, press `A` to append `!` and press <kbd>Esc</kbd> to return to Normal.
+
 ## Settings and saving
 
-Under *notes* in settings, choose the folder and whether notes open as *page* or *floating*. If you choose *floating*, <kbd>⌘↵</kbd> opens a list result on a page instead. The floating window fits its text by default until you resize it. You can change the shortcuts in settings.
+Under *notes* in settings, choose the folder, shortcuts and whether notes open as *page* or *floating*. Drag any edge or corner to resize a floating note. Muỗi remembers the window size and position. Double-click the bottom-right grip to fit the note to its text again.
 
 ![A floating Tea time note with Buy tea unchecked.](media/steps/notes-float.webp "An example of a floating note.")
 

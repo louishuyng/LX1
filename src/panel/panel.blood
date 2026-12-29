@@ -48,7 +48,7 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         sh.window_with(Win.Access, "Muỗi access", card)
     }
     let f = s.start.frame
-    if (starts(s) || s.start.flies == 1) && f.w > 0.0 {
+    if starts(s) && f.w > 0.0 {
         let stage = ui.app.WindowSpec {
             kind: ui.app.WindowKind.FloatingPanel { size: ui.app.Size.new(f.w, f.h), origin: .Some(ui.app.Point { x: f.x, y: f.y }), visible: s.start.level_set && !s.files.pick_folder }
             motion: if s.reduced { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
@@ -57,16 +57,6 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         sh.window_with(Win.Start, "Muỗi intro", stage)
         sh.on_change(|info| Msg.Start(.Front(info.focused)))
         sh.on_close(.Start(.Quit))
-    }
-    if s.start.flight is .Some(join) && s.start.flies > 0 {
-        let f = join.bounds
-        let flight = ui.app.WindowSpec {
-            // It never takes a key or a click, so the panel under it can be used at once.
-            kind: ui.app.WindowKind.OverlayHud { size: ui.app.Size.new(f.w, f.h), origin: .Some(ui.app.Point { x: f.x, y: f.y }), ignores_mouse: true, level: ui.WindowLevel.Status }
-            motion: ui.MotionPref.Reduced
-            capacity: 64
-        }
-        sh.window_with(Win.Flight, "Muỗi cells", flight)
     }
     if s.fns.strip is .Some(_) && !s.shown {
         let strip = ui.app.WindowSpec {
@@ -79,7 +69,7 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
 
 fn backdrop(s: State, lk: Look, mut v: ui.View<Msg>) {
     let w = win_w(s)
-    let h = if s.rolled { bar_h(s) } else { bared(s) }
+    let h = if s.rolled { bar_h(s) } else { win_h(s) }
     v.canvas_static("stars", ui.Size { w, h }) { mut cx =>
         // Among the words of the box or a note, or between the veins, they would look like dirt.
         if is_box(s) || shows_veins(s) || holds_note(s) || s.view == View.Files { return }
@@ -112,7 +102,6 @@ fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
         .Note => draw_note_window(s, mut v)
         .Strip => draw_fn_strip(s, mut v)
         .Start => draw_start(s, mut v)
-        .Flight => draw_flight(s, mut v)
     }
 }
 
@@ -120,7 +109,7 @@ fn draw_panel(s: State, mut v: ui.View<Msg>) {
     bind_registered(s, mut v, HOTKEY, .Toggle)
     v.key(ui.KeyIn.Enter, ui.Mods {}, .Open)
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Escape)
-    if s.trash.count.is_none() { panel_keys(s, mut v) }
+    if !s.uninstall.open && s.trash.count.is_none() { panel_keys(s, mut v) }
     draw_panel_body(s, mut v)
 }
 
@@ -130,10 +119,12 @@ fn panel_keys(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
         v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
     }
-    for (key, msg) in bindings(s) {
-        if !s.dimensions.open && s.keys[key] is .Some(k) { v.key(k.key, k.mods, msg.clone()) }
+    let live = bindings(s)
+    for (key, msg) in live {
+        if (!s.dimensions.open || key == DOWN || key == UP) && s.keys[key] is .Some(k) { v.key(k.key, k.mods, msg.clone()) }
         bind_registered(s, mut v, hotkey_id(key), msg.clone())
     }
+    for (k, msg) in emoji_side_keys(s, live) { v.key(k.key, k.mods, msg.clone()) }
     if s.view == View.Import {
         for a in bring_actions(s) {
             if chord_of(s, a) is .Some(k) && (!s.menu.open || !(k.key is .Space)) { v.key(k.key, k.mods, .Act(a)) }
@@ -187,19 +178,24 @@ fn panel_keys(s: State, mut v: ui.View<Msg>) {
     for n in 1..10u64 { v.key(ui.KeyIn.Char { ch: (48 + n).to_u32() }, ui.Mods { cmd: true }, .OpenNth(n - 1)) }
 }
 
+fn panel_glow(s: State) -> u32 {
+    if !s.taste.glow || !wants_glass(s) { return 0u32 }
+    paint(s).accent
+}
+
 fn draw_panel_body(s: State, mut v: ui.View<Msg>) {
     let lk = glass_look(s, s.glass, pane_of(s.liquid).list, mut v)
     let hole = v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true })
-    let pouring = is_pouring(s)
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.rect("hole", ui.Box { style: hole, w: .Fill, h: .Fill })
         if s.rolled { v.col("away", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(.Focus(false)) } }
-        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => if pouring { draw_ground(s, lk, mut v) } else { draw_pane(if s.rolled { bar_h(s) } else { win_h(s) }, s.liquid, lk, mut v) } }
+        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_pane(if s.rolled { bar_h(s) } else { win_h(s) }, lk, mut v) }
         backdrop(s, lk, mut v)
-        v.col("main", ui.Box { style: v.style(ui.Style { clip_children: pouring }), w: .Fill, h: .Fixed(bared(s)) }) { mut v =>
+        v.col("main", ui.Box { w: .Fill, h: .Fixed(win_h(s)) }) { mut v =>
             v.col("in", ui.Box { w: .Fill, h: .Fixed(win_h(s)), pad: ui.Insets.xy(PAD, 10.0) }) { mut v =>
                 if is_box(s) { draw_box(s, lk, mut v); return }
                 if s.dimensions.open { draw_size_editor(s, lk, mut v); return }
+                if s.uninstall.open { draw_uninstall(s, lk, mut v); return }
                 if s.trash.count.is_some() { draw_trash_question(s, lk, mut v); return }
                 header(s, lk, mut v)
                 if s.rolled { return }
@@ -219,15 +215,13 @@ fn draw_panel_body(s: State, mut v: ui.View<Msg>) {
                 footer(s, lk, mut v)
             }
         }
+        if s.uninstall.open { return }
         if s.dimensions.open { size_grips(s, lk, mut v) }
         draw_tab_blood(s, lk, mut v)
         if is_box(s) { draw_biter(s, lk, mut v) }
         if shows_chat(s) && !s.rolled { draw_drinker(s, lk, mut v) }
-        draw_fn_beat(s, lk, mut v)
         if s.view == View.Import && s.bring.began != 0 { import_flow(s, lk, mut v) }
         if !s.rolled { draw_menu(s, look(s, mut v), mut v) }
-        draw_gulp(s, lk, mut v)
-        draw_blood(s, mut v)
     }
     v.on_input { move ev =>
         match ev.kind {
@@ -282,12 +276,13 @@ test "the panel looks and answers the same after a page that needed more room" {
         let names: Vec<str> = []
         for i in 0..50 { names.push("App $i") }
         let states = [test_state(names), test_state(names)]
-        let rooms = [PANEL_ROOM, 2048u64]
+        // One texture now replaces the many shapes in Look. Force a growth only on that page.
+        let rooms = [320u64, PANEL_ROOM]
         let scenes: Vec<ui.Scene<Msg>> = []
         let sh = ui.Window.headless(.Dark)
         for k in 0..2 {
             states[k].worn = Worn { theme: 0, window: WINDOWS.len() - 1 }
-            // Fit the Look preview below all groups so this scene still outgrows PANEL_ROOM.
+            // Fit the Look preview below all groups.
             states[k].taste.size = 11
             states[k].shown = true
             open_view(mut states[k], View.Open)
@@ -306,7 +301,10 @@ test "the panel looks and answers the same after a page that needed more room" {
                 scenes[k].invalidate()
                 let _ = scenes[k].step_with(states[k], mut sh, ui.OutlineText {}, draw_panel)
             }
-            assert (scenes[0].slab.v.decl.id.len() > PANEL_ROOM) == (turn == 1)
+            assert (scenes[0].slab.v.decl.id.len() > rooms[0]) == (turn == 1)
+            assert (scenes[0].slab.shown.ghost_cap > rooms[0]) == (turn >= 1)
+            assert scenes[0].slab.shown.ghost_cap >= scenes[0].slab.v.decl.id.len()
+            assert scenes[1].slab.shown.ghost_cap == PANEL_ROOM
             assert scenes[0].slab.v.decl.id == scenes[1].slab.v.decl.id && scenes[0].slab.v.decl.bytes == scenes[1].slab.v.decl.bytes
             assert states[0].sel == states[1].sel && scenes[0].eph.focus == scenes[1].eph.focus
         }
@@ -314,7 +312,7 @@ test "the panel looks and answers the same after a page that needed more room" {
     }
 }
 
-test "glass frame has no white strokes with or without glow and solid keeps its rim" {
+test "glass and solid use the same tint to the edge without an outer rim" {
     provide { ui.WindowHost } {
         let s = test_state(["Paper Finch"])
         s.shown = true
@@ -326,18 +324,48 @@ test "glass frame has no white strokes with or without glow and solid keeps its 
             let outer = panel_pixel(s, 0.0, 300.0)
             let inner = panel_pixel(s, 3.0, 300.0)
             assert outer == panel_pixel(s, 1.0, 300.0)
+            assert outer == inner
             assert inner == panel_pixel(s, 5.0, 300.0)
             assert outer[3] > 0u8 && inner[3] < 255u8
+            let w = win_w(s)
+            let h = win_h(s)
+            assert panel_pixel(s, 12.0, 1.0) == outer
+            assert panel_pixel(s, w - 12.0, h - 1.0) == outer
+            let top = panel_pixel(s, 72.0, 12.0)
+            let bottom = panel_pixel(s, w - 72.0, h - 12.0)
+            let side = panel_pixel(s, 8.0, 124.0)
             s.taste.glow = true
-            let lit = panel_pixel(s, 0.0, 300.0)
-            assert lit == panel_pixel(s, 1.0, 300.0) && lit[2] > outer[2]
-            let tint = panel_pixel(s, 3.0, 300.0)
-            assert tint[2] > tint[1] && tint[3] < 255u8
+            assert panel_glow(s) == paint(s).accent
+            assert panel_pixel(s, 72.0, 12.0) == top
+            assert panel_pixel(s, w - 72.0, h - 12.0) == bottom
+            assert panel_pixel(s, 8.0, 124.0) == side
+            assert panel_pixel(s, 12.0, 1.0) == outer
+            assert panel_pixel(s, w - 12.0, h - 1.0) == outer
+            s.rolled = true
+            assert panel_glow(s) == paint(s).accent
+            s.rolled = false
         }
         s.glass = Glazing {}
         s.taste.solid = true
-        assert panel_pixel(s, 0.0, 300.0) == [38u8, 38u8, 38u8, 255u8]
-        assert panel_pixel(s, 3.0, 300.0) == [10u8, 10u8, 10u8, 255u8]
+        assert panel_pixel(s, 0.0, 300.0) == panel_pixel(s, 3.0, 300.0)
+        assert panel_pixel(s, 3.0, 300.0) == [17u8, 13u8, 16u8, 255u8]
+    }
+}
+
+test "bone glass stays cream over a dark desktop without becoming solid" {
+    provide { ui.WindowHost } {
+        let s = test_state(["Paper Finch"])
+        s.shown = true
+        s.taste.theme = 1
+        s.worn = worn_look(s.taste)
+        s.glass = Glazing { on: true, light: true, k: 1.0 }
+        for liquid in [true, false] {
+            s.liquid = liquid
+            let pixel = panel_pixel(s, 5.0, 300.0)
+            let grey = pane_of(liquid).light[0] * (1.0 - pixel[3].to_f32() / 255.0)
+            assert pixel[3] < 255u8 && pixel[2].to_f32() + grey >= 245.0
+            assert pixel[2] > pixel[1] && pixel[1] > pixel[0]
+        }
     }
 }
 
@@ -345,14 +373,13 @@ test "one tint lies on the glass, and none under a menu or on the solid look" {
     provide { ui.WindowHost } {
         let s = State { apps: [App { name: "Clock", path: "/Applications/Clock.app", folder: "/Applications" }], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords(), shown: true }
         s.rows = [listed(0, [])]
-        assert panel_pixel(s, 500.0, 300.0) == [10u8, 10u8, 10u8, 255u8]
+        assert panel_pixel(s, 500.0, 300.0) == [17u8, 13u8, 16u8, 255u8]
         for liquid in [true, false] {
             s.liquid = liquid
             s.glass = Glazing { on: true, k: 1.0 }
             let seen = panel_pixel(s, 500.0, 300.0)
             assert (seen[3].to_f32() - 255.0 * pane_of(liquid).list).abs() <= 1.0
-            // Laid over the glass it gives the plain sum: 10 of 255 at the tint.
-            assert (seen[0].to_f32() - 10.0 * pane_of(liquid).list).abs() <= 1.0
+            assert (seen[0].to_f32() - channel(paint(s).bg, 0u32) * pane_of(liquid).list).abs() <= 1.0
             let under = s
             under.menu = Menu { open: true }
             assert panel_pixel(under, 500.0, 470.0)[3] == 255u8

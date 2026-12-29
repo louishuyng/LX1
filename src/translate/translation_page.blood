@@ -1,17 +1,26 @@
 namespace muoi
 
-fn translate_id() -> ui.Id { ui.key("root").child("main").child("in").child("translation").child("panes").child("source") }
+fn translate_id() -> ui.Id { ui.key("root").child("main").child("in").child("translation").child("panes").child("input").child("source") }
 
-fn translation_pt(s: State) -> f32 { text_pt(s) + if inner_w(s) < 500.0 { 3.0 } else { 5.0 } }
-fn translation_line(s: State) -> f32 { translation_pt(s) + 10.0 }
-fn language_bar(s: State) -> f32 { head_h(s) + 6.0 }
+fn translation_stacked(s: State) -> bool { win_w(s) <= 520.0 }
+fn translation_pt(s: State) -> f32 { text_pt(s) + if translation_stacked(s) { 1.0 } else { 4.0 } }
+fn translation_line(s: State) -> f32 { std.f32.round(translation_pt(s) * 1.5) }
+fn language_bar(s: State) -> f32 { head_h(s) + 16.0 }
 fn language_top(s: State) -> f32 { 19.0 + head_h(s) + language_bar(s) }
 
-fn translate_cols(s: State) -> u64 {
-    std.num.max<f32>(4.0, ((inner_w(s) - 2.0 * SPLIT_GAP - 1.0) / 2.0 - 12.0) / (translation_pt(s) * NOTE_EM)).to_u64()
+fn translation_width(s: State) -> f32 {
+    if translation_stacked(s) { inner_w(s) } else { (inner_w(s) - 2.0 * SPLIT_GAP - 1.0) / 2.0 }
 }
 
-fn translate_rows(s: State) -> u64 { std.num.max<f32>(1.0, (room(s) - language_bar(s) - line_h(s) * 2.0 - 12.0) / translation_line(s)).to_u64() }
+fn translate_cols(s: State) -> u64 {
+    std.num.max<f32>(4.0, (translation_width(s) - 8.0) / (translation_pt(s) * NOTE_EM)).to_u64()
+}
+
+fn translate_rows(s: State) -> u64 {
+    let h = room(s) - language_bar(s)
+    let body = if translation_stacked(s) { (h - 1.0) / 2.0 - line_h(s) - 16.0 } else { h - line_h(s) * 2.0 - 12.0 }
+    std.num.max<f32>(1.0, body / translation_line(s)).to_u64()
+}
 
 fn translation_lines(text: str, cols: u64) -> Vec<(u64, u64)> {
     let lines = text_lines(text, cols)
@@ -41,17 +50,15 @@ fn reveal_translation(mut s: State) {
     let lines = translation_lines(s.translate.pad.text, translate_cols(s))
     let row = translate_row(lines, s.translate.pad.caret)
     let n = translate_rows(s)
-    if row < s.translate.left { s.translate.left = row }
-    if row >= s.translate.left + n { s.translate.left = row + 1 - n }
+    let h = translation_line(s)
+    if row.to_f32() * h < s.translate.left { s.translate.left = row.to_f32() * h }
+    if (row + 1).to_f32() * h > s.translate.left + n.to_f32() * h { s.translate.left = (row + 1 - n).to_f32() * h }
 }
 
 fn translation_header(s: State, lk: Look, mut v: ui.View<Msg>) {
     v.row("hdr", ui.Box { w: .Fill, h: .Fixed(head_h(s)), align: .Center, gap: 10.0 }) { mut v =>
-        v.stack("mosquito", ui.Box { w: .Fixed(44.0), h: .Fixed(38.0) }) { mut v =>
-            v.decorative()
-            draw_mosquito(44.0, 38.0, 28.0, 0.85, lk, mut v)
-        }
-        v.text("word", "/translate", lk.accent)
+        mark(lk, mut v)
+        v.text("word", "/translate", lk.text)
         v.spacer("space", .Fill, .Fixed(1.0))
         v.text("local", "on device", lk.muted)
     }
@@ -66,12 +73,12 @@ fn translation_takes(k: ui.KeyIn, m: ui.Mods) -> bool {
     }
 }
 
-fn translation_events(text: str, lines: Vec<(u64, u64)>, first: u64, h: f32, em: f32, right: bool, mut v: ui.View<Msg>) {
+fn translation_events(text: str, lines: Vec<(u64, u64)>, at: f32, h: f32, em: f32, right: bool, menu: bool, mut v: ui.View<Msg>) {
     v.on_input { move ev =>
         match ev.kind {
-            .Wheel { dy, .. } => .Send(Msg.Translate(.Turn(right, dy < 0.0)))
+            .Wheel { dy, precise, .. } => if menu || dy == 0.0 { .Pass } else { .Send(Msg.Translate(.Turn(right, dy, !precise))) }
             .Down { button, .. } => if !right && button is .Left {
-                let row = std.num.min<u64>(first + std.num.max<f32>(0.0, ev.y / h).to_u64(), lines.len() - 1)
+                let row = std.num.min<u64>(std.num.max<f32>(0.0, (at + ev.y) / h).to_u64(), lines.len() - 1)
                 .Send(Msg.Translate(.Point(translate_at(text, lines[row], ev.x / em), ev.mods.shift)))
             } else { .Pass }
             .Text { text } => .Send(Msg.Translate(.Write(text)))
@@ -87,21 +94,24 @@ fn translation_column(s: State, text: str, right: bool, lk: Look, mut v: ui.View
     let h = translation_line(s)
     let n = translate_rows(s)
     let lines = translation_lines(text, translate_cols(s))
-    let first = std.num.min<u64>(if right { t.right } else { t.left }, if lines.len() > n { lines.len() - n } else { 0 })
+    let at = std.num.min<f32>(if right { t.right } else { t.left }, if lines.len() > n { (lines.len() - n).to_f32() * h } else { 0.0 })
+    let first = (at / h).to_u64()
+    let end_row = std.num.min<u64>(first + n + 1, lines.len())
     let caret = if right { lines.len() } else { translate_row(lines, t.pad.caret) }
     let em = translation_pt(s) * NOTE_EM
     let font = ui.Font.sized(translation_pt(s), NOTE_FACE)
     let ink = v.style(ui.Style { font, color: .Some(c(lk.p.ink)) })
     let hint = v.style(ui.Style { font, color: .Some(c(lk.p.muted)) })
     let (start, end) = t.pad.range()
-    v.col(if right { "result" } else { "source" }, ui.Box { w: .Fill, h: .Fixed(h * n.to_f32()), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        for i in first..std.num.min<u64>(first + n, lines.len()) {
+    let shown = ui.ListAt { first, end: end_row, anchor: first, top: first.to_f32() * h - at, sticky: .None, count: lines.len() }
+    v.list(if right { "result" } else { "source" }, strip(h * n.to_f32()), shown) { mut v =>
+        for i in first..end_row {
             let (a, z) = lines[i]
             v.stack("line$i", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
                 if !right && start < end && start < z && end > a {
                     let x = drawn_columns(text, a, std.num.max<u64>(a, start)).to_f32() * em
                     let w = drawn_columns(text, a, std.num.min<u64>(z, end)).to_f32() * em - x
-                    block("chosen", ui.Rect { x, y: 0.0, w, h }, lk.tint(lk.p.accent, 0.42), 3.0, mut v)
+                    block("chosen", ui.Rect { x, y: 0.0, w, h }, lk.tint(lk.p.accent, 0.42), 0.0, mut v)
                 }
                 if caret == i && !s.menu.open {
                     let x = drawn_columns(text, a, std.num.min<u64>(z, t.pad.caret)).to_f32() * em
@@ -112,7 +122,7 @@ fn translation_column(s: State, text: str, right: bool, lk: Look, mut v: ui.View
             }
         }
     }
-    translation_events(text, lines, first, h, em, right, mut v)
+    translation_events(text, lines, at, h, em, right, s.menu.open, mut v)
     v.describe(if right { ui.SELECTABLE } else { ui.SELECTED }, if right { "translation" } else { "source text" })
 }
 
@@ -125,14 +135,16 @@ fn language_button(s: State, side: u64, lk: Look, mut v: ui.View<Msg>) {
     let t = s.translate
     let code = if side == 3 { t.source } else { t.target }
     let name = if code == "" { "Detect language" } else { language_word(t, code) }
-    let wide = inner_w(s) > 60.0 * lk.em
-    let width = (inner_w(s) - 44.0) / 2.0 - if wide { 86.0 } else { 46.0 }
-    let st = v.style(ui.Style { hover_bg: .Some(lk.tint(lk.p.ink, 0.08)), radius: 7.0 })
-    v.row("language$side", ui.Box { w: .Fill, h: .Fill, style: st, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+    let wide = !translation_stacked(s)
+    let key = if side == 3 { "⌘1" } else { "⌘2" }
+    let width = (inner_w(s) - 44.0) / 2.0 - lk.em - 20.0 - if wide { caps_w(key, lk) + 6.0 } else { 0.0 }
+    let st = v.style(ui.Style { hover_bg: .Some(lk.tint(lk.p.ink, 0.08)), radius: CORNER })
+    v.row("language$side", ui.Box { w: .Fill, h: .Fixed(44.0), style: st, align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
         v.on_click(.Act(.Translate(side)))
-        v.text("name", cut(if code == "" && width < 15.0 * lk.em { "Detect" } else { name }, (width / lk.em).to_u64()), lk.text)
+        if side == 4 { v.spacer("space", .Fill, .Fixed(1.0)) }
+        v.text("name", cut(if code == "" { "Detect" } else { name }, std.num.max<f32>(1.0, width / lk.em).to_u64()), lk.text)
         v.text("arrow", "⌄", lk.accent)
-        if wide { key_caps("key", if side == 3 { "⌘1" } else { "⌘2" }, NO_KEYS, false, lk, mut v) }
+        if wide { key_caps("key", key, NO_KEYS, false, lk, mut v) }
     }
     v.describe(ui.SELECTABLE, if side == 3 { "Source language: $name" } else { "Target language: $name" })
 }
@@ -140,16 +152,16 @@ fn language_button(s: State, side: u64, lk: Look, mut v: ui.View<Msg>) {
 fn translation_download(s: State, lk: Look, mut v: ui.View<Msg>) {
     let t = s.translate
     let busy = t.work == TranslationWork.Preparing
-    let width = (inner_w(s) - 2.0 * SPLIT_GAP - 1.0) / 2.0
+    let width = translation_width(s)
     let cols = (width / lk.em).to_u64() - 1
     let pair = "${language_word(t, t.detected)} → ${language_word(t, t.target)}"
     let message = if busy { "Waiting for language packs…" } else if t.retry { "Download didn’t finish. Your text is here." } else { "Download languages to translate offline." }
     v.col("download", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.text_box("pair", cut(pair, cols), .Fill, .Fixed(row_h(s)), lk.text)
+        v.text_box("pair", cut(pair, cols), .Fill, .Fixed(if translation_stacked(s) { line_h(s) } else { row_h(s) }), lk.text)
         for (a, z) in text_lines(message, cols) {
             v.text_box("word$a", message[a..z], .Fill, .Fixed(line_h(s)), lk.muted)
         }
-        v.spacer("space", .Fill, .Fixed(14.0))
+        if !translation_stacked(s) { v.spacer("space", .Fill, .Fixed(14.0)) }
         if busy {
             let x = if s.reduced { 0.35 } else { 0.35 + 0.35 * std.f32.sin(t.phase * 6.283185) }
             v.stack("flow", ui.Box { w: .Fill, h: .Fixed(4.0) }) { mut v =>
@@ -157,7 +169,7 @@ fn translation_download(s: State, lk: Look, mut v: ui.View<Msg>) {
                 block("pulse", ui.Rect { x: width * x, y: 0.0, w: width * 0.3, h: 4.0 }, c(lk.p.accent), 2.0, mut v)
             }
         } else {
-            let st = v.style(ui.Style { bg: .Some(lk.tint(lk.p.accent, 0.22)), hover_bg: .Some(lk.tint(lk.p.accent, 0.32)), radius: 8.0 })
+            let st = v.style(ui.Style { bg: .Some(lk.tint(lk.p.accent, 0.22)), hover_bg: .Some(lk.tint(lk.p.accent, 0.32)), radius: CORNER })
             v.row("get", ui.Box { style: st, w: .Hug, h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
                 v.on_click(.Translate(.Download))
                 v.text("label", if t.retry { "↓ Try again" } else { "↓ Download" }, lk.text)
@@ -167,63 +179,75 @@ fn translation_download(s: State, lk: Look, mut v: ui.View<Msg>) {
     }
 }
 
+fn translation_pane(s: State, right: bool, meta: str, lk: Look, mut v: ui.View<Msg>) {
+    let t = s.translate
+    let compact = translation_stacked(s)
+    let download = right && t.missing
+    let pad = if compact { 8.0 } else { 12.0 }
+    let bottom = if compact { 8.0 } else if meta == "" { 0.0 } else { line_h(s) }
+    v.col(if right { "output" } else { "input" }, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: pad, bottom } }) { mut v =>
+        if download { translation_download(s, lk, mut v) }
+        else { translation_column(s, if right { t.result } else { t.pad.text }, right, lk, mut v) }
+        if meta.len() > 0 && !(download && compact) {
+            if !download { v.spacer("space", .Fill, .Fill) }
+            v.text_box("meta", cut(meta, (translation_width(s) / lk.em).to_u64()), .Fill, .Fixed(line_h(s)), lk.muted)
+        }
+    }
+}
+
 fn draw_translate(s: State, lk: Look, mut v: ui.View<Msg>) {
     let t = s.translate
-    let h = line_h(s)
     v.col("translation", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
         v.row("languages", ui.Box { w: .Fill, h: .Fixed(language_bar(s)), align: .Center }) { mut v =>
             language_button(s, 3, lk, mut v)
-            let st = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.06)), hover_bg: .Some(lk.tint(lk.p.accent, 0.18)), radius: 22.0 })
+            let st = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.09)), hover_bg: .Some(lk.tint(lk.p.accent, 0.18)), radius: CORNER })
             v.row("swap", ui.Box { style: st, w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
                 v.on_click(.Act(.Translate(2)))
-                v.text("flip", "⇄", v.style(ui.Style { font: ui.Font.sized(22.0, FONT), color: .Some(c(if t.result.len() > 0 { lk.p.accent } else { lk.p.muted })) }))
+                v.text("flip", "⇄", v.style(ui.Style { font: ui.Font.sized(22.0, FONT), color: .Some(c(lk.p.ink)) }))
             }
             v.describe(ui.SELECTABLE, "Swap languages ⇧⌘S")
             language_button(s, 4, lk, mut v)
         }
-        v.spacer("gap", .Fill, .Fixed(12.0))
-        v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            translation_column(s, t.pad.text, false, lk, mut v)
-            split_line(lk, mut v)
-            if t.missing { translation_download(s, lk, mut v) } else { translation_column(s, t.result, true, lk, mut v) }
-        }
         let status = if t.languages_failed { "Languages unavailable · ⌘2 to retry" } else if t.languages.len() == 0 { "Loading languages…" } else { t.status }
-        let detected = if t.source == "" && t.detected != "" { "${language_word(t, t.detected)} detected" } else { "" }
-        let cols = (inner_w(s) / lk.em).to_u64()
-        if status.len() > 0 {
-            for (a, z) in text_lines(status, cols) { v.text_box("line$a", status[a..z], .Fill, .Fixed(h), lk.accent) }
-        } else {
-            v.row("meta", ui.Box { w: .Fill, h: .Fixed(h * 2.0), align: .Center }) { mut v =>
-                v.text_box("detected", cut(detected, cols / 2 - 2), .Fill, .Fixed(h), lk.muted)
-                let hint = if t.work == TranslationWork.Preparing { "Preparing offline translation" } else if t.missing { "Not installed" } else { language_word(t, t.target) }
-                v.text_box("target", cut(hint, cols / 2 - 2), .Fill, .Fixed(h), lk.muted)
+        let detected = if status == "" && t.source == "" && t.detected != "" { "${language_word(t, t.detected)} detected" } else { "" }
+        let hint = if status != "" { "" } else if t.work == TranslationWork.Preparing { "Preparing offline translation" } else if t.missing { "Not installed" } else { language_word(t, t.target) }
+        if translation_stacked(s) {
+            v.col("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                translation_pane(s, false, detected, lk, mut v)
+                hairline(lk, mut v, "split")
+                translation_pane(s, true, hint, lk, mut v)
             }
+        } else {
+            v.row("panes", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                translation_pane(s, false, detected, lk, mut v)
+                split_line(lk, mut v)
+                translation_pane(s, true, hint, lk, mut v)
+            }
+        }
+        if status.len() > 0 {
+            for (a, z) in text_lines(status, (inner_w(s) / lk.em).to_u64()) { v.text_box("line$a", status[a..z], .Fill, .Fixed(line_h(s)), lk.accent) }
         }
     }
 }
 
 fn translation_footer(s: State, lk: Look, mut v: ui.View<Msg>) {
     let ready = s.translate.result.len() > 0
-    let st = v.style(ui.Style { bg: .Some(lk.tint(lk.p.accent, if ready { 0.62 } else { 0.18 })), radius: 7.0 })
+    let wide = !translation_stacked(s)
+    let st = v.style(ui.Style { hover_bg: .Some(lk.tint(lk.p.ink, 0.08)), radius: CORNER })
     v.row("foot", ui.Box { w: .Fill, h: .Fixed(foot_h(s)), align: .Center, gap: 10.0 }) { mut v =>
-        if inner_w(s) > 39.0 * lk.em {
-            v.row("swap", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
-                v.on_click(.Act(.Translate(2)))
-                v.text("label", "Swap", lk.muted)
-                key_caps("key", "⇧⌘S", NO_KEYS, false, lk, mut v)
-            }
+        v.row("swap", ui.Box { style: st, w: .Hug, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.on_click(.Act(.Translate(2)))
+            v.text("label", "Swap", lk.text)
+            if wide { key_caps("key", "⇧⌘S", NO_KEYS, false, lk, mut v) }
         }
+        v.describe(ui.SELECTABLE, "Swap languages ⇧⌘S")
         v.spacer("space", .Fill, .Fixed(1.0))
-        v.row("copy", ui.Box { style: st, w: .Hug, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        v.row("copy", ui.Box { style: if ready { st } else { ui.StyleId.none() }, w: .Hug, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
             if ready { v.on_click(.Act(.Translate(0))) }
             v.text("label", "Copy", if ready { lk.text } else { lk.muted })
-            key_caps("key", "↵", NO_KEYS, false, lk, mut v)
+            if wide && ready { key_caps("key", "↵", NO_KEYS, false, lk, mut v) }
         }
-        v.row("actions", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
-            v.on_click(.Menu)
-            v.text("label", "Actions", lk.text)
-            key_caps("key", key_of(s, ACTIONS), NO_KEYS, false, lk, mut v)
-        }
+        if ready { v.describe(ui.SELECTABLE, "Copy translation ↵") }
     }
 }
 
@@ -235,6 +259,32 @@ test "translation caret respects Vietnamese and trailing blank lines" {
     assert translate_at(text, lines[0], 3.0) == "Muỗ".len()
 }
 
+
+test "translation stacks the result below the editable source on a narrow screen" {
+    provide { ui.WindowHost } {
+        let s = translation_state()
+        s.shown = true
+        s.taste.size = 15
+        open_view(mut s, View.Translate)
+        let wide_cols = translate_cols(s)
+        s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 375.0, h: 570.0 }
+        assert translation_stacked(s) && translate_cols(s) > wide_cols
+        read_translation_languages(mut s.translate, "en\tEnglish\nvi\tVietnamese")
+        s.translate.pad = new_pad("Hello", 5)
+        s.translate.target = "vi"
+        s.translate.work = TranslationWork.Waiting
+        accept_translation_reply(mut s, "#missing", "en")
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: translate_id() }, draw_panel, sent_on)
+        click_setting(mut sh, mut w, mut s, PAD + 2.0 * translation_pt(s) * NOTE_EM, language_top(s) + 20.0)
+        assert s.translate.pad.caret == 2
+        let result_y = language_top(s) + (room(s) - language_bar(s) + 1.0) / 2.0
+        click_setting(mut sh, mut w, mut s, PAD + 40.0, result_y + 8.0 + 3.0 * line_h(s) + 10.0)
+        assert s.translate.work == TranslationWork.Preparing && s.translate.copy == ""
+    }
+}
 
 test "translation picker routes pointer and keyboard without touching source" {
     provide { ui.WindowHost } {

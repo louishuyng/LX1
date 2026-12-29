@@ -1,8 +1,8 @@
 # Muỗi docs
 
-A mosquito for your Mac. It opens your apps, and kills the one eating your CPU. You can also teach it tricks of your own.
+Type `mus` to find Music. Press ↵ to open it, or use ⌘K to see what else you can do without leaving the launcher.
 
-![Muỗi finds Music in the main list.](../docs/media/steps/list-find.webp "Type a few letters to find an app.")
+![The actions menu shows shortcuts for Music.](../docs/media/steps/list-actions.webp "Press Esc to return to the results.")
 
 ## Use Muỗi
 
@@ -22,7 +22,18 @@ There are two ways. Pick the smaller one that does the job.
 An extension tells Muỗi what to show as JSON, one object a line. Muỗi draws it in the theme, font and size of the person who looks, and searches it without asking your program.
 
 ```json
-{"show":"list","id":"all","title":"ports","items":[{"id":"1","title":"5000 node","note":"127.0.0.1","tag":"new"}],"actions":[{"id":"read","title":"read"},{"id":"stop","title":"stop…"}]}
+{
+  "show": "list",
+  "id": "all",
+  "title": "ports",
+  "items": [
+    { "id": "1", "title": "5000 node", "note": "127.0.0.1", "tag": "new" }
+  ],
+  "actions": [
+    { "id": "read", "title": "read" },
+    { "id": "stop", "title": "stop…" }
+  ]
+}
 ```
 
 :::/docs/reference/list/ /docs/reference/page/ /docs/reference/form/ /docs/reference/events/
