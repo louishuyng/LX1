@@ -10,7 +10,7 @@ A typing test. It shows common English words, and you type as many as you can be
 
 | Key | What it does |
 |---|---|
-| <kbd>⇥</kbd> | New words, and a new start |
+| <kbd>Tab</kbd> | New words, and a new start |
 | <kbd>⌘↵</kbd> | Choose 15, 30 or 60 seconds. It remembers the last one |
 | <kbd>esc</kbd> | Back |
 
