@@ -4,6 +4,8 @@
 
 <p align="center"><a href="https://muoi.app/"><strong>Try Muỗi in your browser ↗</strong></a> · <a href="https://github.com/louishuyng/muoi/releases/latest">Download for Mac</a></p>
 
+[![BloodPkg](https://bloodpkg.org/badge/louishuyng/muoi.svg)](https://bloodpkg.org/pkg/louishuyng/muoi/)
+
 <p align="center">
   <a href="https://muoi.app/">
     <picture>
