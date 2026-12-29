@@ -4,7 +4,8 @@ What changed for people who use Muỗi, newest first. The text under a version b
 
 ## 1.2.1
 
-- **Translate:** Type in the left pane and press Return to copy the finished translation. Choose a source and target language from those supported on your Mac.
+- **Translate:** Type in the left pane and press Return to copy the finished translation. Click either language name or press ⌘1 or ⌘2 to search the languages available on your Mac.
+- **Offline languages:** Choose Download in Translate to get missing language packs through macOS. Once they’re ready, Muỗi translates the text you already typed.
 - **Actions:** If a translation finishes while the actions menu is open, the selected language action stays selected.
 - **Memory:** Muỗi releases cached text textures when its windows stay hidden, keeping them ready for quick reopens.
 - **Docs:** On a phone, tap a heading in **On this page** to jump to that section.

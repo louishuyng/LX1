@@ -320,7 +320,7 @@ Press <kbd>⌥M</kbd> in any app. The greedy one is at the top. Force quit asks 
 | **Calculator** | Works out a sum or converts a unit while you type, and copies the answer | Type `80 + 10%` or `5 km in miles`, then <kbd>↵</kbd> |
 | **Improve** | Rewrites the text you selected in any app with your own ChatGPT plan, shows what changed, and replaces it when you agree | Select text, then <kbd>⌥I</kbd> |
 | **Ask** | Answers a question in the panel, with your own ChatGPT plan or a Claude API key. Closing Muỗi forgets the talk | Type it, then <kbd>⌘J</kbd> or click its tab |
-| **Translate** | Translates typed or selected text on your Mac. Change the source with <kbd>⌘1</kbd> and the target with <kbd>⌘2</kbd>. Press <kbd>↵</kbd> to copy the result | Type `/translate` or use <kbd>⌥T</kbd> if available |
+| **Translate** | Translates typed or selected text on your Mac. Search source languages with <kbd>⌘1</kbd> or target languages with <kbd>⌘2</kbd>. Press <kbd>↵</kbd> to copy the result | Type `/translate` or use <kbd>⌥T</kbd> if available |
 | **Notes** | Markdown notes, saved as files in a folder you own, on a page or in a small window that floats over other apps. Draws tasks, code and Mermaid flowcharts | <kbd>⌥N</kbd> from any app, or type `/notes` |
 | **Quick links** | Opens a site, a file or a place in an app by a name you choose, with the text you type after it filled in. Imports the file Raycast exports | Type `/links`, then <kbd>⌘N</kbd> |
 | **Snippets** | Find a saved reply, address or signature by name or keyword. Press <kbd>↵</kbd> to paste it into the app you came from. Turn on *fill in while you type*, and typing its keyword in any app becomes the text | Type `/snippets`, then <kbd>⌘N</kbd> |

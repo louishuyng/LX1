@@ -65,10 +65,33 @@ final class MuoiTranslation: NSObject {
     private var catalogTask: Task<Void, Never>?
     private var task: Task<Void, Never>?
     private var host: NSView?
+    private weak var preparingPanel: NSPanel?
+    private weak var consentSheet: NSWindow?
+    private var awaitingConsent = false
+
+    // The launcher is nonactivating. Check the actual key window, not app activation.
+    @objc func preparationFocus() -> Int {
+        guard let panel = preparingPanel, panel.isVisible, let key = NSApp.keyWindow else { return 0 }
+        if key === panel { return 1 }
+        guard awaitingConsent || consentSheet === key, host?.window === panel, panel.attachedSheet === key,
+              key.sheetParent === panel, key.isVisible else { return 0 }
+        consentSheet = key
+        return 2
+    }
+
+    private func finishConsent() {
+        // A quick response can leave the sheet key before the first panel poll.
+        _ = preparationFocus()
+        awaitingConsent = false
+    }
+
     @objc private(set) var reply: String?
     @objc private(set) var language = ""
 
     @objc func cancelWork() {
+        awaitingConsent = false
+        consentSheet = nil
+        preparingPanel = nil
         generation &+= 1
         task?.cancel()
         task = nil
@@ -97,11 +120,21 @@ final class MuoiTranslation: NSObject {
     }
 
     @objc func translate(_ text: String, from: String, to: String) {
+        start(text, from: from, to: to, preparing: false)
+    }
+
+    @objc(prepareFrom:to:) func prepare(from: String, to: String) {
+        guard !from.isEmpty, !to.isEmpty, from != to else { return }
+        start("", from: from, to: to, preparing: true)
+    }
+
+    private func start(_ text: String, from: String, to: String, preparing: Bool) {
         cancelWork()
         let id = generation
         // A note or permission panel can become key while the language check is pending.
         guard let panel = NSApp?.keyWindow as? NSPanel, panel.isVisible, panel.title == "Muỗi",
               let parent = panel.contentView else { reply = "!return to Translate and try again"; return }
+        if preparing { preparingPanel = panel }
         task = Task { [self, weak panel, weak parent] in
             guard generation == id else { return }
             let source = await Task.detached {
@@ -116,8 +149,15 @@ final class MuoiTranslation: NSObject {
             let a = Locale.Language(identifier: source), b = Locale.Language(identifier: to)
             let status = await LanguageAvailability().status(from: a, to: b)
             guard generation == id else { return }
-            guard status != .unsupported else { reply = "!language pair unavailable"; return }
-            guard status == .installed else { reply = "!download both languages in System Settings › Keyboard › Translation Languages"; return }
+            switch status {
+            case .installed:
+                if preparing { reply = "#installed"; return }
+            case .supported:
+                if !preparing { reply = "#missing"; return }
+            default:
+                reply = "!language pair unavailable"
+                return
+            }
             guard let panel, let parent, panel.isVisible, panel === NSApp.keyWindow,
                   panel.contentView === parent else { reply = "!return to Translate and try again"; return }
             let view = NSHostingView(rootView: Color.clear.frame(width: 1, height: 1)
@@ -126,6 +166,22 @@ final class MuoiTranslation: NSObject {
                     guard let panel, let parent, panel.isVisible, panel === NSApp.keyWindow,
                           panel.contentView === parent, self?.host?.window === panel else {
                         self?.reply = "!return to Translate and try again"
+                        return
+                    }
+                    if preparing {
+                        guard panel.attachedSheet == nil else { self?.reply = "#retry"; return }
+                        self?.awaitingConsent = true
+                        do {
+                            try await session.prepareTranslation()
+                            guard self?.generation == id, !Task.isCancelled else { return }
+                            self?.finishConsent()
+                            await self?.waitForInstallation(from: a, to: b, generation: id)
+                        } catch {
+                            if self?.generation == id {
+                                self?.finishConsent()
+                                self?.reply = "#retry"
+                            }
+                        }
                         return
                     }
                     do {
@@ -144,6 +200,21 @@ final class MuoiTranslation: NSObject {
                 host = nil
                 reply = "!return to Translate and try again"
             }
+        }
+    }
+
+    // prepareTranslation may return while an earlier download is still running.
+    // The panel also bounds the whole request, including time in the system sheet.
+    private func waitForInstallation(from: Locale.Language, to: Locale.Language, generation id: Int) async {
+        let availability = LanguageAvailability()
+        for attempt in 0...240 {
+            guard generation == id, !Task.isCancelled else { return }
+            let status = await availability.status(from: from, to: to)
+            guard generation == id, !Task.isCancelled else { return }
+            if status == .installed { reply = "#installed"; return }
+            guard status == .supported, attempt < 240 else { reply = "#retry"; return }
+            do { try await Task.sleep(for: .seconds(1)) }
+            catch { return }
         }
     }
 
@@ -166,16 +237,17 @@ final class MuoiTranslation: NSObject {
 
     private nonisolated static func languageRows() async -> String {
         let languages = await LanguageAvailability().supportedLanguages
-        let english = Locale(identifier: "en")
+        let display = Locale.current
         let codes = Set(languages.map(\.minimalIdentifier))
         let rows = codes.map { code in
-            (code, english.localizedString(forIdentifier: code) ?? code)
+            (code, display.localizedString(forIdentifier: code) ?? code,
+             Locale(identifier: code).localizedString(forIdentifier: code) ?? code)
         }.sorted { a, b in
             let first = ["en", "vi"]
             let i = first.firstIndex(of: a.0) ?? first.count
             let j = first.firstIndex(of: b.0) ?? first.count
             return i == j ? a.1 < b.1 : i < j
         }
-        return rows.map { "\($0.0)\t\($0.1)" }.joined(separator: "\n")
+        return rows.map { "\($0.0)\t\($0.1)\t\($0.2)" }.joined(separator: "\n")
     }
 }

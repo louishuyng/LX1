@@ -4,7 +4,9 @@ Open Muỗi, type `/translate` and press <kbd>↵</kbd>. Type or paste on the le
 
 Try `Hẹn gặp bạn vào thứ Sáu.` Choose Vietnamese on the left and English on the right. Read the translation on the right.
 
-Click the source language or press ⌘1 to cycle through the languages Apple Translation supports on this Mac and return to *detect*. Click the target or press ⌘2 to cycle through output languages. If detection guesses wrong, choose the source yourself. Press ⌘⇧S to swap the languages and edit the result as the new source.
+Click a language name or press <kbd>⌘1</kbd> for the source and <kbd>⌘2</kbd> for the target. Type to filter the list, then click a language or use <kbd>↑</kbd> and <kbd>↓</kbd> and press <kbd>↵</kbd>. Press <kbd>Esc</kbd> to close the list without changing the language.
+
+Choose automatic detection on the left, or pick a language if detection guesses wrong. Press <kbd>⌘⇧S</kbd> to swap the languages and edit the result as the new source.
 
 Press ↵ to copy the result. Press ⌘K to find actions by name. Leaving the page forgets the text.
 
@@ -24,4 +26,12 @@ Press ↵ to copy the translation. Switch back to your app, check where you want
 
 If the language list doesn’t load, press ⌘2 to retry without losing your text. Once the list loads, press ⌘2 again to change the target.
 
-Translate needs macOS 15 or later. The list includes languages you haven’t installed yet. Muỗi checks each pair before translating. If Apple doesn’t support the pair, choose a different language. If a pack is missing, download it in System Settings → Keyboard → Translation Languages, then edit the sentence to try again. Muỗi does not download packs automatically or send the text to a cloud translator. See [privacy](privacy.md).
+Translate needs macOS 15 or later. The list includes languages you haven’t installed yet.
+
+1. Choose the source and target languages. If automatic detection can’t identify the source, pick it yourself.
+2. If the translation pane shows **Download**, click it, press <kbd>⌘D</kbd> or choose *Download Languages* from <kbd>⌘K</kbd>. Confirm when macOS asks.
+3. Leave Translate open. When the languages are ready, Muỗi translates your text without asking you to type it again.
+
+If you decline or the download fails, your text stays in the open editor. Check your connection and try again. If Apple doesn’t support the pair, choose a different language.
+
+Downloading a language pack needs an internet connection. Once the packs are installed, translation runs on your Mac. See [privacy](privacy.md).
