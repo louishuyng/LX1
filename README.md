@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/louishuyng/muoi.svg)](https://bloodpkg.org/pkg/louishuyng/muoi/)
+
 <p align="center">
   <picture>
     <source media="(max-width: 600px)" srcset="docs/media/hero-narrow.webp">
