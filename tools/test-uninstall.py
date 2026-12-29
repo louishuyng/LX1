@@ -59,7 +59,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert call("scan", app) == "denied"
     nested.rename(root / "unused")
     nested.mkdir()
+    assert scan()[1] == [-1] * 5
+    (nested / "Contents").symlink_to(contents)
     assert call("scan", app) == "denied"
+    (nested / "Contents").unlink()
     nested.rmdir()
     assert call("scan", app, mode="registered") == "denied"
     assert call("move", app, scan()[0], "0", mode="stagedRegistered") == "denied"
@@ -99,6 +102,21 @@ with tempfile.TemporaryDirectory() as tmp:
     link.unlink()
     token, sizes = scan()
     assert sizes == [0, 1, 2, 3, 4]
+    incomplete = apps / "Unrelated.app"
+    incomplete.mkdir()
+    limited, sizes = scan()
+    assert sizes == [-1] * 5
+    assert call("move", app, token, "1") == "changed"
+    assert call("move", app, limited, "1") == "changed"
+    assert call("scan", app, mode="registered") == "denied"
+    (root / "unused").rename(nested)
+    assert call("scan", app) == "denied"
+    nested.rename(root / "unused")
+    assert call("move", app, limited, "0") == "ok"
+    assert incomplete.exists() and all(p.exists() for p in items)
+    (root / "sink0").rename(app)
+    incomplete.rmdir()
+    assert scan()[1] == [0, 1, 2, 3, 4]
     def app_only():
         status, review, _, *sizes, bundle = call("scan", app, mode="verify").split("\t")
         assert bundle == identifier

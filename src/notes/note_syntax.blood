@@ -1,9 +1,12 @@
-/// Fenced code uses the two high bits of Stretch.tone, never the Markdown marks.
+/// Fenced tones use the high bits and a subtype bit. SIGN stays clear so every byte remains visible.
 namespace muoi
 
 const SYNTAX_KEY: u8 = 64u8
-const SYNTAX_VALUE: u8 = 128u8
+const SYNTAX_STRING: u8 = 128u8
 const SYNTAX_COMMENT: u8 = 192u8
+const SYNTAX_CALL: u8 = 65u8
+const SYNTAX_TYPE: u8 = 129u8
+const SYNTAX_NUMBER: u8 = 193u8
 
 @derive(Copy, Eq)
 enum Syntax { Plain, Braces, Script, Python, Shell, Sql, Json }
@@ -39,11 +42,12 @@ fn code_word(word: str, lang: Syntax) -> u8 {
     if lang == Syntax.Sql {
         return match std.text.lower(word) {
             "select" | "from" | "where" | "join" | "on" | "insert" | "into" | "values" | "update" | "delete" | "set" | "order" | "group" | "by" | "limit" | "as" | "and" | "or" | "not" | "is" | "in" | "create" | "table" | "distinct" | "left" | "inner" | "desc" | "asc" => SYNTAX_KEY
-            "null" | "true" | "false" | "int" | "text" | "varchar" => SYNTAX_VALUE
+            "null" | "true" | "false" => SYNTAX_NUMBER
+            "int" | "text" | "varchar" => SYNTAX_TYPE
             _ => 0u8
         }
     }
-    if word == "true" || word == "false" || word == "null" { return SYNTAX_VALUE }
+    if word == "true" || word == "false" || word == "null" { return SYNTAX_NUMBER }
     if lang == Syntax.Json { return 0u8 }
     if lang == Syntax.Shell {
         return match word {
@@ -53,12 +57,14 @@ fn code_word(word: str, lang: Syntax) -> u8 {
     }
     match word {
         "if" | "else" | "for" | "in" | "while" | "return" | "break" | "continue" | "try" | "import" | "as" | "async" | "await" | "class" | "yield" | "match" | "case" => SYNTAX_KEY
-        "int" | "float" | "str" | "bool" | "String" | "Int" | "Bool" | "Double" | "Float" | "u8" | "u32" | "u64" | "i32" | "i64" | "f32" | "f64" => SYNTAX_VALUE
+        "int" | "float" | "str" | "bool" | "String" | "Int" | "Bool" | "Double" | "Float" | "u8" | "u32" | "u64" | "i32" | "i64" | "f32" | "f64" => SYNTAX_TYPE
         "from" | "finally" => if lang == Syntax.Braces { 0u8 } else { SYNTAX_KEY }
         "def" | "with" | "except" | "raise" | "pass" | "elif" | "lambda" | "and" | "or" | "not" | "is" | "assert" => if lang == Syntax.Python { SYNTAX_KEY } else { 0u8 }
-        "True" | "False" | "None" | "dict" | "list" => if lang == Syntax.Python { SYNTAX_VALUE } else { 0u8 }
+        "True" | "False" | "None" => if lang == Syntax.Python { SYNTAX_NUMBER } else { 0u8 }
+        "dict" | "list" => if lang == Syntax.Python { SYNTAX_TYPE } else { 0u8 }
         "const" | "let" | "var" | "function" | "fn" | "func" | "mut" | "pub" | "struct" | "enum" | "type" | "interface" | "export" | "switch" | "default" | "new" | "public" | "private" | "static" | "catch" | "throw" | "extends" | "guard" | "impl" | "use" | "package" | "namespace" | "defer" => if lang != Syntax.Python { SYNTAX_KEY } else { 0u8 }
-        "number" | "string" | "boolean" | "undefined" | "nil" | "void" | "char" | "double" | "long" | "any" | "unknown" => if lang != Syntax.Python { SYNTAX_VALUE } else { 0u8 }
+        "undefined" | "nil" => if lang != Syntax.Python { SYNTAX_NUMBER } else { 0u8 }
+        "number" | "string" | "boolean" | "void" | "char" | "double" | "long" | "any" | "unknown" => if lang != Syntax.Python { SYNTAX_TYPE } else { 0u8 }
         _ => 0u8
     }
 }
@@ -100,7 +106,7 @@ fn code_tones(text: str, from: u64, to: u64, lang: Syntax, mut state: CodeState)
                 if ch == b { state = CodeState.Normal; break }
                 if ch == 92u8 && at < to { at += 1 }
             }
-            tone = SYNTAX_VALUE
+            tone = SYNTAX_STRING
         } else if code_name_byte(b) {
             while at < to && code_name_byte(std.text.byte(text, at)) { at += 1 }
             if std.text.is_ascii_digit(b) {
@@ -108,8 +114,16 @@ fn code_tones(text: str, from: u64, to: u64, lang: Syntax, mut state: CodeState)
                     at += 1
                     while at < to && std.text.is_ascii_digit(std.text.byte(text, at)) { at += 1 }
                 }
-                tone = SYNTAX_VALUE
-            } else { tone = code_word(text[start..at], lang) }
+                tone = SYNTAX_NUMBER
+            } else {
+                tone = code_word(text[start..at], lang)
+                if tone == 0u8 && lang != Syntax.Json && lang != Syntax.Shell {
+                    let ahead = at
+                    while ahead < to && (std.text.byte(text, ahead) == 32u8 || std.text.byte(text, ahead) == 9u8) { ahead += 1 }
+                    if ahead < to && std.text.byte(text, ahead) == 40u8 { tone = SYNTAX_CALL }
+                    else if lang != Syntax.Sql && b >= 65u8 && b <= 90u8 { tone = SYNTAX_TYPE }
+                }
+            }
         }
         if tone != 0u8 { add_tone(mut out, from, start, at, tone) }
     }
@@ -138,13 +152,13 @@ test "note syntax respects language, strings and multiline comments" {
     let line = "const đếm = \"// chữ\"; /* return"
     let tones = code_tones(line, 0, line.len(), .Script, mut state)
     assert tones[0] == SYNTAX_KEY && tones[place_of_words(line, "đếm")] == 0u8
-    assert tones[place_of_words(line, "//")] == SYNTAX_VALUE
+    assert tones[place_of_words(line, "//")] == SYNTAX_STRING
     assert tones[place_of_words(line, "return")] == SYNTAX_COMMENT && state == CodeState.Comment
     let next = "end */ let n: number = 2.5"
     let more = code_tones(next, 0, next.len(), .Script, mut state)
     assert state == CodeState.Normal && more[0] == SYNTAX_COMMENT && more[7] == SYNTAX_KEY
-    assert more[place_of_words(next, "number")] == SYNTAX_VALUE && more[place_of_words(next, ".5")] == SYNTAX_VALUE
-    for (tag, sample, first, last) in [("py", "def f(): # x", SYNTAX_KEY, SYNTAX_COMMENT), ("sh", "if # x", SYNTAX_KEY, SYNTAX_COMMENT), ("sql", "SELECT 1 -- x", SYNTAX_KEY, SYNTAX_COMMENT), ("json", "true", SYNTAX_VALUE, SYNTAX_VALUE), ("go", "func f() // x", SYNTAX_KEY, SYNTAX_COMMENT), ("unknown", "let n = 2", 0u8, 0u8), ("mermaid", "return", 0u8, 0u8)] {
+    assert more[place_of_words(next, "number")] == SYNTAX_TYPE && more[place_of_words(next, ".5")] == SYNTAX_NUMBER
+    for (tag, sample, first, last) in [("py", "def f(): # x", SYNTAX_KEY, SYNTAX_COMMENT), ("sh", "if # x", SYNTAX_KEY, SYNTAX_COMMENT), ("sql", "SELECT 1 -- x", SYNTAX_KEY, SYNTAX_COMMENT), ("json", "true", SYNTAX_NUMBER, SYNTAX_NUMBER), ("go", "func f() // x", SYNTAX_KEY, SYNTAX_COMMENT), ("unknown", "let n = 2", 0u8, 0u8), ("mermaid", "return", 0u8, 0u8)] {
         let result = code_tones(sample, 0, sample.len(), code_language(tag).0, mut state)
         assert result[0] == first && result[sample.len() - 1] == last
     }
@@ -162,7 +176,7 @@ test "note syntax keeps wrapped text and caret positions intact" {
             if !(row.shape is .Code) { continue }
             for part in row.parts {
                 if part.tone == SYNTAX_KEY { keyword = true }
-                if part.tone == SYNTAX_VALUE { value = true }
+                if part.tone == SYNTAX_STRING { value = true }
                 if part.tone == SYNTAX_COMMENT { comment = true }
                 assert row.byte_at(text, row.col_of(text, part.from).to_f32()) == part.from
             }
@@ -174,8 +188,18 @@ test "note syntax keeps wrapped text and caret positions intact" {
 test "note syntax keeps template literals inside their script fence" {
     let text = "```js\nconst a = `start\n// inside \\` still\nend`; // outside\n`open\n```\n```ts\n// reset\n`start\n// ts\n```"
     let sp = spread_note(text, set_for(40, .None))
-    assert sp.rows[2].parts[0].tone == SYNTAX_VALUE && sp.rows[2].parts.len() == 1
-    assert sp.rows[3].parts[0].tone == SYNTAX_VALUE && sp.rows[3].parts[2].tone == SYNTAX_COMMENT
+    assert sp.rows[2].parts[0].tone == SYNTAX_STRING && sp.rows[2].parts.len() == 1
+    assert sp.rows[3].parts[0].tone == SYNTAX_STRING && sp.rows[3].parts[2].tone == SYNTAX_COMMENT
     assert sp.rows[7].parts[0].tone == SYNTAX_COMMENT
-    assert sp.rows[9].parts[0].tone == SYNTAX_VALUE
+    assert sp.rows[9].parts[0].tone == SYNTAX_STRING
+}
+
+test "note syntax separates calls, types, strings and numbers without hiding bytes" {
+    let line = "if (run (Box, 'ok', 2.5)) // run()"
+    let state = CodeState.Normal
+    let tones = code_tones(line, 0, line.len(), .Script, mut state)
+    assert tones[0] == SYNTAX_KEY && tones[4] == SYNTAX_CALL && tones[9] == SYNTAX_TYPE
+    assert tones[14] == SYNTAX_STRING && tones[20] == SYNTAX_NUMBER
+    assert tones[20] == tones[21] && tones[30] == SYNTAX_COMMENT
+    for tone in tones { assert tone & SIGN == 0u8 }
 }

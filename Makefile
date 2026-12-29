@@ -58,6 +58,8 @@ check:
 	$(MAKE) proofs
 	$(MAKE) check-translate
 	python3 tools/test-uninstall.py
+	clang -fobjc-arc -framework Cocoa -framework QuartzCore tools/panel-focus.m -o build/panel-focus
+	build/panel-focus
 	$(BLOOD) test .
 
 .PHONY: check-translate
