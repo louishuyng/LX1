@@ -47,7 +47,14 @@ class Coverage(unittest.TestCase):
         current = build.read("README.md")
         self.assertEqual(list(media.readme(self.root, current, set(), "site/clips/open.mp4")), [])
         self.assertIn('href="https://muoi.app/"', current)
-        self.assertNotIn("docs/media/clip-", current)
+        required = media.ART | {"notes-vim", "uninstall"}
+        self.assertEqual(media.art_names(media.Look(current)), required)
+        for name in required:
+            self.assertIn(f'srcset="docs/media/clip-{name}-still.webp"', current)
+        for name in ("crew.png", "stack.webp", "stack-s.webp"):
+            path = "docs/media/" + name
+            self.assertIn(path, media.Look(current).loads)
+            self.assertTrue(build.read(path, raw=True))
         text = media.gallery()
         self.assertEqual(list(media.readme(self.root, text, {"open"})), [])
         bad = text.replace("clip-open-still.webp", "clip-monitor-still.webp")
