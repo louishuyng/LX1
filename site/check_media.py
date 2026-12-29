@@ -93,7 +93,11 @@ def baseline(revision):
     return UI | clips, ART | art_names(Look(git("show", revision + ":README.md"))), store
 
 
-def readme(root, text, required):
+def gallery():
+    return build.read("art/readme/gallery.md").replace("../../docs/media/", "docs/media/")
+
+
+def readme(root, text, required, film="docs/media/muoi-film.mp4"):
     page = Look(text)
     links = page.links + page.loads + re.findall(r"\]\(([^)\s]+)", text)
     for url in sorted(set(links)):
@@ -108,7 +112,6 @@ def readme(root, text, required):
             if unquote(part.fragment) not in {h[3] for h in heads}:
                 yield "broken README anchor: " + url
 
-    film = "docs/media/muoi-film.mp4"
     if film not in page.links or not probe(root / film, sound=True):
         yield "README needs linked film with sound: " + film
     for name in sorted(required | art_names(page)):
@@ -173,7 +176,16 @@ def published(out, route, clip=None):
 def audit(out, revision):
     root = Path(build.ROOT)
     ui, art, store = baseline(revision)
-    yield from readme(root, build.read("README.md"), art)
+    yield from readme(root, gallery(), art)
+    text = build.read("README.md")
+    yield from readme(root, text, set(), "site/clips/open.mp4")
+    loads = Look(text).loads
+    for suffix in ("", "-s"):
+        base = "docs/media/readme-app" + suffix
+        for ending, moving in ((".webp", True), ("-still.webp", False)):
+            path = base + ending
+            if path not in loads or animation(build.read(path, raw=True)) != moving:
+                yield "missing or incorrect launcher preview: " + path
     site = build.Site("https://example.org", str(out))
     registry = build.Docs(site)
     for at in sorted(registry.waiting):

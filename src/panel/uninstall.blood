@@ -1,0 +1,357 @@
+/// A scan is read-only until the user confirms the reviewed selection.
+namespace muoi
+
+pub struct Uninstall {
+    open: bool = false
+    path: str = ""
+    name: str = ""
+    bundle: str = ""
+    token: str = ""
+    sizes: Vec<i64> = []
+    mask: u64 = 0
+    picked: u64 = 0
+    reviewed: u64 = 0
+    status: str = ""
+    row: u64 = 0
+    review: u64 = 0
+    page: u64 = 0
+    pages: u64 = 0
+    layout: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum UninstallAction { Check(u64), Review(u64), Preview(u64), Move(u64), Back, Paths(u64) }
+
+@derive(Eq)
+pub struct UninstallMsg {
+    epoch: u64
+    review: u64
+    token: str
+    phase: str
+    mask: u64
+    layout: str
+    action: UninstallAction
+}
+
+fn uninstall_id() -> ui.Id { ui.key("root").child("main").child("in").child("uninstall") }
+
+fn uninstall_layout(s: State) -> str {
+    "${win_w(s)}:${win_h(s)}:${s.taste.size}:${s.taste.font}"
+}
+
+fn uninstall_action(s: State, action: UninstallAction) -> Msg {
+    let u = s.uninstall
+    .Uninstall(UninstallMsg { epoch: s.uninstall_epoch, review: u.review, token: u.token.clone(), phase: u.status.clone(), layout: uninstall_layout(s), mask: u.picked, action })
+}
+
+fn uninstall_available(u: Uninstall) -> u64 {
+    if u.bundle == "" || u.sizes.len() != 6 { return 0 }
+    let bits = 0u64
+    for i in 0..5 { if u.sizes[i + 1] >= 0 { bits = bits | (1 << i) } }
+    bits
+}
+
+fn uninstall_count(bits: u64) -> u64 {
+    let n = 0u64
+    for i in 0..5 { if bits & (1 << i) != 0 { n += 1 } }
+    n
+}
+
+fn uninstall_total(u: Uninstall) -> u64 {
+    let n = u.sizes[0].to_u64()
+    for i in 0..5 { if u.picked & (1 << i) != 0 { n += u.sizes[i + 1].to_u64() } }
+    n
+}
+
+fn uninstall_back(mut u: Uninstall) {
+    if u.page != 0 {
+        u.page = 0
+        u.pages = 0
+        u.layout = ""
+        u.review += 1
+        if u.status == "confirm" { u.status = "ready" }
+    }
+    else if u.status == "confirm" { u.status = "ready" }
+    else if u.status == "recovery" { u = Uninstall { status: "ack" } }
+    else if u.status != "moving" { u = Uninstall {} }
+}
+
+fn act_uninstall(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !s.uninstall.open { return msg is .Uninstall(_) }
+    match msg {
+        .Focus(false) | .Toggle => {
+            if s.uninstall.status != "moving" && s.uninstall.status != "recovery" { s.uninstall = Uninstall {} }
+            return false
+        }
+        .Escape => uninstall_back(mut s.uninstall)
+        .Up | .Down => if s.uninstall.page == 0 && s.uninstall.status == "ready" {
+            let bits = uninstall_available(s.uninstall)
+            let row = s.uninstall.row
+            loop {
+                row = (row + if msg == Msg.Up { 5 } else { 1 }) % 6
+                if row == 0 || bits & (1 << (row - 1)) != 0 { break }
+            }
+            s.uninstall.row = row
+        }
+        .Uninstall(m) => {
+            let u = s.uninstall
+            if !s.shown || m.epoch != s.uninstall_epoch || m.review != u.review || m.token != u.token || m.phase != u.status || m.mask != u.picked { return true }
+            let bits = uninstall_available(u)
+            let valid = u.token != "" && u.sizes.len() == 6 && u.sizes[0] >= 0 && u.mask == 0 && u.reviewed == 0 && u.picked & ~bits == 0
+            match m.action {
+                .Preview(pages) | .Review(pages) => if valid && u.status == "ready" && u.page == 0 && pages > 0 && m.layout == uninstall_layout(s) {
+                    s.uninstall.layout = m.layout.clone()
+                    s.uninstall.pages = pages
+                    s.uninstall.page = 1
+                    s.uninstall.review += 1
+                    if m.action is .Review(_) { s.uninstall.status = "confirm" }
+                }
+                .Paths(page) => if valid && u.page > 0 && (u.status == "ready" || u.status == "confirm") {
+                    if u.layout != uninstall_layout(s) || page == 0 || page > u.pages { return true }
+                    if page != u.page + 1 && page != u.page - 1 { return true }
+                    s.uninstall.page = page
+                    s.uninstall.review += 1
+                }
+                .Back => uninstall_back(mut s.uninstall)
+                .Check(row) => if valid && u.page == 0 && u.status == "ready" && row <= 5 {
+                    if bits == 0 { return true }
+                    if row == 0 { s.uninstall.picked = if u.picked == bits { 0 } else { bits } }
+                    else {
+                        let bit = 1u64 << (row - 1)
+                        if bits & bit == 0 { return true }
+                        s.uninstall.picked = u.picked ^ bit
+                    }
+                    s.uninstall.row = row
+                    s.uninstall.review += 1
+                }
+                .Move(pages) => if valid && u.status == "confirm" && u.page > 0 && u.page == u.pages && pages == u.pages && u.layout == uninstall_layout(s) {
+                    let selected = u.picked
+                    s.uninstall.reviewed = selected
+                    s.uninstall.mask = selected
+                    s.uninstall.page = 0
+                    s.uninstall.status = "move"
+                }
+            }
+        }
+        .Tick | .Focus(true) | .Hold(_) | .Signal | .TrashFinished(_) | .TrashCount(_, _) => return false
+        _ => {}
+    }
+    if s.uninstall.open { cmds.focus(uninstall_id()) }
+    true
+}
+
+fn uninstall_folder(i: u64) -> str {
+    match i { 0 => "Application Support", 1 => "Caches", 2 => "Preferences", 3 => "Logs", _ => "Containers" }
+}
+
+fn uninstall_path(u: Uninstall, i: u64) -> str {
+    let folder = "~/Library/${uninstall_folder(i)}/"
+    if u.bundle == "" { return "App data in $folder" }
+    "$folder${u.bundle}${if i == 2 { ".plist" } else { "" }}"
+}
+
+/// Keep even an unbroken identifier within its column, without dropping a byte between pages.
+fn uninstall_end(path: str, start: u64, width: f32, lk: Look, mut v: ui.View<Msg>) -> u64 {
+    let font = ui.Font.sized(13.0 * lk.k, FONT)
+    let lo = start
+    let hi = path.len()
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        while mid < path.len() && splits_char(path, mid) { mid += 1 }
+        if v.measure_text(path[start..mid], font) <= width { lo = mid }
+        else {
+            hi = mid - 1
+            while hi > lo && splits_char(path, hi) { hi -= 1 }
+        }
+    }
+    lo
+}
+
+fn uninstall_label(path: str, width: f32, lk: Look, mut v: ui.View<Msg>) -> str {
+    if v.measure_text(path, ui.Font.sized(13.0 * lk.k, FONT)) <= width { return path.clone() }
+    let end = uninstall_end(path, 0, width - 16.0 * lk.k, lk, mut v)
+    "${path[0..end]}…"
+}
+
+fn uninstall_lines(s: State, bits: u64, lk: Look, mut v: ui.View<Msg>) -> Vec<str> {
+    let u = s.uninstall
+    if u.path == "" || win_w(s) < 480.0 || win_h(s) < 440.0 { return [] }
+    let lines: Vec<str> = []
+    for row in 0..6 {
+        if row > 0 && bits & (1 << (row - 1)) == 0 { continue }
+        let path = if row == 0 { u.path.clone() } else { uninstall_path(u, row - 1) }
+        let start = 0u64
+        while start < path.len() {
+            let end = uninstall_end(path, start, inner_w(s) - 12.0, lk, mut v)
+            if end == start { return [] }
+            lines.push(path[start..end].clone())
+            start = end
+        }
+    }
+    lines
+}
+
+fn uninstall_choice(s: State, row: u64, bits: u64, tall: bool, lk: Look, mut v: ui.View<Msg>) {
+    let u = s.uninstall
+    let all = row == 0
+    let eligible = bits
+    let checked = if all { eligible != 0 && u.picked == eligible } else { u.picked & (1 << (row - 1)) != 0 }
+    let mark = if checked { "[✓]" } else if all && u.picked != 0 { "[−]" } else { "[ ]" }
+    let focus = row == u.row
+    let style = if focus { v.style(ui.Style { bg: .Some(c(lk.row_ink(false))), border: .Some(c(lk.p.accent)), border_w: 1.0 }) } else { ui.StyleId.none() }
+    v.row("row$row", ui.Box { style, w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        if focus {
+            v.canvas_static("drop", ui.Size { w: 2.0 * DROP_X, h: 18.0 }) { mut cx => draw_drop(mut cx, 9.0, lk.theme, 18.0, c(lk.p.accent)) }
+        } else { v.spacer("gut", .Fixed(2.0 * DROP_X), .Fixed(1.0)) }
+        let lk = lk.on_row(focus)
+        v.text("box", mark, if checked || focus { lk.accent } else { lk.muted })
+        v.col("label", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text("name", if all { "Select All" } else { uninstall_folder(row - 1) }, lk.text)
+            if !all && tall {
+                let label = uninstall_label(uninstall_path(u, row - 1), inner_w(s) - 164.0 * lk.k - 2.0 * DROP_X - 8.0 + lk.em, lk, mut v)
+                v.text("path", label, lk.muted)
+            }
+        }
+        v.text("size", if all { "${uninstall_count(u.picked)} / ${uninstall_count(eligible)}" } else { size_text(u.sizes[row].to_u64()) }, lk.muted)
+    }
+    v.on_click(uninstall_action(s, .Check(row)))
+}
+
+fn uninstall_notice(status: str) -> str {
+    match status {
+        "scan" | "scanning" => "Looking for related files…"
+        "move" | "moving" => "Moving to Trash…"
+        "ok" => "Moved to Trash."
+        "running" => "Quit this app before uninstalling it."
+        "changed" => "Files changed. Review them again."
+        "denied" => "macOS denied access."
+        "recovery" => "Check the Muoi Recovery folders next to the original items."
+        "partial" => "Some items moved. Check the Trash."
+        _ => "Could not uninstall this app."
+    }
+}
+
+fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let u = s.uninstall
+    let paths = u.page != 0
+    let ready = u.status == "ready" && !paths
+    let confirm = u.status == "confirm"
+    let bits = uninstall_available(u)
+    let lines = if ready || paths { uninstall_lines(s, if ready || confirm { u.picked } else { bits }, lk, mut v) } else { [] }
+    let pages = (lines.len() + 4) / 5
+    let preview = if ready && bits != u.picked { (uninstall_lines(s, bits, lk, mut v).len() + 4) / 5 } else { pages }
+    let page = u.page
+    let blocked = (ready && pages == 0) || (paths && (pages != u.pages || page > pages || u.layout != uninstall_layout(s)))
+    let next = uninstall_action(s, if ready { UninstallAction.Preview(preview) } else { UninstallAction.Paths(page + 1) })
+    let prev = uninstall_action(s, .Paths(if page > 1 { page - 1 } else { 0 }))
+    let final_page = confirm && paths && !blocked && page == pages
+    let check = uninstall_action(s, .Check(u.row))
+    let review = uninstall_action(s, .Review(pages))
+    let trash = uninstall_action(s, .Move(pages))
+    v.col("uninstall", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            mark(lk, mut v)
+            v.text("title", "/uninstall", lk.accent)
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            if paths && !blocked { v.text("pages", "Full paths · $page / $pages", lk.text) }
+            else if ready && bits != 0 { v.text("keys", "↑↓ choose · space select", lk.muted) }
+        }
+        hairline(lk, mut v, "top")
+        let title = if confirm { "Move to Trash?" } else if ready { "Uninstall ${u.name}?" } else { u.name.clone() }
+        let question = uninstall_label(title, inner_w(s) - 6.0, lk, mut v)
+        v.text("question", question, lk.text)
+        v.row("app", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            let app = uninstall_label(if paths && !blocked { u.name } else { u.path }, inner_w(s) - 116.0 * lk.k, lk, mut v)
+            v.text_box("path", app, .Fill, .Hug, lk.muted)
+            if u.sizes.len() == 6 && u.sizes[0] >= 0 { v.text("size", size_text(u.sizes[0].to_u64()), lk.text) }
+        }
+        if blocked {
+            v.text_box("notice", "Panel size or text changed. Restore the panel size and review again.", .Fill, .Fill, lk.text)
+        } else if paths {
+            v.col("paths", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for i in (page - 1) * 5..std.num.min<u64>(lines.len(), page * 5) {
+                    v.text("line$i", lines[i], lk.text)
+                }
+            }
+        } else if ready {
+            hairline(lk, mut v, "divider")
+            v.text("files", if bits == 0 { "No related files available" } else { "Optional · Space to select" }, lk.muted)
+            v.col("files-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if bits != 0 {
+                    let tall = win_h(s) >= 460.0 * lk.k
+                    uninstall_choice(s, 0, bits, tall, lk, mut v)
+                    for i in 0..5 { if bits & (1 << i) != 0 { uninstall_choice(s, i + 1, bits, tall, lk, mut v) } }
+                }
+            }
+        } else {
+            v.col("details", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
+                v.text_box("notice", uninstall_notice(u.status), .Fill, .Hug, lk.text)
+            }
+        }
+        if confirm {
+            v.text("warning", if u.picked == 0 { "All related files stay on your Mac." } else { "Check ownership. Folders include all contents." }, lk.muted)
+        }
+        if (ready || confirm || paths) && u.sizes.len() == 6 && u.sizes[0] >= 0 {
+            let summary = if u.picked == 0 { "App only" } else { "App + ${uninstall_count(u.picked)} selected" }
+            v.row("summary", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text("total", "$summary · ${size_text(uninstall_total(u))}", lk.text)
+                if ready && !blocked && preview > 0 {
+                    v.spacer("gap", .Fill, .Fixed(1.0))
+                    button("paths", "Paths →", .Plain, lk, mut v)
+                    v.on_click(next.clone())
+                }
+            }
+        }
+        hairline(lk, mut v, "bottom")
+        if u.status != "moving" {
+            v.row("buttons", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                if final_page {
+                    button("move", "Move to Trash ⌘↵", .Lit, lk, mut v)
+                    v.on_click(trash.clone())
+                    v.spacer("between", .Fixed(12.0), .Fixed(1.0))
+                }
+                button("back", if confirm || paths { "Back esc" } else if ready || u.status == "scan" || u.status == "scanning" { "Cancel esc" } else { "Close esc" }, .Plain, lk, mut v)
+                v.on_click(uninstall_action(s, .Back))
+                v.spacer("gap", .Fill, .Fixed(1.0))
+                if paths && !blocked && pages > 1 {
+                    if page > 1 {
+                        button("prev", if confirm { "←" } else { "← Previous" }, .Plain, lk, mut v)
+                        v.on_click(prev.clone())
+                    }
+                    if page < pages {
+                        button("next", "Next →", .Plain, lk, mut v)
+                        v.on_click(next.clone())
+                    }
+                }
+                if ready && !blocked {
+                    button("review", "Review ↵", .Lit, lk, mut v)
+                    v.on_click(review.clone())
+                }
+            }
+        }
+    }
+    let down_key = s.keys[DOWN]
+    let up_key = s.keys[UP]
+    v.on_input { move ev =>
+        match ev.kind {
+            .Key { key, repeat } => {
+                if repeat { return .Take }
+                if key == ui.KeyIn.Escape { return .Send(Msg.Escape) }
+                if blocked { return .Take }
+                let down = key == ui.KeyIn.Down || down_key == .Some(Chord { key, mods: ev.mods }) || (key == ui.KeyIn.Tab && !ev.mods.shift)
+                let up = key == ui.KeyIn.Up || up_key == .Some(Chord { key, mods: ev.mods }) || (key == ui.KeyIn.Tab && ev.mods.shift)
+                if paths && (down || key == ui.KeyIn.Right) && page < pages { return .Send(next.clone()) }
+                if paths && (up || key == ui.KeyIn.Left) && page > 1 { return .Send(prev.clone()) }
+                if ready && key == ui.KeyIn.Right && preview > 0 { return .Send(next.clone()) }
+                if ready && down { return .Send(Msg.Down) }
+                if ready && up { return .Send(Msg.Up) }
+                if key == ui.KeyIn.Space && ready && bits != 0 && ev.mods == NO_KEYS { return .Send(check.clone()) }
+                if key == ui.KeyIn.Enter && (ev.mods == ui.Mods { cmd: true }) && final_page { return .Send(trash.clone()) }
+                if key == ui.KeyIn.Enter && (ev.mods == ui.Mods {}) && ready { return .Send(review.clone()) }
+                .Take
+            }
+            .Text { .. } => .Take
+            _ => .Pass
+        }
+    }
+}

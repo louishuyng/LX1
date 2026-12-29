@@ -4,13 +4,17 @@ Press <kbd>⌘,</kbd> and choose *look* to change Muỗi’s theme, background, 
 
 The preview stays below the settings as you scroll. Change the mosquito, icon colour or icon size to see the result there. In *compact*, the layout control shows the search bar alone. The icon controls show the results you see after typing.
 
+Under *colour* → *theme*, select a mascot’s face: *blood* for red, *bone* for deep pink on cream, *amber* for orange, *swamp* for green or *vein* for cyan. Each palette has its own punk mosquito. The ring marks the current theme. The launcher preview changes as you choose. Muỗi doesn’t add a Dock or menu bar item.
+
+![Compact layout selected, with only the search bar in the preview.](media/steps/look-compact.webp)
+
 ## Size the window
 
 In *look* → *window size*, choose small (480 × 440 pt), medium (560 × 520 pt, the default), large (680 × 620 pt) or huge (800 × 720 pt). Text size stays separate.
 
-Choose *custom…* or press <kbd>→</kbd> past huge. Drag an edge or corner of Muỗi itself. The width × height in points follows the drag. Width ranges from 480 to 1200 pt and height from 440 to 900 pt, limited by the available display area.
+Choose *custom…* or press <kbd>→</kbd> past huge. Drag the middle of the window to move it, or drag an edge or corner to resize it. The width × height in points follows the drag. Width ranges from 480 to 1200 pt and height from 440 to 900 pt, limited by the available display area.
 
-Press <kbd>←</kbd> or <kbd>→</kbd> to change the width and <kbd>↓</kbd> or <kbd>↑</kbd> to change the height. Each press changes one point, or ten with <kbd>⇧</kbd>. Try as many adjustments as you like. <kbd>↵</kbd> saves the size as custom. <kbd>Esc</kbd> restores both the previous size and the previous preset.
+Press <kbd>←</kbd> or <kbd>→</kbd> to change the width and <kbd>↓</kbd> or <kbd>↑</kbd> to change the height. Each press changes one point, or ten with <kbd>⇧</kbd>. Try as many adjustments as you like. <kbd>↵</kbd> saves the position and custom size. <kbd>Esc</kbd> restores the previous position, size and preset.
 
 Outside the editor, dragging an edge or corner switches to custom and saves on release. On the collapsed compact bar, drag either end to change only the width. A smaller display can temporarily limit the window without changing your saved size.
 
@@ -30,7 +34,7 @@ The background and the theme are separate. All five themes (*blood*, *bone*, *am
 
 ## Preview Glow
 
-Glow lights the edges of *glass*. It is off by default. In *look* → *colour*, choose *glass* for the background, then turn on *glow*. The live preview below the controls updates immediately.
+Glow casts a soft light just outside the launcher in the theme’s accent colour. It leaves the text and list colours unchanged. It is off by default. In *look* → *colour*, choose *glass* for the background, then toggle *glow* and look just beyond the window.
 
 Switching to *solid* hides the effect without changing the switch. Return to *glass* to see it again.
 
@@ -40,25 +44,22 @@ When **Reduce Transparency** or **Increase Contrast** is on in macOS, Muỗi use
 
 ## Show or hide the mosquito
 
-In *look* → *motion*, set *mosquito* to *animated* (the default), *static* for a still drawing without the veins, or *hidden* to give the list more room. This keeps your layout and the motion of the selected row.
+In *look* → *motion*, set *mosquito* to *animated* (the default), *static* for a still mascot, or *hidden* to give the list more room. This leaves your layout and selection unchanged.
 
-![The mosquito row reads static. A still mosquito sits below two app rows in the preview.](media/steps/look-static.webp "Choose static to keep the drawing without the moving veins. Choose hidden to make room for another result.")
+![The mosquito row reads static. The theme’s mascot sits below two app rows in the preview.](media/steps/look-static.webp "Choose static to keep the drawing still. Choose hidden to make room for another result.")
 
-## Turn off the compact pour
+## Use the compact bar
 
-1. Under *window* → *layout*, choose *compact*.
-2. Under *motion*, turn off *compact pour*.
+Under *window* → *layout*, choose *compact*. Type a letter to see results immediately. Clear the search to return to the bar.
 
-![The compact pour switch is off below the mosquito control.](media/steps/look-pour-off.webp "Turn off compact pour to keep the mosquito but stop the falling blood.")
-
-Close Settings and type a letter. Results appear without blood falling from the bar. Clear the search to collapse the list, then type again. The switch is on by default and does not affect the full layout, the mosquito or the selected row.
+Razor icons before feature names use the theme’s accent. A short rail marks the selected row: straight for Blood, bracketed for Bone, slanted for Amber, split for Swamp and notched for Vein. Press <kbd>↓</kbd> to move the rail and <kbd>↵</kbd> to open the result.
 
 ## Change app icons
 
 1. Under *icons* → *icon colour*, choose *grayscale*, *on selection* (the default) or *full colour*. With *on selection*, only the selected app shows its original colours.
 2. Move down to *icon size*. Choose *small* (16 pt), *medium* (18 pt, the default) or *large* (22 pt).
 
-![Icon colour is set to full colour and icon size to large. All three preview rows show coloured icons.](media/steps/look-large-icons.webp "Compare the selected row with the rows below it. Full colour keeps every app icon in colour.")
+![Icon colour is set to full colour and icon size to large. All preview rows show coloured icons.](media/steps/look-large-icons.webp "Compare the selected row with the rows below it. Full colour keeps every app icon in colour.")
 
 These settings apply to app rows in the launcher and Monitor.
 

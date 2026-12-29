@@ -3,11 +3,10 @@ const id = name => document.getElementById('x-' + name);
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const make = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
-const wait = ms => new Promise(done => setTimeout(done, ms));
 const base = document.documentElement.dataset.base;
 const wide = matchMedia('(min-width: 900px)');
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const DROP = '<svg class="drop" viewBox="0 0 10 14" aria-hidden="true"><path d="M5 0C6 4 10 6 10 9.3A4.8 4.7 0 0 1 0 9.3C0 6 4 4 5 0Z"/></svg>';
+const DROP = '<svg class="drop" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3H11V21H6Z"/></svg>';
 const CROSS = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1 1 9"/></svg>';
 
 // Small letters without accents, one for one, so that "muoi" finds "Muỗi" and the marks land on the right letters.
@@ -32,21 +31,40 @@ function lend(dialog, part, before = null) {
 document.addEventListener('click', e => { if (e.target.matches('dialog') || e.target.closest('[data-close]')) shut(); });
 
 // ---- The mosquito
-async function play(box, frames) {
+function play(box, frames, duration) {
   const img = box.lastElementChild;
-  if (calm.matches || box.busy) return;
-  box.busy = true;
-  const address = name => `${base}assets/${name}.webp`;
-  await Promise.all(frames.map(([name]) => Object.assign(new Image(), { src: address(name) }).decode().catch(() => {})));
-  for (const [name, ms] of frames) { img.src = address(name); await wait(ms); }
-  box.busy = false;
+  if (calm.matches || img.getAnimations().length) return;
+  img.animate(frames.map(([offset, angle]) => ({ offset, transform: `rotate(${angle}deg)` })), duration);
 }
-const glance = box => play(box, [['sit', 350], ['left', 620], ['sit', 130], ['right', 620], ['blink-1', 60], ['blink-2', 90], ['you', 100]]);
+const glance = box => play(box, [[0, 0], [.18, 0], [.32, -9], [.5, -9], [.64, 8], [.9, 8], [1, 0]], 1970);
 
 // ---- Docs
 const pages = id('pages');
 if (pages) {
   const here = $('[aria-current]', pages);
+  const filter = $('input', pages);
+  const groups = $$('details', pages);
+  filter.hidden = false;
+  filter.oninput = () => {
+    const query = fold(filter.value.trim());
+    for (const group of groups) {
+      const summary = $('summary', group);
+      if (query && !summary.hidden) group.dataset.open = String(group.open);
+      if (!query && summary.hidden) group.open = group.dataset.open === 'true';
+      summary.hidden = Boolean(query);
+      for (const row of $$('li', group)) {
+        const link = $('a', row);
+        row.hidden = !fold([link.lastChild.textContent, row.dataset.asks, link.pathname].join(' ')).includes(query);
+      }
+      group.hidden = !$('li:not([hidden])', group);
+      if (query) group.open = !group.hidden;
+    }
+    id('asleep').hidden = Boolean(query);
+    $('[role=status]', pages).textContent = groups.every(g => g.hidden) ? 'No guides found.' : '';
+  };
+  filter.onkeydown = e => {
+    if (e.key === 'Enter' && !e.isComposing && filter.value.trim()) $('li:not([hidden]) a', pages)?.click();
+  };
   const centre = () => {
     const a = here.getBoundingClientRect(), b = pages.getBoundingClientRect();
     if (a.top < b.top + 50 || a.bottom > b.bottom - 30) pages.scrollTop += a.top - b.top - b.height / 3;
@@ -61,18 +79,17 @@ if (pages) {
   menu.setAttribute('aria-haspopup', 'dialog');
   menu.onclick = e => {
     e.preventDefault();
-    $$('details', pages).forEach(d => { d.open = d.contains(here); });
     lend(drawer, pages);
-    centre();
+    if (!filter.value) centre();
   };
   menu.onkeydown = e => { if (e.key === ' ') { e.preventDefault(); menu.click(); } };
-  wide.addEventListener('change', () => { drawer.close(); if (wide.matches) $$('details', pages).forEach(d => { d.open = true; }); });
+  wide.addEventListener('change', () => drawer.close());
 
   const asleep = id('asleep');
   new IntersectionObserver(([e], me) => {
     if (!e.isIntersecting) return;
     me.disconnect();
-    play(asleep, [['blink-2', 700], ['blink-1', 90], ['you', 900], ['blink-1', 110], ['blink-2', 0]]);
+    play(asleep, [[0, 0], [.38, 0], [.45, -8], [.92, -8], [1, 0]], 1800);
   }, { threshold: .9 }).observe(asleep);
 }
 
@@ -80,18 +97,21 @@ if ($('.page')) {
   const toc = $('details.toc');
   if (toc) {
     const summary = $('summary', toc), links = $$('a', toc);
+    const progress = $('progress', toc);
     const heads = links.map(a => document.getElementById(decodeURIComponent(a.hash.slice(1))));
     let active = -1;
     const spy = () => {
       const edge = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + parseFloat(getComputedStyle(heads[0]).scrollMarginTop) + 4;
-      let on = heads.findLastIndex(h => h.getBoundingClientRect().top <= edge);
-      if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) on = links.length - 1;
+      const range = document.documentElement.scrollHeight - innerHeight;
+      progress.value = scrollY / Math.max(1, range);
+      let on = Math.max(0, heads.findLastIndex(h => h.getBoundingClientRect().top <= edge));
+      if (range > 0 && scrollY >= range - 4) on = links.length - 1;
       if (active === on) return;
       if (active >= 0) links[active].removeAttribute('aria-current');
       active = on;
-      if (on >= 0) links[on].setAttribute('aria-current', 'location');
-      $('.number', summary).textContent = on < 0 ? '' : links[on].firstElementChild.textContent;
-      $('.title', summary).textContent = on < 0 ? links.length + ' sections' : links[on].lastElementChild.textContent;
+      links[on].setAttribute('aria-current', 'location');
+      $('.number', summary).textContent = links[on].firstElementChild.textContent;
+      $('.title', summary).textContent = links[on].lastElementChild.textContent;
     };
     addEventListener('scroll', spy, { passive: true });
     addEventListener('resize', spy);
@@ -101,7 +121,14 @@ if ($('.page')) {
       const list = $('ul', toc), link = links[active];
       list.scrollTop = link ? link.offsetTop - (list.clientHeight - link.offsetHeight) / 2 : 0;
     });
-    toc.addEventListener('click', e => { if (e.target.closest('a')) toc.open = false; });
+    toc.addEventListener('click', e => {
+      const link = e.target.closest('a');
+      if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      toc.open = false;
+      const head = heads[links.indexOf(link)];
+      head.tabIndex = -1;
+      head.focus({ preventScroll: true });
+    });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape' && toc.open) { toc.open = false; summary.focus({ preventScroll: true }); }
     });
@@ -111,13 +138,25 @@ if ($('.page')) {
     document.addEventListener('focusin', e => { if (!e.target.contains(toc)) outside(e); });
   }
 
-  const shortcuts = $$('.page kbd');
+}
+
+const article = $('article.page, article.item');
+if (article) {
+  for (const caption of $$('figcaption, .pf > span:last-child', article)) {
+    for (const node of [...caption.childNodes]) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const parts = node.data.split(/(\b(?:Return|Esc|esc|Tab)\b|[⌘⌥⇧⌃]+[A-Z0-9↵]|↵)/gu);
+      if (parts.length > 1) node.replaceWith(...parts.map((text, i) => i % 2 ? make('kbd', { textContent: text }) : text));
+    }
+  }
+  const shortcuts = $$('kbd', article);
   if (shortcuts.length) {
     const names = { '⌘': 'Command', '⌥': 'Option', '⇧': 'Shift', '⌃': 'Control', '↵': 'Return', '⇥': 'Tab', '⌫': 'Delete',
       '←': 'Left', '→': 'Right', '↑': 'Up', '↓': 'Down', '.': 'Period', ',': 'Comma', esc: 'Escape', Esc: 'Escape' };
     for (const key of shortcuts) {
       const chord = make('span', { className: 'chord' });
-      for (const symbol of key.textContent.match(/[⌘⌥⇧⌃]|[^⌘⌥⇧⌃]+/gu) || []) {
+      const label = key.textContent.replace(/^Return$/, '↵').replace(/^(esc|Escape)$/, 'Esc');
+      for (const symbol of label.match(/[⌘⌥⇧⌃]|[^⌘⌥⇧⌃]+/gu) || []) {
         const title = Object.hasOwn(names, symbol) ? names[symbol] : symbol;
         const cap = make('kbd', { title, textContent: symbol });
         cap.dataset.symbol = symbol;
@@ -131,10 +170,12 @@ if ($('.page')) {
       const show = button.getAttribute('aria-pressed') !== 'true';
       button.setAttribute('aria-pressed', String(show));
       button.textContent = show ? '⌘ Symbols' : 'Key names';
-      $$('.chord kbd').forEach(k => { k.textContent = show ? k.title : k.dataset.symbol; });
+      $$('.chord kbd', article).forEach(k => { k.textContent = show ? k.title : k.dataset.symbol; });
       fit();
     };
-    $('.page .md').before(button);
+    const copy = $('.top .md', article);
+    if (copy) copy.before(button);
+    else $('.path', article).append(button);
   }
 
 }
@@ -215,7 +256,7 @@ async function copy(button, text) {
 document.addEventListener('click', e => {
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.matches('.copy')) copy(b, $('pre', b.closest('.code')).textContent);
+  if (b.matches('.copy')) copy(b, b.dataset.line ?? $('pre', b.closest('.code')).textContent);
   if (b.matches('.md')) copy(b, fetch(b.dataset.from).then(r => r.ok ? r.text() : Promise.reject(r.status)));
   if (b.matches('.wrap')) { b.setAttribute('aria-pressed', b.closest('.code').classList.toggle('wraps')); fit(); }
 });
@@ -364,9 +405,10 @@ if (shelf) {
     const badge = $('b', filter);
     badge.hidden = !chosen.length;
     badge.textContent = chosen.length;
-    filter.ariaLabel = chosen.length ? `filter, ${chosen.length} active` : 'filter';
-    id('count').textContent = chosen.length || words.length ? `${some.length} of ${all.length}` : `${all.length} extension${all.length === 1 ? '' : 's'}`;
-    id('done').textContent = `show ${some.length}`;
+    filter.ariaLabel = chosen.length ? `Filter, ${chosen.length} active` : 'Filter';
+    const total = `${all.length} extension${all.length === 1 ? '' : 's'}`;
+    id('count').textContent = chosen.length || words.length ? `${some.length} of ${total}` : total;
+    id('done').textContent = `Show ${some.length} result${some.length === 1 ? '' : 's'}`;
     id('chips').replaceChildren(...chosen.map(k => {
       const text = (k === 'touches' ? 'touches ' : '') + now[k], b = make('button', { type: 'button', textContent: text, ariaLabel: `Remove ${text}` });
       b.insertAdjacentHTML('beforeend', CROSS);
@@ -379,7 +421,7 @@ if (shelf) {
     cards.replaceChildren(...part.map(d => d.li), ...(left ? [] : [yours]));
     cards.hidden = !some.length;
     id('more').hidden = !left;
-    id('more').textContent = `show ${Math.min(PART, left)} more of ${left}`;
+    id('more').textContent = `Show ${Math.min(PART, left)} more (${left} remaining)`;
     if (!some.length && none.hidden) glance($('.fly', none));
     none.hidden = !!some.length;
     try { sessionStorage.setItem(SHELF, location.search); } catch {}
@@ -410,7 +452,7 @@ if (shelf) {
   filter.onclick = () => lend(sheet, id('filters'), $('.df', sheet));
   wide.addEventListener('change', () => sheet.close());
   id('wipe').onclick = wipe;
-  id('clear').onclick = () => { wipe(); sq.focus({ preventScroll: true }); };
+  id('clear').onclick = () => { wipe(); sq.focus(); };
   id('more').onclick = () => {
     const first = shown;
     shown += PART;
@@ -418,6 +460,6 @@ if (shelf) {
     draw();
     $('a', cards.children[first]).focus({ preventScroll: true });
   };
-  addEventListener('popstate', () => { shown = history.state?.shown ?? PART; draw(); });
+  addEventListener('popstate', () => { typed = 0; shown = history.state?.shown ?? PART; draw(); });
   draw();
 }

@@ -1,10 +1,41 @@
 # Changelog
 
-What changed for people who use Muỗi, newest first. The text under a version becomes its release notes.
+New features, improvements and fixes for Muỗi on Mac and the web.
+
+## 1.3.0
+
+- **Five themes, five mascots:** Open Settings → Look and switch between Blood, Bone, Amber, Swamp and Vein. Each theme has its own punk sticker in the launcher and its own application icon while Muỗi runs. Finder keeps the Blood icon.
+
+- **Launcher:** Compact shows results as soon as you type. The selection moves without leaving a trail, and the divider stays still when you open Settings. Try the new Razor icons and sounds.
+
+- **Monitor:** Compare CPU, memory or disk use by app. The busiest app gets the longest underline. The colour changes at half the threshold and again at the threshold.
+
+- **Emoji:** Larger emoji have more space between them. Press Ctrl+H to move left or Ctrl+L to move right without changing your search.
+
+- **Store:** Blood Rush, Homebrew and Ports have new icons in the Store and in search results.
+
+- **Settings:** Step past the last choice to return to the first, or go left from the first to reach the last.
+
+- **Uninstall Application:** Type `uninstall` and choose an app. Only the app is selected by default. Review related files one by one or select all reviewed files. Nothing moves to the Trash until you confirm.
+
+- **Window size:** In Settings → Look, choose Custom to move and resize the launcher. Press ↵ to save both changes or <kbd>Esc</kbd> to undo them.
+
+- **Scrolling:** Lists and notes follow wheel and trackpad input directly, including when you reverse direction. Keyboard navigation still glides.
+
+- **Actions:** Open ⌘K, highlight a configurable action and press <kbd>Tab</kbd> to change its shortcut. Choose Settings to open preferences without running the action.
+
+- **Translate:** Muỗi remembers the languages you choose in Translate or Settings. Press ⌘1 to change the source or ⌘2 to change the target. Choosing the language on the opposite side swaps the pair and keeps your text. With text ready, translation starts as soon as you choose. Only the shortcut reads a selection. If Muỗi needs Accessibility access, open System Settings or continue without the selection.
+- **Notes:** Switch between basic typing and Vim mode. Add a language such as `python` to a Markdown code block for syntax highlighting. Move the cursor outside the block to see its language badge.
+- **Floating notes:** Notes open in floating windows by default on new installations. Upgrading keeps your setting.
+- **Functions:** Each run starts with empty text fields and the first option in each dropdown.
+
+- **Website:** Try the launcher on the home page. Type a query, pick a result and switch between the five themes.
+
+- **Docs and Extensions:** Find a guide in the Setlist sidebar without losing your place in the article. Choose **Key names** to read shortcuts in Docs, extension guides and this changelog. JSON examples are formatted for reading. **Copy line** keeps each protocol message on one line.
 
 ## 1.2.1
 
-- **Translate:** Type in the left pane and press Return to copy the finished translation. Click either language name or press ⌘1 or ⌘2 to search the languages available on your Mac.
+- **Translate:** Type in the left pane and press <kbd>Return</kbd> to copy the finished translation. Click either language name or press ⌘1 or ⌘2 to search the languages available on your Mac.
 - **Offline languages:** Choose Download in Translate to get missing language packs through macOS. Once they’re ready, Muỗi translates the text you already typed.
 - **Actions:** If a translation finishes while the actions menu is open, the selected language action stays selected.
 - **Memory:** Muỗi releases cached text textures when its windows stay hidden, keeping them ready for quick reopens.
@@ -13,7 +44,7 @@ What changed for people who use Muỗi, newest first. The text under a version b
 ## 1.2.0
 
 - **Translate:** Translate Vietnamese and English on your Mac. Type in the panel or select text and use ⌥T if available. Choose a different shortcut in Settings.
-- **Custom window size:** Choose Custom in Look and drag a corner or edge. The dimensions update as you drag. Press Return to save or Escape to cancel.
+- **Custom window size:** Choose Custom in Look and drag a corner or edge. The dimensions update as you drag. Press <kbd>Return</kbd> to save or <kbd>Esc</kbd> to cancel.
 - **Shortcuts:** If registration fails, Muỗi keeps your previous shortcut and shows a warning.
 - **Settings:** With a Look control selected, Backspace resets it without deleting your search text.
 

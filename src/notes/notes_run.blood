@@ -79,12 +79,27 @@ fn hold_float(mut s: State, mut grip: NoteGrip) needs { Mac } {
     let f = grip.frame
     match s.notes.hold {
         .Move => s.notes.frame = ui.Rect { x: f.x + dx, y: f.y + dy, w: f.w, h: s.notes.frame.h }
-        .Size => {
-            if dx != 0.0 || dy != 0.0 { s.notes.sized = true }
-            s.notes.frame = ui.Rect { x: f.x, y: f.y, w: std.num.max<f32>(NOTE_MIN.0, f.w + dx), h: std.num.max<f32>(NOTE_MIN.1, f.h - dy) }
-        }
         .None => {}
+        _ => resize_note(mut s, f, dx, dy)
     }
+}
+
+/// Screen y grows upwards. Move the top or left by only as much as the size allows.
+fn resize_note(mut s: State, f: ui.Rect, dx: f32, dy: f32) {
+    let edge = s.notes.hold
+    let next = f
+    if edge == NoteHold.Left || edge == NoteHold.TopLeft || edge == NoteHold.BottomLeft {
+        next.w = std.num.max<f32>(NOTE_MIN.0, f.w - dx)
+        next.x = f.x + (f.w - next.w)
+    }
+    if edge == NoteHold.Top || edge == NoteHold.TopLeft || edge == NoteHold.TopRight {
+        next.h = std.num.max<f32>(NOTE_MIN.1, f.h + dy)
+        next.y = f.y + (next.h - f.h)
+    }
+    if edge == NoteHold.Right || edge == NoteHold.Size || edge == NoteHold.TopRight { next.w = std.num.max<f32>(NOTE_MIN.0, f.w + dx) }
+    if edge == NoteHold.Bottom || edge == NoteHold.Size || edge == NoteHold.BottomLeft { next.h = std.num.max<f32>(NOTE_MIN.1, f.h - dy) }
+    if next != f { s.notes.sized = true }
+    s.notes.frame = next
 }
 
 /// Saves an open sheet once it is due. True when the screen has something new to say.
@@ -104,7 +119,6 @@ fn tend(mut shelf: Shelf, mut sheet: Sheet, now: u64) -> bool needs { std.sys.Fs
 /// Milliseconds until the sheet needs the next turn.
 fn sheet_wait(sheet: Sheet, now: u64) -> u64 {
     if sheet.id == 0 { return ui.app.DEFAULT_IDLE_WAIT_MS }
-    if sheet.moves() { return 8 }
     let wait = if sheet.view.front { blink_wait(now, sheet.view.stirred) } else { LOOK_NS / 1_000_000 }
     if sheet.due > now { wait = std.num.min<u64>(wait, (sheet.due - now) / 1_000_000 + 1) }
     wait
@@ -161,6 +175,11 @@ fn dress_note(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { ui
         r.invalidate(Win.Note)
     }
     if s.notes.shown_theme == s.worn.theme && s.notes.shown_size == s.taste.size { return }
+    if s.notes.shown_theme != s.worn.theme {
+        release_from(mut r, Win.Note, s.notes.face)
+        let face = file_rgba(brand_asset(s.worn.theme, "head"), HEAD_PX, HEAD_PX)
+        s.notes.face = if face.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Note, face, HEAD_PX, HEAD_PX) }
+    }
     for id in s.notes.signs { release_from(mut r, Win.Note, id) }
     s.notes.signs = []
     s.notes.shown_theme = s.worn.theme
@@ -195,6 +214,7 @@ fn run_notes(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut grip: NoteGrip, n
     let fresh = floats(s) && s.notes.boot == AIMS
     if fresh { place_float(mut s) }
     let news = tend(mut s.notes.shelf, mut s.notes.page, now)
+    if s.notes.vim_changed { news = true; s.notes.vim_changed = false }
     if tend(mut s.notes.shelf, mut s.notes.float, now) { news = true }
     if s.notes.shelf.closed.len() > 0 && now >= s.notes.retry {
         let _ = s.notes.shelf.put_away()
@@ -227,7 +247,6 @@ fn run_notes(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut grip: NoteGrip, n
     }
     dress_note(mut s, mut r, now)
     if s.notes.page.id != 0 && s.notes.page.live_to(now, s.reduced) { news = true }
-    // Its blood starts once the window can show it.
     if floats(s) && s.notes.ready && s.notes.boot == 0 && s.notes.float.live_to(now, s.reduced) { news = true }
     lay_notes(mut s)
     if news || fresh { r.invalidate(Win.Panel); if s.notes.made { r.invalidate(Win.Note) } }
@@ -288,4 +307,54 @@ test "the window comes back inside the screen it is on" {
 test "a saved place comes back, and a broken one is left out" {
     assert frame_from("10,700,330,260.5") == .Some(ui.Rect { x: 10.0, y: 700.0, w: 330.0, h: 260.5 })
     assert frame_from("10,700,330") is .None && frame_from("a,b,c,d") is .None && frame_from("0,0,5,5") is .None
+}
+
+test "floating resize holds the opposite edge and saves on release or cancel" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        open_note(mut s, 1, true)
+        s.shown = false
+        let f = ui.Rect { x: 10.0, y: 600.0, w: 330.0, h: 260.0 }
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, f.w, f.h)
+        w.prefer(.Instant)
+        let edges: Vec<(NoteHold, f32, f32)> = [
+            (NoteHold.Left, 1.0, 130.0), (NoteHold.Right, 325.0, 80.0),
+            (NoteHold.Top, 165.0, 1.0), (NoteHold.Bottom, 90.0, 255.0),
+            (NoteHold.Left, 8.0, 44.0), (NoteHold.Right, 322.0, 200.0),
+            (NoteHold.Top, 48.0, 8.0), (NoteHold.Bottom, 165.0, 252.0),
+            (NoteHold.TopLeft, 10.0, 10.0), (NoteHold.TopRight, 320.0, 10.0),
+            (NoteHold.BottomLeft, 10.0, 250.0),
+            (NoteHold.Size, 320.0, 250.0)
+        ]
+        for (edge, x, y) in edges {
+            s.notes.frame = f
+            s.notes.sized = false
+            s.notes.changed = false
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            w.input_with(mut s, ui.Input.Down { x, y }, draw_note_window, sent_on)
+            assert s.notes.hold == edge && s.notes.grabbed
+            resize_note(mut s, f, 0.0, 0.0)
+            assert !s.notes.sized
+            let left = edge == NoteHold.Left || edge == NoteHold.TopLeft || edge == NoteHold.BottomLeft
+            let top = edge == NoteHold.Top || edge == NoteHold.TopLeft || edge == NoteHold.TopRight
+            let dx: f32 = if left { 200.0 } else { -200.0 }
+            let dy: f32 = if top { -200.0 } else { 200.0 }
+            resize_note(mut s, f, dx, dy)
+            let expected = ui.Rect {
+                x: if left { 120.0 } else { f.x },
+                y: if top { 510.0 } else { f.y },
+                w: if edge == NoteHold.Top || edge == NoteHold.Bottom { f.w } else { 220.0 },
+                h: if edge == NoteHold.Left || edge == NoteHold.Right { f.h } else { 170.0 }
+            }
+            assert s.notes.frame == expected && s.notes.sized && !s.notes.changed
+            if edge == NoteHold.Top { w.input_with(mut s, ui.Input.Cancel, draw_note_window, sent_on) }
+            else { w.input_with(mut s, ui.Input.Up { x, y }, draw_note_window, sent_on) }
+            assert s.notes.hold == NoteHold.None && s.notes.changed
+            let restored = notes_state()
+            read_notes(mut restored, note_lines(s))
+            assert restored.notes.sized && restored.notes.frame == expected
+        }
+    }
 }

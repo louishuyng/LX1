@@ -85,6 +85,129 @@ test "a floating note changing focus never dismisses or reopens the launcher" {
     assert s.notes.front && !s.had_focus && !s.done && !s.wanted
 }
 
+fn check_scroll_frame(s: State, mut v: ui.View<Msg>) {
+    let shown = window("trial", if in_settings(s) { item_lay(s) } else { list_lay(s) }, s.slide, mut v)
+    assert (shown.base + shown.shift - s.slide.at).abs() < 0.01
+}
+
+test "direct scroll performance follows the first frame and every reversal" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let names: Vec<str> = []
+        for i in 0..100 { names.push("Sample $i") }
+        for settings in [false, true] {
+            let s = test_state(names)
+            s.shown = true
+            let cmds = ui.Cmds.new<Msg>()
+            if settings {
+                open_view(mut s, View.Settings)
+                s.settings.page = pages(s, "").find_index(|p| p == Page.Keys) ?? 0
+                s.settings.pane = true
+            } else { on(mut s, .Query("sample"), mut cmds) }
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, check_scroll_frame)
+            let ns = 1_000_000_000u64
+            let expected = 0.0f32
+            for by in [96.0f32, 96.0, -96.0, -96.0, 0.25, 31.5, -31.75] {
+                w.input_with(mut s, .Tick { now_ns: ns }, check_scroll_frame, sent_on)
+                on(mut s, .Wheel(600.0, by, false), mut cmds)
+                if settings { s.slide = s.settings.items }
+                expected += by
+                assert s.slide.at == expected
+                w.invalidate()
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, check_scroll_frame)
+                ns += 16_000_000
+            }
+        }
+        std.sys.Stdio.eprintln("scroll frames: 14 direct offsets")
+    }
+}
+
+test "note viewport performance follows a wheel reversal in the same frame" {
+    provide { ui.WindowHost, std.sys.Host } {
+        for float in [false, true] {
+            let s = notes_state()
+            let sheet = Sheet { id: 1, pad: new_pad(std.text.repeat("line\n", 80), 0) }
+            s.shown = !float
+            if float { s.notes.float = sheet.clone(); s.notes.sized = true } else { s.notes.page = sheet.clone() }
+            lay_notes(mut s)
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, if float { s.notes.frame.w } else { win_w(s) }, if float { s.notes.frame.h } else { win_h(s) })
+            w.prefer(.Full)
+            let id = pad_id(float)
+            let expected = 0.0f32
+            for by in [0.0f32, 96.0, 96.0, -96.0, -96.0, 6.5, -3.0] {
+                expected += by
+                if by != 0.0 { on(mut s, .Note(.Turn(float, by)), mut ui.Cmds.new<Msg>()) }
+                w.invalidate()
+                if float { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window) } else { let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) }
+                let view = if float { s.notes.float.view } else { s.notes.page.view }
+                assert view.at == expected
+                let first = view.sp.row_under(expected + 0.01)
+                let .Some(pad) = w.rect_of(id) else { assert false; return }
+                let .Some(row) = w.rect_of(id.child("over").child("in").child("rows").child("r$first")) else { assert false; return }
+                assert (row.y - pad.y + expected - view.sp.rows[first].y).abs() < 0.1
+            }
+        }
+        std.sys.Stdio.eprintln("notes frames: 14 visible rows")
+    }
+}
+
+test "feature list scroll performance at large text size" {
+    provide { std.sys.Host } {
+        let s = test_state([])
+        s.shown = true
+        s.taste.window = 0
+        s.taste.size = 18
+        for i in 0..80u64 {
+            s.notes.shelf.list.push(made_note(i + 1, "$i.md", "Sample $i", i.to_i64(), 0))
+            s.fns.list.push(Function { id: "$i.sh", title: "Sample $i" })
+            s.ext.list.push(Extension { id: "sample-$i", title: "Sample $i", dir: "/sample/$i" })
+            s.store.list.push(Offer { id: "offer-$i", version: "1.0", title: "Offer $i", about: "", author: "Example", category: "tools", run: [], size: 1, sha256: "", files: "" })
+        }
+        for (view, name) in [(View.Notes, "notes list"), (View.Functions, "functions list"), (View.Extensions, "extensions list"), (View.Store, "store list"), (View.News, "news list")] {
+            s.view = view
+            s.rows = list_rows(s)
+            if view == View.News {
+                // A short patch release can fit without scrolling. Repeat its sections for overflow.
+                let section = s.rows.clone()
+                for _ in 0..4 { for row in section { s.rows.push(row.clone()) } }
+            }
+            measure_scroll(mut s, name, 20.0, |p| p.slide.at)
+        }
+        s.view = View.Files
+        s.sift.asking = true
+        s.rows = list_rows(s)
+        on(mut s, .Wheel(20.0, 57.0, false), mut ui.Cmds.new<Msg>())
+        assert s.slide.at == 0.0
+    }
+}
+
+test "Notes scroll performance" {
+    provide { std.sys.Host } {
+        for float in [false, true] {
+            let s = notes_state()
+            let cmds = ui.Cmds.new<Msg>()
+            let sheet = Sheet { id: 1, pad: new_pad(std.text.repeat("A line of Markdown.\n", 1280), 0) }
+            s.shown = !float
+            if float { s.notes.float = sheet.clone(); s.notes.sized = true } else { s.notes.page = sheet.clone() }
+            lay_notes(mut s)
+            on(mut s, .Note(.Turn(float, 32.0)), mut cmds)
+            assert (if float { s.notes.float.view.at } else { s.notes.page.view.at }) == 32.0
+            let name = if float { "notes floating" } else { "notes panel" }
+            measure_handlers(mut s, name, [.Note(.Turn(float, 19.0)), .Note(.Turn(float, 43.0)), .Note(.Turn(float, -62.0))])
+            assert (if float { s.notes.float.view.at } else { s.notes.page.view.at }) == 32.0
+            if float {
+                for i in 3..83u64 { s.notes.shelf.list.push(made_note(i, "$i.md", "Note $i", i.to_i64(), 0)) }
+                on(mut s, .Note(.Find), mut cmds)
+                on(mut s, .Note(.Turn(true, row_h(s))), mut cmds)
+                assert s.notes.find is .Some(f) && f.slide.at > 0.0
+                measure_handlers(mut s, "notes find", [.Note(.Turn(true, row_h(s))), .Note(.Turn(true, 0.0 - row_h(s)))])
+            }
+        }
+    }
+}
+
 test "launcher turn performance" {
     provide { std.sys.Host } {
         let names: Vec<str> = []
@@ -94,10 +217,19 @@ test "launcher turn performance" {
         measure_handlers(mut s, "search", [.Query("s"), .Query("sa"), .Query("sam"), .Query("sa")])
         assert s.rows.len() > 1
         measure_handlers(mut s, "selection", [.Down, .Down, .Up, .Up])
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Wheel(20.0, 19.0, false), mut cmds)
+        assert s.slide.at == 19.0
+        on(mut s, .Wheel(20.0, -19.0, false), mut cmds)
         measure_handlers(mut s, "results", [.Wheel(20.0, 57.0, false), .Wheel(20.0, -57.0, false)])
+        measure_handlers(mut s, "results wheel", [.Wheel(20.0, 30.0, true), .Wheel(20.0, -30.0, true)])
+        assert s.slide.at == 0.0
         measure_handlers(mut s, "monitor round trip", [.Go(View.Monitor), .Go(View.Open)])
         assert s.view == View.Open
         open_view(mut s, View.Settings)
+        assert page_lay(s).last_stop() > 0.0
+        measure_handlers(mut s, "settings sidebar", [.Wheel(20.0, 43.0, false), .Wheel(20.0, -43.0, false)])
+        assert s.settings.pages.turns == 42 && s.settings.pages.at == 0.0
         s.settings.page = pages(s, "").find_index(|p| p == Page.Keys) ?? 0
         s.settings.pane = true
         assert open_page(s) == .Some(Page.Keys) && item_lay(s).last_stop() > 0.0

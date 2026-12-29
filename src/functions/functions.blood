@@ -6,9 +6,9 @@ namespace muoi
 /// yes for every run. `Made`: the script that `Make` wrote.
 @derive(Copy, Eq) pub enum FnStep { List, Allow, Sure, Fill, Show, Make, Made }
 
-/// `kept`: the answers for the next run, never a password. `fresh`: it ended and nobody has looked yet.
+/// `fresh`: it ended and nobody has looked yet.
 /// `why`: it could not run. `took`: nanoseconds so far.
-pub struct FnRun { serial: u64, id: str, title: str, mode: FnMode, kept: Vec<str> = [], page: FnText = FnText {}, began: u64 = 0, took: u64 = 0, over: Option<FnEnd> = .None, why: str = "", fresh: bool = false, ended: u64 = 0 }
+pub struct FnRun { serial: u64, id: str, title: str, mode: FnMode, page: FnText = FnText {}, began: u64 = 0, took: u64 = 0, over: Option<FnEnd> = .None, why: str = "", fresh: bool = false, ended: u64 = 0 }
 
 /// The list that a page was opened from.
 pub struct FnBack { view: View = View.Open, query: str = "", sel: u64 = 0 }
@@ -51,9 +51,6 @@ pub struct Functions {
     drops: str = ""
     shows_folder: bool = false
     strip: Option<FnStrip> = .None
-    /// How far the blood is along the line while one runs, and since when it is full.
-    beat: f32 = 0.0
-    full: u64 = 0
 }
 
 @derive(Eq) pub enum FnMsg { Field(u64), Send, Stop, Copy, Edit, New, Hide, Drop, Call(u64) }
@@ -61,8 +58,6 @@ pub struct Functions {
 const LONGEST_ANSWER: u64 = 100_000
 const STRIP_NS: u64 = 2_400_000_000
 const BAD_STRIP_NS: u64 = 4_000_000_000
-const BEAT_NS: u64 = 2_600_000_000
-const FULL_NS: u64 = 420_000_000
 /// How long a result that nobody saw keeps Muỗi from restarting for an update.
 const UNSEEN_NS: u64 = 43_200_000_000_000
 const SHOWS: [str; 3] = ["all of it", "last line", "nothing"]
@@ -151,7 +146,6 @@ fn turn_to(mut s: State, step: FnStep, id: str) {
     s.menu = Menu {}
     s.rows = []
     s.sel = 0
-    drip(mut s)
 }
 
 fn still_runs(run: FnRun) -> str { "${run.title} still runs" }
@@ -165,7 +159,6 @@ fn leave_fn(mut s: State) {
     count_to(mut s, counted(s), true)
     select(mut s, back.sel)
     s.note = left
-    drip(mut s)
 }
 
 /// ↵ on a function: to its result when there is one to see, else to the next thing it needs.
@@ -194,19 +187,16 @@ fn ask_or_run(mut s: State, f: Function) {
     if f.fields.len() > 0 {
         turn_to(mut s, FnStep.Fill, f.id)
         s.fns.hash = f.hash.clone()
-        s.fns.values = first_values(f.fields, if run_named(s, f.id) is .Some(k) { s.fns.runs[k].kept.clone() } else { [] })
+        s.fns.values = first_values(f.fields)
         s.fns.field = 0
         s.fns.changed = false
     } else if f.sure { turn_to(mut s, FnStep.Sure, f.id) } else { start_run(mut s, f) }
 }
 
-fn first_values(fields: Vec<FnField>, kept: Vec<str>) -> Vec<str> {
+fn first_values(fields: Vec<FnField>) -> Vec<str> {
     let out: Vec<str> = []
-    for i in 0..fields.len() {
-        let was = if kept.len() == fields.len() { kept[i].clone() } else { "" }
-        let known = false
-        for o in fields[i].options { if o.0 == was { known = true } }
-        out.push(if fields[i].kind == FnKind.Password { "" } else if fields[i].options.len() == 0 || known { was } else { fields[i].options[0].0.clone() })
+    for field in fields {
+        out.push(if field.kind == FnKind.Choice && field.options.len() > 0 { field.options[0].0.clone() } else { "" })
     }
     out
 }
@@ -221,17 +211,14 @@ fn start_run(mut s: State, f: Function) {
     for r in s.fns.runs { if r.over is .None { n += 1 } }
     if n >= MOST_RUNS { refuse(mut s, "eight functions run already"); return }
     let answers: Vec<str> = []
-    let kept: Vec<str> = []
     for i in 0..std.num.min<u64>(f.fields.len(), s.fns.values.len()) {
         answers.push(answer_of(f.fields[i], s.fns.values[i]))
-        kept.push(if f.fields[i].kind == FnKind.Password { "" } else { s.fns.values[i].clone() })
     }
     s.fns.serial += 1
     s.fns.runs.retain(|r| r.id != f.id)
-    s.fns.runs.push(FnRun { serial: s.fns.serial, id: f.id.clone(), title: f.title.clone(), mode: f.mode, kept })
+    s.fns.runs.push(FnRun { serial: s.fns.serial, id: f.id.clone(), title: f.title.clone(), mode: f.mode })
     s.fns.asks.push(FnAsk.Run { serial: s.fns.serial, script: f.clone(), known: f.hash.clone(), answers })
     s.fns.values = []
-    s.fns.full = 0
     if f.mode == FnMode.Page { turn_to(mut s, FnStep.Show, f.id); return }
     if holds_fn(s) { leave_fn(mut s) }
     if f.mode == FnMode.Silent { s.done = true }
@@ -255,7 +242,7 @@ fn types_password(s: State) -> bool { if fn_field(s) is .Some(field) { field.kin
 
 fn new_function(mut s: State) {
     turn_to(mut s, FnStep.Make, "")
-    s.fns.values = first_values(fn_fields(s), [])
+    s.fns.values = first_values(fn_fields(s))
     s.fns.field = 0
     s.fns.changed = false
 }
@@ -311,8 +298,8 @@ fn in_fn(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     match msg {
         .Open => enter_fn(mut s)
         .Escape | .Erase => leave_fn(mut s)
-        .Down => turn_fn(mut s, prose_line_h(s), true)
-        .Up => turn_fn(mut s, 0.0 - prose_line_h(s), true)
+        .Down => turn_fn(mut s, prose_line_h(s), ScrollStep.Key)
+        .Up => turn_fn(mut s, 0.0 - prose_line_h(s), ScrollStep.Key)
         .Fn(.Send) => if s.fns.step == FnStep.Made && fn_named(s, s.fns.id) is .Some(i) { reopen_function(mut s, i) }
         // Only a slash means something here.
         .Query(text) => return !is_slash(text)
@@ -464,7 +451,7 @@ fn end_run(mut s: State, k: u64, how: FnEnd, now: u64) {
     let away = !s.shown || s.done
     if s.note == still_runs(s.fns.runs[k]) { s.note = "" }
     if !away && shown_run(s) == .Some(k) {
-        if bad { drip(mut s); s.cue = .Some(Cue.No) } else if how != FnEnd.Stopped { s.fns.full = now; s.cue = .Some(Cue.Done) }
+        if bad { s.cue = .Some(Cue.No) } else if how != FnEnd.Stopped { s.cue = .Some(Cue.Done) }
         return
     }
     if how == FnEnd.Stopped { return }
@@ -524,15 +511,8 @@ fn run_fns(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, now: u64)
     if is_running(s) { wait = 60 }
     wait = std.num.min<u64>(wait, time_early(mut s.fns.early, now))
     if s.shown && shown_run(s) is .Some(k) {
-        let running = s.fns.runs[k].over is .None
         let line = prose_line_h(s)
         if s.fns.runs[k].page.lay(prose_cols(s)) { s.fns.runs[k].page.rest(line, room(s)); r.invalidate(Win.Panel) }
-        if (running || s.fns.full > 0) && !s.reduced {
-            s.fns.beat = if running { ((now - s.fns.runs[k].began) % BEAT_NS).to_f32() / BEAT_NS.to_f32() } else { (now - s.fns.full).to_f32() / FULL_NS.to_f32() }
-            if !running && s.fns.beat >= 1.0 { s.fns.full = 0 }
-            r.invalidate(Win.Panel)
-            wait = 8
-        }
     }
     if s.shown && s.fns.step == FnStep.Made && s.fns.made.lay(prose_cols(s)) { s.fns.made.rest(prose_line_h(s), room(s)); r.invalidate(Win.Panel) }
     if s.fns.strip is .Some(seen) {
@@ -884,14 +864,17 @@ test "a form gives each answer its place, and keeps no password" {
     let asks = question_lines(s, s.fns.list[3])
     assert s.fns.step == FnStep.Sure && asks.contains("which: Boat") && asks.contains("key: •••••••")
     on(mut s, .Open, mut cmds)
-    assert asked_run(mut s) == ["/a b c", "b2", "hunter2"] && s.fns.values.len() == 0 && s.fns.runs[0].kept == ["/a b c", "Boat", ""]
+    assert asked_run(mut s) == ["/a b c", "b2", "hunter2"] && s.fns.values.len() == 0
     assert s.view == View.Open && fn_row_words(s, s.fns.list[3]).1 == "running"
     let serial = s.fns.serial
     hear_function(mut s, .Said { serial, text: "one\nsent it\n" }, 5)
     hear_function(mut s, .Ended { serial, how: .Code(0u8) }, 9)
     assert s.note == "sent it" && s.view == View.Open
     on(mut s, .Open, mut cmds)
-    assert s.fns.values == ["/a b c", "Boat", ""]
+    assert s.fns.values == ["", "Attic", ""]
+    leave_fn(mut s)
+    call_function(mut s, "s.sh")
+    assert s.fns.step == FnStep.Fill && s.fns.values == ["", "Attic", ""]
 }
 
 test "a run goes on when the user leaves, and its row says so until they look" {
@@ -914,7 +897,8 @@ test "a run goes on when the user leaves, and its row says so until they look" {
     on(mut s, .Open, mut cmds)
     assert fn_label(s) == "failed with code 1" && s.fns.runs[0].page.text == "no such link" && !needs_muoi_up(s, 9)
     on(mut s, .Open, mut cmds)
-    assert s.fns.step == FnStep.Fill && bar_text(s) == "https://a.vn/1"
+    assert s.fns.step == FnStep.Fill && bar_text(s) == ""
+    on(mut s, .Query("https://a.vn/2"), mut cmds)
     on(mut s, .Open, mut cmds)
     on(mut s, .Fn(.Stop), mut cmds)
     assert s.fns.asks[s.fns.asks.len() - 1] is .Stop(n) && n == s.fns.serial

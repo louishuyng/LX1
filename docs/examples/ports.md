@@ -8,7 +8,7 @@ Ports sends a confirmation form when you choose *stop…*, and does not act unti
 2. When you choose *stop…*, Muỗi sends the screen, row and action.
 
    ```json
-   {"on":"pick","screen":"ports","id":"1234:5000","action":"stop"}
+   { "on": "pick", "screen": "ports", "id": "1234:5000", "action": "stop" }
    ```
 
 3. The program looks up the listener and sends a form. Its ID names the process and its `how` field controls the choice.
@@ -23,7 +23,7 @@ Ports sends a confirmation form when you choose *stop…*, and does not act unti
 4. On submit, Muỗi returns the choice. The program sends back a message saying whether it could ask the process to stop. Closing the form does not submit it.
 
    ```json
-   {"on":"send","screen":"stop 1234","values":{"how":"ask it to quit"}}
+   { "on": "send", "screen": "stop 1234", "values": { "how": "ask it to quit" } }
    ```
 
 See [A form](../extensions.md#a-form) for the screen format.

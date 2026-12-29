@@ -4,6 +4,8 @@ The store of Muỗi is the folder [extensions](../extensions) of this repository
 
 First read [Write an extension](extensions.md), which says what a program can show.
 
+![The Extensions list shows three published examples: Blood Rush, Homebrew and Ports.](media/steps/extension-find.webp)
+
 ## From zero to accepted
 
 1. Fork the repository, clone your fork, and install [Blood](https://blood-lang.org) with `make toolchain`. The check is written in it.
@@ -21,6 +23,8 @@ Every store entry needs a video as well as the screens in `shots/`. A maintainer
 A first answer usually takes up to two weeks, because one person reads them all.
 
 ## Files
+
+![An example for shots/: a page with a process name and ID, using sample data.](media/steps/extension-page.webp)
 
 ```text
 extensions/my-tool/
@@ -84,10 +88,23 @@ What your program saves goes in the folder that `MUOI_DATA` names, never in its 
 A shot is the line of JSON that your program would send. Muỗi draws it in the theme of the person who looks, so you make no picture. Use made-up data: a line copied from your Mac may hold your name, your folders or your work.
 
 ```json
-{"show":"list","title":"words","items":[{"id":"hello","title":"hello","note":"What you say when you meet someone."}],"actions":[{"id":"read","title":"read"}]}
+{
+  "show": "list",
+  "title": "words",
+  "items": [
+    {
+      "id": "hello",
+      "title": "hello",
+      "note": "What you say when you meet someone."
+    }
+  ],
+  "actions": [{ "id": "read", "title": "read" }]
+}
 ```
 
 ## What the reviewer looks at
+
+![Check the command and folder shown at first run against the submitted files.](media/steps/extension-hello-trust.webp)
 
 1. The code does what `about` says, and nothing more.
 2. `uses` names everything it touches. Muỗi shows `uses` before the install but cannot enforce it.

@@ -11,6 +11,9 @@ pub enum Unit { Char, Word, Line, All }
 @derive(Copy, Eq)
 enum Hand { None, Types, Erases, Cuts }
 
+@derive(Copy, Eq)
+enum UndoGroup { Off, Start, Joined }
+
 struct PadEdit { at: u64, removed: str, inserted: str }
 
 /// `before` and `after`: caret and anchor. `reworks`: it erases right behind what the step before typed.
@@ -18,7 +21,7 @@ struct PadStep { edits: Vec<PadEdit> = [], before: (u64, u64), after: (u64, u64)
 
 /// `mark`: the bytes of `text` an input method is still composing. `edits` grows with every change of the text.
 /// `broke`: something else than the input method ended the composition. `exact`: a list means nothing in it.
-pub struct Pad { text: str = "", caret: u64 = 0, anchor: u64 = 0, mark: Option<(u64, u64)> = .None, edits: u64 = 0, past: Vec<PadStep> = [], future: Vec<PadStep> = [], hand: Hand = Hand.None, broke: bool = false, exact: bool = false }
+pub struct Pad { text: str = "", caret: u64 = 0, anchor: u64 = 0, mark: Option<(u64, u64)> = .None, edits: u64 = 0, past: Vec<PadStep> = [], future: Vec<PadStep> = [], hand: Hand = Hand.None, broke: bool = false, exact: bool = false, group: UndoGroup = UndoGroup.Off }
 
 /// What a line starts with: blanks up to `sign`, the sign up to `box`, a task box up to `body`.
 @derive(Copy, Eq)
@@ -207,7 +210,7 @@ fn Pad.splice(mut p: Pad, from: u64, to: u64, with: str) {
 /// Starts an undo step, or goes on with the last one when `hand` does the same thing again.
 fn Pad.open(mut p: Pad, hand: Hand) {
     let still = p.caret == p.anchor
-    let joins = hand != Hand.None && p.hand == hand && still && p.past.len() > 0
+    let joins = p.past.len() > 0 && (p.group == UndoGroup.Joined || (p.group == UndoGroup.Off && hand != Hand.None && p.hand == hand && still))
     if !joins { p.past.push(PadStep { before: (p.caret, p.anchor), after: (p.caret, p.anchor), reworks: still && p.hand == Hand.Types && hand == Hand.Erases }) }
     p.hand = hand
 }
@@ -218,6 +221,7 @@ fn Pad.close(mut p: Pad) {
     let last = p.past.len() - 1
     if p.past[last].edits.len() == 0 { p.past.truncate(last); p.hand = Hand.None; return }
     p.past[last].after = (p.caret, p.anchor)
+    if p.group == UndoGroup.Start { p.group = UndoGroup.Joined }
     if p.past.len() > MOST_STEPS { let _ = p.past.remove(0) catch { std.NotFound { .. } => return } }
 }
 
@@ -418,6 +422,7 @@ fn Pad.step(mut p: Pad, unit: Unit, right: bool, extend: bool) {
 
 fn Pad.go(mut p: Pad, at: u64, extend: bool) {
     p.settle()
+    if p.group == UndoGroup.Joined { p.group = UndoGroup.Start }
     p.hand = Hand.None
     p.caret = ui.doc.boundary(p.text, at, ui.doc.Edge.Before)
     if !extend { p.anchor = p.caret }
@@ -454,6 +459,7 @@ fn Pad.select_all(mut p: Pad) {
 
 fn Pad.undo(mut p: Pad) {
     p.settle()
+    if p.group == UndoGroup.Joined { p.group = UndoGroup.Start }
     p.hand = Hand.None
     let step = p.past.pop() catch { std.NotFound { .. } => return }
     for i in 0..step.edits.len() {
@@ -467,6 +473,7 @@ fn Pad.undo(mut p: Pad) {
 
 fn Pad.redo(mut p: Pad) {
     p.settle()
+    if p.group == UndoGroup.Joined { p.group = UndoGroup.Start }
     p.hand = Hand.None
     let step = p.future.pop() catch { std.NotFound { .. } => return }
     for e in step.edits { p.splice(e.at, e.at + e.removed.len(), e.inserted) }

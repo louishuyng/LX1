@@ -4,6 +4,8 @@
 
 A skill is a page of instructions that your agent follows with the rights you give it. Read these before you install them: [muoi-guide](../plugins/muoi/skills/muoi-guide/SKILL.md), [muoi-function](../plugins/muoi/skills/muoi-function/SKILL.md) and [muoi-extension](../plugins/muoi/skills/muoi-extension/SKILL.md). They contain no program.
 
+![Example result: type Say Hello in Muỗi to find the function your agent helped you write.](media/steps/function-find.webp)
+
 ## Install
 
 In Claude Code, run this in a terminal:

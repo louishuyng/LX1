@@ -80,7 +80,21 @@ Write a shortcut with `chord_text`. When it starts with the leader key, it shows
 | Ink | The name or value to read. Also *on*, and a value the user changed or that is over a limit |
 | Muted | The rest: numbers, titles, shortcuts, *off*, defaults |
 
-Accent never shows a state that stays, such as connected. Three things are the exception: the word *open* on an app's row, a switch that is on, and the red part of an icon. Drawings are free to use it: the mosquito, the drop, the veins and the running blood.
+Use the accent for the *open* label, switches that are on and Razor icons. Don’t rely on colour alone to show a lasting state such as *connected*.
+
+## Row prefixes
+
+Use the feature’s 20 pt Razor icon before its name. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The square outline and the theme’s Rail mark show which row has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
+
+Take colours from [`paint_of`](../src/look/taste.blood). The five palettes use these solid backgrounds and accents:
+
+| Theme | Background | Accent |
+|---|---|---|
+| blood | `#100D11` | `#FF455C` |
+| bone | `#FFF6E5` | `#B10057` |
+| amber | `#1D100B` | `#FF732C` |
+| swamp | `#0A1711` | `#75F956` |
+| vein | `#0D1025` | `#48E6FF` |
 
 ## Glass
 
@@ -94,10 +108,10 @@ On glass the page behind Muỗi glows through, so a colour that reads well on th
 |---|---|
 | Found letters in a line of a note, in red | The red stamp that they have in the list |
 | A wrong letter in a text to type, in red | A red stamp as wide as the letter |
-| What Muỗi just said, in red | A drop of blood before the words, from `alarm_drop` |
+| What Muỗi just said, in red | The theme’s mark before the words, from `alarm_drop` |
 | The choices of a form that are not taken, faint | A line under the one that is |
 
-4. **No faint words.** What is faint on the solid look is muted on glass. In *improve text*, the words waiting for a rewrite use muted ink directly on the pane. The mosquito moves beside the text. Hiding it gives the words the full width.
+4. **No faint words.** What is faint on the solid look is muted on glass. In *improve text*, the words waiting for a rewrite use muted ink directly on the pane. The mascot moves beside the text. Hiding it gives the words the full width.
 5. **A selected row has only ink**, a line in the accent around it, and a lighter band inside that line. Give its words `lk.on_row(true)`. While something else has the keyboard, the row has only a thin line in ink.
 6. **Menus, dialogs, code and charts stay solid.** Draw a menu or a dialog with `look`, and give code and charts `lk.flat()`.
 7. **Muỗi is solid when macOS asks for it**, with Reduce Transparency or Increase Contrast. The saved choice stays, and settings say why under the row.

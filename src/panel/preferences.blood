@@ -5,9 +5,66 @@ namespace muoi
 const OLD_ACTIONS: u64 = 67
 const PREF_SCHEMA: str = "schema=1"
 
+pub struct TranslatePrefs {
+    selected: bool = true
+    source: str = ""
+    target: str = "vi"
+}
+
+// Apple supplies minimal language identifiers. The supported list arrives
+// asynchronously, so only check the identifier shape at startup.
+fn translate_pref_code(code: str) -> bool {
+    if code.len() < 2 || code.len() > 12 { return false }
+    let parts = std.text.split(code, "-")
+    if parts.len() > 3 { return false }
+    for i in 0..parts.len() {
+        let part = parts[i]
+        let script = i == 1 && part.len() == 4
+        let numeric = i > 0 && part.len() == 3
+        if i == 0 {
+            if part.len() != 2 && part.len() != 3 { return false }
+        } else if !script && !numeric && part.len() != 2 { return false }
+        for j in 0..part.len() {
+            let b = std.text.byte(part, j)
+            if numeric {
+                if b < 48 || b > 57 { return false }
+            } else if i == 0 || script && j > 0 {
+                if b < 97 || b > 122 { return false }
+            } else if b < 65 || b > 90 { return false }
+        }
+    }
+    parts.len() < 3 || parts[1].len() == 4
+}
+
+fn translate_prefs_from(lines: Vec<str>) -> TranslatePrefs {
+    let p = TranslatePrefs {}
+    for line in lines {
+        if line == "selected=off" { p.selected = false; continue }
+        let pair = std.text.split_once(line, "=") catch { std.NotFound { .. } => continue }
+        if !translate_pref_code(pair.after) { continue }
+        if pair.before == "source" { p.source = pair.after.clone() }
+        if pair.before == "target" { p.target = pair.after.clone() }
+    }
+    if p.source == p.target { p.source = "" }
+    p
+}
+
+fn translate_pref_lines(p: TranslatePrefs) -> Vec<str> {
+    let lines: Vec<str> = []
+    if !p.selected { lines.push("selected=off") }
+    if translate_pref_code(p.source) { lines.push("source=${p.source}") }
+    if p.target != "vi" && translate_pref_code(p.target) { lines.push("target=${p.target}") }
+    lines
+}
+
 fn added_ids(name: str) -> Vec<str> {
     let ids: Vec<str> = []
     match name {
+        "translate" => {
+            ids.push("selected")
+            ids.push("source")
+            ids.push("target")
+        }
         "look" => {
             for i in 6..TASTE_COUNT { ids.push(taste_id(i)) }
             ids.push("window-points")
@@ -66,7 +123,11 @@ fn pref_parts(name: str, old: Vec<str>, plus: Vec<str>) -> (Vec<str>, Vec<str>) 
 
 fn joined_prefs(name: str, old: Vec<str>, plus: Vec<str>) -> Vec<str> {
     let (base, more) = pref_parts(name, old, plus)
-    if !known_schema(more) { return base }
+    if !known_schema(more) {
+        // A newer schema may contain an opt-out this build cannot read.
+        if name == "translate" && more.len() > 0 { base.push("selected=off") }
+        return base
+    }
     let ids = added_ids(name)
     let custom = name == "look" && more.contains("window=custom") && more.contains("window-base=${old_preset(base)}")
     if custom { base.retain(|line| !line.starts_with("window=")) }
@@ -133,6 +194,17 @@ test "upgrade preferences: rollback can change text without discarding the new l
     assert moved.0 == ["window=large", "text=18"]
     assert moved.1 == ["schema=1", "mosquito=hidden", "compact-pour=off"]
     assert joined_prefs("look", ["window=large", "text=11"], moved.1) == ["window=large", "text=11", "mosquito=hidden", "compact-pour=off"]
+}
+
+test "upgrade preferences: a retired Look value survives a new edit for rollback" {
+    let old: Vec<str> = ["style=compact"]
+    let plus: Vec<str> = ["schema=1", "compact-pour=off", "glow=on"]
+    let t = taste_from(joined_prefs("look", old, plus))
+    let before = taste_lines(t)
+    assert t.compact && t.glow && !before.contains("compact-pour=off")
+    t.size = 18
+    let saved = saved_parts("look", old, plus, before, taste_lines(t))
+    assert saved.1 == plus && saved.0 == ["style=compact", "text=18"]
 }
 
 test "upgrade preferences: reset does not bring back a draft value or drop an unknown setting" {
@@ -212,4 +284,66 @@ test "upgrade preferences: every additional shortcut keeps explicit choices acro
         record_added_key(mut s, i, "")
         assert key_prefs(s) == []
     }
+}
+
+test "translate preferences: changes survive reload and reset without session text" {
+    let s = test_state([])
+    s.last_translation_source = "invented text"
+    assert translate_pref_lines(s.translate_prefs) == []
+    s.translate_prefs = TranslatePrefs { selected: false, source: "zh-Hant", target: "en" }
+    let lines = translate_pref_lines(s.translate_prefs)
+    let saved = saved_parts("translate", [], ["schema=1", "future=x"], [], lines)
+    assert saved.0 == [] && saved.1 == ["schema=1", "future=x", "selected=off", "source=zh-Hant", "target=en"]
+    let p = translate_prefs_from(joined_prefs("translate", saved.0, saved.1))
+    assert !p.selected && p.source == "zh-Hant" && p.target == "en"
+    let reset = saved_parts("translate", [], saved.1, lines, [])
+    assert reset.1 == ["schema=1", "future=x"]
+}
+
+test "translate preferences: invalid values fall back independently" {
+    let p = translate_prefs_from(["selected=no", "source=en=bad", "target="])
+    assert p.selected && p.source == "" && p.target == "vi"
+    let q = translate_prefs_from(["source=pt-BR", "target=invalid"])
+    assert q.source == "pt-BR" && q.target == "vi"
+    assert translate_pref_lines(TranslatePrefs { source: "bad text", target: "" }) == []
+}
+
+test "translate preferences: matching languages restore automatic source" {
+    let p = translate_prefs_from(["target=en", "source=en"])
+    assert p.source == "" && p.target == "en"
+    assert translate_prefs_from(["source=vi"]).source == ""
+}
+
+test "translate preferences: numeric regions round trip" {
+    let p = translate_prefs_from(["source=es-419", "target=en-001"])
+    assert translate_pref_lines(p) == ["source=es-419", "target=en-001"]
+    assert !translate_pref_code("es-4a9") && !translate_pref_code("es-41")
+}
+
+test "Vim mode stays separate from legacy choices and resets to off" {
+    let old: Vec<str> = ["notes-as=1", "notes-fit=0", "emoji-tone=3"]
+    let choices = choices_from(old)
+    assert choices.len() == CHOICE_COUNT && choices[NOTE_VIM] == 0
+    assert choices_from(["notes-vim=2"])[NOTE_VIM] == 0
+    choices[NOTE_VIM] = 1
+    let lines = choice_lines(choices)
+    let saved = saved_parts("choices", old, ["schema=1", "future=x"], old, lines)
+    assert saved.0 == old && saved.1 == ["schema=1", "future=x", "notes-vim=1"]
+    assert choices_from(joined_prefs("choices", saved.0, saved.1)) == choices
+    choices[NOTE_VIM] = 0
+    let reset = saved_parts("choices", saved.0, saved.1, lines, choice_lines(choices))
+    assert reset.0 == old && reset.1 == ["schema=1", "future=x"]
+}
+
+test "translate preferences: unknown schemas never enable selection after rollback" {
+    let plus: Vec<str> = ["schema=2", "selected=off", "target=en"]
+    let p = translate_prefs_from(joined_prefs("translate", [], plus))
+    assert !p.selected && p.target == "vi"
+    assert !translate_prefs_from(joined_prefs("translate", [], ["schema=2"])).selected
+    assert !translate_prefs_from(joined_prefs("translate", [], ["schema=1", "schema=2"])).selected
+}
+
+test "translate preferences: absent settings and a known reset default to selection" {
+    assert translate_prefs_from(joined_prefs("translate", [], [])).selected
+    assert translate_prefs_from(joined_prefs("translate", ["selected=off"], ["schema=1"])).selected
 }

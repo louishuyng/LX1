@@ -6,6 +6,8 @@ Type a few letters to find an app, file, note or command. Move with the arrow ke
 
 ## Find and use a row
 
+Scroll with a trackpad or mouse wheel. The list follows your movement immediately, even when you reverse direction. Use the arrow keys to glide from row to row.
+
 - Search by name, or type a quick link’s alias or a [snippet’s](snippets.md) keyword to find it first. Try without accents if you do not have the right keyboard. A typo can still match some items.
 - Type a sum or a unit conversion, such as `12*7`, to see its result in the list. See [Calculator](calculator.md).
 - Type `/` to look for features rather than files or apps. For example, type `/monitor` and press <kbd>↵</kbd>.
@@ -28,6 +30,18 @@ Press <kbd>⌘K</kbd> on a row, type to filter its actions, then press <kbd>↵<
 | Copy a path | <kbd>⇧⌘C</kbd> |
 | Reset ranking for the selected learned result | <kbd>⌘R</kbd> |
 | Reset all rankings | <kbd>⇧⌘R</kbd> |
+
+## Uninstall an application
+
+1. Quit the app. Select it in Muỗi and press <kbd>⌘K</kbd> → *Uninstall Application*. You can also type `uninstall applications` to browse apps or `uninstall Fieldnote` to filter by name, then press <kbd>↵</kbd>.
+2. Leave the boxes empty to keep your data. Use the arrows or <kbd>Ctrl+J</kbd> and <kbd>Ctrl+K</kbd> to move. Press <kbd>Space</kbd> on *Select All* to toggle all eligible items, or on a single row to change just that item. The total includes the app and your choices.
+
+   ![Fieldnote with no related files selected.](media/steps/fieldnote.webp "Only the app is selected. Review each path before adding any related files.")
+3. Choose *Review*. Check the paths before confirming *Move to Trash*. A selected folder includes everything inside it. Go back to change your choices.
+
+If Muỗi closes during a move, it shows a reminder the next time you open it. It never resumes the move automatically. Closing the reminder clears only the reminder, not the recovered files.
+
+If a move stops, check the Trash and the original folder before trying again. Look for a folder starting with `Muoi Recovery` beside the original location. If the original name is free, move the item back to its original folder. If a new item has that name, keep both and compare them before deciding which to use. Muỗi does not empty the Trash.
 
 ## Change what comes first
 

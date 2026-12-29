@@ -4,7 +4,7 @@ Press <kbd>⌘,</kbd> while Muỗi is visible. Type what you want to change or s
 
 ![Shortcuts is highlighted in the list of Settings pages.](media/steps/settings-index.webp "Select Shortcuts in Settings.")
 
-Press <kbd>Esc</kbd> to go back.
+Click **‹** or **›** beside a value, or press <kbd>←</kbd> or <kbd>→</kbd>. After the last option comes the first, and before the first comes the last. Press <kbd>Esc</kbd> to go back.
 
 ## Change the look or sound
 
@@ -22,7 +22,7 @@ Under *window size*, choose a preset or [resize the window](look-and-sound.md#si
 
 ![Compact is selected under layout. The preview at the bottom shows only the search bar.](media/steps/look-compact.webp "Move down to the icon controls to see how results will look once you type.")
 
-Under *motion*, [show or hide the mosquito](look-and-sound.md#show-or-hide-the-mosquito) or [turn off the compact pour](look-and-sound.md#turn-off-the-compact-pour). Under *icons*, [change app icon colour and size](look-and-sound.md#change-app-icons).
+Under *motion*, [show or hide the mosquito](look-and-sound.md#show-or-hide-the-mosquito). Under *icons*, [change app icon colour and size](look-and-sound.md#change-app-icons).
 
 ## Change a shortcut
 

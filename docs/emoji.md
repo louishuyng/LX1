@@ -21,6 +21,7 @@ Press <kbd>Tab</kbd> to see one group at a time: smileys, people, animals, food,
 | Paste into the app you came from | <kbd>↵</kbd> |
 | Copy | <kbd>⇧⌘C</kbd> |
 | Show the next group | <kbd>Tab</kbd> |
+| Move left or right with the Actions menu closed | <kbd>⌃H</kbd> or <kbd>⌃L</kbd> unless assigned to another action |
 | See both actions | <kbd>⌘K</kbd> |
 
 The first time you paste, Muỗi asks for the Accessibility permission. You can copy without it. A pasted emoji also stays on the clipboard, but does not go into Muỗi’s clipboard history.

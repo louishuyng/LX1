@@ -1,28 +1,26 @@
-// Everything here is a comfort. Without it the page still has all its words, links and commands.
-// Three places are live skin. One mosquito flies over the whole page. It bites a word when that word is in view, and the scene of the word starts there.
 (() => {
-  const $ = (selector, root = document) => root.querySelector(selector),
-    $$ = (selector, root = document) => [...root.querySelectorAll(selector)],
-    byId = name => document.getElementById(name);
-  const home = $('.home'),
-    calm = matchMedia('(prefers-reduced-motion: reduce)'),
-    here = document.documentElement.dataset.base + 'home/',
-    clamp = (x, a, b) => Math.min(b, Math.max(a, x)),
-    wait = ms => new Promise(r => setTimeout(r, ms));
-  home.classList.add('js');
-  const releases = $$('a[data-release]', home);
+  const home = document.querySelector('.home');
+  const releases = home.querySelectorAll('a[data-release]');
   async function refreshRelease() {
     if (!releases.length) return;
     const latest = 'https://github.com/louishuyng/muoi/releases/latest';
-    let label = 'Latest release', url = latest;
+    let label = 'Latest release',
+      url = latest;
     try {
       const response = await fetch('https://api.github.com/repos/louishuyng/muoi/releases/latest', {
-        credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-cache',
-        signal: AbortSignal.timeout(5000)
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-cache',
+        signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) throw new Error('Release unavailable');
-      const {tag_name: tag, draft, prerelease} = await response.json();
-      if (draft === false && prerelease === false && typeof tag === 'string' && /^v\d+\.\d+\.\d+$/.test(tag)) {
+      const { tag_name: tag, draft, prerelease } = await response.json();
+      if (
+        draft === false &&
+        prerelease === false &&
+        typeof tag === 'string' &&
+        /^v\d+\.\d+\.\d+$/.test(tag)
+      ) {
         label = 'Version ' + tag.slice(1);
         url = 'https://github.com/louishuyng/muoi/releases/tag/' + tag;
       }
@@ -35,1458 +33,1604 @@
     }
   }
   refreshRelease();
-  window.addEventListener('pageshow', event => { if (event.persisted) refreshRelease(); });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) refreshRelease();
+  });
 
-  const live = () => !calm.matches,
-    now = () => performance.now() / 1000,
-    off = e => {
-      let x = 0,
-        y = 0;
-      for (let n = e; n && n !== home; n = n.offsetParent) {
-        x += n.offsetLeft;
-        y += n.offsetTop;
-      }
-      return [x, y];
-    };
-  // ---- Sound. It is on, but a browser allows none before the first tap or key. Only "off" is kept on this device.
-  const kept = off => {
+  const kept = (off) => {
     try {
       if (off === undefined) return localStorage.getItem('sound');
       if (off) localStorage.setItem('sound', 'off');
       else localStorage.removeItem('sound');
     } catch {}
   };
-  const snd = { on: kept() !== 'off', ctx: null, out: null, asked: 0 },
-    swSound = byId('sound');
-  swSound.setAttribute('aria-pressed', snd.on);
-  swSound.hidden = false;
-  function allow() {
-    if (!snd.on || document.hidden || snd.ctx?.state === 'running' || navigator.userActivation?.hasBeenActive === false) return;
-    try {
-      snd.ctx ||= new AudioContext();
-      snd.asked = now();
-      snd.ctx.resume().catch(() => {});
-    } catch {}
-  }
-  // What still rings is cut off with its way out, so nothing of it is heard later.
-  function hush() {
-    snd.out?.disconnect();
-    snd.out = null;
-  }
-  for (const n of ['pointerup', 'keydown']) addEventListener(n, allow, true);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) return snd.ctx && allow();
-    hush();
-    snd.ctx?.suspend().catch(() => {});
-  });
-  swSound.onclick = () => {
-    snd.on = !snd.on;
-    kept(!snd.on);
-    swSound.setAttribute('aria-pressed', snd.on);
-    if (snd.on) {
-      allow();
-      tone('tick');
-    } else hush();
-    dispatchEvent(new Event('sound'));
-  };
-  function tone(kind) {
-    const c = snd.ctx;
-    // A context that sleeps would keep the sounds and play them all at once when it wakes.
-    if (!snd.on || !c || document.hidden || (c.state !== 'running' && now() - snd.asked > 0.3)) return;
-    if (!snd.out) {
-      snd.out = c.createGain();
-      snd.out.connect(c.destination);
-    }
-    const t = c.currentTime;
-    const ping = (f, v, len, type = 'sine', to = f) => {
-      const o = c.createOscillator(),
-        g = c.createGain();
-      o.type = type;
-      o.frequency.setValueAtTime(f, t);
-      o.frequency.exponentialRampToValueAtTime(to, t + len);
-      g.gain.setValueAtTime(v, t);
-      g.gain.exponentialRampToValueAtTime(0.0005, t + len);
-      o.connect(g).connect(snd.out);
-      o.start(t);
-      o.stop(t + len);
-    };
-    if (kind === 'tick') ping(1400, 0.05, 0.05);
-    if (kind === 'thud') ping(150, 0.5, 0.22, 'sine', 48);
-    if (kind === 'click') {
-      ping(900, 0.16, 0.03, 'square', 300);
-      ping(120, 0.3, 0.12, 'sine', 60);
-    }
-  }
-  // ---- The skin, drawn in WebGL2
-  const VS = `#version 300 es
-in vec2 a; void main() { gl_Position = vec4(a, 0., 1.); }`;
-  const FS = `#version 300 es
-precision highp float;
-uniform vec2 R; uniform float D, T, S, W; uniform sampler2D X; uniform vec4 L; uniform vec3 Q; uniform vec4 B[6]; uniform vec4 K[8]; uniform vec3 P; uniform vec3 C[6];
-out vec4 o;
-float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
-void main() {
-  vec2 p = vec2(gl_FragCoord.x, R.y * D - gl_FragCoord.y) / D;
-  float edge = smoothstep(0., 120., p.y) * smoothstep(0., 130., R.y - p.y);
-  float h = (noise(p * .0055 + vec2(T * .035, 0)) - .5) * 58. + (noise(p * .017 - vec2(0, T * .03)) - .5) * 9., in_ = 0., red = 0., accent = 0., gap = 0.;
-  if (L.z > 0.) {
-    vec2 uv = (p - L.xy) / L.zw;
-    if (uv.x > 0. && uv.x < 1. && uv.y > 0. && uv.y < 1.) {
-      vec3 q = texture(X, uv).rgb; float t = q.r; in_ = smoothstep(.02, .16, t) * W; h = mix(h, h * .25, in_) + t * W * L.w * .16;
-      red = in_ * smoothstep(0., 16., Q.z - distance(p, Q.xy) + (noise(p * .045) - .5) * 50.); accent = smoothstep(.3, .6, q.g) * in_; gap = smoothstep(.02, .2, q.b) * (1. - in_) * W;
-    }
-  }
-  for (int i = 0; i < 6; i++) { if (B[i].z < 1.) continue; vec2 v = p - B[i].xy; float a = atan(v.y, v.x), r = B[i].z * (1. + C[i].x * .1 * sin(a * 3. + T * 9.)), d = length(v) / r; if (d < 1.) { float dome = sqrt(1. - d * d), k = smoothstep(1., .97, d); h = mix(h, dome * r * .62 * (1. - C[i].y), k); in_ = max(in_, k); float level = B[i].y + r * (1. - 2. * B[i].w) + sin(p.x * .05 + T * 1.6) * 3.; red = max(red, k * smoothstep(0., 5., p.y - level)); } }
-  h -= P.z * 30. * exp(-dot(p - P.xy, p - P.xy) / 5200.);
-  for (int i = 0; i < 8; i++) { if (K[i].w <= 0.) continue; vec2 v = p - K[i].xy; float d = length(v), t = K[i].z, w = K[i].w;
-    float front = smoothstep(0., 60., t * 330. - d); h += w * 11. * sin(d * .13 - t * 8.) * front * exp(-d / 150.) * exp(-t * 1.5);
-    h += w * 19. * exp(-d * d / (900. * w)) * min(t * 5., 1.) * exp(-t * .45);
-    float reach = w * 62. * (1. - exp(-t * 3.5)) * (t < 2.4 ? 1. : exp(-(t - 2.4) * .9)) * (.42 + .95 * noise(mat2(.8, .6, -.6, .8) * p * .021) + .34 * noise(mat2(.6, -.8, .8, .6) * p * .06));
-    red = max(red, smoothstep(0., 5., reach - d)); }
-  float phi = (p.y + h) / S, aa = fwidth(phi), g = abs(fract(phi) - .5);
-  vec2 dh = vec2(dFdx(h), -dFdy(h)) * D; float l = clamp(dot(normalize(vec3(-dh * .9, 1.)), normalize(vec3(-.45, -.62, .64))), 0., 1.);
-  float duty = mix(.13, .24 + .42 * l, in_); duty = mix(duty, .56 + .26 * l, red); duty = mix(duty, .86 + .1 * l, accent);
-  float line = 1. - smoothstep(duty * .5 - aa * .6, duty * .5 + aa * .6, g); line = mix(line, duty, smoothstep(.45, .9, aa));
-  vec3 bone = vec3(.95, .937, .91), blood = vec3(.918, .227, .325); vec3 c = mix(bone * (.62 + .45 * l), blood * (.6 + .5 * l), red);
-  float al = line * mix(.27, 1., max(in_, red)) * edge * (1. - gap); float body = max(in_, red) * edge; c = mix(vec3(0), c, line); al = max(al, body);
-  o = vec4(c * (body > 0. ? mix(al, edge, body) : al), al);
-}`;
-  // The name as a soft relief: how far each point lies inside the letter, turned into a round height. On a phone the two accents of the ỗ are lifted apart, and marked so that the skin draws them plain with black around them.
-  function relief(small) {
-    const w = 768,
-      h = Math.round(w / 2.55),
-      c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const x = c.getContext('2d', { willReadFrequently: true });
-    let f = 300;
-    x.textAlign = 'center';
-    x.font = `${f}px Dela`;
-    const m = x.measureText('Muỗi');
-    f *= Math.min((w - 34) / (m.actualBoundingBoxLeft + m.actualBoundingBoxRight), (h - 24) / (m.actualBoundingBoxAscent + m.actualBoundingBoxDescent));
-    x.font = `${f}px Dela`;
-    const n = x.measureText('Muỗi');
-    x.fillStyle = '#fff';
-    x.fillText('Muỗi', w / 2 + (n.actualBoundingBoxLeft - n.actualBoundingBoxRight) / 2, h - 12 - n.actualBoundingBoxDescent);
-    const mark = new Float32Array(w * h);
-    if (small) accents(x, w, h, mark);
-    const a = x.getImageData(0, 0, w, h).data,
-      g = new Float32Array(w * h),
-      INF = 1e9;
-    for (let i = 0; i < w * h; i++) g[i] = a[i * 4 + 3] > 127 ? INF : 0;
-    const pass = (n, get, set) => {
-      const f = new Float32Array(n),
-        v = new Int32Array(n),
-        z = new Float32Array(n + 1);
-      for (let i = 0; i < n; i++) f[i] = get(i);
-      let k = 0;
-      v[0] = 0;
-      z[0] = -INF;
-      z[1] = INF;
-      for (let q = 1; q < n; q++) {
-        let s;
-        do {
-          const r = v[k];
-          s = (f[q] + q * q - f[r] - r * r) / (2 * q - 2 * r);
-        } while (s <= z[k] && --k > -1);
-        k++;
-        v[k] = q;
-        z[k] = s;
-        z[k + 1] = INF;
-      }
-      k = 0;
-      for (let q = 0; q < n; q++) {
-        while (z[k + 1] < q) k++;
-        set(q, (q - v[k]) ** 2 + f[v[k]]);
-      }
-    };
-    for (let i = 0; i < w; i++)
-      pass(
-        h,
-        j => g[j * w + i],
-        (j, d) => (g[j * w + i] = d),
-      );
-    for (let j = 0; j < h; j++)
-      pass(
-        w,
-        i => g[j * w + i],
-        (i, d) => (g[j * w + i] = d),
-      );
-    for (let i = 0; i < w * h; i++) {
-      const d = Math.min(1, Math.sqrt(g[i]) / 27);
-      g[i] = Math.sqrt(1 - (1 - d) ** 2);
-    }
-    const soft = (g, R) => {
-      const t = new Float32Array(w * h);
-      for (let k = 0; k < 2; k++) {
-        for (let j = 0; j < h; j++)
-          for (let i = 0; i < w; i++) {
-            let s = 0;
-            for (let q = -R; q <= R; q++) s += g[j * w + clamp(i + q, 0, w - 1)];
-            t[j * w + i] = s / (2 * R + 1);
-          }
-        for (let j = 0; j < h; j++)
-          for (let i = 0; i < w; i++) {
-            let s = 0;
-            for (let q = -R; q <= R; q++) s += t[clamp(j + q, 0, h - 1) * w + i];
-            g[j * w + i] = s / (2 * R + 1);
-          }
-      }
-      return g;
-    };
-    soft(g, 3);
-    const near = soft(mark.slice(), 9),
-      at = soft(
-        mark.map((m, i) => near[i] > 0.3 && m),
-        2,
-      ),
-      out = new Float32Array(w * h * 4);
-    for (let i = 0; i < w * h; i++) out.set([g[i], at[i], near[i], 1], i * 4);
-    return { w, h, g: out };
-  }
-  // Finds the ~ (it holds the highest point) and the ^ under it, and draws them again: ^ a little up, ~ taller and further up.
-  function accents(x, w, h, mark) {
-    const im = x.getImageData(0, 0, w, h),
-      on = i => im.data[i * 4 + 3] > 20,
-      seen = new Uint8Array(w * h),
-      parts = [];
-    for (let i = 0; i < w * h && parts.length < 9; i++) {
-      if (seen[i] || !on(i)) continue;
-      const s = [i],
-        px = [];
-      seen[i] = 1;
-      while (s.length) {
-        const q = s.pop();
-        px.push(q);
-        for (const n of [q - 1, q + 1, q - w, q + w])
-          if (n >= 0 && n < w * h && !seen[n] && on(n)) {
-            seen[n] = 1;
-            s.push(n);
-          }
-      }
-      const X = px.map(q => q % w),
-        Y = px.map(q => (q / w) | 0),
-        lo = (l, f) => l.reduce((a, b) => f(a, b));
-      parts.push({ px, x0: lo(X, Math.min), x1: lo(X, Math.max), y0: lo(Y, Math.min), y1: lo(Y, Math.max) });
-    }
-    const wave = parts[0],
-      mid = (wave.x0 + wave.x1) / 2,
-      hat = parts.find(p => p !== wave && p.x0 < mid && p.x1 > mid && p.y1 - p.y0 < h * 0.25);
-    if (!hat) return;
-    const lift = (p, up, tall) => {
-      const c = document.createElement('canvas'),
-        o = c.getContext('2d'),
-        d = o.createImageData(w, h);
-      c.width = w;
-      c.height = h;
-      p.px.forEach(q => {
-        d.data.set([255, 255, 255, im.data[q * 4 + 3]], q * 4);
-        im.data[q * 4 + 3] = 0;
-      });
-      o.putImageData(d, 0, 0);
-      const H = p.y1 - p.y0 + 1;
-      return () => x.drawImage(c, 0, p.y0, w, H, 0, p.y1 + 1 - up - H * tall, w, H * tall);
-    };
-    const free = wave.y0 - 8,
-      H = wave.y1 - wave.y0 + 1,
-      up = Math.min(8, free * 0.2),
-      gap = Math.min(12, free * 0.3),
-      tall = 1 + Math.min(0.4, (free - up - gap) / H),
-      a = lift(hat, up, 1),
-      b = lift(wave, up + gap, tall);
-    x.putImageData(im, 0, 0);
-    const was = im.data.slice();
-    a();
-    b();
-    const d = x.getImageData(0, 0, w, h).data;
-    for (let i = 0; i < w * h; i++) mark[i] = d[i * 4 + 3] > 127 && was[i * 4 + 3] < 128 ? 1 : 0;
-  }
-  let dpr = Math.min(devicePixelRatio || 1, 2);
-  class Skin {
-    constructor(el) {
-      this.el = el;
-      this.cv = $('.skin', el);
-      this.k = [];
-      this.p = [0, 0, 0];
-      this.press = 0;
-      this.word = [0, 0, 0, 0];
-      this.front = [0, 0, -99];
-      this.rise = 1;
-      this.blobs = [];
-      const gl = (this.gl = this.cv.getContext('webgl2', { antialias: false, premultipliedAlpha: true, powerPreference: 'low-power' }));
-      if (!gl) throw 'no webgl';
-      const sh = (t, s) => {
-          const x = gl.createShader(t);
-          gl.shaderSource(x, s);
-          gl.compileShader(x);
-          if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(x);
-          return x;
-        },
-        pr = gl.createProgram();
-      gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS));
-      gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
-      gl.linkProgram(pr);
-      gl.useProgram(pr);
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.bindAttribLocation(pr, 0, 'a');
-      gl.vertexAttribPointer(gl.getAttribLocation(pr, 'a'), 2, gl.FLOAT, false, 0, 0);
-      this.u = new Proxy({}, { get: (o, n) => (o[n] ??= gl.getUniformLocation(pr, n)) });
-      this.near = false;
-      new IntersectionObserver(([e]) => (this.near = e.isIntersecting)).observe(this.cv);
-    }
-    relief({ w, h, g }) {
-      const gl = this.gl;
-      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.FLOAT, g);
-      for (const [a, b] of [
-        [gl.TEXTURE_MIN_FILTER, gl.LINEAR],
-        [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
-        [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
-        [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
-      ])
-        gl.texParameteri(gl.TEXTURE_2D, a, b);
-    }
-    bite(x, y, w = 1) {
-      this.k.unshift({ x, y, w, t: now() });
-      this.k.length = Math.min(this.k.length, 8);
-    }
-    draw(t) {
-      const gl = this.gl,
-        u = this.u,
-        w = this.cv.clientWidth,
-        h = this.cv.clientHeight,
-        W = Math.round(w * dpr),
-        H = Math.round(h * dpr);
-      if (!w) return;
-      if (this.cv.width !== W || this.cv.height !== H) {
-        this.cv.width = W;
-        this.cv.height = H;
-      }
-      gl.viewport(0, 0, W, H);
-      this.k = this.k.filter(k => t - k.t < 8);
-      this.p[2] += (this.press - this.p[2]) * 0.14;
-      const K = new Float32Array(32),
-        B = new Float32Array(24),
-        C = new Float32Array(18);
-      this.k.forEach((k, i) => K.set([k.x, k.y, t - k.t, k.w], i * 4));
-      this.blobs.slice(0, 6).forEach((b, i) => {
-        B.set([b.x, b.y, b.r * b.size, b.fill], i * 4);
-        C.set([b.hurt, b.flat, 0], i * 3);
-      });
-      gl.uniform2f(u.R, W / dpr, H / dpr);
-      gl.uniform1f(u.D, dpr);
-      gl.uniform1f(u.T, live() ? t % 1000 : 4);
-      gl.uniform1f(u.S, w < 700 ? 7 : 9.5);
-      gl.uniform1f(u.W, this.rise);
-      gl.uniform4f(u.L, ...this.word);
-      gl.uniform3f(u.Q, ...this.front);
-      gl.uniform4fv(u['B[0]'], B);
-      gl.uniform3fv(u['C[0]'], C);
-      gl.uniform4fv(u['K[0]'], K);
-      gl.uniform3f(u.P, ...this.p);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    }
-  }
-  // ---- Small springs and tweens, all stepped by the one loop
-  const tweens = new Set(),
-    ease = { out: k => 1 - (1 - k) ** 3, io: k => (k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2), pop: k => 1 - Math.exp(-5.5 * k) * Math.cos(9 * k) };
-  const tween = (s, f, e = ease.out) =>
-    live()
-      ? new Promise(done => {
-          const w = { t: now(), s, f, e, done };
-          tweens.add(w);
-        })
-      : (f(1), Promise.resolve());
-  // ---- The mosquito
-  const FLY = byId('fly'),
-    fx = FLY.getContext('2d'),
-    pics = {},
-    TIP = [350 / 480, 330 / 400];
-  const bug = { x: 0, y: 0, dir: 1, mode: 'away', perch: null, at: 0, pose: 'sit', fill: 1, size: 170, tilt: 0, next: 0, act: null, k: 1 };
-  // Every pose is a cell of mosquito.webp. Its belly is a picture of its own, drawn under it, and each row of belly.webp is a little fuller.
-  const POSES = [
-      'sit',
-      'left',
-      'right',
-      'blink-1',
-      'blink-2',
-      'dip-1',
-      'dip-2',
-      'dip-3',
-      'beat-1',
-      'beat-2',
-      'beat-3',
-      'beat-4',
-      'beat-5',
-      'beat-6',
-      'fly-1',
-      'duck-1',
-      'duck-2',
-      'duck-3',
+
+  const root = document.currentScript.src,
+    local = (file) => new URL(file, root).href;
+  const $ = (id) => document.getElementById(id),
+    all = (q) => [...document.querySelectorAll(q)],
+    f = $('q'),
+    reduce = matchMedia('(prefers-reduced-motion: reduce)'),
+    faces = [
+      local('media/live/b46b4f8eec4c.svg'),
+      local('media/live/6c9001c02f4a.svg'),
+      local('media/live/2b2ff6cb65d4.svg'),
+      local('media/live/629adc369d0d.svg'),
+      local('media/live/a8653719583b.svg'),
     ],
-    BELLIES = ['sit', 'fly-1', 'fly-3', 'duck-1', 'duck-2', 'duck-3'];
-  const loadPics = () =>
-    Promise.all(
-      [
-        ['mosquito', 'media/mosquito.webp'],
-        ['belly', 'media/belly.webp'],
-      ].map(([name, file]) => {
-        const i = new Image();
-        i.src = here + file;
-        return i.decode().then(() => {
-          pics[name] = i;
-        });
-      }),
-    );
-  const bellyOf = n => BELLIES.indexOf(/^(duck-\d|fly-1)$/.test(n) ? n : /^beat/.test(n) ? 'fly-3' : 'sit');
-  let shown = '';
-  function paint() {
-    const f = clamp(Math.round(bug.fill), 1, 5),
-      key = bug.pose + f;
-    if (key !== shown && pics.mosquito && pics.belly) {
-      shown = key;
-      const n = POSES.indexOf(bug.pose);
-      fx.clearRect(0, 0, 480, 400);
-      fx.drawImage(pics.belly, bellyOf(bug.pose) * 141, (f - 1) * 147, 141, 147, 84, 140, 141, 147);
-      fx.drawImage(pics.mosquito, (n % 6) * 480, ((n / 6) | 0) * 400, 480, 400, 0, 0, 480, 400);
-    }
-    const s = bug.size,
-      h = (s * 400) / 480,
-      k = bug.k,
-      ox = bug.dir > 0 ? TIP[0] : 1 - TIP[0];
-    // It shrinks around its middle, so the tip of its beak has to be found again.
-    const x = bug.x - s / 2 - (ox - 0.5) * s * k,
-      y = bug.y - h / 2 - (TIP[1] - 0.5) * h * k;
-    FLY.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(${bug.tilt.toFixed(1)}deg) scale(${(bug.dir * k).toFixed(3)}, ${k.toFixed(3)})`;
-  }
-  // Everything with words but the headings it bites, as boxes on the page. The mosquito rests on none of them. BODY is three boxes around the drawing in any pose it rests in, from the tip of its beak, in its own widths: wings, then head and back legs, then belly and beak. One box would hold so much air that it finds no room on Chess.
-  const BODY = [
-    [-0.53, -0.69, -0.1, -0.52],
-    [-0.67, -0.52, 0.09, -0.27],
-    [-0.4, -0.27, 0.1, 0.07],
+    bodies = [
+      local('media/live/46ce6d5f90fd.svg'),
+      local('media/live/f75fa6f7e42d.svg'),
+      local('media/live/f6ed1873f7b0.svg'),
+      local('media/live/fa0f3782a289.svg'),
+      local('media/live/c8167b3bc83f.svg'),
+    ],
+    colors = [
+      ['Blood', 'CTRL FREAK', '100D11', 'FFEFE8', 'C9B5B9', 'FF455C', '571A2B', '563338', 'FFCE82'],
+      ['Bone', 'BYTE ME', 'FFF6E5', '20131D', '634958', 'B10057', 'FFD2E2', 'C9A9AA', '7025A6'],
+      ['Amber', 'KILL LAG', '1D100B', 'FFF5E3', 'D9BBA3', 'FF732C', '582A12', '67422A', 'FFDB44'],
+      ['Swamp', 'NO SLEEP', '0A1711', 'F1FFE7', 'B0CFBA', '75F956', '163F28', '355743', 'FF8CCC'],
+      ['Vein', 'ESC ARTIST', '0D1025', 'F1F4FF', 'BBC6E8', '48E6FF', '25366B', '394979', 'BD9AFF'],
+    ],
+    fx = [
+      local('media/live/da2a38f542ed.wav'),
+      local('media/live/6b4ec2813af2.wav'),
+      local('media/live/55faef7cb556.wav'),
+      local('media/live/76172c09a1f8.wav'),
+      local('media/live/ad048a0be42b.wav'),
+      local('media/live/af48b442aff7.wav'),
+      local('media/live/5b99206eb08d.wav'),
+      local('media/live/d5fed616fb47.wav'),
+      local('media/live/39a6fbebb849.wav'),
+      local('media/live/64dad8ce00a7.wav'),
+      local('media/live/6ce196937f57.wav'),
+      local('media/live/9cfcb0bf272c.wav'),
+    ].map((x) => new Audio(x)),
+    page = $('show');
+  let unlocked = 0,
+    at = 0,
+    choice = 0,
+    filtered = [],
+    sound = kept() !== 'off',
+    won = false,
+    human = false,
+    theme = 0,
+    seq = 0;
+  const beats = [
+    [
+      '20:57',
+      'Stage entrance',
+      'Get the band in.',
+      'You copied the entry code earlier. Search for “door” and pick the right clip.',
+      'door',
+      'Search clipboard',
+      ['Wi-Fi: BASS_42', 'Stage door · 4091', 'Pizza delivery · 8:30'],
+      1,
+      'Not the Wi-Fi code!',
+      'Wrong clip. Try “door”.',
+    ],
+    [
+      '20:58',
+      'Backstage',
+      'Find tonight’s setlist.',
+      '4091 worked. Now the drummer needs tonight’s setlist. Search your notes.',
+      'set',
+      'Search notes',
+      ['Setlist · rehearsal', 'Drum kit checklist', 'Setlist · tonight'],
+      2,
+      'No more rehearsals!',
+      'Look for tonight’s list.',
+    ],
+    [
+      '20:59',
+      'Sound booth',
+      'Cue the opener.',
+      'Setlist found. The intro is ready on your Mac. Type “mus” and open Music.',
+      'mus',
+      'Find an app',
+      ['Mail', 'Music', 'Maps'],
+      1,
+      'That’s my cue.',
+      'Choose Music.',
+    ],
   ];
-  let words_ = [];
-  function readable() {
-    const o = home.getBoundingClientRect(),
-      add = r => r.width > 1 && words_.push([r.left - o.left, r.top - o.top, r.right - o.left, r.bottom - o.top]);
-    words_ = [];
-    const w = document.createTreeWalker(home, NodeFilter.SHOW_TEXT),
-      R = document.createRange();
-    while (w.nextNode()) {
-      const e = w.currentNode.parentElement;
-      if (!w.currentNode.data.trim() || e.closest('h2')?.querySelector('.bit') || (!e.matches('.found') && e.closest('.sr, [aria-hidden="true"]'))) continue;
-      R.selectNodeContents(w.currentNode);
-      [...R.getClientRects()].forEach(add);
+  const glyphs = [
+    'M8 4H5v17h14V4h-3M9 2h6v5H9zM8 11h8m-8 5h6',
+    'M4 3h16v13l-5 5H4zM15 21v-5h5M8 8h8M8 12h6',
+    'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  ];
+  let lastStep = -100,
+    walk = 0;
+  function click(i) {
+    if (!sound) return;
+    if (i === 1) {
+      let now = performance.now();
+      if (now - lastStep < 68) return;
+      lastStep = now;
+      i = [1, 8, 9][walk++ % 3];
     }
-    $$('a, .code, .win, button:not(.app, .play)', home).forEach(e => add(e.getBoundingClientRect()));
+    let a = fx[i];
+    a.volume = 0.8;
+    if (ac && volume && track >= 0 && [2, 3, 5].includes(i)) {
+      let t = ac.currentTime;
+      volume.gain.cancelScheduledValues(t);
+      volume.gain.setTargetAtTime(i === 2 ? 0.382 : 0.304, t, 0.008);
+      volume.gain.setTargetAtTime(0.54, t + 0.18, 0.16);
+    }
+    a.currentTime = 0;
+    a.play().catch(() => {});
   }
-  const say = (e, text) => {
-    e.textContent = text;
-    readable();
-  };
-  const cover = (x, y, dir, room = 0, k = 1) => {
-    const s = bug.size * k;
-    let n = 0;
-    for (const B of BODY) {
-      const l = x + (dir > 0 ? B[0] : -B[2]) * s - room,
-        r = x + (dir > 0 ? B[2] : -B[0]) * s + room,
-        t = y + B[1] * s - room,
-        b = y + B[3] * s + room;
-      for (const q of words_) {
-        const w = Math.min(r, q[2]) - Math.max(l, q[0]),
-          h = Math.min(b, q[3]) - Math.max(t, q[1]);
-        if (w > 0 && h > 0) n += w * h;
+  function bounce(el) {
+    if (!reduce.matches)
+      el.animate(
+        [
+          { transform: 'translateY(0)' },
+          { transform: 'translateY(-22px) rotate(6deg)', offset: 0.37 },
+          { transform: 'translateY(0)' },
+        ],
+        { duration: 470, easing: 'ease-out' },
+      );
+  }
+  function tint(i) {
+    theme = i;
+    page.dataset.mark = i;
+    const c = colors[i];
+    ['paper', 'ink', 'muted', 'accent', 'sel'].forEach((key, j) =>
+      page.style.setProperty('--' + key, '#' + c[2 + j]),
+    );
+    page.style.setProperty('--sky', ['#ff5234', '#f597a5', '#fe8829', '#91ca59', '#937ce9'][i]);
+    $('star').firstChild.src = bodies[i];
+    $('face').src = faces[i];
+    themeUi();
+    all('.band button').forEach((b, n) => b.setAttribute('aria-pressed', n === i));
+  }
+  const cn = $('burst');
+  let id, then, ctx;
+  const sparks = [];
+  function blast() {
+    if (reduce.matches) return;
+    const box = cn.getBoundingClientRect(),
+      bug = $('star').getBoundingClientRect(),
+      r = Math.min(devicePixelRatio, 2);
+    cn.width = box.width * r;
+    cn.height = box.height * r;
+    ctx = cn.getContext('2d');
+    ctx.scale(r, r);
+    const x = bug.left + bug.width * 0.5 - box.left;
+    const y = bug.top + bug.height * 0.45 - box.top;
+    sparks.length = 0;
+    for (let i = 0; i < 192; i++) {
+      const angle = Math.random() * 2 * Math.PI,
+        speed = 100 + Math.random() * 500;
+      sparks.push({
+        x,
+        y,
+        vx: speed * Math.cos(angle),
+        vy: speed * Math.sin(angle) - 160,
+        life: 0.4 + Math.random() * 0.8,
+        width: 1 + 4 * Math.random(),
+      });
+    }
+    then = 0;
+    cancelAnimationFrame(id);
+    id = requestAnimationFrame(tick);
+  }
+  function tick(t) {
+    const dt = then ? Math.min(0.04, (t - then) / 1000) : 0.009;
+    then = t;
+    ctx.clearRect(0, 0, cn.width, cn.height);
+    let active = false;
+    for (const [i, s] of sparks.entries()) {
+      s.life -= dt;
+      if (s.life <= 0) continue;
+      active = true;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vy += 620 * dt;
+      const { x: a, y: b, vx: v, vy: w } = s;
+      ctx.strokeStyle = ['#ffebbd', '#15131b', '#ff3258', '#ffdb54'][i % 4];
+      ctx.lineWidth = s.width * Math.min(1, s.life * 3);
+      ctx.beginPath();
+      ctx.moveTo(a, b);
+      ctx.lineTo(a + v * 0.05, b + w * 0.05);
+      ctx.stroke();
+    }
+    if (active) id = requestAnimationFrame(tick);
+  }
+  function render() {
+    const b = beats[at],
+      q = f.value.trim().toLowerCase();
+    filtered = b[6].filter((s) => s.toLowerCase().includes(q));
+    choice = Math.min(choice, Math.max(0, filtered.length - 1));
+    $('results').replaceChildren();
+    filtered.forEach((s, n) => {
+      const el = document.createElement('button'),
+        label = document.createElement('span'),
+        num = document.createElement('i'),
+        icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+        p = document.createElementNS(icon.namespaceURI, 'path');
+      el.className = 'result';
+      el.setAttribute('aria-current', n === choice);
+      el.onclick = () => pick(n);
+      icon.setAttribute('viewBox', '0 0 24 24');
+      p.setAttribute('d', glyphs[at]);
+      icon.append(p);
+      num.textContent = '0' + (n + 1);
+      label.textContent = s;
+      icon.classList.toggle('pulse', n === choice);
+      el.append(num, icon, label);
+      if (n === choice) {
+        const arrow = document.createElement('b');
+        arrow.textContent = '↵';
+        el.append(arrow);
       }
-    }
-    return n;
-  };
-  const facing = (x, y, k = 1) => {
-    const s = bug.size * k,
-      d = x < s * 0.62 ? -1 : 1,
-      o = d > 0 ? x + s * 0.72 : x - s * 0.72;
-    return cover(x, y, d, 0, k) && o > 0 && o < home.clientWidth && !cover(x, y, -d, 0, k) ? -d : d;
-  };
-  // It rises and sinks a little while it hovers.
-  const HOVER = 12;
-  // The clear place nearest to where it wants to go, or none.
-  function clear(x, y) {
-    const w = home.clientWidth,
-      t = topOf(),
-      s = bug.size;
-    let best,
-      low = Infinity;
-    for (const dx of [0, -0.2, 0.2, -0.4, 0.4, -0.6, 0.6])
-      for (const dy of [0, -80, 80, -160, 160, -240, 240]) {
-        const X = clamp(x + dx * w, s * 0.2, w - 20),
-          Y = clamp(y + dy, t + s * 0.95, t + innerHeight * 0.9),
-          D = Math.abs(X - bug.x) > 30 ? Math.sign(X - bug.x) : bug.dir,
-          c = Math.hypot(X - x, Y - y);
-        if (c < low && !cover(X, Y, D, HOVER)) {
-          low = c;
-          best = { x: X, y: Y };
-        }
-      }
-    return best;
-  }
-  // On an app it sits where the rim is clear of names, as near as it can to the place in the page.
-  function rim(app, x, y) {
-    const [X, Y] = off(app),
-      r = Math.hypot(x - X, y - Y),
-      a = Math.atan2(y - Y, x - X);
-    for (let i = 0; i <= 40; i++) {
-      const k = a + (i % 2 ? -1 : 1) * Math.ceil(i / 2) * 0.08,
-        p = { x: X + r * Math.cos(k), y: Y + r * Math.sin(k) };
-      if (!cover(p.x, p.y, facing(p.x, p.y))) return p;
-    }
-    return { x, y };
-  }
-  let perches = [];
-  function measure() {
-    bug.size = clamp(home.clientWidth * 0.43, 150, 285);
-    FLY.style.setProperty('--fly', bug.size + 'px');
-    readable();
-    perches = $$('[data-perch]').map(e => {
-      const [x, y] = off(e),
-        b = e.matches('.bit'),
-        app = e.closest('.app'),
-        o = app ? app.offsetWidth / 2 : 0,
-        k = 'small' in e.dataset && home.clientWidth < 1200 ? 0.62 : 1; // room for it above the name
-      let at = { x: x + e.offsetWidth / 2 - o, y: y + (b ? e.offsetHeight * 0.2 : 0) - o };
-      if (app) at = rim(app, at.x, at.y);
-      return Object.assign(perches.find(p => p.e === e) || { e, name: e.dataset.perch, spare: 'spare' in e.dataset, done: false }, at, { k, free: !cover(at.x, at.y, facing(at.x, at.y, k), 0, k) });
+      $('results').append(el);
     });
-    for (const s of skins) {
-      const w = $('.relief', s.el);
-      if (w) s.word = [w.offsetLeft, w.offsetTop, w.offsetWidth, w.offsetHeight];
-      const A = $('.apps', s.el);
-      if (A)
-        $$('.app', A).forEach((e, i) => {
-          const b = (s.blobs[i] ||= { size: 1, fill: +e.dataset.fill, hurt: 0, flat: 0, e });
-          b.x = A.offsetLeft + e.offsetLeft;
-          b.y = A.offsetTop + e.offsetTop;
-          b.r = e.offsetWidth / 2;
-        });
+    $('msg').textContent = filtered.length ? '↑ ↓   Choose ↵' : 'No matches';
+  }
+  function begin(n) {
+    cancelAnimationFrame(id);
+    if (ctx) ctx.clearRect(0, 0, cn.width, cn.height);
+    seq++;
+    at = n;
+    unlocked = Math.max(unlocked, n);
+    all('.set button').forEach((el, j) => (el.disabled = j > unlocked));
+    choice = 0;
+    won = false;
+    page.classList.remove('win');
+    f.disabled = false;
+    f.value = '';
+    $('clear').disabled = false;
+    const b = beats[n];
+    ['clock', 'where', 'title', 'brief'].forEach((k, i) => ($(k).textContent = b[i]));
+    f.placeholder = b[5];
+    $('hint').textContent = 'Type “' + b[4] + '”';
+    $('bubble').textContent = b[8];
+    all('.set button').forEach((e, i) => e.setAttribute('aria-pressed', i === n));
+    tint([0, 1, 3][n]);
+    render();
+  }
+  function pick(n) {
+    human = true;
+    const b = beats[at];
+    if (!filtered[n]) return;
+    if (filtered[n] !== b[6][b[7]]) {
+      $('msg').textContent = b[9];
+      $('bubble').textContent = b[9];
+      click(3);
+      bounce($('star').firstChild);
+      return;
+    }
+    click(2);
+    if (at < 2) {
+      begin(at + 1);
+      bounce($('star').firstChild);
+      return;
+    }
+    won = true;
+    page.classList.add('win');
+    $('title').textContent = 'Right on time.';
+    $('brief').textContent = 'The doors are open, the band has the setlist and the intro is rolling.';
+    $('clock').textContent = '21:00';
+    $('where').textContent = 'On stage';
+    $('bubble').textContent = 'Encore?';
+    f.value = 'Music';
+    f.disabled = true;
+    $('clear').disabled = true;
+    $('results').replaceChildren();
+    const band = document.createElement('div');
+    band.className = 'band';
+    for (const s of bodies) {
+      let im = new Image();
+      im.src = s;
+      im.style.width = '20%';
+      im.alt = '';
+      band.append(im);
+    }
+    $('results').append(band);
+    let more = el('button', 'Run the full gig ↓', 'nextLab');
+    more.onclick = () => {
+      $('lab').focus({ preventScroll: true });
+      $('lab').scrollIntoView({ block: 'start' });
+    };
+    $('results').append(more);
+    $('hint').textContent = 'Try again ↺';
+    $('msg').textContent = '3 / 3 · Showtime';
+    blast();
+  }
+  function hint() {
+    human = true;
+    if (won) {
+      unlocked = 0;
+      begin(0);
+      return;
+    }
+    f.value = beats[at][4];
+    choice = 0;
+    render();
+    click(0);
+    f.focus({ preventScroll: true });
+  }
+  $('star').onclick = () => {
+    hint();
+    bounce($('star').firstChild);
+  };
+  $('hint').onclick = hint;
+  $('clear').onclick = () => {
+    human = true;
+    f.value = '';
+    render();
+    f.focus({ preventScroll: true });
+  };
+  f.onfocus = () => {
+    if (!human) {
+      human = true;
+      f.value = '';
+      render();
+    }
+  };
+  f.oninput = () => {
+    human = true;
+    choice = 0;
+    render();
+    click(0);
+  };
+  f.onkeydown = (e) => {
+    if (e.key === '/') e.stopPropagation();
+    if (e.isComposing) return;
+    if (['ArrowDown', 'ArrowUp'].includes(e.key) && filtered.length) {
+      e.preventDefault();
+      choice = (choice + filtered.length + (e.key === 'ArrowDown' ? 1 : -1)) % filtered.length;
+      render();
+      click(1);
+    }
+    if (e.key === 'Enter') pick(choice);
+    if (e.key === 'Escape') $('clear').click();
+  };
+  const songs = [
+    ['Split Lip', 'Hardcore surf', 158],
+    ['Porcelain Bite', 'Waltz punk', 108],
+    ['Brake Dust', 'Fuzz funk', 118],
+    ['Bog Signal', 'Breakcore dub', 172],
+    ['False Exit', 'Cold wave', 132],
+  ];
+  let ac,
+    volume,
+    noise,
+    clockId,
+    beat = 0,
+    next = 0,
+    track = -1,
+    events = [],
+    frame = 0,
+    mode = 0;
+  const hz = (n) => 440 * 2 ** ((n - 69) / 12);
+  let railBus,
+    railVoices = new Set();
+  function railReset() {
+    const now = ac.currentTime;
+    if (railBus) {
+      railBus.gain.setTargetAtTime(0, now, 0.003);
+      for (const src of railVoices) src.stop(now + 0.018);
+      railVoices.clear();
+    }
+    railBus = ac.createGain();
+    railBus.connect(volume);
+  }
+  function railTone(t, n, d, a, w = 'triangle', cut = 0, end = null, pan = 0, attack = 0.003) {
+    const hiss = w === 'noise',
+      o = hiss ? ac.createBufferSource() : ac.createOscillator();
+    if (hiss) o.buffer = noise;
+    else {
+      o.type = w;
+      o.frequency.setValueAtTime(hz(n), t);
+      if (end !== null) o.frequency.exponentialRampToValueAtTime(hz(end), t + Math.min(0.095, d * 0.62));
+    }
+    let tail = o;
+    if (cut) {
+      const f = ac.createBiquadFilter();
+      f.type = cut < 0 ? 'highpass' : 'lowpass';
+      f.frequency.setValueAtTime(Math.abs(cut), t);
+      if (!hiss) f.frequency.exponentialRampToValueAtTime(Math.max(240, cut * 0.45), t + d * 0.8);
+      f.Q.value = 0.72;
+      tail = tail.connect(f);
+    }
+    const g = ac.createGain(),
+      p = g.gain;
+    p.setValueAtTime(0, t);
+    p.linearRampToValueAtTime(a, t + attack);
+    p.exponentialRampToValueAtTime(a * 0.42, t + d * 0.44);
+    p.exponentialRampToValueAtTime(0.0001, t + d);
+    p.linearRampToValueAtTime(0, t + d + 0.004);
+    tail.connect(g);
+    if (pan && ac.createStereoPanner) {
+      const side = ac.createStereoPanner();
+      side.pan.value = pan;
+      g.connect(side).connect(railBus);
+    } else g.connect(railBus);
+    railVoices.add(o);
+    o.onended = () => railVoices.delete(o);
+    if (hiss) o.start(t, ((beat * 37) % 600) / 1000);
+    else o.start(t);
+    o.stop(t + d + 0.006);
+  }
+  function score(t) {
+    if (!beat) railReset();
+    const step = 15 / songs[track][2],
+      width = track === 1 ? 12 : 16;
+    const s = beat % width,
+      b = Math.floor(beat / width) % 16,
+      j = b % 4;
+    const lift = b >= 4 && b < 8,
+      rest = b === 8 || b === 9,
+      finale = b >= 12,
+      fill = j === 3 && s >= width - 4;
+    const at = (...x) => x.includes(s);
+    const play = (n, len, a, w, cut, end, pan, lag = 0, attack) =>
+      railTone(t + lag * step, n, len * step, a, w, cut, end, pan, attack);
+    const chord = (notes, len, a, w, cut, lag = 0, attack = 0.005) =>
+      notes.forEach((n, i) => play(n, len, a, w, cut, null, i % 2 ? 0.46 : -0.46, lag + i * 0.026, attack));
+    const dust = (offset, d, a, f, pan) => railTone(t + offset, 0, d, a, 'noise', -f, null, pan, 0.001);
+    let kick = false,
+      snare = false,
+      hat = 0;
+    if (track === 0) {
+      const r = [40, 41, 45, 43, 40, 47, 46, 45, 41, 41, 43, 47, 40, 43, 45, 41][b];
+      kick = rest ? at(0) : at(0, 3, 8, 10) || (lift && at(6, 14));
+      snare = rest ? at(8) : at(4, 12);
+      hat = rest ? 0 : s % 2 === 0 ? 0.044 : finale ? 0.019 : 0;
+      if (kick || (!rest && at(2, 6, 11, 14))) {
+        play(r - 12, 2.5, 0.22, 'triangle', 760);
+        chord([r, r + 7, r + 12], rest ? 7 : at(3, 10) ? 2.6 : 1.35, 0.071, 'sawtooth', finale ? 2850 : 1860);
+      }
+      const line = (
+        j % 2
+          ? { 1: 76, 4: 72, 6: 71, 9: 65, 10: 67, 14: 64 }
+          : { 0: 64, 3: 71, 6: 70, 8: 71, 11: 76, 14: 77 }
+      )[s];
+      if (line && !rest) {
+        play(line, 1.8, 0.093, 'square', 2240, line + (at(6) ? 1 : 0), 0.27);
+        if (lift || finale) play(line - 12, 2, 0.057, 'sawtooth', 1850, null, -0.31, 0.11);
+      }
+      if (rest && at(4, 10)) play(76, 5, 0.115, 'sawtooth', 2100, 53, -0.4);
+    } else if (track === 1) {
+      const [r, ...keys] = [
+        [33, 60, 64, 71],
+        [29, 57, 64, 67],
+        [38, 60, 65, 69],
+        [32, 59, 62, 68],
+        [36, 59, 64, 67],
+        [35, 57, 62, 65],
+        [29, 60, 64, 69],
+        [28, 59, 65, 68],
+      ][b % 8];
+      kick = !rest && (at(0) || (finale && at(7)));
+      snare = !rest && (at(8) || (lift && at(4)));
+      hat = !rest && at(2, 6, 10) ? 0.032 : 0;
+      if (!s) {
+        play(r, 9, 0.24, 'sine');
+        chord(keys, 10, 0.082, 'triangle', 1680, 0, 0.042);
+      }
+      if (!rest && at(4, 8)) chord(keys, 1.7, 0.045, 'sawtooth', 1190);
+      const n = [
+        { 0: 71, 3: 76, 5: 79, 8: 74 },
+        { 2: 72, 4: 69, 10: 67 },
+        { 0: 65, 4: 72, 6: 76, 9: 77 },
+        { 0: 74, 7: 68, 10: 71 },
+      ][j][s];
+      if (n) {
+        play(n, 4.8, 0.134, 'sine', 0, null, -0.22);
+        play(n + 19, 1.7, 0.039, 'sine', 0, null, 0.38, 0.01);
+        if (lift || rest || finale) play(n - 12, 3, 0.051, 'triangle', 0, null, 0.56, 2.5);
+      }
+    } else if (track === 2) {
+      const r = [36, 36, 41, 39, 34, 38, 41, 43][b % 8],
+        swing = s % 2 ? 0.16 : 0;
+      kick = rest ? at(0, 7) : at(0, 3, 7, 10, 14);
+      snare = !rest && at(4, 12);
+      hat = rest ? 0 : at(2, 10) ? 0.046 : 0.021;
+      const bass = (
+        j === 3
+          ? { 0: 0, 2: 7, 3: 10, 6: 12, 9: 7, 11: 6, 13: 5, 15: 3 }
+          : { 0: 0, 3: 12, 5: 10, 7: 0, 10: 3, 11: 5, 14: 7 }
+      )[s];
+      if (bass != null) {
+        play(r + bass, 1.65, 0.215, 'triangle', 1100, null, 0, swing);
+        play(r + bass + 12, 1.2, 0.083, 'square', 1320, r + bass + 11, 0.12, swing);
+      }
+      if (!rest && at(2, 6, 9, 13)) chord([r + 16, r + 22, r + 26], 0.86, 0.072, 'sawtooth', 2490, swing);
+      if (!rest && at(1, 8, 10, 15)) {
+        const n = r + { 1: 31, 8: 27, 10: 28, 15: 22 }[s];
+        play(n - 2, 1.55, 0.105, 'square', 2350, n, -0.36, swing);
+        if (finale || lift) play(n - 7, 1.8, 0.072, 'sawtooth', 1980, null, 0.38, swing);
+      }
+    } else if (track === 3) {
+      const r = [31, 31, 34, 30, 31, 38, 36, 32][b % 8];
+      kick = !rest && (j % 2 ? at(0, 6, 9, 15) : at(0, 3, 10));
+      snare = rest ? at(12) : j % 2 ? at(4, 11, 14) : at(4, 12);
+      hat = rest ? 0 : s % 4 === 2 ? 0.051 : 0.023;
+      if (at(0, 6, 11)) {
+        play(r, 5, 0.246, 'sine', 0, s === 11 ? r + 5 : r);
+        play(r + 12, 3.7, 0.082, 'sawtooth', 580, r + 5);
+      }
+      if (at(2, 9) || (finale && at(13))) {
+        const n = r + (s === 2 ? 30 : 25);
+        chord([n, n + 5], 1.8, 0.071, 'square', 1820);
+        for (let i = 1; i <= 3; i++)
+          play(n, 2, 0.089 * 0.58 ** i, 'triangle', 1300, null, i % 2 ? 0.68 : -0.68, 3 * i);
+      }
+      if (rest && !s) play(76, 11, 0.11, 'sine', 0, 55, 0.24);
+      if (!rest && at(7, 13)) dust(0.012, 0.047, 0.061, 1100, -0.4);
+    } else {
+      const [r, ...keys] = [
+        [35, 54, 62, 66],
+        [31, 55, 59, 66],
+        [38, 57, 61, 66],
+        [33, 57, 62, 64],
+        [28, 55, 59, 62],
+        [31, 54, 59, 62],
+        [35, 54, 61, 62],
+        [30, 53, 58, 64],
+      ][b % 8];
+      kick = !rest && at(0, 4, 8, 12);
+      snare = !rest && at(4, 12);
+      hat = !rest && s % 4 === 2 ? 0.049 : 0;
+      if (!s) chord(keys, 15, 0.064, 'sawtooth', 1280, 0, 0.115);
+      if (!rest && s % 2 === 0) play(r + (s % 4 ? 12 : 0), 1.95, 0.192, 'triangle', 850, null, 0, 0.19);
+      const n = (j % 2 ? { 0: 66, 4: 61, 7: 62, 11: 59 } : { 0: 59, 5: 66, 8: 69, 10: 71, 14: 73 })[s];
+      if (n) {
+        play(n, 4, 0.104, 'sawtooth', 2100, null, -0.28, 0, 0.021);
+        play(n + 0.12, 4, 0.079, 'triangle', 0, null, 0.29, 0.07, 0.023);
+      }
+      if (lift || finale || rest)
+        play(keys[[0, 2, 1, 2, 0, 1, 2, 1][s % 8]] + 12, 1.4, 0.071, 'sine', 0, null, s % 2 ? 0.52 : -0.52);
+    }
+    if (fill) {
+      snare = s === width - 2 || s === width - 4;
+      if (b === 15 && s === width - 1) kick = false;
+      play([51, 48, 45, 40][s - width + 4], 1.55, 0.143, 'triangle', 0, 34);
+      if (lift || finale) dust(step * 0.5, 0.039, 0.079, 1950, 0.33);
+    }
+    if (kick) {
+      railTone(t, track === 3 ? 55 : 50, 0.207, 0.39, 'sine', 0, [30, 32, 33, 28, 29][track]);
+      dust(0, 0.021, 0.072, 2600, 0);
+    }
+    if (snare) {
+      railTone(t, [57, 63, 59, 61, 55][track], 0.131, 0.167, 'triangle', 0, 46);
+      dust(0, track === 4 ? 0.22 : 0.119, 0.181, 1350, 0.09);
+      if (track === 2 || track === 4) dust(0.018, 0.081, 0.108, 2050, -0.27);
+    }
+    if (hat)
+      dust(track === 2 && s % 2 ? 0.017 : 0, s % 4 === 2 ? 0.094 : 0.036, hat, 6700, s % 2 ? 0.32 : -0.26);
+    if (!s && j === 0 && !rest) dust(0, 0.36, 0.089, 4900, -0.38);
+    events.push({ t, kick, snare, s });
+    beat++;
+    next += step;
+  }
+
+  function tickMusic() {
+    if (!sound || document.hidden || !ac) return;
+    if (next < ac.currentTime) next = ac.currentTime + 0.015;
+    while (next < ac.currentTime + 0.095) score(next);
+  }
+  function follow() {
+    if (!sound || document.hidden) return;
+    while (events.length && events[0].t <= ac.currentTime) {
+      let b = events.shift();
+      if (reduce.matches) continue;
+      if (b.kick) {
+        for (let e of all('.cone'))
+          e.animate(
+            [
+              { transform: 'scale(1)' },
+              { transform: 'scale(1.13)', offset: 0.18 },
+              { transform: 'scale(1)' },
+            ],
+            { duration: 192, easing: 'ease-out' },
+          );
+        for (let e of all('.pulse,#face,#crest'))
+          e.animate(
+            [
+              { transform: 'translateY(0)' },
+              { transform: 'translateY(-3px)', offset: 0.2 },
+              { transform: 'translateY(0)' },
+            ],
+            { duration: 212 },
+          );
+      }
+      if (b.s % 4 === 0 || b.snare) {
+        for (let e of all('#star img,.band [aria-pressed=true] img'))
+          e.animate(
+            [
+              { translate: '0 0' },
+              { translate: b.snare ? '0 -9px' : '0 -5px', offset: 0.28 },
+              { translate: '0 0' },
+            ],
+            { duration: 226 },
+          );
+      }
+      all('.meter i').forEach((e, j) =>
+        e.animate(
+          [
+            { transform: 'scaleY(' + (b.kick ? 1 : 0.35 + ((b.s + 5 * j) % 7) / 12) + ')' },
+            { transform: 'scaleY(.18)' },
+          ],
+          { duration: 180, fill: 'forwards' },
+        ),
+      );
+    }
+    frame = requestAnimationFrame(follow);
+  }
+  function syncMusic() {
+    let [title, genre, bpm] = songs[theme];
+    $('stageName').textContent = colors[theme][0] + ' / ' + colors[theme][1];
+    $('track').textContent = title + ' · ' + genre + ' / ' + bpm + ' BPM';
+    $('member').textContent = colors[theme][0] + ' / ' + colors[theme][1] + '   ·   ' + title + ' / ' + genre;
+    if (!ac || !sound || document.hidden || track === theme) return;
+    track = theme;
+    beat = 0;
+    events = [];
+    next = ac.currentTime + 0.075;
+    volume.gain.cancelScheduledValues(ac.currentTime);
+    volume.gain.setTargetAtTime(0.001, ac.currentTime, 0.013);
+    volume.gain.setTargetAtTime(0.54, next, 0.034);
+    tickMusic();
+  }
+  function stopMusic() {
+    clearInterval(clockId);
+    cancelAnimationFrame(frame);
+    events = [];
+    track = -1;
+    if (ac) {
+      volume.gain.cancelScheduledValues(ac.currentTime);
+      volume.gain.setTargetAtTime(0.0001, ac.currentTime, 0.009);
+      ac.suspend().catch(() => {});
+    }
+    all('.meter i').forEach((e) => e.getAnimations().forEach((a) => a.cancel()));
+  }
+  function unavailable() {
+    sound = false;
+    if (volume) stopMusic();
+    for (const id of ['audio', 'soundDock']) {
+      $(id).textContent = 'Audio unavailable';
+      $(id).disabled = true;
+      $(id).setAttribute('aria-pressed', 'false');
     }
   }
-  // A spare perch is for windows that show none of the real ones: the end of the page in a low window.
-  const topOf = () => scrollY - home.offsetTop,
-    spot = () => {
-      const t = topOf(),
-        hi = t + 110,
-        lo = t + innerHeight * 0.86;
-      return perches
-        .filter(p => p.free && p.y > hi + 20 && p.y < lo && !(p.name === 'chess' && chess.n === 2) && (p.name !== 'name' || skins[0]))
-        .sort((a, b) => a.spare - b.spare || Math.abs(a.y - t - innerHeight * 0.42) - Math.abs(b.y - t - innerHeight * 0.42))[0];
-    };
-  function flyTo(to, { quick = false, then } = {}) {
-    const a = { x: bug.x, y: bug.y },
-      b = typeof to === 'function' ? to() : to,
-      d = Math.hypot(b.x - a.x, b.y - a.y),
-      W = home.clientWidth,
-      T = topOf(),
-      gone = d > innerHeight * 1.6 || a.y < T || a.y > T + innerHeight + bug.size * 0.7 || a.x < -bug.size * 0.1 || a.x > W + bug.size * 0.8;
-    bug.mode = 'fly';
-    if (Math.abs(b.x - a.x) > 30) bug.dir = b.x > a.x ? 1 : -1;
-    if (b.keep) bug.dir = facing(b.x, b.y, b.k);
-    // Out of sight it may come in from either side. Of the ways there, it takes the one that crosses the least text.
-    const near = b.x > W / 2 ? -bug.size : W + bug.size,
-      from = gone ? [near, W - near].flatMap(x => [-0.3, -0.55, 0.05].map(k => ({ x, y: b.y + innerHeight * k }))) : [a];
-    let way,
-      low = Infinity;
-    for (const A of from) {
-      const D = Math.hypot(b.x - A.x, b.y - A.y),
-        lift = clamp(D * 0.28, 30, 150);
-      for (const [side, up] of [
-        [0.18, lift],
-        [0.18, lift * 2.2],
-        [-0.5, lift],
-        [0.7, lift],
-        [0, -lift],
-      ]) {
-        const c = { x: (A.x + b.x) / 2 + (b.y - A.y) * side, y: Math.min(A.y, b.y) - up };
-        let n = 0;
-        for (let e = 0.1; e < 1; e += 0.1)
-          n += cover((1 - e) ** 2 * A.x + 2 * (1 - e) * e * c.x + e * e * b.x, (1 - e) ** 2 * A.y + 2 * (1 - e) * e * c.y + e * e * b.y, bug.dir);
-        if (n < low) {
-          low = n;
-          way = { a: A, c, D };
-        }
+  function startMusic() {
+    if (!sound || document.hidden) return;
+    try {
+      if (!ac) {
+        ac = new (window.AudioContext || window.webkitAudioContext)();
+        volume = ac.createGain();
+        volume.gain.value = 0;
+        volume.connect(ac.destination);
+        noise = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+        let data = noise.getChannelData(0);
+        for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      }
+      if (ac.state !== 'running') ac.resume().catch(unavailable);
+      if (track < 0) {
+        syncMusic();
+        clockId = setInterval(tickMusic, 28);
+        follow();
+      }
+      $('audio').textContent = 'Mute sound';
+      $('audio').setAttribute('aria-pressed', 'true');
+      $('soundDock').textContent = 'Mute';
+    } catch {
+      unavailable();
+    }
+  }
+  if (!sound) $('audio').textContent = 'Sound off';
+  $('audio').onclick = () => {
+    if (!ac) {
+      sound = true;
+      startMusic();
+    } else {
+      sound = !sound;
+      if (sound) startMusic();
+      else {
+        stopMusic();
+        fx.forEach((a) => a.pause());
+        $('audio').textContent = 'Sound off';
+        $('soundDock').textContent = 'Listen';
       }
     }
-    const D = way.D;
-    bug.act = {
-      a: way.a,
-      c: way.c,
-      to: typeof to === 'function' ? to : () => to,
-      k: bug.k,
-      t: now(),
-      s: quick ? clamp(D / 1100, 0.22, 0.6) : clamp(D / 620, 0.55, 1.25),
-      then,
-    };
-  }
-  async function land(p) {
-    bug.mode = 'sit';
-    bug.pose = 'sit';
-    bug.tilt = 0;
-    bug.next = now() + 2.2;
-    if (!p || p.done) return;
-    p.done = true;
-    bug.since = now(); // else it leaves for the next letter before it bites this one
-    await wait(260);
-    if (bug.perch === p && bug.mode === 'sit') await bite(p);
-    else p.done = false;
-  }
-  async function bite(p) {
-    bug.mode = 'bite';
-    for (const f of ['dip-1', 'dip-2', 'dip-3']) {
-      bug.pose = f;
-      await wait(55);
-    }
-    tone('tick');
-    p?.e.classList.add('bitten');
-    const s = skins.find(s => s.el.contains(p?.e));
-    if (p) SCENE[p.name]?.(p, s);
-    const full = bug.fill;
-    tween(0.9, k => {
-      if (bug.mode === 'bite') bug.fill = full + k * 0.55;
-    });
-    await wait(700);
-    for (const f of ['dip-2', 'dip-1', 'sit']) {
-      if (bug.mode !== 'bite') return;
-      bug.pose = f;
-      await wait(60);
-    }
-    bug.mode = 'sit';
-    bug.since = now();
-    bug.next = now() + 2.4;
-  }
-  function leave() {
-    bug.perch = null;
-    bug.act = null;
-    flyTo({ x: home.clientWidth + bug.size * 1.3, y: topOf() + innerHeight * 0.3 }, { then: () => (bug.mode = 'away') });
-  }
-  function hoverNear(x, y, since = 0) {
-    const p = clear(x, y);
-    if (!p) return leave();
-    flyTo(p, {
-      quick: true,
-      then: () => {
-        bug.mode = 'hover';
-        bug.at = now() - since;
+    if (!$('audio').disabled) kept(!sound);
+    $('audio').setAttribute('aria-pressed', sound);
+  };
+  $('soundDock').onclick = () => $('audio').click();
+  for (let ev of ['click', 'keydown'])
+    page.addEventListener(
+      ev,
+      (e) => {
+        if (e.target !== $('audio') && e.target !== $('soundDock') && (ev === 'click' || e.key !== 'Tab'))
+          startMusic();
       },
-    });
-  }
-  const goPerch = p => {
-    bug.perch = p;
-    flyTo(() => ({ x: p.x, y: p.y, k: p.k, keep: true }), { then: () => land(p) });
+      true,
+    );
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopMusic();
+    else if (ac && sound) startMusic();
+  });
+
+  all('.set button').forEach(
+    (e, i) =>
+      (e.onclick = () => {
+        human = true;
+        begin(i);
+        click(7);
+      }),
+  );
+  all('.band button').forEach(
+    (e, i) =>
+      (e.onclick = () => {
+        human = true;
+        tint(i);
+        bounce(e.firstChild);
+        click(7);
+      }),
+  );
+  const book = [
+    [
+      'Music',
+      'Apps',
+      'list',
+      'Cue the intro',
+      'The lights go down. Type “mus” and open Music to bring up the intro.',
+      'mus',
+      ['Music', 'Mail', 'Maps'],
+      'The intro is playing. The crowd starts clapping.',
+      0,
+    ],
+    [
+      'Clipboard',
+      'Clipboard',
+      'clipboard',
+      'Find the door code',
+      'The crew is still outside. Search “door” for the code you copied.',
+      'door',
+      ['Stage door · 4091', 'Wi-Fi · BASS_42', 'Load-in · Gate A'],
+      '4091 unlocked the stage door. The crew is in.',
+      0,
+    ],
+    [
+      'Notes',
+      'Notes',
+      'notes',
+      'Float the setlist',
+      'The drummer needs tonight’s order in view. Find the setlist, then float it.',
+      'set',
+      ['Setlist · tonight', 'Setlist · rehearsal', 'Soundcheck checklist'],
+      'Tonight’s setlist stays above the mix.',
+      0,
+    ],
+    [
+      'File Search',
+      'Files',
+      'files',
+      'Find the right take',
+      'The engineer needs the final mix, not the rehearsal. Find the master.',
+      'master',
+      ['Intro Master.wav', 'Intro rough.wav', 'Rider.pdf'],
+      'The engineer has the final mix.',
+      0,
+    ],
+    [
+      'Quick Links',
+      'Links',
+      'quick-links',
+      'Send the crew to the venue',
+      'Open the saved stage entrance link to show the driver where to stop.',
+      'stage',
+      ['Stage entrance', 'Ticket desk', 'Home'],
+      'Gate A · Load-in is on the left.',
+      0,
+    ],
+    [
+      'Calculator',
+      'Calculator',
+      'calculator',
+      'Split the door money',
+      'Four people sold 48 tickets at $25 each. Enter 48*25/4 to split the take.',
+      '48*25/4',
+      ['48*25/4'],
+      'Each person gets $300.',
+      0,
+    ],
+    [
+      'Monitor',
+      'Monitor',
+      'monitor',
+      'Find the noisy app',
+      'The fan is louder than the opening act. Find which app is using the most CPU.',
+      'saf',
+      ['Safari · 42%', 'Notes · 8%', 'Music · 3%'],
+      'Safari leads at 42% CPU. Music is barely working.',
+      0,
+    ],
+    [
+      'Translate',
+      'Translate',
+      'translate',
+      'Welcome the crowd',
+      'The band wants a greeting in Vietnamese. Translate “Hello” and copy the result.',
+      'hello',
+      ['Hello', 'Thank you', 'Good night'],
+      'Xin chào! The greeting is ready.',
+      0,
+    ],
+    [
+      'Improve Text',
+      'Improve',
+      'improve',
+      'Fix the announcement',
+      'The sign has a typo. Choose the first draft to fix it.',
+      'dor',
+      ['Dors open at nine', 'Tickets sold out'],
+      'Doors open at nine.',
+      0,
+    ],
+    [
+      'Ask',
+      'Ask',
+      'ask',
+      'Get a crowd cue',
+      'The singer needs a short call and response. Ask for a chant.',
+      'chant',
+      ['Suggest a chant', 'Write a thank-you note'],
+      '“When I say Muỗi, you say Buzz!”',
+      0,
+    ],
+    [
+      'Snippets',
+      'Snippets',
+      'snippets',
+      'Reply to the guest list',
+      'A guest needs directions. Expand the saved venue snippet.',
+      '!gate',
+      ['!gate · Directions', '!wifi · Network'],
+      'Use Gate A on the east side. Show your ticket at the door.',
+      0,
+    ],
+    [
+      'Emoji',
+      'Focus',
+      'emoji',
+      'Send a little fire',
+      'The crowd wants another song. Find the fire emoji for the group chat.',
+      'fire',
+      ['🔥 Fire', '⚡ Lightning', '🎤 Microphone'],
+      '🔥 The band gets the message.',
+      0,
+    ],
+    [
+      'Extensions',
+      'Extensions',
+      'extensions',
+      'Light up the encore',
+      'Find Blood Rush in the extension store and preview its commands.',
+      'blood',
+      ['Blood Rush', 'Ports', 'Homebrew'],
+      'Blood Rush is ready in the demo. Nothing was installed.',
+      0,
+    ],
+    [
+      'Functions',
+      'Functions',
+      'functions',
+      'Run the cue sheet',
+      'Your local function starts the final lighting cue. Find “encore” and run it.',
+      'encore',
+      ['Encore lights', 'Soundcheck lights'],
+      'Cue 12 · House lights up.',
+      0,
+    ],
+    [
+      'Google',
+      'Search',
+      'google',
+      'Find the last train',
+      'The show is over. Prepare a search for “last train” before the station closes.',
+      'last train',
+      ['last train', 'venue hours'],
+      'Search prepared. The demo keeps your query on this page.',
+      0,
+    ],
+    [
+      'System Commands',
+      'Window',
+      'system-commands',
+      'Keep the mix awake',
+      'The live recording is exporting. Find the command that keeps the Mac awake.',
+      'awake',
+      ['Keep awake', 'Sleep', 'Lock screen'],
+      'The demo Mac stays awake during export.',
+      0,
+    ],
+    [
+      'Shortcuts',
+      'Keyboard',
+      'shortcuts',
+      'Prepare the next show',
+      'Open the shortcut list and pick Monitor to see its binding.',
+      'mon',
+      ['Monitor · ⌥M', 'Translate · ⌥T', 'Clipboard · ⌥V'],
+      'Next time, press ⌥M to check the mix.',
+      0,
+    ],
+    [
+      'Settings',
+      'Settings',
+      'look-and-sound',
+      'Choose the closing act',
+      'Pick a theme. Each mascot brings its own track, palette and rhythm.',
+      '',
+      colors.map((c) => c[0]),
+      'The stage now wears your colours.',
+      0,
+    ],
+    [
+      'Suggestions',
+      'History',
+      'list',
+      'Bring Music back',
+      'The stage manager opens Music every night. Pin Music with ⌘P or choose Pin from Actions.',
+      'mus',
+      ['Music', 'Mail', 'Maps'],
+      'Music now comes first in your demo launcher.',
+      0,
+    ],
+    [
+      'Force Quit',
+      'Close',
+      'list',
+      'Rescue the show',
+      'The sample visualizer has frozen. Find Stage Light and confirm only that app.',
+      'stage',
+      ['Stage Light · not responding', 'Music', 'Notes'],
+      'Stage Light has closed in the demo. The music keeps playing.',
+      0,
+    ],
+    [
+      'Uninstall Application',
+      'Trash',
+      'list',
+      'Clear out the test rig',
+      'Remove the demo app Fieldnote. Review its files and keep any you still need.',
+      'field',
+      ['Fieldnote'],
+      'Fieldnote was removed from the demo list. No Mac files were touched.',
+      0,
+    ],
+  ];
+  const acts = [
+      [1, 3, 4, 18, 2, 5, 0],
+      [6, 19, 7, 8, 9, 10, 11],
+      [12, 13, 14, 15, 20, 16, 17],
+    ],
+    order = acts.flat(),
+    actOf = (n) => acts.findIndex((a) => a.includes(n));
+  const cuts = {
+      Search: 'M6 3H14L18 7V13L13 18H7L3 14V7ZM15 15L21 21',
+      Monitor: 'M2 14H6L11 3V18L15 9V14H22',
+      Clipboard: 'M8 5H4V21H16L20 17V5H16M9 3H15V7H9ZM8 12H16M8 16H12',
+      Notes: 'M4 3H21V13L13 21H4ZM13 20V13H20M9 8H16',
+      Translate: 'M2 5H13M8 2V5M11 6L3 16M5 9L11 15M12 21L18 9L21 21M15 17H20',
+      Settings: 'M8 3H16L21 8V16L16 21H8L3 16V8ZM9 9H15V15H9ZM3 12H6M18 12H21',
+      Actions: 'M13 2L3 13L11 14L8 22L21 8H12Z',
+      Apps: 'M3 3H10V10H3ZM17 2L22 7L17 12L12 7ZM3 14H10V21H3ZM14 15H21V21H14Z',
+      Extensions: 'M3 6H9V2H14V6H19V10H22V15H19V21H3V16H7V11H3Z',
+      Functions: 'M3 5L10 12L3 19M12 17H21M14 7H21',
+      Links: 'M10 7L14 3H21V10L16 15M7 9L3 13V21H10L14 17M9 15L15 9',
+      Files: 'M3 5H10L13 8H21V12M3 5V20H18L22 12H7L3 20',
+      Sound: 'M3 9H7L13 4V20L7 15H3ZM17 8L21 12L17 16',
+      Theme: 'M12 2L20 14L15 21H9L4 14ZM10 16H14',
+      Pin: 'M8 3H16L15 9L20 15H4L9 9ZM12 15V22',
+      Trash: 'M3 5H21M10 2H14M5 9L8 21H16L19 9M12 10V16',
+      Save: 'M4 4H16L21 9V20H4ZM9 4V10H15M9 20V15H16',
+      Copy: 'M10 8H21V18L18 21H8V10ZM4 15V3H15',
+      Open: 'M4 13V20H11M4 20L20 4M10 4H20V14',
+      Close: 'M4 4L20 20M5 19L10 14M14 10L20 4',
+      Check: 'M3 13L9 19L21 4',
+      Error: 'M8 3H16L21 8V16L16 21H8L3 16V8ZM12 7V12M12 16V17',
+      Keyboard: 'M2 6H22V16L19 19H2ZM6 10H7M11 10H12M16 10H17M8 15H16',
+      Window: 'M3 4H21V16L17 20H3ZM3 10H21M9 10V20',
+      Focus: 'M3 8V3H8M16 3H21V8M21 16V21H16M8 21H3V16M9 12L12 9L15 12L12 15Z',
+      History: 'M3 11L9 4H16L21 9V16L16 21H8M3 5V11H9M12 9V14H16',
+      Calculator: 'M3 4H21V20H3ZM3 10H21M12 10V20M7 15H8M16 15H17',
+      Snippets: 'M7 6L2 12L7 18M17 6L22 12L17 18M10 20L14 4',
+      Ask: 'M3 4H21V16H11L5 21V16H3ZM8 9H16',
+      Improve: 'M12 2L15 9L22 12L15 15L12 22L9 15L2 12L9 9Z',
+    },
+    appArt = {
+      Calendar: local('media/live/6337be76e7c9.png'),
+      Mail: local('media/live/9db0e8fee4be.png'),
+      Music: local('media/live/115951c8dc6c.png'),
+      Notes: local('media/live/e8fa48782b0a.png'),
+      Photos: local('media/live/3ae8a573258f.png'),
+    },
+    rail = $('rail'),
+    query = $('query'),
+    list = $('list'),
+    byId = (i) => book[i],
+    progress = new Set(),
+    groups = ['Before doors', 'On stage', 'After the show'];
+  let scene = 0,
+    idx = 0,
+    items = [],
+    menu = false,
+    active = -1,
+    pinned = new Set(),
+    openResult = false,
+    stored = '',
+    actionFilter = '',
+    returnScene = -1;
+  const el = (tag, text, cls) => {
+    let e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
   };
-  async function dodge(x, y) {
-    bug.perch = null;
-    bug.mode = 'duck';
-    for (const f of ['duck-1', 'duck-2', 'duck-3']) {
-      bug.pose = f;
-      await wait(26);
+  function glyph(name) {
+    let v = document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
+      p = document.createElementNS(v.namespaceURI, 'path');
+    v.setAttribute('viewBox', '0 0 24 24');
+    v.setAttribute('aria-hidden', 'true');
+    p.setAttribute('d', cuts[name] || cuts.Apps);
+    v.append(p);
+    return v;
+  }
+  function themeUi() {
+    $('crest').src = faces[theme];
+    $('mini').src = bodies[theme];
+    document.querySelector('.word img').src = faces[theme];
+    $('deckArt').src = bodies[theme];
+    $('deckArt').alt = colors[theme][1];
+    syncMusic();
+  }
+  function story(i, focus = false) {
+    scene = i;
+    active = -1;
+    menu = false;
+    openResult = false;
+    idx = 0;
+    query.value = '';
+    stored = '';
+    $('task').textContent = book[i][3] + '.';
+    $('objective').textContent = book[i][4];
+    $('guide').href = document.documentElement.dataset.base + 'docs/' + book[i][2] + '/';
+    $('guide').textContent = book[i][0] + ' guide ↗';
+    $('act').textContent = 'Act 0' + (1 + actOf(i)) + ' / ' + groups[actOf(i)];
+    $('nudge').textContent = book[i][5] ? 'Type “' + book[i][5] + '” →' : 'Pick a theme →';
+    $('progress').textContent = progress.size + ' / ' + book.length + ' cues';
+    all('#chapters button').forEach((b, j) => b.setAttribute('aria-current', actOf(i) === j));
+    $('missions').replaceChildren();
+    for (let j of acts[actOf(i)]) {
+      let b = el('button', (progress.has(j) ? '✓ ' : '') + book[j][0]);
+      b.setAttribute('aria-pressed', j === i);
+      b.onclick = () => (j === 0 ? story(0, true) : enterTask(j));
+      $('missions').append(b);
     }
-    const w = home.clientWidth,
-      t = topOf(),
-      side = bug.x > x ? 1 : -1;
-    const nx = clamp(x + side * (w * 0.28 + Math.random() * w * 0.18), bug.size * 0.7, w - 30);
-    hoverNear(
-      Math.abs(nx - x) < 90 ? (x > w / 2 ? bug.size * 0.8 : w - 40) : nx,
-      clamp(y - 60 + Math.random() * 120, t + bug.size * 0.95, t + innerHeight * 0.85),
+    $('next').hidden = !progress.has(i);
+    draw();
+    if (focus) query.focus({ preventScroll: true });
+  }
+  function calc(q) {
+    let parts = q
+      .replaceAll(' ', '')
+      .replaceAll('×', '*')
+      .replaceAll('÷', '/')
+      .match(/^(\d+(?:\.\d+)?)([*/+-])(\d+(?:\.\d+)?)(?:([*/+-])(\d+(?:\.\d+)?))?$/);
+    if (!parts) return null;
+    const op = (a, k, b) => (k === '*' ? a * b : k === '/' ? a / b : k === '+' ? a + b : a - b);
+    let v = op(+parts[1], parts[2], +parts[3]);
+    if (parts[4]) v = op(v, parts[4], +parts[5]);
+    return Number.isFinite(v) ? +v.toFixed(5) : null;
+  }
+  function draw() {
+    let task = book[scene],
+      q = query.value.trim().toLowerCase(),
+      res = calc(q);
+    query.placeholder = menu
+      ? 'Filter actions'
+      : active < 0
+        ? 'find anything, or / for features'
+        : task[0] + ' · search';
+    $('command').textContent = menu
+      ? 'run'
+      : active < 0
+        ? 'open'
+        : [
+            'open',
+            'paste',
+            'float',
+            'open',
+            'open',
+            'copy',
+            'inspect',
+            'translate',
+            'improve',
+            'ask',
+            'expand',
+            'copy',
+            'preview',
+            'run',
+            'search',
+            'run',
+            'show',
+            'apply',
+            'pin',
+            'review',
+            'review',
+          ][scene];
+    $('commands').hidden = menu || active >= 0;
+    $('rail').classList.toggle('busy', active >= 0 || menu);
+    $('menuKey').setAttribute('aria-pressed', menu);
+    $('tip').hidden = true;
+    list.replaceChildren();
+    if (menu)
+      items = [
+        ['Open', 'Open', -1],
+        [pinned.has(actionFilter) ? 'Unpin' : 'Pin', 'Pin', -2],
+        ['Settings', 'Settings', -3],
+      ].filter((x) => x[0].toLowerCase().includes(q));
+    else if (active < 0) {
+      items = book
+        .map((b, i) => [b[0], b[1], i])
+        .filter(
+          (x) => x[0].toLowerCase().includes(q.replace(/^\//, '')) && (!q.startsWith('/') || x[2] !== 0),
+        );
+      if (!q) items.sort((x, y) => Number(pinned.has(y[0])) - Number(pinned.has(x[0])));
+      if (res !== null) items.unshift([query.value + ' = ' + res, 'Calculator', 5]);
+      if (q && !q.startsWith('/'))
+        items.push(['google  ' + query.value, 'Search', 14], ['ask  ' + query.value, 'Ask', 9]);
+    } else {
+      items = task[6].map((s, j) => [s, task[1], j]);
+      if (scene === 5 && res !== null)
+        items = [[query.value + ' = ' + res, 'Calculator', res === 300 ? 0 : 1]];
+      else items = items.filter((x) => x[0].toLowerCase().includes(q));
+      if (q && [7, 8, 9, 14].includes(scene) && !items.length) items = [[query.value, task[1], -5]];
+    }
+    idx = Math.max(0, Math.min(idx, items.length - 1));
+    if (!items.length) list.append(el('p', 'No matches. Try a shorter search.', 'empty'));
+    items.forEach(([label, icon, id], i) => {
+      let row = el('button', undefined, 'rr'),
+        num = el('i', String(i + 1).padStart(2, '0')),
+        name = el('span');
+      let pos = label.toLowerCase().indexOf(q);
+      if (q && pos >= 0)
+        name.append(
+          label.slice(0, pos),
+          el('mark', label.slice(pos, pos + q.length)),
+          label.slice(pos + q.length),
+        );
+      else name.textContent = label;
+      let g = glyph(icon);
+      if (appArt[label]) {
+        g = new Image();
+        g.src = appArt[label];
+        g.alt = '';
+      }
+      row.append(num, g, name);
+      if (pinned.has(label)) row.append(glyph('Pin'));
+      if (i === idx) {
+        row.append(el('b', $('command').textContent));
+        row.setAttribute('aria-current', 'true');
+      }
+      row.onclick = () => {
+        idx = i;
+        choose();
+      };
+      list.append(row);
+    });
+    let current = list.querySelector('[aria-current]');
+    if (current) {
+      if (
+        current.offsetTop < list.scrollTop ||
+        current.offsetTop + current.offsetHeight > list.scrollTop + list.clientHeight
+      )
+        list.scrollTop = current.offsetTop;
+    }
+    const count = items.length - (active < 0 && !menu && q && !q.startsWith('/') ? 2 : 0);
+    $('count').textContent = count + ' ' + (count === 1 ? 'match' : 'matches');
+    $('mini').hidden = items.length > 5;
+  }
+  function say(t) {
+    if (!t.includes('inned:')) click(5);
+    $('tip').hidden = false;
+    $('tip').textContent = t;
+  }
+  function enterTask(n) {
+    if (document.hasFocus() && ac) click(6);
+    if (!n) {
+      story(0, true);
+      return;
+    }
+    story(n);
+    active = n;
+    query.value = '';
+    idx = 0;
+    draw();
+    query.focus({ preventScroll: true });
+  }
+  function choose() {
+    let item = items[idx];
+    if (!item) return;
+    let [label, icon, id] = item;
+    if (menu) {
+      closeActions();
+      if (id === -3) return enterTask(17);
+      if (id === -2) {
+        if (scene === 18 && active === 18 && actionFilter === 'Music') {
+          pinned.add('Music');
+          return finish();
+        }
+        if (pinned.has(actionFilter)) pinned.delete(actionFilter);
+        else pinned.add(actionFilter);
+        draw();
+        say((pinned.has(actionFilter) ? 'Pinned: ' : 'Unpinned: ') + actionFilter);
+        return;
+      }
+      return choose();
+    }
+    if (active < 0) {
+      let res = calc(query.value);
+      enterTask(id);
+      if (id === 0) return finish();
+      if (id === 5 && res !== null) {
+        query.value = label.split(' = ')[0];
+        draw();
+        return choose();
+      }
+      return;
+    }
+    if ([4, 6, 7, 9, 10, 11, 14, 15, 16].includes(scene) && id > 0) {
+      say(book[scene][4]);
+      return;
+    }
+    if (id === -5) {
+      say('This offline demo uses sample text. Try “' + book[scene][5] + '”.');
+      return;
+    }
+    if (scene === 18) {
+      if (id !== 0) return say('Choose Music to pin it.');
+      pinned.add('Music');
+      return finish();
+    }
+    if (scene === 19 || scene === 20) {
+      if (id !== 0) return say('Only Stage Light is frozen.');
+      return reviewFiles();
+    }
+    if (scene === 17) {
+      tint(id);
+      return finish();
+    }
+    if (id !== 0) {
+      say('Not quite. ' + book[scene][4]);
+      return;
+    }
+    if (scene === 7) {
+      items = [];
+      $('mini').hidden = true;
+      list.replaceChildren(
+        el('div', 'English → Vietnamese', 'eyebrow'),
+        el('strong', 'Hello → Xin chào', 'answer'),
+      );
+      let copy = el('button', 'Copy ↵', 'doit');
+      copy.onclick = finish;
+      list.append(copy);
+      $('command').textContent = 'copy';
+      copy.focus({ preventScroll: true });
+      openResult = true;
+      return;
+    }
+    if (scene === 12) {
+      items = [];
+      $('mini').hidden = true;
+      list.replaceChildren(
+        el('strong', 'Blood Rush', 'answer'),
+        el('p', 'Review the extension before installing.', 'empty'),
+      );
+      let b = el('button', 'Preview extension ↵', 'doit');
+      list.append(b);
+      b.onclick = finish;
+      b.focus({ preventScroll: true });
+      openResult = true;
+      return;
+    }
+    finish();
+  }
+  function reviewFiles() {
+    items = [];
+    openResult = true;
+    $('mini').hidden = true;
+    list.replaceChildren();
+    let box = el('div', undefined, 'payoff'),
+      confirm = el('button', scene === 19 ? 'Force quit' : 'Review', 'doit'),
+      cancel = el('button', 'Cancel', 'doit');
+    box.append(el('strong', scene === 19 ? 'Force quit Stage Light?' : 'Fieldnote.app · 84 MB'));
+    cancel.onclick = () => enterTask(scene);
+    confirm.onclick = finish;
+    if (scene === 19) box.append(el('p', 'Unsaved changes in this demo app will be lost.'));
+    else {
+      let total = el('p', '84 MB selected'),
+        checks = [],
+        paths = ['Application Support · 40 MB', 'Caches · 12 MB'],
+        summary = el('small', 'Keep related files by leaving them unchecked.');
+      const refresh = () => {
+        checks[0].checked = checks[1].checked && checks[2].checked;
+        total.textContent = 84 + 40 * checks[1].checked + 12 * checks[2].checked + ' MB selected';
+      };
+      for (let s of ['Select all', ...paths]) {
+        let l = el('label'),
+          c = el('input');
+        c.type = 'checkbox';
+        checks.push(c);
+        l.append(c, s);
+        box.append(l);
+        c.onchange = () => {
+          if (c === checks[0]) checks.slice(1).forEach((b) => (b.checked = c.checked));
+          refresh();
+        };
+      }
+      box.append(total, summary);
+      confirm.onclick = () => {
+        box.replaceChildren(
+          el('strong', 'Move to Trash?'),
+          el('p', 'Fieldnote.app'),
+          ...paths.filter((x, i) => checks[i + 1].checked).map((x) => el('small', x)),
+          total,
+          confirm,
+          cancel,
+        );
+        confirm.textContent = 'Move to Trash';
+        confirm.onclick = finish;
+        confirm.focus({ preventScroll: true });
+      };
+    }
+    box.append(confirm, cancel);
+    list.append(box);
+    $('command').textContent = scene === 19 ? 'confirm' : 'review';
+    cancel.focus({ preventScroll: true });
+  }
+  function finish() {
+    let task = book[scene];
+    progress.add(scene);
+    click(scene === 20 ? 10 : 2);
+    story(scene);
+    active = scene;
+    items = [];
+    list.replaceChildren();
+    const box = el('div', undefined, 'payoff');
+    box.append(glyph(task[1]), el('strong', task[0]), el('p', task[7]));
+    if (scene === 2) {
+      let note = el('textarea');
+      note.value = '01. Redline\n02. Paper Moon\n03. Night Shift';
+      note.setAttribute('aria-label', 'Edit the floating setlist');
+      box.append(note);
+    }
+    if (scene === 6) {
+      let bars = el('div', undefined, 'graph');
+      for (let v of [14, 8, 12, 35, 27, 32, 16, 26, 33, 40, 30, 32, 48, 36, 26, 42]) {
+        let b = el('i');
+        b.style.height = v * 2 + '%';
+        bars.append(b);
+      }
+      box.append(bars, el('small', 'Safari 42%   •   Notes 8%   •   Music 3%'));
+    }
+    if ([1, 7, 8, 10, 11].includes(scene)) {
+      let draft = el('textarea');
+      draft.value = [
+        '',
+        '4091',
+        '',
+        '',
+        '',
+        '',
+        '',
+        'Xin chào',
+        'Doors open at nine.',
+        '',
+        'Use Gate A on the east side. Show your ticket at the door.',
+        '🔥',
+      ][scene];
+      draft.setAttribute('aria-label', 'Draft message · demo only');
+      box.append(el('small', 'Crew chat / draft'), draft);
+    }
+    if (scene === 0) {
+      let song = el('button', songs[theme][0] + ' / ' + (sound ? 'Pause' : 'Listen'), 'trackCtl');
+      song.disabled = $('audio').disabled;
+      song.onclick = () => {
+        $('audio').click();
+        song.textContent = songs[theme][0] + ' / ' + (sound ? 'Pause' : 'Listen');
+      };
+      box.append(song);
+    }
+    if (scene === 17) {
+      box.append(el('p', colors[theme][0] + ' · ' + songs[theme][0]));
+    }
+    let more = el('button', progress.size === book.length ? 'Play again ↺' : 'Next cue →', 'doit');
+    more.onclick = advance;
+    box.append(more);
+    list.append(box);
+    $('count').textContent = '✓ done';
+    $('command').textContent = 'next';
+    $('next').hidden = false;
+    $('mini').hidden = true;
+    openResult = true;
+    $('objective').textContent = task[7];
+    more.focus({ preventScroll: true });
+  }
+  function advance() {
+    if (progress.size === book.length) {
+      progress.clear();
+      pinned.clear();
+      return enterTask(1);
+    }
+    let n =
+      order.find((v, i) => i > order.indexOf(scene) && !progress.has(v)) ??
+      order.find((v) => !progress.has(v));
+    story(n);
+    if (n !== 0) enterTask(n);
+  }
+  function help() {
+    if (scene === 0) {
+      story(0);
+      query.focus({ preventScroll: true });
+    } else enterTask(scene);
+    if (book[scene][5]) {
+      query.value = book[scene][5];
+      draw();
+    }
+  }
+  function closeActions() {
+    click(4);
+    menu = false;
+    query.value = stored;
+    idx = returnScene;
+    draw();
+  }
+  function actions() {
+    if (menu) return closeActions();
+    if (!items.length || openResult) return;
+    click(11);
+    stored = query.value;
+    actionFilter = items[idx][0];
+    returnScene = idx;
+    menu = true;
+    idx = 0;
+    query.value = '';
+    draw();
+    query.focus({ preventScroll: true });
+  }
+  function back() {
+    click(4);
+    if (menu) return closeActions();
+    if (query.value) {
+      query.value = '';
+      idx = 0;
+      openResult = false;
+      return draw();
+    }
+    story(scene);
+  }
+  query.oninput = () => {
+    idx = 0;
+    openResult = false;
+    draw();
+    click(0);
+  };
+  rail.onkeydown = (e) => {
+    if (e.key === '/' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) e.stopPropagation();
+    if (e.isComposing || e.target.tagName === 'TEXTAREA') return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      back();
+      query.focus({ preventScroll: true });
+    }
+    if (e.altKey && !e.metaKey && ['KeyM', 'KeyV', 'KeyI', 'KeyT', 'KeyN'].includes(e.code)) {
+      e.preventDefault();
+      enterTask({ KeyM: 6, KeyV: 1, KeyI: 8, KeyT: 7, KeyN: 2 }[e.code]);
+      return;
+    }
+    if (e.ctrlKey && ['j', 'k'].includes(e.key)) {
+      if (items.length) {
+        e.preventDefault();
+        idx = (idx + (e.key === 'j' ? 1 : -1) + items.length) % items.length;
+        draw();
+      }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey) {
+      if (e.metaKey && /^[1-9]$/.test(e.key) && items[+e.key - 1]) {
+        e.preventDefault();
+        idx = +e.key - 1;
+        choose();
+        return;
+      }
+      if (e.key.toLowerCase() === 'p' && items[idx] && !menu) {
+        e.preventDefault();
+        actions();
+        idx = 1;
+        choose();
+        return;
+      }
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        actions();
+      }
+      if (e.key === ',') {
+        e.preventDefault();
+        enterTask(17);
+      }
+      if (['g', 'j'].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        enterTask(e.key.toLowerCase() === 'g' ? 14 : 9);
+      }
+      return;
+    }
+
+    if (e.target !== query) return;
+    if (e.key === 'Tab' && query.value && !e.shiftKey && items[idx]?.[2] >= 0 &&
+        items[idx][0].toLowerCase().startsWith(query.value.toLowerCase()) && query.value !== items[idx][0]) {
+      e.preventDefault();
+      query.value = items[idx][0];
+      idx = 0;
+      draw();
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (openResult) list.querySelector('.doit')?.click();
+      else choose();
+    }
+    if (['ArrowDown', 'ArrowUp'].includes(e.key) && items.length) {
+      e.preventDefault();
+      idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      draw();
+      click(1);
+    }
+  };
+  $('railBack').onclick = back;
+  $('menuKey').onclick = actions;
+  $('prefs').onclick = () => enterTask(17);
+  $('go').onclick = () => (openResult ? list.querySelector('.doit')?.click() : choose());
+  $('next').onclick = advance;
+  $('nudge').onclick = help;
+  all('#chapters button').forEach(
+    (btn, i) =>
+      (btn.onclick = () => {
+        enterTask(acts[i][0]);
+        $('lab').scrollIntoView({ block: 'start' });
+      }),
+  );
+  all('#commands button').forEach((btn, i) => (btn.onclick = () => enterTask(i ? 9 : 14)));
+  $('free').onclick = () => {
+    story(0);
+    query.value = '/';
+    draw();
+    query.focus({ preventScroll: true });
+    rail.scrollIntoView({ block: 'center' });
+  };
+  story(1);
+  active = 1;
+  draw();
+  themeUi();
+  begin(0);
+  if (!reduce.matches) {
+    bounce($('star').firstChild);
+    ['d', 'do', 'doo', 'door'].forEach((s, i) =>
+      setTimeout(
+        () => {
+          if (!human && !document.hidden) {
+            f.value = s;
+            render();
+          }
+        },
+        1600 + i * 180,
+      ),
     );
   }
-  bug.since = 0;
-  let lastY = 0,
-    fast = 0;
-  function stepBug(t) {
-    const v = Math.abs(scrollY - lastY);
-    lastY = scrollY;
-    fast = v > 26 ? t : fast;
-    if (bug.act) {
-      const A = bug.act,
-        k = clamp((t - A.t) / A.s, 0, 1),
-        e = ease.io(k),
-        b = A.to(),
-        q = 1 - e,
-        px = bug.x;
-      bug.x = q * q * A.a.x + 2 * q * e * A.c.x + e * e * b.x;
-      bug.y = q * q * A.a.y + 2 * q * e * A.c.y + e * e * b.y;
-      bug.k = A.k + ((b.k ?? 1) - A.k) * e;
-      bug.tilt += (clamp((bug.x - px) * 1.4, -13, 13) - bug.tilt) * 0.15;
-      bug.pose = 'beat-' + (1 + (Math.floor(t * 42) % 6));
-      if (k >= 1) {
-        bug.act = null;
-        A.then?.();
-      }
-    } else if (bug.mode === 'hover') {
-      bug.pose = 'beat-' + (1 + (Math.floor(t * 42) % 6));
-      bug.y += Math.sin(t * 4) * 0.35;
-      bug.tilt *= 0.9;
-      if (t - bug.at > 2.6) {
-        bug.mode = 'lost';
-      }
-    } else if (bug.mode === 'sit' && t > bug.next) {
-      bug.next = t + 2.6 + Math.random() * 2.6;
-      const r = Math.random();
-      (async () => {
-        const seq =
-          r < 0.5
-            ? [
-                ['blink-1', 60],
-                ['blink-2', 90],
-                ['blink-1', 60],
-              ]
-            : r < 0.75
-              ? [['left', 800]]
-              : [['right', 800]];
-        for (const [f, ms] of seq) {
-          if (bug.mode !== 'sit') return;
-          bug.pose = f;
-          await wait(ms);
-        }
-        if (bug.mode === 'sit') bug.pose = 'sit';
-      })();
-    }
-    if (['sit', 'lost', 'away'].includes(bug.mode) && t - fast > 0.16) {
-      const T = topOf(),
-        seen = bug.perch && bug.perch.y > T + 90 && bug.perch.y < T + innerHeight * 0.9 && bug.mode === 'sit';
-      if (!seen) {
-        const p = spot();
-        if (p && p !== bug.perch) goPerch(p);
-        else if (p) goPerch(p);
-        else if (bug.mode !== 'away') leave();
-      } else if (t - bug.since > 1.5) {
-        const p = perches.find(p => p.free && !p.spare && !p.done && (p.name !== 'name' || skins[0]) && p.y > T + innerHeight * 0.24 && p.y < T + innerHeight * 0.8);
-        if (p) goPerch(p);
-      }
-    }
-  }
-  // ---- What a bite starts. One scene at a time, because there is one mosquito.
-  const skins = [],
-    SCENE = {
-      name(p, s) {
-        if (!s) return;
-        s.front = [p.x, p.y, 0];
-        s.bite(p.x, p.y, 1.1);
-        const far = s.word[2] * 1.15;
-        tween(2.1, k => (s.front[2] = k * far), ease.io);
-        tween(1.5, k => (s.rise = 1 + 0.22 * Math.sin(Math.PI * k)));
-      },
-      chess(p, s) {
-        s?.bite(p.x - s.el.offsetLeft, p.y - s.el.offsetTop, 0.5);
-        clearTimeout(chess.t);
-        chess.t = setTimeout(() => {
-          if (chess.n) return;
-          hit();
-          chess.t = setTimeout(hit, 1700);
-        }, 1300);
-      },
-      drinks() {
-        grow();
-      },
-      teach() {
-        teach();
-      },
-      keys() {
-        if (!$('.pad[aria-pressed="true"]')) press($('.pad'));
-      },
-      names() {
-        type();
-      },
-      eat() {},
-      can() {},
-      last(p, s) {
-        s?.bite(p.x - s.el.offsetLeft, p.y - s.el.offsetTop, 0.9);
-      },
-    };
-  // 1. The app. Its films wait until all the rest is there, play once while they are in view, and rest on their last picture. With Reduce Motion or Save Data nothing plays until somebody asks.
-  let drawn;
-  const settled = Promise.all([
-    new Promise(r => (drawn = r)),
-    new Promise(r => (document.readyState === 'complete' ? r() : addEventListener('load', r, { once: true }))),
-  ]);
-  const frugal = !!navigator.connection?.saveData;
-  const inView = new IntersectionObserver(
-    all =>
-      all.forEach(({ target, isIntersecting }) => {
-        const v = target.film;
-        if (!isIntersecting) v?.pause();
-        else if (live() && !frugal && !target.stopped && !v?.ended) roll(target);
-      }),
-    { threshold: 0.45 },
-  );
-  async function roll(win, asked = false) {
-    if (!asked) {
-      await settled;
-      const { top, bottom, height } = win.getBoundingClientRect();
-      if (!height || bottom <= 0 || top >= innerHeight || win.stopped || win.film?.ended || !live() || frugal) return;
-    }
-    if (document.hidden) return;
-    if (!win.film) {
-      const v = (win.film = document.createElement('video')),
-        halt = $('.halt', win.parentElement);
-      Object.assign(v, { muted: true, playsInline: true, src: here + 'media/' + win.dataset.film + (matchMedia('(max-width: 599px)').matches ? '-s.mp4' : '.mp4') });
-      v.setAttribute('aria-hidden', 'true');
-      v.addEventListener('playing', () => v.classList.add('plays'), { once: true });
-      if (halt) for (const n of ['play', 'pause', 'ended']) v.addEventListener(n, () => (halt.textContent = v.ended ? 'Again' : v.paused ? 'Play' : 'Pause'));
-      win.append(v);
-    }
-    win.film.play().catch(() => {});
-  }
-  $$('.win[data-film]').forEach(win => {
-    const halt = $('.halt', win.parentElement);
-    inView.observe(win);
-    if (!halt) return;
-    halt.hidden = false;
-    halt.textContent = 'Play';
-    halt.onclick = () => {
-      win.stopped = !!win.film && !win.film.paused;
-      if (win.stopped) win.film.pause();
-      else roll(win, true);
-    };
-  });
-  const tabs = $$('[role="tab"]');
-  function show(tab, focus) {
-    tabs.forEach(b => {
-      b.setAttribute('aria-selected', b === tab);
-      b.tabIndex = b === tab ? 0 : -1;
-      byId(b.getAttribute('aria-controls')).classList.toggle('on', b === tab);
-    });
-    if (focus) tab.focus();
-    tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    tone('click');
-    lay();
-  }
-  tabs.forEach((b, i) => {
-    b.onclick = () => show(b);
-    b.onkeydown = e => {
-      const to = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
-      if (to === undefined) return;
-      e.preventDefault();
-      show(tabs[(to + tabs.length) % tabs.length], true);
-    };
-  });
-  // 2. Chess
-  const chess = { n: 0, e: $('.app.big'), said: byId('said') };
-  function hit() {
-    const s = skins[1],
-      b = s?.blobs[5],
-      [ox, oy] = b ? [b.x, b.y] : [0, 0];
-    clearTimeout(chess.t);
-    chess.n++;
-    if (chess.n === 1) {
-      say(chess.said, chess.said.dataset.one);
-      tone('thud');
-      if (b) {
-        s.bite(ox + b.r * 0.3, oy - b.r * 0.3, 0.8);
-        tween(1.1, k => {
-          b.hurt = 1 - k;
-          b.size = 1 - 0.13 * Math.sin(Math.PI * Math.min(1, k * 1.3)) + 0.05 * k;
-        });
-      }
-      return;
-    }
-    if (chess.n === 2) {
-      say(chess.said, chess.said.dataset.two);
-      tone('thud');
-      chess.e.classList.add('flat');
-      if (b) {
-        s.bite(ox, oy, 2);
-        tween(0.5, k => {
-          b.size = 1.05 - 0.5 * k;
-          b.fill = 0.943 * (1 - k);
-          b.flat = k;
-        });
-        s.blobs.slice(0, 5).forEach(o =>
-          tween(1.2, k => {
-            o.hurt = 1 - k;
-          }),
-        );
-      }
-      if (bug.perch?.name === 'chess') {
-        const w = home.clientWidth,
-          y = bug.y;
-        bug.perch = null;
-        bug.fill = 5;
-        hoverNear(clamp(bug.x + 90, 120, w - 20), y - 110, 1);
-      }
-      chess.t = setTimeout(hit, 6000);
-      return;
-    }
-    chess.n = 0;
-    say(chess.said, chess.said.dataset.zero);
-    chess.e.classList.remove('flat');
-    if (b)
-      tween(
-        0.9,
-        k => {
-          b.size = 0.55 + 0.45 * k;
-          b.fill = 0.943 * Math.min(1, k * 1.2);
-          b.flat = 1 - Math.min(1, k);
-          b.hurt = 0;
-        },
-        ease.pop,
-      );
-  }
-  chess.e.onclick = () => {
-    if (live()) hit();
-  };
-  // 3. Veins. The trunk follows the scroll, a branch grows when the blood gets there.
-  const tree = $('.tree'),
-    svg = $('.blood', tree),
-    LI = $$('li', tree),
-    NS = 'http://www.w3.org/2000/svg',
-    // A drawing of its own: WebKit paints a whole drawing again when a part of it moves.
-    pulse = document.createElementNS(NS, 'svg'),
-    drop = document.createElementNS(NS, 'circle');
-  pulse.setAttribute('class', 'pulse');
-  pulse.setAttribute('viewBox', '-7 -7 14 14');
-  pulse.append(drop);
-  svg.after(pulse);
-  let UP = 70,
-    trunk,
-    twigs = [],
-    grown = false,
-    veinT = 0;
-  function veins() {
-    const W = tree.clientWidth,
-      H = tree.clientHeight,
-      wide = innerWidth >= 900,
-      cx = wide ? W / 2 : 14;
-    UP = wide ? 70 : 34;
-    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    svg.replaceChildren();
-    let d = `M${cx} ${-UP}`;
-    for (let y = -UP, i = 0; y < H - 60; y += 90, i++) d += `S${cx + (i % 2 ? 9 : -9)} ${y + 60} ${cx} ${Math.min(H - 60, y + 90)}`;
-    const path = (d, w) => {
-      const p = document.createElementNS(NS, 'path');
-      p.setAttribute('d', d);
-      p.setAttribute('stroke-width', w);
-      p.len = p.getTotalLength();
-      p.style.strokeDasharray = p.len + 1;
-      p.style.strokeDashoffset = live() && !grown ? p.len + 1 : live() ? p.style.strokeDashoffset : 0;
-      svg.append(p);
-      return p;
-    };
-    trunk = path(d, wide ? 15 : 10);
-    twigs = LI.map((li, i) => {
-      const k = $('.knob', li),
-        r = k.offsetWidth / 2,
-        shift = wide && i % 2 ? 66 : 0,
-        x = li.offsetLeft + k.offsetLeft - (k.offsetParent === li ? 0 : li.offsetLeft) + r,
-        y = li.offsetTop + li.offsetHeight / 2 + shift,
-        s = x > cx ? 1 : -1,
-        y0 = Math.max(-30, y - (wide ? 90 : 46));
-      const p = path(`M${cx} ${y0}C${cx + s * 4} ${y0 + (y - y0) * 0.75} ${cx + (x - cx) * 0.4} ${y + 6} ${x - s * r * 0.6} ${y}`, wide ? 8 : 6);
-      return { p, li, y0, on: li.classList.contains('on') };
-    });
-    drop.setAttribute('r', wide ? 6 : 4.5);
-    pulse.style.opacity = 0;
-    if (!live()) LI.forEach(l => l.classList.add('on'));
-    else
-      twigs.forEach(t => {
-        if (t.on) t.p.style.strokeDashoffset = 0;
-      });
-  }
-  const grow = () => {
-    grown = true;
-  };
-  let reach = 0,
-    beat = { i: -1, t: 0 };
-  function stepVeins(t) {
-    if (!trunk) return;
-    const r = tree.getBoundingClientRect();
-    if (r.bottom < -100 || r.top > innerHeight + 100) return;
-    const H = r.height + 10,
-      goal = clamp((innerHeight * 0.93 - r.top) / H, 0, 1);
-    if (!grown && r.top < innerHeight * 0.8) grown = true;
-    if (grown) reach = Math.max(reach, reach + clamp(goal - reach, 0, 0.02));
-    trunk.style.strokeDashoffset = (trunk.len + 1) * (1 - reach);
-    for (const w of twigs)
-      if (!w.on && reach * H - UP > w.y0 + 8) {
-        w.on = true;
-        const p = w.p;
-        tween(0.5, k => (p.style.strokeDashoffset = (p.len + 1) * (1 - k))).then(() => w.li.classList.add('on'));
-      }
-    const up = twigs.filter(w => w.on && w.li.classList.contains('on'));
-    if (up.length < 2) return;
-    if (beat.i < 0 || t - beat.t > 1.9) {
-      const vis = up.filter(w => {
-        const q = r.top + w.y0;
-        return q > 60 && q < innerHeight - 140;
-      });
-      if (!vis.length) {
-        pulse.style.opacity = 0;
-        return;
-      }
-      beat.n = (beat.n ?? -1) + 1;
-      beat.w = vis[beat.n % vis.length];
-      beat.i = 1;
-      beat.t = t;
-      beat.hit = false;
-    }
-    const k = (t - beat.t) / 1.2;
-    if (k < 1) {
-      const a = Math.max(0, (beat.w.y0 + UP) / H - 0.1),
-        at = k < 0.5 ? trunk.getPointAtLength(trunk.len * (a + ((beat.w.y0 + UP) / H - a) * k * 2)) : beat.w.p.getPointAtLength(beat.w.p.len * (k - 0.5) * 2);
-      pulse.style.transform = `translate(${at.x}px, ${at.y}px)`;
-      pulse.style.opacity = 1;
-    } else {
-      pulse.style.opacity = 0;
-      if (!beat.hit) {
-        beat.hit = true;
-        const n = $('.knob', beat.w.li);
-        n.classList.remove('gulp');
-        void n.offsetWidth;
-        n.classList.add('gulp');
-      }
-    }
-  }
-  new IntersectionObserver(([e]) => e.isIntersecting && $('.drips').classList.add('on'), { threshold: 0.2 }).observe($('.drips'));
-  // 4. Three lines leave the program and become three rows.
-  const lab = $('.lab'),
-    got = $('.got', lab),
-    marks = $$('mark', lab);
-  let taught = false;
-  async function teach() {
-    if (taught || !live()) return;
-    taught = true;
-    got.classList.add('on');
-    const row = $$('li', got);
-    for (let i = 0; i < 3; i++) {
-      const m = marks[i],
-        a = m.getBoundingClientRect(),
-        b = row[i].getBoundingClientRect(),
-        c = document.createElement('span'),
-        o = home.getBoundingClientRect();
-      c.textContent = m.textContent;
-      c.setAttribute('aria-hidden', 'true');
-      c.style.cssText = `position:absolute;left:0;top:0;z-index:3;font:700 ${getComputedStyle(m).fontSize}/1.7 var(--mono);color:var(--blood);white-space:nowrap;pointer-events:none`;
-      home.append(c);
-      m.classList.add('out');
-      const x0 = a.left - o.left,
-        y0 = a.top - o.top,
-        x1 = b.left - o.left + 20,
-        y1 = b.top - o.top + b.height / 2 - 14;
-      await tween(
-        0.62,
-        k => {
-          const u = 1 - k,
-            mx = (x0 + x1) / 2 + 30,
-            my = Math.max(y0, y1) + 36;
-          c.style.transform = `translate(${u * u * x0 + 2 * u * k * mx + k * k * x1}px, ${u * u * y0 + 2 * u * k * my + k * k * y1}px)`;
-        },
-        ease.io,
-      );
-      c.remove();
-      row[i].classList.add('here');
-      tone('tick');
-      await wait(180);
-    }
-  }
-  // The list must not wait for a late mosquito.
-  new IntersectionObserver(
-    ([e]) => {
-      clearTimeout(lab.t);
-      if (e.isIntersecting) lab.t = setTimeout(teach, 2600);
-    },
-    { threshold: 0.5 },
-  ).observe(got);
-  // 5. Keys: tap one, or press it on the keyboard.
-  const caps = $$('.pad');
-  function press(c) {
-    caps.forEach(x => x.setAttribute('aria-pressed', x === c));
-    tone('click');
-  }
-  caps.forEach(c => {
-    c.setAttribute('aria-pressed', 'false');
-    c.onclick = () => press(c);
-  });
-  addEventListener('keydown', e => {
-    if (e.metaKey || e.ctrlKey || e.target.closest('button, a, input, pre') || $('dialog[open]')) return;
-    const r = $('.pads').getBoundingClientRect();
-    if (r.bottom < 80 || r.top > innerHeight - 80) return;
-    const k = e.key === 'Enter' ? '↵' : e.code.replace('Key', '').replace('Comma', ','),
-      all = caps.filter(c => c.dataset.key === k);
-    if (all.length) {
-      e.preventDefault();
-      const i = all.findIndex(c => c.getAttribute('aria-pressed') === 'true');
-      press(all[(i + 1) % all.length]);
-    }
-  });
-  // 6. Names. Each letter lets most of the dots go, until one is left.
-  const dots = byId('dots'),
-    dx = dots.getContext('2d');
-  let field = [],
-    typed = false;
-  const WORD = 'hop dong';
-  function sow() {
-    const w = dots.clientWidth,
-      h = dots.clientHeight,
-      r = Math.min(devicePixelRatio || 1, 2),
-      g = w < 700 ? 11 : 15;
-    dots.width = w * r;
-    dots.height = h * r;
-    dx.setTransform(r, 0, 0, r, 0, 0);
-    field = [];
-    const o = $('.over'),
-      O = [o.offsetLeft - 26, o.offsetTop - 26, o.offsetLeft + o.offsetWidth + 26, o.offsetTop + o.offsetHeight + 26];
-    let s = 7;
-    const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
-    for (let y = g; y < h - 6; y += g)
-      for (let x = g / 2; x < w; x += g)
-        if (x < O[0] || x > O[2] || y < O[1] || y > O[3]) field.push({ x, y, n: Math.floor(-Math.log(1 - rnd() * 0.9995) / 1.05), a: 1 });
-    // On a phone the name found stands above the mosquito on the heading.
-    const bx = w < 700 ? w * 0.4 : w * 0.66,
-      by = $('.over').offsetTop - (w < 700 ? bug.size * 0.7 + 40 : 40);
-    let best = field[0];
-    for (const d of field) if (Math.hypot(d.x - bx, d.y - by) < Math.hypot(best.x - bx, best.y - by)) best = d;
-    const F = $('.found');
-    F.style.left = best.x + 20 + 'px';
-    F.style.top = best.y - 18 + 'px';
-    field.forEach(d => (d.n = Math.min(d.n, 7)));
-    best.n = 99;
-    if (!live()) {
-      field.forEach(d => (d.a = d.n > 90 ? 1 : 0.16));
-    }
-    dust(typed ? 8 : 0);
-  }
-  function dust(k) {
-    const w = dots.clientWidth,
-      h = dots.clientHeight;
-    dx.clearRect(0, 0, w, h);
-    dx.fillStyle = '#f2efe8';
-    for (const d of field) {
-      const a = !live() ? d.a : d.n > 90 ? 1 : clamp(d.n + 1 - k, 0, 1);
-      if (d.n > 90) continue;
-      const s = 1 + 1.5 * a;
-      dx.globalAlpha = 0.32 + 0.55 * a;
-      dx.fillRect(d.x - s / 2, d.y - s / 2, s, s);
-    }
-    dx.globalAlpha = 1;
-    const b = field.find(d => d.n > 90);
-    if (b) {
-      const q = clamp((k - 6) / 2, 0, 1);
-      dx.fillStyle = q > 0 || !live() ? '#ea3a53' : '#f2efe8';
-      dx.beginPath();
-      dx.arc(b.x, b.y, 1.3 + (live() ? q : 1) * 8, 0, 7);
-      dx.fill();
-      if (q > 0 && q < 1) {
-        dx.strokeStyle = '#ea3a53';
-        dx.lineWidth = 2;
-        dx.beginPath();
-        dx.arc(b.x, b.y, 10 + q * 60, 0, 7);
-        dx.globalAlpha = 1 - q;
-        dx.stroke();
-        dx.globalAlpha = 1;
-      }
-    }
-  }
-  async function type() {
-    if (typed || !live()) return;
-    typed = true;
-    const s = $('.typed span');
-    for (let i = 1; i <= WORD.length; i++) {
-      s.textContent = WORD.slice(0, i);
-      tone('tick');
-      await tween(0.24, k => dust(i - 1 + k));
-      await wait(50);
-    }
-    $('.found').classList.add('on');
-  }
-  // 9. The last try. It always gets away, and says how often.
-  let misses = 0;
-  const count = $('.missed');
-  home.addEventListener('pointerdown', e => {
-    const s = skins.find(s => s.el.contains(e.target));
-    if (!s || e.target.closest('a, button, .pitch, .code, .under')) return;
-    s.press = 1;
-    const r = s.cv.getBoundingClientRect();
-    s.p[0] = e.clientX - r.left;
-    s.p[1] = e.clientY - r.top;
-  });
-  addEventListener(
-    'pointermove',
-    e => {
-      for (const s of skins)
-        if (s.near) {
-          const r = s.cv.getBoundingClientRect(),
-            x = e.clientX - r.left,
-            y = e.clientY - r.top;
-          if (e.pointerType === 'mouse') {
-            s.p[0] += (x - s.p[0]) * 0.5;
-            s.p[1] += (y - s.p[1]) * 0.5;
-            s.press = y > 0 && y < r.height ? 0.55 : 0;
-          } else if (s.press) {
-            s.p[0] = x;
-            s.p[1] = y;
-          }
-        }
-    },
-    { passive: true },
-  );
-  for (const n of ['pointerup', 'pointercancel']) addEventListener(n, e => skins.forEach(s => (s.press = e.pointerType === 'mouse' ? s.press : 0)));
-  home.addEventListener('click', e => {
-    const o = home.getBoundingClientRect(),
-      hx = e.clientX - o.left,
-      hy = e.clientY - o.top;
-    if (
-      live() &&
-      !e.target.closest('a, button, .code, .last') &&
-      Math.hypot(hx - bug.x + bug.dir * bug.size * 0.22, hy - bug.y + bug.size * 0.3) < bug.size * 0.4 &&
-      ['sit', 'hover'].includes(bug.mode)
-    ) {
-      tone('thud');
-      dodge(hx, hy);
-      return;
-    }
-    if (!live() || e.target.closest('a, button, .code, .under')) return;
-    const s = skins.find(s => s.el.contains(e.target));
-    if (!s || (e.target.closest('.pitch, h2') && !s.el.matches('.last'))) return;
-    const r = s.cv.getBoundingClientRect(),
-      x = e.clientX - r.left,
-      y = e.clientY - r.top;
-    if (s.el.matches('.last')) {
-      s.bite(x, y, 1.5);
-      tone('thud');
-      misses++;
-      say(count, misses === 1 ? count.dataset.one : count.dataset.many.replace('{n}', misses));
-      bug.act = null;
-      dodge(x + s.el.offsetLeft, y + s.el.offsetTop);
-      return;
-    }
-    if (['sit', 'hover', 'lost', 'away'].includes(bug.mode) || bug.act) {
-      const X = x + s.el.offsetLeft,
-        Y = y + s.el.offsetTop;
-      if (cover(X, Y, facing(X, Y), HOVER)) {
-        s.bite(x, y, 1.05);
-        tone('tick');
-        return;
-      }
-      bug.perch = null;
-      flyTo(
-        { x: X, y: Y, keep: true },
-        {
-          quick: true,
-          then: async () => {
-            bug.mode = 'bite';
-            bug.tilt = 0;
-            for (const f of ['dip-1', 'dip-3']) {
-              bug.pose = f;
-              await wait(50);
-            }
-            s.bite(x, y, 1.05);
-            tone('tick');
-            await wait(900);
-            bug.pose = 'sit';
-            bug.mode = 'hover';
-            bug.at = now() - 1.2;
-          },
-        },
-      );
-    }
-  });
-  // ---- The film
-  const f = byId('film'),
-    play = $('.play'),
-    ctl = $('.film .controls');
-  f.controls = false;
-  f.muted = true;
-  // The film is mixed much louder than the sounds of the page.
-  f.volume = 0.5;
-  const words = () => {
-    byId('pause').textContent = f.paused ? 'Play film' : 'Pause';
-    byId('loud').textContent = f.muted ? 'Sound on' : 'Sound off';
-  };
-  play.onclick = () => {
-    f.muted = !snd.on;
-    const refused = e => {
-      if (f.muted || e.name !== 'NotAllowedError') throw e;
-      f.muted = true;
-      return f.play();
-    };
-    f.play()
-      .catch(refused)
-      .then(
-        () => {
-          play.hidden = true;
-          ctl.hidden = false;
-          words();
-        },
-        () => {
-          f.controls = true;
-          play.hidden = true;
-        },
-      );
-  };
-  byId('pause').onclick = f.onclick = () => (f.paused ? f.play() : f.pause());
-  byId('loud').onclick = () => {
-    f.muted = !f.muted;
-  };
-  f.onplay = f.onpause = f.onvolumechange = words;
-  f.onended = () => {
-    play.hidden = false;
-    ctl.hidden = true;
-    f.load();
-  };
-  addEventListener('sound', () => {
-    f.muted = !snd.on;
-  });
-  new IntersectionObserver(([e]) => {
-    if (!e.isIntersecting && !f.paused) f.pause();
-  }).observe(f);
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) return;
-    f.pause();
-    $$('.win[data-film]').forEach(win => win.film?.pause());
-  });
-  // ---- One loop. It rests when the page is hidden or another page is shown, and draws the skin with fewer dots when the phone is slow.
-  let raf = 0,
-    prev = 0,
-    slow = 0,
-    frames = 0;
-  function loop() {
-    raf = 0;
-    const t = now(),
-      dt = t - prev;
-    prev = t;
-    if (document.hidden || !live()) return;
-    for (const w of tweens) {
-      const k = clamp((t - w.t) / w.s, 0, 1);
-      w.f(w.e(k));
-      if (k >= 1) {
-        tweens.delete(w);
-        w.done();
-      }
-    }
-    stepBug(t);
-    paint();
-    stepVeins(t);
-    const on = skins.filter(s => s.near);
-    on.forEach(s => s.draw(t));
-    if (on.length && dt < 0.2) {
-      frames++;
-      slow += dt;
-      if (frames === 45) {
-        if (slow / 45 > 0.0215 && dpr > 0.8) {
-          dpr = Math.max(0.75, dpr - 0.35);
-        }
-        frames = slow = 0;
-      }
-    }
-    raf = requestAnimationFrame(loop);
-  }
-  const wake = () => {
-    raf ||= requestAnimationFrame(loop);
-  };
-  function still() {
-    FLY.hidden = !skins[0];
-    const p = perches[0];
-    if (p && pics.mosquito) {
-      bug.x = p.x;
-      bug.y = p.y;
-      bug.k = p.k;
-      bug.dir = facing(p.x, p.y, p.k);
-      bug.pose = 'sit';
-      bug.fill = 3;
-      bug.tilt = 0;
-      paint();
-    }
-    skins.forEach(s => {
-      s.rise = 1;
-      if (s.word[2]) s.front = [0, 0, 9999];
-      s.draw(4);
-    });
-    sow();
-  }
-  function mode() {
-    const l = live();
-    home.classList.toggle('moves', l);
-    chess.said.textContent = l ? chess.said.dataset.zero : chess.said.dataset.two;
-    if (!l) {
-      $('.typed span').textContent = WORD;
-      $$('.bit').forEach(b => b.classList.add('bitten'));
-      chess.e.disabled = true;
-    } else chess.e.disabled = false;
-  }
-  function lay() {
-    const small = home.clientWidth < 700;
-    if (skins[0] && small !== skins[0].small) {
-      skins[0].small = small;
-      skins[0].relief(relief(small));
-    }
-    measure();
-    veins();
-    sow();
-    if (!live()) still();
-    else if (!bug.act && bug.perch && !bug.perch.free) {
-      bug.perch = null;
-      bug.mode = 'lost';
-    } else if (!bug.act && bug.perch) {
-      bug.x = bug.perch.x;
-      bug.y = bug.perch.y;
-      bug.k = bug.perch.k;
-      bug.dir = facing(bug.x, bug.y, bug.k);
-    } else if (bug.mode === 'hover') bug.mode = 'lost';
-  }
-  let relay;
-  addEventListener('resize', () => {
-    clearTimeout(relay);
-    relay = setTimeout(lay, 120);
-  });
-  new ResizeObserver(() => {
-    clearTimeout(relay);
-    relay = setTimeout(lay, 120);
-  }).observe(home);
-  document.addEventListener('visibilitychange', wake);
-  calm.addEventListener('change', () => {
-    if (!live()) $$('.win').forEach(w => w.film?.pause());
-    mode();
-    lay();
-    wake();
-  });
-  // Safari may draw a canvas in another font for a moment after it calls this one loaded. The name must never be engraved in that.
-  async function lettersReady() {
-    await document.fonts.load('40px Dela', 'Muỗi');
-    const x = document.createElement('canvas').getContext('2d');
-    const width = font => {
-      x.font = '40px ' + font;
-      return x.measureText('Muỗi').width;
-    };
-    for (let i = 0; ['serif', 'monospace'].some(f => width('Dela, ' + f) === width(f)); i++) {
-      if (i > 60) throw new Error('the letters did not load');
-      await wait(50);
-    }
-  }
-  mode();
-  (async () => {
-    try {
-      await lettersReady();
-      for (const e of $$('.open, .pop, .last')) skins.push(new Skin(e));
-      skins[0].small = home.clientWidth < 700;
-      skins[0].relief(relief(skins[0].small));
-      home.classList.add('skinned');
-    } catch {
-      skins.length = 0;
-      home.classList.add('bare');
-    }
-    measure();
-    if (skins[0] && live()) {
-      skins[0].rise = 0;
-      wake();
-      tween(1.1, k => (skins[0].rise = k), ease.pop);
-    }
-    await loadPics();
-    drawn();
-    lay();
-    FLY.hidden = false;
-    bug.x = home.clientWidth + bug.size;
-    bug.y = topOf() + innerHeight * 0.1;
-    bug.mode = 'lost';
-    wake();
-  })();
 })();

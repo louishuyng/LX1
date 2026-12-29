@@ -2,6 +2,8 @@
 
 Install Muỗi with Homebrew or download the disk image from [GitHub Releases](https://github.com/louishuyng/muoi/releases/latest). You need an Apple silicon Mac with macOS 15 or later.
 
+![After setup, open Shortcuts to review the keys that work from any app. Here Clipboard uses ⌥V.](media/steps/settings-shortcuts.webp)
+
 ## Install and launch
 
 - **Homebrew:** run the command below, then launch Muỗi from Applications.
@@ -13,14 +15,28 @@ brew install --cask louishuyng/muoi/muoi
 
 ## The first start
 
-If you haven't seen the intro on this Mac, it appears the next time you open Muỗi from Applications or with its shortcut. Press <kbd>↵</kbd> for *Next*. Press <kbd>esc</kbd> on the first screen to skip, or on a later screen to go back.
+The first time you open Muỗi from Applications or with its shortcut, press <kbd>↵</kbd> for *Next* or <kbd>⌘S</kbd> to skip setup.
 
 ![The Muỗi intro window with Next and skip.](media/steps/intro-window.webp "Press ↵ to choose your shortcut.")
 
 1. **Your shortcut.** Muỗi suggests <kbd>⌥Space</kbd>, or <kbd>⌥⇧Space</kbd> when you have Raycast or Alfred. Press any keys to change it.
 2. **Try your shortcut.** The intro window dims. Press your shortcut to bring it back and confirm that the keys reach Muỗi. Press <kbd>esc</kbd> to go back. If the shortcut does not reach Muỗi within five seconds, record new keys or try once more.
-3. **Where Muỗi may look for files.** Choose your home folder without Desktop, Documents and Downloads, all of it, only folders you choose, or nowhere. Muỗi reads names and dates, not what is inside.
-4. **Raycast.** If you have it, you can bring over quick links, snippets and scripts. See [Import from Raycast](import.md).
+3. **Leader key.** Pick the modifier for your shortcuts.
+4. **Look.** Use <kbd>←</kbd> and <kbd>→</kbd> to preview each setting. Press <kbd>↵</kbd> to move to the next one or <kbd>esc</kbd> to go back.
+
+   Choose Compact or Full, then set the window size and text size.
+
+   ![The layout preview in Look.](media/steps/look-step-1.webp "Choose how the launcher opens.")
+
+   Pick a mascot, then choose a background. Glow applies only to glass.
+
+   ![Five mascot faces in the theme picker.](media/steps/look-step-4.webp "Each mascot has its own colour palette.")
+
+   Set the icon colour, icon size and mascot motion.
+5. **Where Muỗi may look for files.** Choose your home folder without Desktop, Documents and Downloads, all of it, only folders you choose, or nowhere. Muỗi reads names and dates, not what is inside.
+6. **Suggestions.** Choose whether to show suggestions before you type.
+7. **AI connection.** Connect an account or continue without one.
+8. **Raycast.** If you have it, you can bring over quick links, snippets and scripts. See [Import from Raycast](import.md).
 
 Press <kbd>⌘S</kbd> to skip the rest at any point. Unanswered questions wait at the top of the list. To see the intro again, search for *onboarding*, or choose *general* → *show the intro again* in settings. Muỗi keeps your answers unless you change them.
 

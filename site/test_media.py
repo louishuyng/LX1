@@ -44,7 +44,18 @@ class Coverage(unittest.TestCase):
         self.assertIn("open-s.webp", issues[1])
 
     def test_readme_links_art_and_film(self):
-        text = build.read("README.md")
+        current = build.read("README.md")
+        self.assertEqual(list(media.readme(self.root, current, set(), "site/clips/open.mp4")), [])
+        self.assertIn('href="https://muoi.app/"', current)
+        required = media.ART | {"notes-vim", "uninstall"}
+        self.assertEqual(media.art_names(media.Look(current)), required)
+        for name in required:
+            self.assertIn(f'srcset="docs/media/clip-{name}-still.webp"', current)
+        for name in ("crew.png", "stack.webp", "stack-s.webp"):
+            path = "docs/media/" + name
+            self.assertIn(path, media.Look(current).loads)
+            self.assertTrue(build.read(path, raw=True))
+        text = media.gallery()
         self.assertEqual(list(media.readme(self.root, text, {"open"})), [])
         bad = text.replace("clip-open-still.webp", "clip-monitor-still.webp")
         bad += "\n[Missing](dead.md) [Broken](#does-not-exist)"
@@ -81,6 +92,9 @@ class Coverage(unittest.TestCase):
         self.assertIn("missing published video", next(media.published(self.out, "/store/tea/")))
         page.write_text('<video><source src="/tea.mp4?v=2"></video>')
         self.assertEqual(list(media.published(self.out, "/store/tea/")), [])
+        self.assertTrue(media.probe(target, sound=True))
+        shutil.copy(self.clip.with_name("guide-changelog.mp4"), target)
+        self.assertTrue(media.probe(target, sound=False))
         self.assertFalse(media.probe(target, sound=True))
         target.write_bytes(b"not a movie")
         self.assertIn("invalid local video", next(media.published(self.out, "/store/tea/")))

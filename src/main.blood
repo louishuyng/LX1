@@ -2,7 +2,14 @@
 /// with the panel hidden; SIGUSR1 shows or hides it and SIGTERM quits.
 namespace muoi
 
-const ICON_PX: u64 = 36
+test "application icons match all three row sizes at display resolution" {
+    assert app_icon_pixels(0, 1.0) == 16
+    assert app_icon_pixels(1, 1.0) == 18
+    assert app_icon_pixels(2, 1.0) == 22
+    assert app_icon_pixels(0, 2.0) == 32
+    assert app_icon_pixels(1, 2.0) == 36
+    assert app_icon_pixels(2, 2.0) == 44
+}
 const ICONS_PER_TURN: u64 = 12
 /// A hidden panel can reopen on the next turn. One icon takes about 1.2 ms.
 const ICON_BATCH: u64 = 3
@@ -142,7 +149,6 @@ fn run_job(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Mac, Board, std
             .Pin => toggle_pin(mut s, app)
             .Quit => quit_app(mut s, app, false)
             .ForceQuit => quit_app(mut s, app, true)
-            .Trash => trash_app(mut s, app)
             _ => {}
         }
     }
@@ -156,7 +162,7 @@ fn write_result(mut s: State, board: Obj, answer: str) needs { Board } {
 }
 
 /// Loads the colour icon of the selected app, or of the app a clip came from, and drops the oldest one past `COLOUR_ICONS`.
-fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>) needs { ui.WindowHost, Mac } {
+fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>, px: u64) needs { ui.WindowHost, Mac } {
     let .Some(a) = if showing_look(s) { s.apps.find_index(|app| !app.gone) } else { shown_app(s) } else { return }
     if !s.apps[a].icon.is_none() || loaded.contains(a) { return }
     if loaded.len() >= COLOUR_ICONS {
@@ -165,9 +171,9 @@ fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64
         s.apps[old].icon = ui.ImageId.none()
     }
     loaded.push(a)
-    let rgba = icon_rgba(s.apps[a].path, ICON_PX)
+    let rgba = icon_rgba(s.apps[a].path, px)
     if rgba.len() == 0 { return }
-    s.apps[a].icon = upload(mut r, rgba, ICON_PX)
+    s.apps[a].icon = upload(mut r, rgba, px)
     r.invalidate(Win.Panel)
 }
 
@@ -221,9 +227,6 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let store_dir = own_dir("store")
             let keeper_of_store = fork { run_store(home, store_dir, gets, bringing) }
             let store = StoreWire { ask: move get, news: move brought }
-            let desk = std.sync.Mutex.new(CellDesk {})
-            let bell = std.sync.Semaphore.new(0)
-            let painter = fork { draw_cells(desk, bell) }
             let looks_near = std.sync.Channel.new<NearAsk>(8)
             let stands = std.sync.Channel.new<NearNews>(8)
             let look_there = looks_near.sink()
@@ -237,6 +240,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let quick_send = quick_orders.sink()
             let system_reply = system_news.sink()
             let system_stop = std.tasks.CancelSource.new()
+            let helper = uninstall_program() ?? ""
+            let uninstall_orders = std.sync.Channel.new<UninstallOrder>(1)
+            let uninstall_news = std.sync.Channel.new<UninstallNews>(1)
+            let uninstall_send = uninstall_orders.sink()
+            let uninstall_reply = uninstall_news.sink()
+            let uninstall_dir = own_dir("uninstall")
+            let uninstaller = fork { uninstall_worker(helper, uninstall_dir, uninstall_orders, uninstall_reply, system_stop) }
+            let uninstall = UninstallWire { ask: move uninstall_send, news: move uninstall_news }
             let system_thread = fork { system_worker(system_orders, system_reply, system_stop, true) }
             let quick_thread = fork { system_worker(quick_orders, system_reply, system_stop, false) }
             let system = SystemWire { finder: move system_send, quick: move quick_send, news: move system_news }
@@ -246,23 +257,27 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let emoji_ask = emoji_asks.sink()
             let emoji_reply = emoji_replies.sink()
             let emoji_loader = fork { load_emoji(app, emoji_asks, emoji_reply) }
-            let code = run(mut current, files, programs, functions, updates, store, near, system, emoji_ask, emoji_replies, desk, bell)
+            let code = run(mut current, files, programs, functions, updates, store, near, system, uninstall, emoji_ask, emoji_replies)
+            system_stop.cancel()
+            let UninstallWire { ask: end_uninstall, news: results } = move uninstall
+            end_uninstall.close()
+            uninstaller.join_ok()
+            results.close()
+            results.release()
+            end_uninstall.release()
+            uninstall_reply.release()
+            uninstall_orders.release()
             emoji_ask.close()
             emoji_loader.join_ok()
             emoji_reply.release()
             emoji_ask.release()
             emoji_asks.release()
             emoji_replies.release()
-            desk.with { mut d => d.over = true }
-            bell.release(1)
-            painter.join_ok()
-            let _ = std.sync.Mutex.into_inner(move desk)
             close_near_wire(move near)
             reader.join_ok()
             standing_there.release()
             looks_near.release()
             let SystemWire { finder: stop_system, quick: stop_quick, news: system_results } = move system
-            system_stop.cancel()
             stop_system.close()
             stop_quick.close()
             system_thread.join_ok()
@@ -349,7 +364,7 @@ fn rescan(mut s: State, home: str, mut icons: Vec<u64>) -> bool needs { std.sys.
     true
 }
 
-/// Takes a reading when one is due, and loads the mosquito's picture for it.
+/// Takes a reading when one is due.
 fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut pending: Option<Round>) needs { Proc, std.sys.Clock, ui.WindowHost } {
     let now = std.sys.Clock.now()
     if now >= s.monitor.due {
@@ -360,20 +375,14 @@ fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut pen
         s.monitor.due = meter.at + (if s.monitor.readings == 1 { FIRST_GAP_NS } else { s.choices[EVERY] * 1_000_000_000 })
         r.invalidate(Win.Panel)
     }
-    let level = bug_level(s)
-    if s.bugs[level].is_none() {
-        s.bugs[level] = upload(mut r, bug_rgba(level, paint(s)), BUG_CELLS * BUG_CELL_PX)
-        r.invalidate(Win.Panel)
-    }
 }
 
 /// Whether the icon `next` of `all` may load now. The first list has its icons at once. The others wait while the first
-/// page of the first start shows, because macOS keeps what it reads for each, and while its cells fly.
-fn wants_icons(s: State, next: u64, all: u64) -> bool { next < all && (next < ICONS_PER_TURN || s.shown && s.start.step != StartStep.Intro && s.start.flies == 0) }
+/// page of the first start shows, because macOS keeps what it reads for each.
+fn wants_icons(s: State, next: u64, all: u64) -> bool { next < all && (next < ICONS_PER_TURN || s.shown && s.start.step != StartStep.Intro) }
 
-/// Puts on what the user picked, under the blood: the theme with its pictures, the window size around
-/// the same centre, and the list out or in.
-fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>, mut next_icon: u64) needs { ui.WindowHost } {
+/// Applies the theme and its pictures, keeping the window centred and the selection visible.
+fn change_look(mut s: State, mut icons: Vec<u64>, mut next_icon: u64) {
     let was = (win_w(s), win_h(s))
     let repaint = s.worn.theme != s.taste.theme
     s.worn = worn_look(s.taste)
@@ -383,13 +392,36 @@ fn change_look(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut icons: Vec<u64>
     if !in_settings(s) { select(mut s, s.sel) }
     else if s.settings.pane { reveal_row(mut s.settings.items, item_lay(s), s.settings.sel) }
     if !repaint { return }
-    for i in 0..BUG_LEVELS {
-        release(mut r, s.bugs[i])
-        s.bugs[i] = ui.ImageId.none()
-    }
     icons.clear()
     for row in filter(s, "") { if app_of(row) is .Some(a) { icons.push(a) } }
     next_icon = 0
+}
+
+fn first_choices(mut s: State, saved: Vec<Vec<str>>, notes: Vec<str>, start: Vec<str>) {
+    if s.choices[FILES_ASKED] != UNASKED || was_used(s, saved) { return }
+    s.choices[FILES_ASKED] = UNASKED_NEW
+    // Page is stored as an absent choice, so only seed Floating on a clean install.
+    if notes.len() == 0 && start.len() == 0 { s.choices[NOTES_AS] = 1 }
+    s.prefs_changed = true
+}
+
+test "floating notes are seeded once without changing existing page preferences" {
+    let s = notes_state()
+    first_choices(mut s, [], [], [])
+    assert opens_floating(s) && s.prefs_changed
+    assert choices_from(choice_lines(s.choices))[NOTES_AS] == 1
+    s.choices[NOTES_AS] = 0
+    s.choices = choices_from(choice_lines(s.choices))
+    first_choices(mut s, [], [], [])
+    assert !opens_floating(s)
+    let existing = notes_state()
+    first_choices(mut existing, [["saved"]], [], [])
+    assert !opens_floating(existing) && !existing.prefs_changed
+    first_choices(mut existing, [], ["sized=on"], [])
+    assert !opens_floating(existing) && existing.choices[FILES_ASKED] == UNASKED_NEW
+    let onboarded = notes_state()
+    first_choices(mut onboarded, [], [], [START_OVER])
+    assert !opens_floating(onboarded)
 }
 
 fn read_prefs(name: str) -> Vec<str> needs { Mac } {
@@ -594,7 +626,7 @@ fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str
     r.invalidate(Win.Panel)
 }
 
-fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>, desk: std.sync.Mutex<CellDesk>, bell: std.sync.Semaphore) -> u8 needs { Speaker, Keys, Ender, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, uninstall: UninstallWire, emoji_ask: std.sync.Sink<Vec<str>>, emoji_replies: std.sync.Channel<Vec<str>>) -> u8 needs { Speaker, Keys, Ender, Flags, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
     // What Muỗi writes is for this user alone.
     let _ = Mac.umask(0o077u16)
     stay_out_of_dock()
@@ -636,11 +668,15 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let uses_dir = suggestions_dir()
     s.uses.list = load_uses(uses_dir, std.sys.Clock.wall().ns / 1_000_000_000)
     s.files.roots = read_list("file-folders")
-    if s.choices[FILES_ASKED] == UNASKED && !was_used(s, [read_list("features"), read_list("choices"), read_list("keys"), read_list("look"), read_list("pins"), read_list("updates")]) { s.choices[FILES_ASKED] = UNASKED_NEW; s.prefs_changed = true }
+    let note_lines = read_list("notes")
+    let start_lines = read_list("start")
+    if s.choices[FILES_ASKED] == UNASKED {
+        first_choices(mut s, [read_list("features"), read_list("choices"), read_list("keys"), read_list("look"), read_list("pins"), read_list("updates")], note_lines, start_lines)
+    }
     let link_dir = links_dir()
     close_dir(link_dir)
     s.links.list = load_links(link_dir)
-    s.start.over = read_list("start").contains(START_OVER)
+    s.start.over = start_lines.contains(START_OVER)
     let snippet_dir = own_dir("snippets")
     close_dir(snippet_dir)
     s.snips = load_snippets(snippet_dir)
@@ -666,8 +702,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     s.improve.ai.defaults = read_ai_defaults(s.improve.saved)
     read_chat(mut s.chat, read_list("ask"))
     if s.features.contains(Feature.Improve) || s.features.contains(Feature.Ask) { load_ai_models(mut s.improve.ai) }
-    for _ in 0..BUG_LEVELS { s.bugs.push(ui.ImageId.none()) }
     s.taste = taste_from(read_prefs("look"))
+    s.translate_prefs = translate_prefs_from(read_prefs("translate"))
+    let saved_translate = translate_pref_lines(s.translate_prefs)
     if !has_font(FONT_NAME) { s.usual_font = FONT_SPARE }
     if !has_font(s.taste.font) { s.taste.font = s.usual_font.clone() }
     let saved_look = taste_lines(s.taste)
@@ -676,7 +713,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     // The first icons to load are the ones the list opens with.
     for r in s.rows { if app_of(r) is .Some(a) { icons.push(a) } }
     s.tabs = tabs_from(read_list("tabs"))
-    read_notes(mut s, read_list("notes"))
+    read_notes(mut s, note_lines)
     let grip = NoteGrip {}
     let folder_turns: u64 = 0
     let input: Option<Obj> = .None
@@ -689,6 +726,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let coloured: Vec<u64> = []
     let next_icon: u64 = 0
     let icon_colour = s.taste.icon_colour
+    let icon_px: u64 = 0
     let meter = new_meter()
     let monitor_round: Option<Round> = .None
     let vein_meter = new_meter()
@@ -700,9 +738,12 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let screen_due = 0u64
     let start_mouse = ui.app.Point { x: 0.0, y: 0.0 }
     let start_origin = s.origin
+    restore_uninstall(mut s, own_dir("uninstall"))
     let sounds = load_sounds(sounds_dir())
     let system_busy = false
+    let uninstall_busy = false
     let quick_pending = 0u64
+    let exterior = 0u32
     while r.next(mut s, shell, draw, on) {
         let pool = Mac.push_pool()
         defer Mac.pop_pool(pool)
@@ -722,8 +763,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if s.resize.active {
             if s.done || !s.shown { cancel_resize(mut s) } else {
                 let was = s.resize.preview
+                let before = s.origin
                 resize_to(mut s, mouse())
-                if s.resize.released || was != s.resize.preview {
+                if s.resize.released || was != s.resize.preview || before.x != s.origin.x || before.y != s.origin.y {
                     if s.resize.released && finish_resize(mut s) { center = save_center(s) }
                     if in_settings(s) && s.settings.pane { reveal_row(mut s.settings.items, item_lay(s), s.settings.sel) }
                     r.invalidate(Win.Panel)
@@ -779,8 +821,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             leave_access(mut s)
             s.dragging = false
             discard_dimensions(mut s)
-            if s.worn != worn_look(s.taste) { change_look(mut s, mut r, mut icons, mut next_icon) }
-            s.flow = Flow {}
+            if s.worn != worn_look(s.taste) { change_look(mut s, mut icons, mut next_icon) }
             if s.launch.len() > 0 { open_app(s.launch, "", home) }
             s.launch = ""
             if s.caps.on { s.caps.ask = CapsAsk.Check }
@@ -803,8 +844,13 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if s.start.quits { r.request_quit() }
         // An update or onboarding can also request exit after signals were drained.
         let allow_translation = !r.should_exit()
+        if allow_translation && (s.shown && !s.done || s.uninstall.status == "ack") && run_uninstall(mut s, uninstall, mut uninstall_busy) {
+            // A replacement may already occupy the path by the time a move reply arrives.
+            if s.uninstall.status == "ok" || s.uninstall.status == "partial" || s.uninstall.status == "recovery" { scan_due = true }
+            r.invalidate(Win.Panel)
+        }
+        if uninstall_busy && s.shown { link_wait = std.num.min<u64>(link_wait, 30) }
         let translate_wait = if allow_translation { run_translation(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        start_wait = std.num.min<u64>(start_wait, run_cells(mut s, mut r, desk, bell, std.sys.Clock.now()))
         run_fill_page(mut s)
         // While ⌘C is on its way for a link or a snippet, the app behind has to stay in front.
         if s.wanted && !s.bring.apply && !s.links.copying && !s.files.pick_folder && r.is_open(Win.Panel) && (s.next != View.Improve || s.improve.back || lift_text(mut s, std.sys.Clock.now())) {
@@ -815,7 +861,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             open_files(mut s, files)
             if s.next != View.Open { open_view(mut s, s.next) }
             if allow_translation && s.next == View.Translate && s.access.step == AccessStep.Idle { capture_translation(mut s) }
-            if s.notes.landing.id != 0 { let sheet = s.notes.landing.clone(); s.notes.landing = Sheet {}; show_page(mut s, sheet); s.notes.boot_page = AIMS }
+            if s.notes.landing.id != 0 { let sheet = s.notes.landing.clone(); s.notes.landing = Sheet {}; show_page(mut s, sheet) }
             if s.notes.chosen { s.notes.chosen = false; show_folder(mut s, Page.Of(Feature.Notes), Item.Folder) }
             if s.files.picked { s.files.picked = false; show_folder(mut s, Page.Of(Feature.Files), Item.AddRoot) }
             land_fill(mut s)
@@ -869,20 +915,21 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             }
             sync_hotkeys(mut s, mut r, mut saved_keys, link_dir, programs_changed)
         }
-        let poured = s.flow.kind != Pour.None
-        if s.shown && flow_to(mut s, std.sys.Clock.now()) {
-            change_look(mut s, mut r, mut icons, mut next_icon)
-            // The work above took time that the blood should not skip.
-            if s.flow.kind != Pour.None { s.flow.began = std.sys.Clock.now() - (FALL_MS * 1_000_000.0).to_u64() }
+        if s.shown && s.worn != worn_look(s.taste) {
+            change_look(mut s, mut icons, mut next_icon)
+            r.invalidate(Win.Panel)
         }
-        // The turn that ends it draws once more, or its last drops would stay on screen.
-        if poured || s.flow.kind != Pour.None { r.invalidate(Win.Panel) }
-        if !s.resize.active && run_gulp(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel) }
         if ready {
             let was = s.glass
-            if s.glass.turn(wants_glass(s) && !is_pouring(s), is_light(paint(s)), std.sys.Clock.now(), s.reduced) { dress_window(r, Win.Panel, s.glass) }
+            if s.glass.turn(wants_glass(s), is_light(paint(s)), std.sys.Clock.now(), s.reduced) { dress_window(r, Win.Panel, s.glass) }
             if s.glass != was { r.invalidate(Win.Panel) }
+            let accent = panel_glow(s)
+            if exterior != accent {
+                set_split_glow(accent != 0u32, accent)
+                exterior = accent
+            }
         }
+        run_mascot(mut s, mut r)
         if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
         if s.taste_changed {
             s.taste_changed = false
@@ -908,11 +955,21 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             s.prefs_changed = false
             save_prefs("features", mut saved_features, feature_lines(s.features))
             save_prefs("choices", mut saved_choices, choice_lines(s.choices))
+            save_prefs("translate", mut saved_translate, translate_pref_lines(s.translate_prefs))
         }
         if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter, mut monitor_round) } else { monitor_round = .None }
         let vein_wait = if ready && !s.resize.active { run_veins(mut s, mut r, mut vein_meter, mut vein_round) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        if ready && s.flow.kind == Pour.None && !s.gulp.moves { run_icons(mut s, mut r) }
-        if icon_colour != s.taste.icon_colour {
+        if ready { run_icons(mut s, mut r) }
+        let px = if r.window(Win.Panel) is .Some(panel) { app_icon_pixels(s.taste.icon_size, panel.scale) } else { icon_px }
+        if px != icon_px || icon_colour != s.taste.icon_colour {
+            if px != icon_px {
+                for a in coloured {
+                    release(mut r, s.apps[a].icon)
+                    s.apps[a].icon = ui.ImageId.none()
+                }
+                coloured.clear()
+                icon_px = px
+            }
             icon_colour = s.taste.icon_colour
             // Refresh both samples in the first batch, ahead of the rest of the app list.
             for a in preview_apps(s, 2) {
@@ -922,8 +979,8 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             }
             next_icon = 0
         }
-        if ready && s.shown && (icon_colour == 1 || s.view == View.Clipboard) { load_colour(mut s, mut r, mut coloured) }
-        let picturing = ready && s.flow.kind == Pour.None && load_pic(mut s, mut r)
+        if ready && s.shown && (icon_colour == 1 || s.view == View.Clipboard) { load_colour(mut s, mut r, mut coloured, icon_px) }
+        let picturing = ready && load_pic(mut s, mut r)
         if !ready && r.is_open(Win.Panel) {
             // The first panel is not one that turns to glass.
             let _ = s.glass.turn(wants_glass(s), is_light(paint(s)), std.sys.Clock.now(), true)
@@ -933,16 +990,15 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             say_it_runs(mut s.update)
             let _ = r.send(mut s, Win.Panel, .Boot, on)
             ready = true
-        } else if ready && wants_icons(s, next_icon, icons.len()) && (s.flow.kind == Pour.None && !is_pouring(s) || next_icon < ICONS_PER_TURN) {
-            // Under the blood only the icons in view, so that it keeps its pace.
+        } else if ready && wants_icons(s, next_icon, icons.len()) {
             {
                 let end = std.num.min<u64>(icons.len(), next_icon + ICON_BATCH)
                 for k in next_icon..end {
                     let a = icons[k]
-                    let rgba = icon_rgba(s.apps[a].path, ICON_PX)
+                    let rgba = icon_rgba(s.apps[a].path, icon_px)
                     if rgba.len() == 0 { continue }
                     release(mut r, s.apps[a].dither)
-                    s.apps[a].dither = upload(mut r, list_icon_pixels(move rgba, ICON_PX, paint(s), icon_colour), ICON_PX)
+                    s.apps[a].dither = upload(mut r, list_icon_pixels(move rgba, icon_px, paint(s), icon_colour), icon_px)
                 }
                 next_icon = end
             }
@@ -956,7 +1012,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
         if monitor_round is .Some(_) { link_wait = std.num.min<u64>(link_wait, 1) }
         link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(ext_wait, fn_wait))
-        let wait = if busy || drawing || s.done || s.flow.kind != Pour.None || s.gulp.moves || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let wait = if busy || drawing || s.done || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
     }
     finish_ended_translation(mut s, true)
@@ -1049,14 +1105,33 @@ test "monitor focus is not invented on a first open or carried across a real hid
     }
 }
 
-test "on the first page and in flight only the icons of the first list load, and the others right after" {
+test "a size commit keeps a pending theme for the same turn and preserves search" {
+    for reduced in [false, true] {
+        let s = test_state(["Mail", "Maps"])
+        s.shown = true
+        s.reduced = reduced
+        open_view(mut s, View.Open)
+        on(mut s, .Query("ma"), mut ui.Cmds.new<Msg>())
+        select(mut s, 1)
+        assert s.sel == 1
+        let icons: Vec<u64> = []
+        let next: u64 = 2
+        s.taste.theme = (s.worn.theme + 1) % THEMES.len()
+        commit_size(mut s, PanelSize { w: 574, h: 520 })
+        assert s.worn != worn_look(s.taste)
+        change_look(mut s, mut icons, mut next)
+        assert s.worn == worn_look(s.taste) && next == 0 && icons.len() == 2
+        assert s.query == "ma" && s.sel == 1 && !s.rolled && s.taste_changed
+    }
+}
+
+test "only the first list loads during the intro and the remaining icons can load immediately after" {
     let s = test_state([])
     s.shown = false
     assert wants_icons(s, 0, 40) && !wants_icons(s, ICONS_PER_TURN, 40)
     s.shown = true
-    for (step, flies, all) in [(StartStep.Off, 0u64, true), (StartStep.Intro, 0, false), (StartStep.Key, 0, true), (StartStep.Dark, 0, true), (StartStep.Files, 0, true), (StartStep.Off, 1, false), (StartStep.Off, 900, false)] {
+    for (step, all) in [(StartStep.Intro, false), (StartStep.Off, true), (StartStep.Key, true), (StartStep.Dark, true), (StartStep.Works, true), (StartStep.Lost, true), (StartStep.Look, true), (StartStep.Files, true), (StartStep.Raycast, true)] {
         s.start.step = step
-        s.start.flies = flies
         for next in 0..ICONS_PER_TURN { assert wants_icons(s, next, 40) }
         assert wants_icons(s, ICONS_PER_TURN, 40) == all && !wants_icons(s, 40, 40)
     }

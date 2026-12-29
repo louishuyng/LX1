@@ -58,7 +58,7 @@ def draw(screen, name=""):
     if kind == "form":
         keys = "esc back · ↵ %s" % words(screen.get("send"))
     else:
-        first = "%s %s · " % ("⇥" if kind == "type" else "↵", words(actions[0].get("title"))) if actions else ""
+        first = "%s %s · " % ("Tab" if kind == "type" else "↵", words(actions[0].get("title"))) if actions else ""
         keys = ("⌘K actions · " if len(actions) > 1 else "") + first + "esc back"
     crumb = ("<b>%s</b> › " % esc(name.lower()) if name else "") + esc(title)
     return ('<div class="ground" role="img" aria-label="Muỗi shows %s."><div class="panel %s" aria-hidden="true"><div class="ph">%s</div>'

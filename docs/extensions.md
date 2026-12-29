@@ -10,6 +10,8 @@ See [the Hello example](#start-with-one-file) for the fields in `muoi.json` and 
 
 ## Start with one file
 
+![The finished Hello extension displays From Python.](media/steps/extension-hello-page.webp)
+
 1. In Muỗi, press <kbd>⌘,</kbd> for settings. Select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*. Muỗi creates `~/.config/muoi/extensions` if needed and opens it.
 2. Make a folder named `hello` in it, with this `muoi.json`:
 
@@ -37,8 +39,6 @@ See [the Hello example](#start-with-one-file) for the fields in `muoi.json` and 
 
 5. Press <kbd>↵</kbd> to allow the command you just wrote, or <kbd>Esc</kbd> to go back. When you allow it, the page shows the heading *Hello* and the line *From Python.*
 
-   ![The example page has a Hello heading and the line From Python.](media/steps/extension-hello-page.webp "The example Hello page reads ‘From Python.’")
-
 `/usr/bin/python3` needs Apple's Command Line Tools. `/usr/bin/ruby` comes with macOS.
 
 | In `muoi.json` | Meaning |
@@ -58,11 +58,15 @@ What it saves belongs in the folder that `MUOI_DATA` names in its environment: `
 
 From the repository root, run `make try id=my-tool` for an extension you wrote in `extensions/my-tool`. This creates a link under `~/.config/muoi/extensions`. It will not replace an existing folder or link.
 
+![Example review: Hello asks to run /usr/bin/python3 hello.py. Check the path before you approve.](media/steps/extension-hello-trust.webp)
+
 Open Muỗi, type the extension title and check the command and folder before allowing it. Edit the program, close the extension and open it again. Muỗi checks the extension files and asks again if they changed. Keep saved data in `MUOI_DATA`, outside the linked folder.
 
 Before submitting, run `make check-extension id=my-tool`. This checks the package, not the interaction you just tried.
 
 ## Debug it
+
+![A page response in Muỗi. This Python example displays Hello and From Python.](media/steps/extension-hello-page.webp)
 
 From the repository root, replay a selection in the sample program:
 
@@ -78,11 +82,15 @@ Write one JSON object per line to standard output and flush it. Send diagnostics
 
 For a local extension, set `muoi` to 1, match `id` to the folder name, give it a nonblank `title` and supply a nonempty `run` array. The first entry names the program. Each remaining entry is one argument. No shell expands them. The local reader accepts a manifest up to 65,536 bytes. `about` is optional locally.
 
+![The titles in the Extensions list come from each manifest. Blood Rush appears above Homebrew and Ports.](media/steps/extension-find.webp)
+
 See [Hello](#start-with-one-file) for a working manifest. For the store, include `about`, `version`, `author`, `license`, `category`, `words`, `uses` and `from` as shown in [Files](publish-an-extension.md#files). Check the [store rules](publish-an-extension.md#rules) for field limits and allowed commands.
 
 ## What Muỗi sends
 
 One object a line, on standard input.
+
+![Submitting this review form sends the comment and verdict to the extension.](media/steps/extension-form.webp)
 
 | Line | When |
 |---|---|
@@ -105,7 +113,18 @@ Send this list, then type `5000` in Muỗi to find the `5000 node` row.
 ![The 5000 node row is selected, with 127.0.0.1 and a new tag.](media/steps/extension-list.webp "The example list is filtered to port 5000.")
 
 ```json
-{"show":"list","id":"all","title":"ports","items":[{"id":"1","title":"5000 node","note":"127.0.0.1","tag":"new"}],"actions":[{"id":"read","title":"read"},{"id":"stop","title":"stop…"}]}
+{
+  "show": "list",
+  "id": "all",
+  "title": "ports",
+  "items": [
+    { "id": "1", "title": "5000 node", "note": "127.0.0.1", "tag": "new" }
+  ],
+  "actions": [
+    { "id": "read", "title": "read" },
+    { "id": "stop", "title": "stop…" }
+  ]
+}
 ```
 
 `note` is muted text after the title, and `tag` is one word at the right edge. Muỗi searches the items itself, so typing never waits for you.
@@ -117,7 +136,13 @@ Send this page to show a heading and body text above a table with the process nu
 ![The node heading and Markdown text sit above a table showing process 833.](media/steps/extension-page.webp "The example page displays Markdown and a process fact.")
 
 ```json
-{"show":"page","title":"node","text":"# node\n\nMarkdown.","facts":[{"name":"process","value":"833"}],"actions":[{"id":"stop","title":"stop…"}]}
+{
+  "show": "page",
+  "title": "node",
+  "text": "# node\n\nMarkdown.",
+  "facts": [{ "name": "process", "value": "833" }],
+  "actions": [{ "id": "stop", "title": "stop…" }]
+}
 ```
 
 `facts` is a table under the text. The first three always show, and the first five in a larger window.
@@ -129,7 +154,20 @@ Send this form to collect a comment and a verdict. Type a comment, then press <k
 ![The form shows Looks good. in the comment field and approve selected as the verdict.](media/steps/extension-form.webp "The example form is filled in but has not been submitted.")
 
 ```json
-{"show":"form","title":"new","send":"post","fields":[{"id":"text","label":"comment"},{"id":"kind","label":"verdict","options":["comment","approve"],"value":"approve"}]}
+{
+  "show": "form",
+  "title": "new",
+  "send": "post",
+  "fields": [
+    { "id": "text", "label": "comment" },
+    {
+      "id": "kind",
+      "label": "verdict",
+      "options": ["comment", "approve"],
+      "value": "approve"
+    }
+  ]
+}
 ```
 
 A field with a nonempty `options` list is a choice. A field without choices takes one line of text.
@@ -141,7 +179,17 @@ Send this test and start typing `river stone quiet` in Muỗi. The first letter 
 ![In a 30-second typing test, river is complete and stone quiet remains.](media/steps/extension-type.webp "The example typing exercise shows progress after the first word.")
 
 ```json
-{"show":"type","id":"test","title":"30 seconds","text":"river stone quiet","seconds":30,"actions":[{"id":"again","title":"new words"},{"id":"modes","title":"choose a length"}]}
+{
+  "show": "type",
+  "id": "test",
+  "title": "30 seconds",
+  "text": "river stone quiet",
+  "seconds": 30,
+  "actions": [
+    { "id": "again", "title": "new words" },
+    { "id": "modes", "title": "choose a length" }
+  ]
+}
 ```
 
 Muỗi draws the text and checks each letter itself, so no key waits for you. The clock starts at the first key. `seconds` is 10 to 600, or 0 for no clock. The screen is over when the time is up or the last letter is typed, and then you get one line:
@@ -155,16 +203,20 @@ Muỗi draws the text and checks each letter itself, so no key waits for you. Th
 
 - Speed in words a minute is `right / 5` divided by the minutes. Muỗi shows the same number during the test.
 - Answer `typed` with a screen, which takes the place of this one. If the user leaves before the end, you get no `typed`.
-- Letters search nothing here. <kbd>⇥</kbd> does the first action, and <kbd>↵</kbd> does nothing until the screen is over. The other actions have their usual keys.
+- Letters search nothing here. <kbd>Tab</kbd> does the first action, and <kbd>↵</kbd> does nothing until the screen is over. The other actions have their usual keys.
 - Send words that a plain Latin keyboard can type, on one line. Muỗi turns input methods such as Telex off here, and refuses a line break or a tab.
 - When a new screen opens on top and the user comes back, the test starts over.
 - An older Muỗi refuses this screen, so write the first version that has it in `from`.
 
 ### Actions
 
-A list, a page and a text to type take up to nine actions, and <kbd>⌘K</kbd> lists them. The first one is <kbd>↵</kbd> (<kbd>⇥</kbd> on a text to type), the second <kbd>⌘↵</kbd>, and the ones after that <kbd>⌥⌘3</kbd> to <kbd>⌥⌘9</kbd>. End the title of an action that asks again with `…`.
+A list, a page and a text to type take up to nine actions, and <kbd>⌘K</kbd> lists them. The first one is <kbd>↵</kbd> (<kbd>Tab</kbd> on a text to type), the second <kbd>⌘↵</kbd>, and the ones after that <kbd>⌥⌘3</kbd> to <kbd>⌥⌘9</kbd>. End the title of an action that asks again with `…`.
+
+![With jq selected in Homebrew, press ⌘K to list its actions.](media/steps/homebrew-list.webp)
 
 ### Something to do
+
+![Ports lists a node process on port 5000. A copy request can put the address on the clipboard.](media/steps/extension-list.webp)
 
 | Line | What Muỗi does |
 |---|---|
@@ -175,6 +227,8 @@ A list, a page and a text to type take up to nine actions, and <kbd>⌘K</kbd> l
 
 ## Which screen goes where
 
+![The confirmation form opens above the Ports list. Esc returns to the list.](media/steps/ports-confirm.webp)
+
 - The first screen after a *pick* or a *send* opens on top. <kbd>esc</kbd> goes back to the one before it, at once.
 - Any other screen takes the place of the one on top. Use this to show progress, or to update a list.
 - A screen with the `id` of an earlier one takes the place of that one and closes what was above it. Use this to go back to the list after an item was deleted.
@@ -182,6 +236,8 @@ A list, a page and a text to type take up to nine actions, and <kbd>⌘K</kbd> l
 ## Limits
 
 Muỗi ends a program that takes too long or sends too long a line. It refuses a screen that breaks another limit and keeps the one before it. Both times it says why.
+
+![A typing screen shows river completed and stone quiet still to type. The text limit applies to the whole exercise.](media/steps/extension-type.webp)
 
 - **Five seconds** for an answer. If the work takes longer, first show a page that says so.
 - **1,000 items** in a list, and **1 MB** in a line.
@@ -193,6 +249,8 @@ When the program fails, Muỗi shows the last line of its standard error. A line
 ## What an extension may do
 
 It runs as you, so it can read your files and go online, as any program you start. Install only what you trust.
+
+![The Hello prompt offers Run it and Back. Choose Back if you do not trust the program.](media/steps/extension-hello-trust.webp)
 
 - Muỗi shows the command and asks before the first run, and again after any file in the folder changed. Keep what your program saves in `MUOI_DATA`, or Muỗi asks every time. For an extension from the store, the install is your yes. Its updates do not ask, unless they start another program or say that they use more.
 - It gets none of the permissions you gave Muỗi, such as Accessibility. macOS asks for it by its own name.

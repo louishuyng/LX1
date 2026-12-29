@@ -5,11 +5,7 @@ namespace muoi
 /// One try at a text. `at`: the byte of the next letter. `hits`: whether each typed letter was right.
 /// `keys`: letters typed, those taken back too. `began` is 0 until the main loop starts the clock.
 /// `speed`: right words a minute at the last whole second. `told`: the program knows the result.
-pub struct TypeRun { at: u64 = 0, hits: Vec<bool> = [], keys: u64 = 0, began: u64 = 0, ms: u64 = 0, speed: u64 = 0, falls: Vec<TypeFall> = [], over: bool = false, told: bool = false }
-
-/// The drop that a wrong letter at byte `at` lets go. `way`: how far it is, up to 1.
-@derive(Copy)
-pub struct TypeFall { at: u64, began: u64 = 0, way: f32 = 0.0 }
+pub struct TypeRun { at: u64 = 0, hits: Vec<bool> = [], keys: u64 = 0, began: u64 = 0, ms: u64 = 0, speed: u64 = 0, over: bool = false, told: bool = false }
 
 /// Letters of one row in one ink, up to byte `to`.
 @derive(Copy, Eq)
@@ -23,12 +19,9 @@ const LEAST_SECONDS: u64 = 10
 const MOST_SECONDS: u64 = 600
 /// A word, as every typing test counts it.
 const WORD_LETTERS: u64 = 5
-const TYPE_FALL_MS: f32 = 620.0
-const MOST_FALLS: u64 = 6
 const TYPE_TURN_MS: u64 = 16
 /// Turns of the main loop that ask for the keyboard once a typing screen is there.
 const SEAT_TURNS: u64 = 3
-const TYPE_STEP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.09, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.09, bounce: 0.0 } }
 const LEVEL_H: f32 = 22.0
 const TYPE_X: f32 = 8.0
 
@@ -81,10 +74,6 @@ fn TypeRun.write(mut run: TypeRun, text: str, typed: str) {
         let end = letter_end(typed, k)
         let next = letter_end(text, run.at)
         let hit = typed[k..end] == text[run.at..next]
-        if !hit {
-            if run.falls.len() == MOST_FALLS { let _ = run.falls.remove(0) catch { std.NotFound => return } }
-            run.falls.push(TypeFall { at: run.at })
-        }
         run.hits.push(hit)
         run.keys += 1
         run.at = next
@@ -121,13 +110,7 @@ fn TypeRun.turn_to(mut run: TypeRun, text: str, seconds: u64, now: u64, reduced:
     if run.at >= text.len() { run.over = true }
     let ticks = run.ms / 1000 != was
     if ticks { run.speed = words_a_minute(run.right(), run.ms) }
-    let falling = run.falls.len() > 0
-    for i in 0..run.falls.len() {
-        if run.falls[i].began == 0 { run.falls[i].began = now }
-        run.falls[i].way = (now - run.falls[i].began).to_f32() / 1_000_000.0 / TYPE_FALL_MS
-    }
-    run.falls.retain(|f| f.way < 1.0 && !reduced)
-    ticks || falling || run.over || !reduced && seconds > 0
+    ticks || run.over || !reduced && seconds > 0
 }
 
 /// How much is left, from 1 to 0: of the time, or of the text when there is no clock.
@@ -138,20 +121,16 @@ fn typed_line(screen: str, run: TypeRun, text: str) -> str {
     "{\"on\":\"typed\",\"screen\":${json_quote(screen)},\"ms\":${std.num.max<u64>(run.ms, 1)},\"right\":$right,\"wrong\":${run.hits.len() - right},\"keys\":${run.keys},\"done\":${run.at >= text.len()}}\n"
 }
 
-/// Moves the clock of the screen on top. When it is over the blood falls, and the program hears of it
-/// once the text is covered, so that its answer comes out from under the blood.
+/// Send the result on the turn that ends the run.
 fn run_type(mut s: State, now: u64) -> bool {
     let .Some(pane) = ext_type(s) else { return false }
     let .Type { text, seconds, .. } = pane.screen else { return false }
     let run = pane.typing.clone()
     let changed = run.turn_to(text, seconds, now, s.reduced)
-    if run.over && !pane.typing.over {
+    let tells = run.ends()
+    if tells {
         s.menu = Menu {}
         s.cue = .Some(Cue.Done)
-        if !s.reduced { s.flow = Flow { kind: Pour.Bath } }
-    }
-    let tells = run.ends() && (s.flow.kind != Pour.Bath || s.flow.covered)
-    if tells {
         run.told = true
         tell_extension(mut s, typed_line(ext_id(pane.screen), run, text), true)
         // Nobody picked anything, so the answer takes the place of this screen.
@@ -168,7 +147,6 @@ fn type_wait(s: State) -> Option<u64> {
     let run = pane.typing
     if s.ext.unseated > 0 { return .Some(4) }
     if run.keys == 0 || run.told { return .None }
-    if run.over { return .Some(4) }
     .Some(if seconds > 0 { std.num.min<u64>(TYPE_TURN_MS, seconds * 1000 - run.ms) } else { TYPE_TURN_MS })
 }
 
@@ -282,20 +260,15 @@ fn draw_ext_type(s: State, pane: ExtPane, lk: Look, mut v: ui.View<Msg>) {
             v.list("over", strip(h), slid(shown)) { mut v =>
                 v.stack("in", strip(h + shown.shift)) { mut v =>
                     v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { draw_type_row(seat.i, text, rows[seat.i], run, line, f, lk, mut v) } }
-                    for fall in run.falls {
-                        let r = type_row(rows, fall.at)
-                        let x = TYPE_X + v.measure_text(text[rows[r].0..fall.at], f) + em / 2.0
-                        draw_type_fall(fall, x, r.to_f32() * line - shown.base + under_letter(line, pt), line, lk, mut v)
-                    }
                     if !run.over {
-                        let x = TYPE_X + v.measure_text(text[rows[row].0..run.at], f) + em / 2.0
-                        let y = row.to_f32() * line
-                        if !s.reduced {
-                            x = v.spring("cx${s.slide.run}", x, TYPE_STEP)
-                            y = v.spring("cy${s.slide.run}", y, TYPE_STEP)
+                        let x = TYPE_X + v.measure_text(text[rows[row].0..run.at], f)
+                        let y = row.to_f32() * line - shown.base + (line + pt) / 2.0 + 2.0
+                        v.col("caret", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: std.num.max<f32>(0.0, y) } }) { mut v =>
+                            v.decorative()
+                            v.canvas_static("c", ui.Size { w: em, h: 2.0 }) { mut cx =>
+                                cx.line(ui.canvas.Pt.new(0.0, 1.0), ui.canvas.Pt.new(em, 1.0), ui.canvas.StrokeStyle { width: 2.0, ink: c(lk.p.accent) })
+                            }
                         }
-                        y += under_letter(line, pt) - shown.base
-                        type_mark("caret", x - DROP_X, y - DROP_TIP - 1.0, ui.Size { w: 2.0 * DROP_X, h: 2.0 * DROP_TIP }, mut v) { mut cx => draw_drop(mut cx, DROP_TIP + 1.0, 0.0, line, c(lk.p.accent)) }
                     }
                 }
             }
@@ -316,16 +289,6 @@ fn draw_ext_type(s: State, pane: ExtPane, lk: Look, mut v: ui.View<Msg>) {
     }
 }
 
-/// Where the drop hangs in a row `line` high.
-fn under_letter(line: f32, pt: f32) -> f32 { line / 2.0 + pt * 0.5 + DROP_TIP }
-
-fn type_mark(key: str, x: f32, y: f32, size: ui.Size, mut v: ui.View<Msg>, paint: (mut ui.canvas.Ctx) -> ()) {
-    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.num.max<f32>(0.0, x), top: std.num.max<f32>(0.0, y) } }) { mut v =>
-        v.decorative()
-        v.canvas_static("c", size, paint)
-    }
-}
-
 fn draw_type_row(i: u64, text: str, row: (u64, u64), run: TypeRun, h: f32, f: ui.Font, lk: Look, mut v: ui.View<Msg>) {
     v.row("r$i", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, pad: ui.Insets { left: TYPE_X } }) { mut v =>
         for p in type_parts(text, row, run) {
@@ -338,26 +301,13 @@ fn draw_type_row(i: u64, text: str, row: (u64, u64), run: TypeRun, h: f32, f: ui
     }
 }
 
-/// The blood that is left, along the top. Without motion it keeps its length and only pales.
+/// Remaining time or text. With Reduce Motion the line fades instead of shrinking.
 fn draw_level(left: f32, w: f32, reduced: bool, lk: Look, mut v: ui.View<Msg>) {
     let ink = if reduced { lk.tint(lk.p.accent, left) } else { c(lk.p.accent) }
     let end = if reduced { w - 4.0 } else { 4.0 + (w - 8.0) * left }
     v.canvas_static("level", ui.Size { w, h: LEVEL_H }) { mut cx =>
         if left <= 0.0 { return }
         cx.line(pt(3.0, 4.0), pt(end, 4.0), ui.canvas.StrokeStyle { width: 3.0, ink, caps: ui.CAP_ROUND })
-        if !reduced { cx.line(pt(end - 0.05, 4.6), pt(end + 0.05, 4.6), ui.canvas.StrokeStyle { width: 6.4, ink, caps: ui.CAP_ROUND }) }
-    }
-}
-
-/// A small drop with a thread behind it, thinner the further it is.
-fn draw_type_fall(fall: TypeFall, x: f32, y: f32, line: f32, lk: Look, mut v: ui.View<Msg>) {
-    let way = fall.way
-    let far = 1.3 * line * way * way
-    let ink = lk.fading(way * way)
-    type_mark("f${fall.at}", x - 5.0, y - DROP_TIP, ui.Size { w: 10.0, h: 1.5 * line }, mut v) { mut cx =>
-        let r = 2.2 * (1.0 - 0.45 * way)
-        cx.line(pt(5.0, 3.0 + far * 0.55), pt(5.0, 3.0 + far), ui.canvas.StrokeStyle { width: 0.8 * r, ink, caps: ui.CAP_ROUND })
-        cx.line(pt(4.95, 3.0 + far), pt(5.05, 3.0 + far), ui.canvas.StrokeStyle { width: 2.0 * r, ink, caps: ui.CAP_ROUND })
     }
 }
 
@@ -369,7 +319,6 @@ fn typing_state(line: str) -> State {
     let cmds = ui.Cmds.new<Msg>()
     open_extension(mut s, 0, mut cmds)
     hear_lines(mut s, [line.clone()])
-    s.flow = Flow {}
     s.ext.asks = []
     s.ext.unseated = 0
     s
@@ -399,7 +348,8 @@ test "right and wrong letters count as they stand, spaces too, and ⌫ keeps the
     let run = TypeRun {}
     run.write("ab cd ef", "ab")
     run.write("ab cd ef", " x")
-    assert run.right() == 3 && run.hits.len() == 4 && run.keys == 4 && run.falls.len() == 1
+    assert run.right() == 3 && run.hits == [true, true, true, false] && run.keys == 4
+    assert !run.turn_to("ab cd ef", 0, SECOND_NS, false)
     run.rub("ab cd ef", false)
     run.write("ab cd ef", "cd_")
     assert run.right() == 5 && run.hits == [true, true, true, true, true, false] && run.keys == 7
@@ -433,20 +383,16 @@ test "the clock starts at the first key and ends on time" {
     assert typed_on(s).keys == 2
 }
 
-test "the program hears of the result once, under the blood, and its page takes the screen's place" {
+test "the program hears the result once on timeout and its page replaces the text" {
     let s = typing_state(TYPE_LINE)
     let cmds = ui.Cmds.new<Msg>()
     type_keys(mut s, "ab_")
     let _ = run_type(mut s, SECOND_NS)
-    let _ = run_type(mut s, 31 * SECOND_NS)
-    assert s.flow.kind == Pour.Bath && told_ext(mut s) == ""
-    // The text is not covered yet: nothing may take the answer's turn.
-    on(mut s, .Complete, mut cmds)
-    assert told_ext(mut s) == "" && !s.ext.waits
-    assert flow_to(mut s, 31 * SECOND_NS) == false && flow_to(mut s, 32 * SECOND_NS)
-    let _ = run_type(mut s, 32 * SECOND_NS)
+    assert run_type(mut s, 31 * SECOND_NS)
+    assert typed_on(s).told && type_wait(s) is .None && s.ext.waits && s.ext.asks.len() == 1
     assert told_ext(mut s) == "{\"on\":\"typed\",\"screen\":\"test\",\"ms\":30000,\"right\":2,\"wrong\":1,\"keys\":3,\"done\":false}"
-    for i in 33..40u64 { let _ = run_type(mut s, i * SECOND_NS) }
+    on(mut s, .Complete, mut cmds)
+    for i in 32..40u64 { assert !run_type(mut s, i * SECOND_NS) }
     assert told_ext(mut s) == "" && s.ext.waits
     hear_lines(mut s, ["{\"show\":\"page\",\"id\":\"result\",\"title\":\"result\",\"actions\":[{\"id\":\"again\",\"title\":\"again\"}]}"])
     assert s.ext.panes.len() == 1 && ext_word(s) == "result"
@@ -456,7 +402,7 @@ test "the program hears of the result once, under the blood, and its page takes 
     assert s.ext.panes.len() == 2 && typed_on(s).keys == 0
 }
 
-test "a text without a clock ends at its last letter, and without motion no blood falls" {
+test "with reduced motion an untimed text sends its result once at the last letter" {
     let s = typing_state("{\"show\":\"type\",\"title\":\"a\",\"text\":\"ab\"}")
     s.reduced = true
     type_keys(mut s, "a")
@@ -466,15 +412,16 @@ test "a text without a clock ends at its last letter, and without motion no bloo
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Ext(.Rub(false)), mut cmds)
     let _ = run_type(mut s, 2 * SECOND_NS)
-    assert s.flow.kind == Pour.None && ext_hint(s) == "done"
+    assert typed_on(s).told && type_wait(s) is .None && ext_hint(s) == "done"
     assert told_ext(mut s) == "{\"on\":\"typed\",\"screen\":\"\",\"ms\":1000,\"right\":2,\"wrong\":0,\"keys\":2,\"done\":true}"
+    assert !run_type(mut s, 3 * SECOND_NS) && told_ext(mut s) == ""
 }
 
 test "on a typing screen letters search nothing, tab does the first action and esc leaves" {
     let s = typing_state(TYPE_LINE)
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Query("/"), mut cmds)
-    assert s.query == "" && typed_on(s).keys == 1 && ext_hints(s) == "⌘K actions · ⇥ new words · esc back"
+    assert s.query == "" && typed_on(s).keys == 1 && ext_hints(s) == "⌘K actions · Tab new words · esc back"
     on(mut s, .Open, mut cmds)
     assert told_ext(mut s) == ""
     on(mut s, .Complete, mut cmds)

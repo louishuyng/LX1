@@ -1,0 +1,272 @@
+namespace muoi
+
+fn uninstall_example() -> State {
+    let s = test_state([])
+    s.shown = true
+    s.uninstall = Uninstall { open: true, name: "Fieldnote", path: "/Applications/Fieldnote.app", bundle: "dev.example.fieldnote", status: "ready", token: "snapshot", sizes: [1024, 512, -1, 0, -1, 12] }
+    s
+}
+
+test "uninstall recovery requires explicit dismissal" {
+    let s = uninstall_example()
+    let cmds = ui.Cmds.new<Msg>()
+    s.uninstall.status = "recovery"
+    for msg in [Msg.Focus(false), Msg.Toggle] {
+        assert !act_uninstall(mut s, msg, mut cmds)
+        assert s.uninstall.open && s.uninstall.status == "recovery"
+    }
+    assert act_uninstall(mut s, .Escape, mut cmds)
+    assert !s.uninstall.open
+}
+
+test "uninstall selects only available files and rejects old confirmations" {
+    let s = uninstall_example()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.uninstall.mask == 0 && uninstall_total(s.uninstall) == 1024
+    act_uninstall(mut s, uninstall_action(s, .Check(0)), mut cmds)
+    assert s.uninstall.picked == 21 && s.uninstall.mask == 0 && s.uninstall.reviewed == 0
+    assert uninstall_total(s.uninstall) == 1548
+    let old = uninstall_action(s, .Check(0))
+    act_uninstall(mut s, uninstall_action(s, .Check(0)), mut cmds)
+    act_uninstall(mut s, old, mut cmds)
+    assert s.uninstall.picked == 0
+    act_uninstall(mut s, uninstall_action(s, .Check(1)), mut cmds)
+    assert s.uninstall.status == "ready" && s.uninstall.picked == 1 && uninstall_total(s.uninstall) == 1536
+    act_uninstall(mut s, uninstall_action(s, .Check(2)), mut cmds)
+    assert s.uninstall.picked == 1 && s.uninstall.reviewed == 0
+    act_uninstall(mut s, uninstall_action(s, .Check(5)), mut cmds)
+    act_uninstall(mut s, uninstall_action(s, .Check(1)), mut cmds)
+    assert s.uninstall.picked == 16 && s.uninstall.mask == 0
+    act_uninstall(mut s, uninstall_action(s, .Check(0)), mut cmds)
+    assert s.uninstall.picked == 21 && uninstall_total(s.uninstall) == 1548
+    act_uninstall(mut s, uninstall_action(s, .Review(1)), mut cmds)
+    let stale = uninstall_action(s, .Move(1))
+    act_uninstall(mut s, .Escape, mut cmds)
+    assert s.uninstall.status == "ready" && s.uninstall.picked == 21
+    act_uninstall(mut s, uninstall_action(s, .Check(0)), mut cmds)
+    assert s.uninstall.picked == 0 && s.uninstall.mask == 0
+    act_uninstall(mut s, uninstall_action(s, .Review(1)), mut cmds)
+    act_uninstall(mut s, stale, mut cmds)
+    assert s.uninstall.status == "confirm"
+    act_uninstall(mut s, .Focus(false), mut cmds)
+    assert !s.uninstall.open
+}
+
+test "uninstall requires command return after review and keeps moving on blur" {
+    let s = uninstall_example()
+    provide { ui.WindowHost } {
+        let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        scene.input_with(mut s, .Focus { id: uninstall_id() }, draw_panel, sent_on)
+        let _ = shell.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 9, b: 0, t_ns: 5 }, mut scene, mut s, draw_panel, sent_on)
+        assert s.uninstall.row == 1
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        let _ = shell.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 32, b: 0, t_ns: 5 }, mut scene, mut s, draw_panel, sent_on)
+        assert s.uninstall.status == "ready" && s.uninstall.picked == 1 && s.uninstall.reviewed == 0
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        let _ = shell.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 13, b: 0, t_ns: 5 }, mut scene, mut s, draw_panel, sent_on)
+        assert s.uninstall.status == "confirm"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        let _ = shell.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 13, b: 0, t_ns: 5 }, mut scene, mut s, draw_panel, sent_on)
+        assert s.uninstall.status == "confirm"
+        let _ = shell.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1 | ui.engine.MOD_REPEAT, a: 13, b: 0, t_ns: 5 }, mut scene, mut s, draw_panel, sent_on)
+        assert s.uninstall.status == "confirm"
+        let _ = shell.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 13, b: 0, t_ns: 5 }, mut scene, mut s, draw_panel, sent_on)
+        assert s.uninstall.status == "move"
+        s.uninstall.status = "moving"
+        assert !act_uninstall(mut s, .Focus(false), mut ui.Cmds.new<Msg>())
+        assert s.uninstall.status == "moving" && s.uninstall.open
+    }
+}
+
+test "uninstall pointer selects a row and reviews before moving" {
+    provide { ui.WindowHost } {
+        let s = uninstall_example()
+        s.worn.window = 0
+        s.uninstall.sizes = [1024, 512, 1, 0, 1, 12]
+        let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let shell = ui.Window.headless(.Dark)
+        let id = uninstall_id()
+        let right = win_w(s)
+        for target in [id.child("files-list").child("row5"), id.child("buttons").child("review"), id.child("buttons").child("move")] {
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+            let .Some(r) = scene.rect_of(target) else { assert false; return }
+            assert r.h > 0.0 && r.y + r.h <= win_h(s)
+            if target == id.child("buttons").child("review") { right = r.x }
+            if target == id.child("buttons").child("move") {
+                assert s.uninstall.status == "confirm" && r.x + r.w < right
+            }
+            for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+                let _ = shell.route_event_with(ui.engine.HostEvent { kind, mods: 0, a: ((r.x + r.w / 2.0) * 16.0).to_i32(), b: ((r.y + r.h / 2.0) * 16.0).to_i32(), t_ns: 9 }, mut scene, mut s, draw_panel, sent_on)
+            }
+            assert s.uninstall.picked == 16
+            if target != id.child("buttons").child("move") { assert s.uninstall.mask == 0 && s.uninstall.reviewed == 0 }
+            else { assert s.uninstall.mask == 16 && s.uninstall.reviewed == 16 }
+        }
+        assert s.uninstall.status == "move"
+    }
+}
+
+test "uninstall dismissal cancels a queued move but not one already dispatched" {
+    for msg in [Msg.Escape, Msg.Toggle, Msg.Focus(false)] {
+        let s = uninstall_example()
+        let cmds = ui.Cmds.new<Msg>()
+        s.uninstall.status = "moving"
+        act_uninstall(mut s, msg, mut cmds)
+        assert s.uninstall.open && s.uninstall.status == "moving"
+        s.uninstall.status = "move"
+        act_uninstall(mut s, msg, mut cmds)
+        assert !s.uninstall.open && s.uninstall.status == ""
+    }
+}
+
+test "uninstall long paths have pages without hiding warnings or accepting a stale move" {
+    let s = uninstall_example()
+    s.worn.window = 0
+    s.taste.size = 18
+    s.uninstall.bundle = "org.example.fieldnote.professional.production.macos.extremelylongidentifier"
+    s.uninstall.sizes = [1024, 512, 1, 0, 1, 12]
+    let cmds = ui.Cmds.new<Msg>()
+    let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+    let shell = ui.FakeShell {}
+    let id = uninstall_id()
+    act_uninstall(mut s, uninstall_action(s, .Check(0)), mut cmds)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+    scene.input_with(mut s, .Focus { id: uninstall_id() }, draw_panel, sent_on)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Enter, mods: NO_KEYS }, draw_panel, sent_on)
+    assert s.uninstall.status == "confirm" && s.uninstall.pages > 1
+    let stale = uninstall_action(s, .Move(1))
+    for page in [1u64, 2] {
+        if page != 1 { act_uninstall(mut s, uninstall_action(s, .Paths(page)), mut cmds) }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        let last = id.child("paths").child("line${page * 5 - 1}")
+        let .Some(line) = scene.rect_of(last) else { assert false; return }
+        let .Some(warning) = scene.rect_of(id.child("warning")) else { assert false; return }
+        let .Some(back) = scene.rect_of(id.child("buttons").child("back")) else { assert false; return }
+        assert line.y + line.h <= warning.y && warning.y + warning.h <= back.y && back.y + back.h <= win_h(s)
+        assert scene.rect_of(id.child("buttons").child("move")).is_none()
+    }
+    act_uninstall(mut s, .Escape, mut cmds)
+    act_uninstall(mut s, stale, mut cmds)
+    assert s.uninstall.status == "ready" && s.uninstall.page == 0 && s.uninstall.mask == 0
+}
+
+test "uninstall rejects injected selections and cancels path review on blur" {
+    let s = uninstall_example()
+    let cmds = ui.Cmds.new<Msg>()
+    s.uninstall.mask = 1
+    act_uninstall(mut s, uninstall_action(s, .Review(1)), mut cmds)
+    assert s.uninstall.status == "ready"
+    s.uninstall.mask = 0
+    act_uninstall(mut s, uninstall_action(s, .Review(1)), mut cmds)
+    let stale = uninstall_action(s, .Move(1))
+    s.uninstall.mask = 1
+    act_uninstall(mut s, uninstall_action(s, .Move(1)), mut cmds)
+    assert s.uninstall.status == "confirm"
+    s.uninstall.reviewed = 1
+    act_uninstall(mut s, stale, mut cmds)
+    assert s.uninstall.status == "confirm"
+    act_uninstall(mut s, .Escape, mut cmds)
+    act_uninstall(mut s, uninstall_action(s, .Check(5)), mut cmds)
+    let accept = uninstall_action(s, .Review(1))
+    act_uninstall(mut s, .Focus(false), mut cmds)
+    act_uninstall(mut s, accept, mut cmds)
+    assert !s.uninstall.open && s.uninstall.reviewed == 0 && s.uninstall.mask == 0
+}
+
+test "uninstall shows all selected paths before moving and keeps Next separate" {
+    let s = uninstall_example()
+    s.worn.window = 0
+    s.taste.size = 18
+    for _ in 0..22 { s.uninstall.bundle = "${s.uninstall.bundle}WWWWWWWWWW" }
+    let cmds = ui.Cmds.new<Msg>()
+    let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+    let shell = ui.FakeShell {}
+    let id = uninstall_id()
+    let buttons = id.child("buttons")
+    act_uninstall(mut s, uninstall_action(s, .Check(1)), mut cmds)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+    scene.input_with(mut s, .Focus { id: uninstall_id() }, draw_panel, sent_on)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Enter, mods: NO_KEYS }, draw_panel, sent_on)
+    assert s.uninstall.status == "confirm" && s.uninstall.pages > 1
+    let next_x = win_w(s)
+    for page in 1..6u64 {
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        assert s.uninstall.page == page && s.uninstall.reviewed == 0 && s.uninstall.mask == 0
+        assert scene.rect_of(id.child("warning")).is_some()
+        if scene.rect_of(buttons.child("move")) is .Some(accept) {
+            assert page > 1 && accept.x + accept.w < next_x
+            let stale = uninstall_action(s, .Move(page))
+            act_uninstall(mut s, uninstall_action(s, .Paths(page - 1)), mut cmds)
+            act_uninstall(mut s, stale, mut cmds)
+            act_uninstall(mut s, uninstall_action(s, .Move(page)), mut cmds)
+            assert s.uninstall.reviewed == 0 && s.uninstall.mask == 0
+            return
+        }
+        let .Some(next) = scene.rect_of(buttons.child("next")) else { assert false; return }
+        next_x = next.x
+        act_uninstall(mut s, uninstall_action(s, .Paths(page + 1)), mut cmds)
+    }
+    assert false
+}
+
+test "uninstall space toggles every available item before any individual review" {
+    let s = uninstall_example()
+    let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    w.input_with(mut s, .Focus { id: uninstall_id() }, draw_panel, sent_on)
+    for bits in [21u64, 0] {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Key { key: ui.KeyIn.Space, mods: NO_KEYS }, draw_panel, sent_on)
+        assert s.uninstall.picked == bits && s.uninstall.status == "ready" && s.uninstall.mask == 0
+    }
+    for (ch, row) in [(106u32, 1u64), (106u32, 3u64), (107u32, 1u64)] {
+        w.input_with(mut s, .Key { key: char_key(ch), mods: ui.Mods { ctrl: true } }, draw_panel, sent_on)
+        assert s.uninstall.row == row
+    }
+}
+
+test "uninstall rejects a fresh forged final page and reflow during review" {
+    let s = uninstall_example()
+    s.uninstall.sizes = [1024, 512, 1, 0, 1, 12]
+    let cmds = ui.Cmds.new<Msg>()
+    act_uninstall(mut s, uninstall_action(s, .Check(0)), mut cmds)
+    let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+    scene.input_with(mut s, .Focus { id: uninstall_id() }, draw_panel, sent_on)
+    scene.input_with(mut s, .Key { key: ui.KeyIn.Enter, mods: NO_KEYS }, draw_panel, sent_on)
+    assert s.uninstall.status == "confirm" && s.uninstall.pages > 1
+    act_uninstall(mut s, uninstall_action(s, .Move(1)), mut cmds)
+    act_uninstall(mut s, uninstall_action(s, .Paths(3)), mut cmds)
+    assert s.uninstall.status == "confirm" && s.uninstall.page == 1
+    for (ch, page) in [(106u32, 2u64), (107u32, 1u64)] {
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        scene.input_with(mut s, .Key { key: char_key(ch), mods: ui.Mods { ctrl: true } }, draw_panel, sent_on)
+        assert s.uninstall.page == page
+    }
+    act_uninstall(mut s, uninstall_action(s, .Move(1)), mut cmds)
+    assert s.uninstall.status == "confirm" && s.uninstall.mask == 0
+    let pages = s.uninstall.pages
+    for page in 2..(pages + 1) { act_uninstall(mut s, uninstall_action(s, .Paths(page)), mut cmds) }
+    assert s.uninstall.page == pages
+    act_uninstall(mut s, uninstall_action(s, .Paths(pages + 1)), mut cmds)
+    assert s.uninstall.page == pages
+    let trash = uninstall_action(s, .Move(pages))
+    s.taste.size = 18
+    act_uninstall(mut s, trash, mut cmds)
+    assert s.uninstall.status == "confirm" && s.uninstall.mask == 0 && s.uninstall.reviewed == 0
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+    assert scene.rect_of(uninstall_id().child("buttons").child("move")).is_none()
+}

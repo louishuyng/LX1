@@ -28,4 +28,6 @@ if [ "${digest%% *}" != 63197ca88d4e5ffda1bdcd7e0dfbed517bd7d1d28fc73827939815d7
     exit 1
 fi
 git apply "$root/tools/blood-0.0.22.patch"
+# Compile the app's panel decoration in the verified scratch copy only.
+cp "$root/app/SplitGlow.m" pkg/ui/mac/SplitGlow.inc
 "$blood" build muoi.main -o "$out"

@@ -94,6 +94,64 @@ test "direct resize defers multiple releases and cancels to the original preset 
     assert s.origin.x == -900.0 && s.origin.y == 100.0
 }
 
+test "direct resize previews movement until save or cancellation" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    s.origin = ui.app.Point { x: -900.0, y: 100.0 }
+    s.resize.visible = ui.Rect { x: -1280.0, y: 0.0, w: 1280.0, h: 900.0 }
+    open_view(mut s, View.Settings)
+    show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+    for exit in [Msg.Escape, Msg.Focus(false), Msg.Open] {
+        on(mut s, .Wear(WINDOW, CUSTOM_WINDOW), mut cmds)
+        on(mut s, .Size(.Grab(280.0, 260.0)), mut cmds)
+        assert s.resize.active && !s.dragging
+        resize_to(mut s, ui.app.Point { x: -520.0, y: 400.0 })
+        assert !finish_resize(mut s) && !s.drag_end && !s.taste_changed
+        assert s.origin.x == -800.0 && s.origin.y == 140.0
+        on(mut s, .Size(.Grab(280.0, 260.0)), mut cmds)
+        resize_to(mut s, ui.app.Point { x: 500.0, y: 1200.0 })
+        assert s.origin.x == -560.0 && s.origin.y == 380.0
+        on(mut s, .Drag(3u8), mut cmds)
+        assert s.origin.x == -800.0 && s.origin.y == 140.0
+        if !(exit is .Open) { on(mut s, .Size(.Step(10.0, 0.0)), mut cmds) }
+        on(mut s, exit.clone(), mut cmds)
+        assert !s.dimensions.open && win_w(s) == 560.0 && win_h(s) == 520.0
+        if !(exit is .Open) { assert !s.drag_end && s.origin.x == -900.0 && s.origin.y == 100.0 && !s.taste_changed }
+    }
+    assert s.drag_end && s.origin.x == -800.0 && s.origin.y == 140.0
+}
+
+test "direct resize saves or cancels a move and corner drag together" {
+    for exit in [Msg.Escape, Msg.Open] {
+        let s = test_state([])
+        let cmds = ui.Cmds.new<Msg>()
+        s.origin = ui.app.Point { x: 100.0, y: 100.0 }
+        s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1400.0, h: 900.0 }
+        open_view(mut s, View.Settings)
+        show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+        on(mut s, .Wear(WINDOW, CUSTOM_WINDOW), mut cmds)
+        on(mut s, .Size(.Grab(280.0, 260.0)), mut cmds)
+        resize_to(mut s, ui.app.Point { x: 480.0, y: 400.0 })
+        assert !finish_resize(mut s) && !s.drag_end && !s.taste_changed
+        assert s.origin.x == 200.0 && s.origin.y == 140.0
+        on(mut s, .Size(.Grab(10.0, 510.0)), mut cmds)
+        resize_to(mut s, ui.app.Point { x: 160.0, y: 120.0 })
+        assert !finish_resize(mut s) && !s.drag_end && !s.taste_changed
+        assert win_w(s) == 610.0 && win_h(s) == 550.0
+        on(mut s, exit.clone(), mut cmds)
+        assert !s.dimensions.open && !s.resize.active
+        if exit is .Open {
+            assert s.drag_end && s.taste_changed && s.taste.window == CUSTOM_WINDOW
+            assert s.taste.custom.w == 610 && s.taste.custom.h == 550
+            assert s.origin.x == 150.0 && s.origin.y == 110.0
+        } else {
+            assert !s.drag_end && !s.taste_changed && s.taste.window == 1
+            assert win_w(s) == 560.0 && win_h(s) == 520.0
+            assert s.origin.x == 100.0 && s.origin.y == 100.0
+        }
+    }
+}
+
 test "direct resize restores a saved custom pair on cancel and preserves a clamped axis on restart" {
     let s = test_state([])
     let cmds = ui.Cmds.new<Msg>()
@@ -141,6 +199,29 @@ test "direct resize draws live dimensions and routes arrows shift and return wit
     }
 }
 
+test "direct resize routes centre drags through the custom editor" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.origin = ui.app.Point { x: 100.0, y: 100.0 }
+        s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1400.0, h: 900.0 }
+        open_view(mut s, View.Settings)
+        show_folder(mut s, Page.Look, Item.Taste(WINDOW))
+        open_size_editor(mut s)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_MOVE, ui.engine.EV_UP] {
+            let x: f32 = if s.resize.active { 320.0 } else { 280.0 }
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: 4160, t_ns: 9 }, mut w, mut s, draw_panel, sent_on)
+        }
+        assert s.resize.active && s.resize.moving && s.resize.released && !s.dragging
+        resize_to(mut s, ui.app.Point { x: 420.0, y: 360.0 })
+        assert !finish_resize(mut s) && s.origin.x == 140.0 && !s.drag_end
+    }
+}
+
 test "the panel background routes edge gestures separately from movement" {
     provide { ui.WindowHost } {
         let s = test_state(["Mail"])
@@ -161,7 +242,7 @@ test "the panel background routes edge gestures separately from movement" {
     }
 }
 
-test "Compact edges resize during the opening pour and never turn into window moves" {
+test "Compact edges resize on the first typed frame and never turn into window moves" {
     let s = test_state(["Mail"])
     let cmds = ui.Cmds.new<Msg>()
     s.shown = true
@@ -169,23 +250,23 @@ test "Compact edges resize during the opening pour and never turn into window mo
     s.origin = ui.app.Point { x: 120.0, y: 180.0 }
     s.resize.visible = ui.Rect { x: 0.0, y: 0.0, w: 1280.0, h: 800.0 }
     roll(mut s)
-    let _ = run_gulp(mut s, MS)
     assert s.rolled
     s.query = "m"
     roll(mut s)
-    let _ = run_gulp(mut s, 2 * MS)
-    assert is_pouring(s)
+    assert !s.rolled && s.query == "m"
     on(mut s, .Size(.Grab(557.0, 30.0)), mut cmds)
     assert s.resize.active && s.resize.right && !s.dragging && !s.drag_begin
-    assert !is_pouring(s) && !s.drag_end && !s.taste_changed
+    assert !s.drag_end && !s.taste_changed
     resize_to(mut s, ui.app.Point { x: 691.0, y: 670.0 })
     assert win_w(s) == 574.0 && s.origin.x == 120.0 && s.origin.y == 180.0
     on(mut s, .Drag(2u8), mut cmds)
     assert s.resize.released && !s.drag_end && !s.taste_changed
     assert finish_resize(mut s) && s.taste.custom == (PanelSize { w: 574, h: 520 })
     s.taste_changed = false
-    s.flow = Flow { kind: Pour.Bath }
+    let before = s.worn.theme
+    s.taste.theme = (before + 1) % THEMES.len()
     on(mut s, .Size(.Grab(572.0, 30.0)), mut cmds)
+    assert s.resize.active && s.resize.right && s.worn.theme == before
     on(mut s, .Drag(2u8), mut cmds)
     assert !s.dragging && !s.drag_begin && !s.drag_end && !s.taste_changed
 }
@@ -230,7 +311,7 @@ test "edges and corners keep the opposite edge fixed and commit only on release"
             assert begin_resize(mut s, x, y)
             resize_to(mut s, p)
             assert finish_resize(mut s) && s.taste_changed && s.taste.window == CUSTOM_WINDOW
-            assert s.worn == worn_look(s.taste) && s.flow.kind == Pour.None
+            assert s.worn == worn_look(s.taste) && !s.resize.active
         }
     }
 }

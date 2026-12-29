@@ -2,7 +2,7 @@
 namespace muoi
 
 @derive(Eq)
-pub enum TranslateMsg { Download, Write(str), Compose(str, u64), Key(Chord), Point(u64, bool), Turn(bool, bool) }
+pub enum TranslateMsg { Download, Write(str), Compose(str, u64), Key(Chord), Point(u64, bool), Turn(bool, f32, bool) }
 @derive(Copy, Eq)
 pub enum TranslationWork { Idle, Capture, Delay, Waiting, Preparing }
 
@@ -12,6 +12,7 @@ pub struct Translation {
     finish_previous: bool = false
     check_focus: bool = false
     seated: bool = false
+    access_checked: bool = false
     languages: Vec<TranslationLanguage> = []
     languages_due: u64 = 0
     languages_failed: bool = false
@@ -21,6 +22,7 @@ pub struct Translation {
     pad: Pad = Pad {}
     source: str = ""
     target: str = "en"
+    reversed_from: str = ""
     detected: str = ""
     result: str = ""
     status: str = ""
@@ -28,8 +30,8 @@ pub struct Translation {
     due: u64 = 0
     copy: str = ""
     paste: bool = false
-    left: u64 = 0
-    right: u64 = 0
+    left: f32 = 0.0
+    right: f32 = 0.0
 }
 
 fn translation_label(i: u64) -> str {
@@ -72,13 +74,17 @@ fn translation_actions(t: Translation) -> Vec<Action> {
 }
 
 fn changed_translation(mut t: Translation) {
+    if t.reversed_from != "" {
+        t.target = t.reversed_from.clone()
+        t.reversed_from = ""
+    }
     t.result = ""
     t.detected = ""
     t.missing = false
     t.retry = false
     t.status = ""
     t.copy = ""
-    t.right = 0
+    t.right = 0.0
     t.due = 0
     if t.pad.text.len() > 16384 { t.status = "use a shorter text" }
     t.work = if t.status.len() == 0 && t.pad.mark.is_none() && std.text.trim(t.pad.text).len() > 0 { TranslationWork.Delay } else { TranslationWork.Idle }
@@ -105,17 +111,30 @@ fn language_rows(t: Translation, side: u64, typed: str) -> Vec<(Action, Vec<u64>
     rows
 }
 
-fn choose_language(mut t: Translation, side: u64, row: u64) {
+fn reverse_target(language: str, last: str) -> str {
+    if last != "" && last != language { last.clone() } else if language == "en" { "vi" } else { "en" }
+}
+
+fn choose_language(mut t: Translation, side: u64, row: u64, last: str) {
     if row > t.languages.len() || (side != 3 && side != 4) || (row == 0 && side == 4) { return }
     let code = if row == 0 { "" } else { t.languages[row - 1].code.clone() }
     if side == 3 {
         if t.source == code { return }
+        if t.target == code {
+            t.target = if t.source != "" { t.source.clone() } else if t.reversed_from != "" { t.reversed_from.clone() } else { reverse_target(code, last) }
+        }
         t.source = code
     } else {
-        if t.target == code { return }
+        if t.target == code { t.reversed_from = ""; return }
+        if t.source == code { t.source = t.target.clone() }
         t.target = code
     }
-    if t.work != TranslationWork.Capture { changed_translation(mut t) }
+    t.reversed_from = ""
+    if t.work != TranslationWork.Capture {
+        changed_translation(mut t)
+        // A committed choice needs no typing delay.
+        if t.work == TranslationWork.Delay { t.due = 1 }
+    }
 }
 
 fn translation_action(mut t: Translation, i: u64) {
@@ -142,9 +161,10 @@ fn translation_action(mut t: Translation, i: u64) {
             let source = if t.source.len() > 0 { t.source.clone() } else { t.detected.clone() }
             if source.len() == 0 { return }
             t.source = t.target.clone()
+            t.reversed_from = ""
             t.target = source
             t.pad = new_pad(t.result, t.result.len())
-            t.left = 0
+            t.left = 0.0
         }
         _ => return
     }
@@ -161,12 +181,16 @@ fn edit_translation(mut s: State, m: TranslateMsg) {
         .Write(text) => s.translate.pad.write(text)
         .Compose(text, at) => s.translate.pad.compose(text, at)
         .Point(at, extend) => s.translate.pad.go(std.num.min<u64>(at, s.translate.pad.text.len()), extend)
-        .Turn(right, down) => {
+        .Turn(right, by, notched) => {
+            if by == 0.0 || s.menu.open { return }
             let at = if right { s.translate.right } else { s.translate.left }
             let count = translation_lines(if right { s.translate.result } else { s.translate.pad.text }, translate_cols(s)).len()
             let rows = translate_rows(s)
-            let last = if count > rows { count - rows } else { 0 }
-            let next = if down { std.num.min<u64>(at + 2, last) } else if at > 1 { at - 2 } else { 0 }
+            let h = translation_line(s)
+            let last = if count > rows { (count - rows).to_f32() * h } else { 0.0 }
+            let next = std.num.min<f32>(at, last) + by
+            if notched { next = (if by > 0.0 { std.f32.ceil(next / h) } else { std.f32.floor(next / h) }) * h }
+            next = std.num.max<f32>(0.0, std.num.min<f32>(next, last))
             if right { s.translate.right = next } else { s.translate.left = next }
             return
         }
@@ -199,7 +223,13 @@ fn receive_translation(mut t: Translation, reply: str, language: str) {
         if reply.len() == 0 { t.status = "no readable selection · type or paste" }
     } else if work == TranslationWork.Preparing {
         t.work = TranslationWork.Idle
-        if reply == "#installed" && language == t.detected { changed_translation(mut t) }
+        if reply == "#installed" && language == t.detected {
+            // Download completion retries the same text, not a new detection.
+            t.missing = false
+            t.retry = false
+            t.work = TranslationWork.Delay
+            t.due = 1
+        }
         else {
             t.retry = true
             if reply.starts_with("!") { t.status = reply[1..reply.len()].clone() }
@@ -556,17 +586,57 @@ test "translation download needs explicit intent and keeps edits across retry or
     on(mut s, .Translate(.Download), mut cmds)
     accept_translation_reply(mut s, "#installed", "fr")
     assert s.translate.work == TranslationWork.Delay && !s.translate.missing
+    assert s.translate.due == 1
     s.translate.work = TranslationWork.Waiting
     accept_translation_reply(mut s, "#missing", "fr")
     on(mut s, .Translate(.Download), mut cmds)
     on(mut s, .Translate(.Write("!")), mut cmds)
     accept_translation_reply(mut s, "#installed", "fr")
     assert s.translate.pad.text == "Bonjour!" && s.translate.work == TranslationWork.Delay
+    assert s.translate.due == 0
     assert s.translate.result == "" && s.translate.copy == "" && !s.translate.missing
+}
+
+test "translation picker remembers explicit choices across restarts" {
+    let s = translation_state()
+    open_view(mut s, View.Translate)
+    let cmds = ui.Cmds.new<Msg>()
+    read_translation_languages(mut s.translate, "en\tEnglish\nfr\tFrench\nja\tJapanese")
+    on(mut s, .Act(.Translate(3)), mut cmds)
+    on(mut s, .Find("french"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.translate_prefs.source == "fr" && s.translate_prefs.target == "vi"
+    on(mut s, .Translate(.Write("Bonjour")), mut cmds)
+    assert s.translate.due == 0
+    on(mut s, .Act(.Translate(4)), mut cmds)
+    on(mut s, .Find("japanese"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.translate.work == TranslationWork.Delay && s.translate.due == 1
+    assert s.prefs_changed
+    let fresh = translation_state()
+    fresh.translate_prefs = translate_prefs_from(translate_pref_lines(s.translate_prefs))
+    open_view(mut fresh, View.Translate)
+    assert fresh.translate.source == "fr" && fresh.translate.target == "ja"
+    on(mut s, .Act(.Translate(4)), mut cmds)
+    on(mut s, .Escape, mut cmds)
+    assert s.translate_prefs.target == "ja"
+    on(mut s, .Act(.Translate(3)), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.translate_prefs.source == "" && s.translate_prefs.target == "ja"
+    s.translate.work = TranslationWork.Waiting
+    accept_translation_reply(mut s, "#reverse", "ja")
+    assert s.translate.target == "en" && s.translate_prefs.target == "ja"
+    on(mut s, .Act(.Translate(4)), mut cmds)
+    on(mut s, .Find("english"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.translate_prefs.target == "en" && s.translate.reversed_from == ""
+    on(mut s, .Translate(.Write("Good morning")), mut cmds)
+    assert s.translate.target == "en" && s.translate.due == 0
 }
 
 test "translation picker scrolls and filters through a late reply" {
     let s = translation_state()
+    s.translate_prefs.target = "en"
     open_view(mut s, View.Translate)
     let cmds = ui.Cmds.new<Msg>()
     read_translation_languages(mut s.translate, "en\tEnglish\nvi\tVietnamese\nfr\tFrench\nde\tGerman\nit\tItalian\nhi\tHindi\nja\tJapanese\nru\tRussian\nes\tSpanish")
@@ -583,4 +653,86 @@ test "translation picker scrolls and filters through a late reply" {
     on(mut s, .Up, mut cmds)
     on(mut s, .Open, mut cmds)
     assert s.translate.result == "Hello" && s.translate.copy == ""
+}
+
+test "translation scroll follows wheel direction in both panes" {
+    provide { ui.WindowHost } {
+        let s = translation_state()
+        s.shown = true
+        open_view(mut s, View.Translate)
+        let text = std.text.repeat("line\n", 100)
+        s.translate = Translation { pad: new_pad(text, 0), result: text.clone() }
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+        let y = language_top(s) + 25.0
+        for right in [false, true] {
+            let x = if right { win_w(s) - 80.0 } else { 80.0 }
+            let h = translation_line(s)
+            let last = (101 - translate_rows(s)).to_f32() * h
+            let turns: Vec<(bool, f32, f32)> = [
+                (true, 8.0, 8.0), (true, 0.0, 8.0), (true, -2.5, 5.5),
+                (true, 5000.0, last), (true, -5000.0, 0.0),
+                (false, 1.0, h), (false, 0.0, h), (false, h + 1.0, 3.0 * h),
+                (false, -1.0, 2.0 * h), (false, 5000.0, last), (false, -5000.0, 0.0)
+            ]
+            for (precise, dy, want) in turns {
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                w.input_with(mut s, ui.Input.Wheel { x, y, dx: 0.0, dy, precise }, draw_panel, sent_on)
+                assert (if right { s.translate.right } else { s.translate.left }) == want
+                assert (if right { s.translate.left } else { s.translate.right }) == 0.0
+                assert s.translate.pad.caret == 0
+            }
+        }
+    }
+}
+
+test "translation scroll performance" {
+    provide { std.sys.Host } {
+        let s = translation_state()
+        s.shown = true
+        open_view(mut s, View.Translate)
+        let text = std.text.repeat("A line of text.\n", 1024)
+        s.translate = Translation { pad: new_pad(text, 0), result: text.clone() }
+        for right in [false, true] {
+            on(mut s, .Translate(.Turn(right, 32.0, false)), mut ui.Cmds.new<Msg>())
+            assert (if right { s.translate.right } else { s.translate.left }) == 32.0
+            let name = if right { "translate result" } else { "translate source" }
+            measure_handlers(mut s, name, [.Translate(.Turn(right, 19.0, false)), .Translate(.Turn(right, 43.0, false)), .Translate(.Turn(right, -62.0, false))])
+            assert (if right { s.translate.right } else { s.translate.left }) == 32.0
+        }
+    }
+}
+
+test "translation picker swaps a matching pair without replacing the text" {
+    for side in [3u64, 4u64] {
+        let s = translation_state()
+        s.translate_prefs.source = "en"
+        s.translate_prefs.target = "vi"
+        open_view(mut s, View.Translate)
+        read_translation_languages(mut s.translate, "en\tEnglish\nvi\tVietnamese")
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Translate(.Write("Xin chào")), mut cmds)
+        s.translate.result = "Old result"
+        on(mut s, .Act(.Translate(side)), mut cmds)
+        on(mut s, .Find(if side == 3 { "vietnamese" } else { "english" }), mut cmds)
+        on(mut s, .Open, mut cmds)
+        assert s.translate.source == "vi" && s.translate.target == "en"
+        assert s.translate.pad.text == "Xin chào" && s.translate.result == ""
+        assert s.translate.work == TranslationWork.Delay && s.translate.due == 1
+        let saved = translate_prefs_from(translate_pref_lines(s.translate_prefs))
+        assert s.prefs_changed && saved.source == "vi" && saved.target == "en"
+    }
+}
+
+test "translation picker replaces automatic source with the chosen target" {
+    let s = translation_state()
+    s.last_translation_source = "ja"
+    open_view(mut s, View.Translate)
+    read_translation_languages(mut s.translate, "vi\tVietnamese\nja\tJapanese")
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Act(.Translate(3)), mut cmds)
+    on(mut s, .Find("vietnamese"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.translate.source == "vi" && s.translate.target == "ja"
+    assert s.translate_prefs.source == "vi" && s.translate_prefs.target == "ja"
 }

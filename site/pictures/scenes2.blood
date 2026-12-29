@@ -1,0 +1,168 @@
+namespace muoi
+
+// Cut between independent stages instead of dispatching import, run or stop.
+// show_play numbers changed pictures consecutively, starting at one.
+fn scene2_join(name: str, parts: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let frames: u64 = 0
+    let picture: u64 = 0
+    let list = ""
+    for part in parts {
+        let base = "$SHOW/$name-$part"
+        let ids = std.sys.Fs.read_text("$base.txt")?
+        let last = ""
+        for id in std.text.split(ids, "\n") {
+            if id == "" { continue }
+            if id != last {
+                picture += 1
+                std.sys.Fs.rename("$base-$id.bgra", "$SHOW/$name-$picture.bgra")?
+                last = id.clone()
+            }
+            list.push("$picture\n")
+            frames += 1
+        }
+        std.sys.Fs.remove("$base.txt")?
+    }
+    assert frames == 288
+    std.sys.write_text("$SHOW/$name.txt", list)?
+}
+
+fn scene2_safe(s: State) -> bool {
+    s.fns.asks.len() == 0 && s.ext.asks.len() == 0 && !s.bring.ask && !s.bring.apply && !s.bring.busy && s.job is .None
+}
+
+fn scene2_find(phone: bool, name: str, frames: u64) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac } fails { std.sys.IoError } {
+    let s = show_stage([], phone)
+    s.fns.list = [Function { id: "say-hello.sh", title: "Say Hello", runs: "/bin/sh", path: "/Users/you/scripts/say-hello.sh", hash: "invented", fields: [FnField { label: "name" }] }]
+    show_play(mut s, name, [
+        ShowBeat { frames: 12 },
+        ShowBeat { frames: 8, input: show_typed("s") },
+        ShowBeat { frames: 8, input: show_typed("ay") },
+        ShowBeat { frames: 8, input: show_typed(" he") },
+        ShowBeat { frames: frames - 36, input: show_typed("llo"), settle: true }
+    ])?
+    assert s.query == "say hello" && s.rows.len() > 0 && s.rows[0].target is .Function(_) && scene2_safe(s)
+}
+
+fn scene2_tea(phone: bool) -> State {
+    let s = show_stage([], phone)
+    s.fns.list = [Function { id: "tea-timer.sh", title: "Tea Timer", hash: "invented", fields: [
+        FnField { label: "time (3m or 45s)" },
+        FnField { label: "tea", kind: FnKind.Choice, options: [("Green", "green tea"), ("Black", "black tea"), ("Lotus", "lotus tea")] }
+    ] }]
+    turn_to(mut s, FnStep.Fill, "tea-timer.sh")
+    s.fns.values = ["45s", "Green"]
+    s.fns.field = 1
+    s
+}
+
+fn scene2_timer(phone: bool, name: str, frames: u64, stopped: bool) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac } fails { std.sys.IoError } {
+    let s = scene2_tea(phone)
+    s.fns.runs = [FnRun { serial: 1, id: "tea-timer.sh", title: "Tea Timer", mode: FnMode.Page }]
+    if stopped { s.fns.runs[0].over = .Some(FnEnd.Stopped) }
+    turn_to(mut s, FnStep.Show, "tea-timer.sh")
+    s.fns.runs[0].page.add("Steeping green tea.\n0:45 left\n")
+    let _ = s.fns.runs[0].page.lay(prose_cols(s))
+    show_play(mut s, name, [ShowBeat { frames }])?
+    assert shown_run(s) == .Some(0) && scene2_safe(s)
+    if stopped { assert s.fns.runs[0].over == .Some(FnEnd.Stopped) } else { assert s.fns.runs[0].over is .None }
+}
+
+fn scene2_page(title: str, body: str) -> ExtScreen {
+    ExtScreen.Page { title: title.clone(), text: body.clone(), facts: [], actions: [] }
+}
+
+test "draw scenes2 pictures" {
+    provide { std.sys.Host, ui.WindowHost, Mac } {
+        for phone in [false, true] {
+            let end = if phone { "-s" } else { "" }
+
+            let find = "functions-demo$end"
+            scene2_find(phone, "$find-search", 132)?
+            let hello = show_stage([], phone)
+            hello.fns.list = [Function { id: "say-hello.sh", title: "Say Hello", fields: [FnField { label: "name" }], hash: "invented" }]
+            turn_to(mut hello, FnStep.Fill, "say-hello.sh")
+            hello.fns.values = [""]
+            show_play(mut hello, "$find-form", [ShowBeat { frames: 156 }])?
+            assert hello.fns.step == FnStep.Fill && hello.fns.values[0] == "" && scene2_safe(hello)
+            scene2_join(find, ["search", "form"])?
+
+            let answers = "functions-answers-demo$end"
+            let tea = scene2_tea(phone)
+            tea.fns.field = 0
+            tea.fns.values = ["", "Black"]
+            show_play(mut tea, "$answers-form", [
+                ShowBeat { frames: 24 },
+                ShowBeat { frames: 10, input: show_typed("4") },
+                ShowBeat { frames: 10, input: show_typed("5") },
+                ShowBeat { frames: 34, input: show_typed("s") },
+                ShowBeat { frames: 42, input: show_pressed(ui.KeyIn.Enter), settle: true },
+                ShowBeat { frames: 60, input: show_pressed(ui.KeyIn.Left), settle: true }
+            ])?
+            assert tea.fns.field == 1 && tea.fns.values == ["45s", "Green"] && scene2_safe(tea)
+            scene2_timer(phone, "$answers-run", 108, false)?
+            scene2_join(answers, ["form", "run"])?
+
+            let keys = "functions-keys-demo$end"
+            let ready = scene2_tea(phone)
+            show_play(mut ready, "$keys-ready", [ShowBeat { frames: 66 }])?
+            assert ready.fns.step == FnStep.Fill && scene2_safe(ready)
+            scene2_timer(phone, "$keys-run", 120, false)?
+            scene2_timer(phone, "$keys-stop", 102, true)?
+            scene2_join(keys, ["ready", "run", "stop"])?
+
+            let scripts = "functions-raycast-script-commands-demo$end"
+            let kind = show_import_stage(phone, false)
+            kind.bring.row = 2
+            show_import(mut kind)
+            show_play(mut kind, "$scripts-kind", [ShowBeat { frames: 66 }])?
+            assert kind.sel == 2 && scene2_safe(kind)
+            let folder = show_import_stage(phone, false)
+            folder.bring.batch = Batch { kind: Bring.Scripts, path: "/Users/you/scripts", items: [
+                Incoming { name: "Say Hello", file: "say-hello.sh", body: "Print a greeting.", hash: "invented" }
+            ] }
+            show_import(mut folder)
+            show_play(mut folder, "$scripts-review", [ShowBeat { frames: 102 }])?
+            assert coming(folder.bring.batch) == 1 && scene2_safe(folder)
+            scene2_find(phone, "$scripts-search", 120)?
+            scene2_join(scripts, ["kind", "review", "search"])?
+
+            let fix = "functions-troubleshooting-demo$end"
+            let missing = show_stage([], phone)
+            let cmds = ui.Cmds.new<Msg>()
+            assert read_function("say-hello.sh", "#!/bin/sh\n# @raycast.mode fullOutput\n") is .None
+            set_query(mut missing, "say hello", mut cmds)
+            show_play(mut missing, "$fix-missing", [ShowBeat { frames: 54 }])?
+            for row in missing.rows { assert !(row.target is .Function(_)) }
+            assert scene2_safe(missing)
+            let edit = show_example_stage(phone, "sample", "Sample index")
+            take_screen(mut edit, scene2_page("say-hello.sh", "# Missing title\n\n```sh\n#!/bin/sh\n# @raycast.mode fullOutput\n```"))
+            let _ = lay_ext_page(mut edit)
+            show_play(mut edit, "$fix-title", [
+                ShowBeat { frames: 48 },
+                ShowBeat { frames: 78, screen: .Some(scene2_page("say-hello.sh", "# Title added\n\n```sh\n#!/bin/sh\n# @raycast.title Say Hello\n# @raycast.mode fullOutput\n```")), settle: true }
+            ])?
+            assert read_function("say-hello.sh", "#!/bin/sh\n# @raycast.title Say Hello\n# @raycast.mode fullOutput\n") is .Some(_)
+            assert scene2_safe(edit)
+            scene2_find(phone, "$fix-search", 108)?
+            scene2_join(fix, ["missing", "title", "search"])?
+
+            let skills = "skills-demo$end"
+            let profile = show_example_stage(phone, "sample", "Sample profile")
+            take_screen(mut profile, scene2_page("Codex · sample profile", "# Add the marketplace\n\ncodex plugin marketplace add louishuyng/muoi"))
+            let _ = lay_ext_page(mut profile)
+            show_play(mut profile, "$skills-setup", [
+                ShowBeat { frames: 78 },
+                ShowBeat { frames: 66, screen: .Some(scene2_page("Codex · sample profile", "# Add the plugin\n\ncodex plugin add muoi@muoi")), settle: true },
+                ShowBeat { frames: 66, screen: .Some(scene2_page("Codex · new session", "# muoi-function\n\nMake a Say Hello function that asks for a name.")), settle: true }
+            ])?
+            assert scene2_safe(profile)
+            let preview = show_stage([], phone)
+            turn_to(mut preview, FnStep.Made, "say-hello.sh")
+            preview.fns.made.add(new_script("Say Hello", ["name"], "fullOutput"))
+            let _ = preview.fns.made.lay(prose_cols(preview))
+            show_play(mut preview, "$skills-preview", [ShowBeat { frames: 78 }])?
+            assert preview.fns.step == FnStep.Made && scene2_safe(preview)
+            scene2_join(skills, ["setup", "preview"])?
+        }
+    }
+}

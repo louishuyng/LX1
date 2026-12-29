@@ -1,0 +1,316 @@
+namespace muoi
+
+struct UninstallOrder { epoch: u64, path: str, moving: bool, token: str = "", mask: u64 = 0, reviewed: u64 = 0, acknowledge: bool = false }
+struct UninstallResult { status: str = "failed", token: str = "", sizes: Vec<i64> = [], bundle: str = "" }
+struct UninstallNews { order: UninstallOrder, result: UninstallResult }
+linear struct UninstallWire { ask: std.sync.Sink<UninstallOrder>, news: std.sync.Channel<UninstallNews> }
+
+fn uninstall_program() -> Option<str> needs { Mac, Drag, Keys } {
+    let bundle = Drag.main_bundle(Drag.bundle_class())
+    if Mac.utf8(Keys.bundle_id(bundle)?) != .Some("dev.louishuyng.muoi") { return .None }
+    let path = Mac.utf8(Mac.resolved_path(Drag.bundle_path(bundle)))?
+    if !path.starts_with("/") || !path.ends_with(".app") { return .None }
+    let program = "$path/Contents/MacOS/MuoiUninstall"
+    let file = ns(program)?
+    defer Mac.release(file)
+    if Mac.utf8(Mac.resolved_path(file)) != .Some(program.clone()) { return .None }
+    .Some(program)
+}
+
+fn uninstall_token(token: str) -> bool {
+    if token.is_empty() || token.len() > 1024 { return false }
+    for c in token.chars() { if c <= 32 || c == 127 { return false } }
+    true
+}
+
+fn uninstall_output(stdout: str, moving: bool) -> UninstallResult {
+    if stdout.len() > 2048 { return UninstallResult {} }
+    let line = if stdout.ends_with("\n") { stdout[0..stdout.len() - 1].clone() } else { stdout.clone() }
+    if line == "running" || line == "changed" || line == "denied" || (moving && (line == "ok" || line == "partial" || line == "recovery")) {
+        return UninstallResult { status: line }
+    }
+    if moving { return UninstallResult {} }
+    let fields = line.split("\t")
+    if fields.len() != 9 || fields[0] != "ok" || !uninstall_token(fields[1]) { return UninstallResult {} }
+    let id = fields[8]
+    if id.len() > 249 || !std.text.contains(id, ".") { return UninstallResult {} }
+    for part in id.split(".") {
+        if part.is_empty() { return UninstallResult {} }
+        for c in part.chars() {
+            if !(c == 45 || c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122) { return UninstallResult {} }
+        }
+    }
+    let sizes: Vec<i64> = []
+    for i in 2..8 {
+        let n = std.num.parse_i64(fields[i]) ?? -2
+        if "$n" != fields[i] || n < -1 || (i == 2 && n < 0) { return UninstallResult {} }
+        sizes.push(n)
+    }
+    UninstallResult { status: "ready", token: fields[1].clone(), sizes, bundle: id.clone() }
+}
+
+fn uninstall_command(program: str, order: UninstallOrder, stop: std.tasks.CancelSource) -> UninstallResult needs { SystemRunner } {
+    if !program.starts_with("/") || !order.path.starts_with("/") || !order.path.ends_with(".app") { return UninstallResult {} }
+    for c in order.path.chars() { if c == 0 { return UninstallResult {} } }
+    let cmd = std.sys.command(program)
+    cmd.env = .Some([])
+    cmd.timeout_ns = 120_000_000_000
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    if order.moving {
+        if order.reviewed > 31 || order.mask & ~order.reviewed != 0 || !uninstall_token(order.token) { return UninstallResult {} }
+        cmd.args = ["move", order.path.clone(), order.token.clone(), "${order.mask}", "${order.reviewed}"]
+    } else { cmd.args = ["scan", order.path.clone()] }
+    let uncertain = UninstallResult { status: if order.moving { "recovery" } else { "failed" } }
+    let out = SystemRunner.run(cmd, stop) catch { std.sys.IoError { .. } => return uncertain }
+    if out.timed_out || !(out.status is .Code(0)) { return uncertain }
+    let result = uninstall_output(out.stdout, order.moving)
+    if result.status == "failed" && out.stdout != "failed\n" && out.stdout != "failed" { return uncertain }
+    result
+}
+
+fn uninstall_pending(dir: str) -> bool needs { std.sys.Fs } {
+    if dir == "" { return false }
+    std.sys.Fs.exists("$dir/uninstallPending") catch { std.sys.IoError { .. } => true }
+}
+
+fn restore_uninstall(mut s: State, dir: str) needs { std.sys.Fs } {
+    if uninstall_pending(dir) {
+        s.uninstall_epoch += 1
+        s.uninstall = Uninstall { open: true, name: "Uninstall may have stopped early", status: "recovery" }
+    }
+}
+
+fn clear_uninstall_pending(dir: str) -> bool needs { std.sys.Fs } {
+    if !private_dir(dir) { return false }
+    std.sys.Fs.remove("$dir/uninstallPending") catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+// Commit the warning before starting the helper. Nothing on disk can replay a move.
+fn guarded_uninstall(program: str, dir: str, order: UninstallOrder, stop: std.tasks.CancelSource) -> UninstallResult needs { SystemRunner, std.sys.Fs } {
+    if !order.moving { return uninstall_command(program, order, stop) }
+    if !make_private_dir(dir) { return UninstallResult {} }
+    if uninstall_pending(dir) { return UninstallResult { status: "recovery" } }
+    std.sys.Fs.write_atomic("$dir/uninstallPending", std.bytes.of_str("1")) catch { std.sys.IoError { .. } => return UninstallResult {} }
+    let result = uninstall_command(program, order, stop)
+    if result.status != "recovery" && !stop.is_cancelled() && !clear_uninstall_pending(dir) {
+        return UninstallResult { status: "recovery" }
+    }
+    result
+}
+
+fn uninstall_worker(program: str, dir: str, inbox: std.sync.Channel<UninstallOrder>, out: std.sync.Sink<UninstallNews>, stop: std.tasks.CancelSource) needs { SystemRunner, std.sys.Fs } {
+    loop {
+        let order = inbox.recv() catch { std.sync.ChannelClosed => break }
+        if stop.is_cancelled() { break }
+        if order.acknowledge { let _ = clear_uninstall_pending(dir); continue }
+        let result = guarded_uninstall(program, dir, order, stop)
+        if stop.is_cancelled() { break }
+        let _ = out.try_send(UninstallNews { order, result })
+    }
+}
+
+fn accept_uninstall(mut s: State, news: UninstallNews) -> bool {
+    let order = news.order
+    if !s.uninstall.open || order.epoch != s.uninstall_epoch || order.path != s.uninstall.path { return false }
+    if order.moving {
+        if s.uninstall.status != "moving" || order.token != s.uninstall.token || order.mask != s.uninstall.mask || order.reviewed != s.uninstall.reviewed { return false }
+    } else if s.uninstall.status != "scanning" { return false }
+    s.uninstall.status = news.result.status.clone()
+    if s.uninstall.status == "ready" {
+        s.uninstall.token = news.result.token.clone()
+        s.uninstall.bundle = news.result.bundle.clone()
+        s.uninstall.sizes = news.result.sizes.clone()
+    }
+    true
+}
+
+// Only one request may be outstanding, so a closed review cannot leave a queued move.
+fn run_uninstall(mut s: State, wire: UninstallWire, mut busy: bool) -> bool {
+    if busy && wire.news.try_recv() is .Ok(news) {
+        busy = false
+        if accept_uninstall(mut s, news) { return true }
+    }
+    if !busy && s.uninstall.status == "ack" {
+        let ack = UninstallOrder { epoch: s.uninstall_epoch, path: "", moving: false, acknowledge: true }
+        if wire.ask.try_send(move ack) is .Ok(_) { s.uninstall = Uninstall {} }
+        return false
+    }
+    if busy || !s.uninstall.open { return false }
+    let moving = s.uninstall.status == "move"
+    if !moving && s.uninstall.status != "scan" { return false }
+    let order = UninstallOrder { epoch: s.uninstall_epoch, path: s.uninstall.path.clone(), moving, token: s.uninstall.token.clone(), mask: s.uninstall.mask, reviewed: s.uninstall.reviewed }
+    busy = wire.ask.try_send(move order) is .Ok(_)
+    s.uninstall.status = if !busy { "failed" } else if moving { "moving" } else { "scanning" }
+    true
+}
+
+priv layer FixtureUninstall: SystemRunner {
+    fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.program == "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        if cmd.args[1] == "/fixture/Interrupted.app" { fail std.sys.IoError { kind: .TimedOut, path: cmd.program.clone() } }
+        if cmd.args[1] == "/fixture/Incomplete.app" {
+            return std.sys.Output { status: .Code(0), stdout: "part", stderr: "" }
+        }
+        if cmd.args[1] == "/fixture/Fail.app" {
+            return std.sys.Output { status: .Code(1), stdout: "ok\tticket\t12\t0\t-1\t3\t4\t5\torg.example.fixture\n", stderr: "" }
+        }
+        assert cmd.args[1] == "/fixture/A B.app"
+        if cmd.args[0] == "scan" {
+            assert cmd.args.len() == 2
+            return std.sys.Output { status: .Code(0), stdout: "ok\tticket\t12\t0\t-1\t3\t4\t5\torg.example.fixture\n", stderr: "" }
+        }
+        assert cmd.args.len() == 5 && cmd.args[0] == "move" && cmd.args[2] == "ticket" && cmd.args[3] == "17" && cmd.args[4] == "21"
+        std.sys.Output { status: .Code(0), stdout: "partial\n", stderr: "" }
+    }
+}
+
+test "uninstall replies leave replacement pins and visibility to the current app scan" {
+    for status in ["ok", "partial", "recovery"] {
+        let s = test_state(["Fieldnote"])
+        s.apps[0].pinned = true
+        let path = s.apps[0].path.clone()
+        s.uninstall = Uninstall { open: true, path: path.clone(), token: "ticket", status: "moving" }
+        let order = UninstallOrder { epoch: s.uninstall_epoch, path, moving: true, token: "ticket" }
+        assert accept_uninstall(mut s, UninstallNews { order, result: UninstallResult { status: status.clone() } })
+        assert s.apps[0].pinned && !s.apps[0].gone
+        let icons: Vec<u64> = []
+        assert merge_apps(mut s.apps, [], mut icons) && s.apps[0].gone
+        let fresh = test_state(["Fieldnote"])
+        assert merge_apps(mut s.apps, fresh.apps, mut icons)
+        assert s.apps.len() == 1 && !s.apps[0].gone && s.apps[0].pinned
+        assert icons.len() == 0
+    }
+}
+
+test "uninstall bridge ignores a stale review and passes only the chosen mask" {
+    provide { FixtureUninstall, Mac } {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        let s = risky_state(Action.Trash)
+        s.apps = []
+        s.uninstall = Uninstall { open: true, path: "/fixture/A B.app", status: "scanning" }
+        s.uninstall_epoch = 2
+        let order = UninstallOrder { epoch: 1, path: s.uninstall.path.clone(), moving: false }
+        let result = uninstall_command(helper, order, stop)
+        let news = UninstallNews { order, result }
+        assert !accept_uninstall(mut s, news) && s.uninstall.status == "scanning"
+        news.order.epoch = 2
+        assert accept_uninstall(mut s, news) && s.uninstall.status == "ready"
+        assert s.uninstall.bundle == "org.example.fixture"
+        assert s.uninstall.sizes.len() == 6 && s.uninstall.sizes[1] == 0 && s.uninstall.sizes[2] == -1
+        assert !accept_uninstall(mut s, news)
+        s.uninstall.status = "moving"
+        s.uninstall.mask = 17
+        news.order.moving = true
+        news.order.token = s.uninstall.token.clone()
+        news.order.mask = 32
+        assert uninstall_command(helper, news.order, stop).status == "failed"
+        news.order.mask = 17
+        news.order.reviewed = 16
+        assert uninstall_command(helper, news.order, stop).status == "failed"
+        news.order.reviewed = 21
+        news.result = uninstall_command(helper, news.order, stop)
+        assert !accept_uninstall(mut s, news)
+        s.uninstall.reviewed = 21
+        assert accept_uninstall(mut s, news) && s.uninstall.status == "partial"
+    }
+}
+
+test "uninstall interrupted move restores a warning without storing a path or retrying" {
+    provide { std.sys.Host, FixtureUninstall } {
+        let tmp = std.test.TempDir.with_prefix("muoi-pending")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/uninstall"
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        let order = UninstallOrder { epoch: 1, path: "/fixture/Interrupted.app", moving: true, token: "ticket" }
+        assert guarded_uninstall(helper, "", order, stop).status == "failed"
+        assert guarded_uninstall(helper, dir, order, stop).status == "recovery"
+        assert std.sys.Fs.read_text("$dir/uninstallPending")? == "1"
+        let s = test_state([])
+        restore_uninstall(mut s, dir)
+        assert s.uninstall.open && s.uninstall.status == "recovery" && s.uninstall.path == "" && s.uninstall.token == ""
+        order.path = "/fixture/A B.app"
+        assert guarded_uninstall(helper, dir, order, stop).status == "recovery"
+        uninstall_back(mut s.uninstall)
+        assert !s.uninstall.open && s.uninstall.status == "ack"
+        assert clear_uninstall_pending(dir) && !uninstall_pending(dir)
+        order.mask = 17
+        order.reviewed = 21
+        assert guarded_uninstall(helper, dir, order, stop).status == "partial"
+        assert !uninstall_pending(dir)
+    }
+}
+
+test "uninstall bridge worker delivers failure once and shuts down" {
+    provide { std.sys.Host, std.tasks.PoolTasks, FixtureUninstall, Mac } {
+        let tmp = std.test.TempDir.with_prefix("muoi-ack")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/uninstall"
+        assert make_private_dir(dir)
+        std.sys.Fs.write_atomic("$dir/uninstallPending", std.bytes.of_str("1"))?
+        let orders = std.sync.Channel.new<UninstallOrder>(1)
+        let replies = std.sync.Channel.new<UninstallNews>(1)
+        let ask = orders.sink()
+        let reply = replies.sink()
+        let wire = UninstallWire { ask: move ask, news: move replies }
+        let stop = std.tasks.CancelSource.new()
+        scope {
+            let worker = fork { uninstall_worker("/fixture/Muoi.app/Contents/MacOS/MuoiUninstall", dir, orders, reply, stop) }
+            let s = risky_state(Action.Trash)
+            let busy = false
+            s.uninstall = Uninstall { open: true, path: "/fixture/Fail.app", status: "scan" }
+            assert run_uninstall(mut s, wire, mut busy) && busy && s.uninstall.status == "scanning"
+            let answer = wire.news.recv_timeout(1_000_000_000)
+            assert answer is .Ok(_)
+            if answer is .Ok(news) { let _ = reply.try_send(news.clone()) }
+            assert run_uninstall(mut s, wire, mut busy) && !busy && s.uninstall.status == "failed"
+            assert !run_uninstall(mut s, wire, mut busy) && !busy
+            restore_uninstall(mut s, dir)
+            assert !run_uninstall(mut s, wire, mut busy) && !busy && s.uninstall.status == "recovery"
+            assert act_uninstall(mut s, .Escape, mut ui.Cmds.new<Msg>())
+            assert !run_uninstall(mut s, wire, mut busy) && !s.uninstall.open
+            wire.ask.close()
+            worker.join_ok()
+            assert !uninstall_pending(dir)
+        }
+        let UninstallWire { ask: end, news: results } = move wire
+        results.close()
+        results.release()
+        end.release()
+        reply.release()
+        orders.release()
+        stop.close()
+    }
+}
+
+test "uninstall bridge reports recovery only for indeterminate moves" {
+    provide { FixtureUninstall } {
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        for path in ["/fixture/Interrupted.app", "/fixture/Incomplete.app", "/fixture/Fail.app"] {
+            let order = UninstallOrder { epoch: 1, path: path.clone(), moving: false, token: "ticket" }
+            let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+            assert uninstall_command(helper, order, stop).status == "failed"
+            order.moving = true
+            assert uninstall_command(helper, order, stop).status == "recovery"
+        }
+    }
+}
+
+test "uninstall bridge validates the entire reply" {
+    for bad in ["ok", "ok\tt\t1\t2\t3\t4\t5\t6\t../bad", "partial", "ok\t\t1\t2\t3\t4\t5\t6\torg.example.fixture", "ok\tt\t1\t2\t3\t4\t5\torg.example.fixture", "ok\tt\t1\t2\t3\t4\t5\t-2\torg.example.fixture", "ok\tt\t1\t2\t3\t4\t5\t9223372036854775808\torg.example.fixture", "ok\tt\t1\t2\t3\t4\t5\t6\nok\torg.example.fixture"] {
+        assert uninstall_output(bad, false).status == "failed"
+    }
+    for bad in ["ok\n\n", "ok\t", "ok\tt\t1\t2\t3\t4\t5\t6", "ready", "move"] {
+        assert uninstall_output(bad, true).status == "failed"
+    }
+    assert uninstall_output("recovery", false).status == "failed"
+    for status in ["ok", "running", "changed", "denied", "partial", "failed", "recovery"] {
+        assert uninstall_output("$status\n", true).status == status
+    }
+}

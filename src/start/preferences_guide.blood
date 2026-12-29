@@ -1,0 +1,117 @@
+namespace muoi
+
+fn guide_modifiers(s: State) -> Vec<ui.Mods> {
+    // Settings would undo the Caps Lock mapping when switching away from ⌥.
+    if s.caps.on || s.caps.ask == CapsAsk.On { return [s.leader] }
+    let choices = [LEADER, ui.Mods { ctrl: true, opt: true }, HYPER]
+    if !choices.contains(s.leader) { choices.push(s.leader) }
+    choices
+}
+
+fn guide_leaders(s: State) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    for mods in guide_modifiers(s) {
+        rows.push((mods_text(mods), if mods == s.leader { "current" } else if mods == LEADER { "default" } else { "" }))
+    }
+    rows
+}
+
+fn guide_leader_index(s: State) -> u64 {
+    let choices = guide_modifiers(s)
+    for i in 0..choices.len() { if choices[i] == s.leader { return i } }
+    0
+}
+
+fn guide_set_leader(mut s: State, row: u64) -> bool {
+    let choices = guide_modifiers(s)
+    if row >= choices.len() { return false }
+    let mods = choices[row]
+    if mods == s.leader { return true }
+    set_leader(mut s, mods)
+    s.leader == mods
+}
+
+fn guide_suggestions(s: State) -> bool { s.features.contains(Feature.Suggestions) }
+
+fn guide_set_suggestions(mut s: State, enabled: bool) {
+    if enabled == guide_suggestions(s) { return }
+    if enabled {
+        let on: Vec<Feature> = [Feature.Suggestions]
+        for f in s.features { on.push(f) }
+        s.features = on
+    } else {
+        s.features.retain(|f| f != Feature.Suggestions)
+    }
+    s.prefs_changed = true
+}
+
+/// Only the connect button requests sign-in. Never toggle an existing account.
+fn guide_ai(mut s: State) -> bool {
+    if s.improve.account != AccountAsk.None || is_connected(s) || ai_running(s.improve.ai) { return false }
+    if s.improve.ai.account is .SigningIn || s.improve.ai.account is .SigningOut { return false }
+    s.improve.account = AccountAsk.SignIn
+    true
+}
+
+test "guide keeps custom leaders and rejects conflicts without changing shortcuts" {
+    let s = test_state([])
+    s.leader = ui.Mods { opt: true, shift: true }
+    s.keys = default_chords(s.leader)
+    let row = guide_leader_index(s)
+    assert guide_leaders(s)[row].0 == mods_text(s.leader)
+    assert guide_set_leader(mut s, row) && !s.keys_changed
+    s.keys[FORCE] = .Some(Chord { key: char_key(109u32), mods: HYPER })
+    let before = s.keys.clone()
+    assert !guide_set_leader(mut s, 2)
+    assert s.keys == before && !s.keys_changed && guide_leader_index(s) == row
+    assert guide_set_leader(mut s, 0)
+    assert s.leader == LEADER && s.keys_changed && s.keys[FORCE] == before[FORCE]
+}
+
+test "guide cannot unmap Caps Lock" {
+    let s = test_state([])
+    s.caps.on = true
+    assert guide_leaders(s).len() == 1 && !guide_set_leader(mut s, 1)
+    assert s.caps.on && s.caps.ask == CapsAsk.None && !s.keys_changed
+}
+
+test "guide suggestions round trip keeps feature order and skips unchanged writes" {
+    let s = test_state([])
+    let before = s.features.clone()
+    guide_set_suggestions(mut s, true)
+    assert !s.prefs_changed
+    guide_set_suggestions(mut s, false)
+    assert !guide_suggestions(s) && s.prefs_changed
+    s.prefs_changed = false
+    guide_set_suggestions(mut s, true)
+    assert s.features == before && s.prefs_changed
+}
+
+test "guide queues sign-in once and leaves known and busy accounts alone" {
+    let s = test_state([])
+    s.improve.ai.defaults.active = "one"
+    assert !guide_ai(mut s) && s.improve.account == AccountAsk.None
+    s.improve.ai.defaults.active = ""
+    s.improve.ai.account = .SigningIn
+    assert !guide_ai(mut s)
+    s.improve.ai.account = .SigningOut
+    assert !guide_ai(mut s)
+    s.improve.ai.account = .Out
+    assert guide_ai(mut s) && s.improve.account == AccountAsk.SignIn
+    assert !guide_ai(mut s) && s.improve.ai.account is .Out
+}
+
+test "a successful connection refreshes the guide instead of opening the panel" {
+    let s = new_start([])
+    start_to(mut s, StartStep.Ai)
+    s.start.setup.ai_shown = true
+    s.improve.ai.account = .SigningIn
+    let waiting = start_words(s).line
+    let next = s.next
+    s.improve.ai.account = .In("one@example.com")
+    connected(mut s)
+    assert s.start.step == StartStep.Ai && s.start.raise && !s.start.drew
+    assert !s.wanted && !s.improve.back && s.next == next
+    assert start_words(s).line != waiting && is_connected(s)
+    assert !guide_ai(mut s) && s.improve.account == AccountAsk.None
+}

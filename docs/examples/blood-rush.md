@@ -8,7 +8,15 @@ Blood Rush sends Muỗi a typing test and saves the best score for each duration
 2. Muỗi starts the timer on the first key. When time runs out or the user finishes, Muỗi sends the counts:
 
    ```json
-   {"on":"typed","screen":"test","ms":30000,"right":212,"wrong":9,"keys":230,"done":false}
+   {
+     "on": "typed",
+     "screen": "test",
+     "ms": 30000,
+     "right": 212,
+     "wrong": 9,
+     "keys": 230,
+     "done": false
+   }
    ```
 
 3. The program calculates speed and exactness:

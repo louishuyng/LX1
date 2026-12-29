@@ -13,6 +13,7 @@ import subprocess
 import sys
 from datetime import date
 from html import escape
+from itertools import groupby
 from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,8 +28,7 @@ REPO = "https://github.com/louishuyng/muoi"
 CATEGORIES = ["developer", "system", "writing", "web", "fun", "more"]
 USES = {"network": "goes online", "files": "reads your files", "programs": "runs programs on this Mac"}
 PHONE = "(max-width: 599px)"
-DROP = ('<svg class="drop" viewBox="0 0 10 14" aria-hidden="true">'
-        '<path d="M5 0C6 4 10 6 10 9.3A4.8 4.7 0 0 1 0 9.3C0 6 4 4 5 0Z"/></svg>')
+DROP = '<svg class="drop" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3H11V21H6Z"/></svg>'
 
 
 # ---- Files
@@ -88,7 +88,7 @@ def history():
 
 
 def released(path):
-    """(version, size of its .dmg) from GitHub's answer about the newest release, saved in the file `path`.
+    """(version, size of its .dmg, UTC publication day) from GitHub's newest release in `path`.
     Stops when that is not the app of this repository, so that no page speaks of a version nobody can download."""
     try:
         version = plistlib.loads(read("app/Info.plist", raw=True))["CFBundleShortVersionString"]
@@ -104,7 +104,11 @@ def released(path):
     first = re.search(r"^## (.+)$", read("CHANGELOG.md"), re.M)
     if not first or first[1].strip() != version:
         raise Stop("CHANGELOG.md starts with “%s”, and %s is released. The docs may be ahead of the app" % (first and first[1], version))
-    return version, files["Muoi-%s.dmg" % version]
+    try:
+        day = date.fromisoformat(said["published_at"].split("T")[0]).isoformat()
+    except (AttributeError, KeyError, ValueError) as e:
+        raise Stop("The GitHub release needs a valid published_at date") from e
+    return version, files["Muoi-%s.dmg" % version], day
 
 
 def spoken(day):
@@ -127,10 +131,40 @@ class Page:
         self.start, self.level, _, self.anchor = file.heads[k]
         self.end = next((i for i, level, _, _ in file.heads[k + 1:] if level <= self.level), len(file.lines))
         self.toc, self.clip = [], fields.get("clip")
+        self.step = fields.get("step")
         self.words = " ".join([self.title] + fields.get("words", []))
 
 
 CHANGELOG = "/docs/changelog/"
+
+# GitHub Releases published_at, UTC. A local preview has no release date.
+RELEASES = {
+    "1.3.0": ("", "Make the launcher yours"),
+    "1.2.1": ("2026-12-29", "Download languages without leaving Translate"),
+    "1.2.0": ("2026-12-28", "Translate selected text on your Mac"),
+    "1.1.4": ("2026-12-27", "Find settings by what they do"),
+    "1.1.3": ("2026-12-27", "Reopen the launcher without the pause"),
+    "1.1.2": ("2026-12-27", "Get updates sooner"),
+    "1.1.1": ("2026-12-27", "Keep the new version after updating"),
+    "1.1.0": ("2026-12-27", "Bring your snippets and quick links from Raycast"),
+    "1.0.0": ("2026-12-25", "Launch apps and find files from the keyboard"),
+}
+
+
+def change_kind(version, label):
+    if version == "1.1.1" or label in {
+        "1.2.1:Actions", "1.2.0:Shortcuts", "1.2.0:Settings", "1.2.0:Glass", "1.1.4:Fonts",
+        "1.1.3:Reopening Muỗi", "1.1.0:Links in notes", "1.1.0:Typing in notes", "1.1.0:Moving through notes",
+    }:
+        return "Fixed"
+    if version == "1.0.0" or label in {
+        "1.3.0:Five themes, five mascots", "1.3.0:Uninstall Application", "1.3.0:Notes",
+        "1.2.1:Offline languages", "1.2.0:Translate", "1.2.0:Custom window size", "1.2.0:Glass Glow",
+        "1.1.0:A guided first start", "1.1.0:Import from Raycast", "1.1.0:Snippets", "1.1.0:Calculator",
+        "1.1.0:Emoji and symbols", "1.1.0:System commands", "1.1.0:Functions",
+    }:
+        return "New"
+    return "Improved"
 
 
 class Docs:
@@ -194,6 +228,8 @@ class Docs:
         full = os.path.join(ROOT, path)
         if path.startswith("..") or not os.path.exists(full):
             stop("there is no such file")
+        if re.fullmatch(r"site/clips/[a-z0-9-]+\.mp4", path):
+            return self.site.asset(path.removeprefix("site/"), read(path, raw=True))
         if os.path.isdir(full):
             return "%s/tree/main/%s" % (REPO, path)
         there = "%s/blob/main/%s" % (REPO, path)
@@ -261,14 +297,72 @@ class Docs:
             i = kid.end
         lines += [(n + 1, file.lines[n]) for n in range(i, page.end)]
 
+        # Keep site illustrations out of release notes and the security policy.
+        if page.step:
+            heading, picture = page.step
+            for start, level, title, _ in file.heads:
+                if page.start < start < page.end and title == heading:
+                    end = next((n for n, depth, _, _ in file.heads if start < n < page.end and depth <= level), page.end)
+                    at = next((j for j, (line, _) in enumerate(lines) if line > end), len(lines))
+                    lines[at:at] = [(end, ""), (end, picture), (end, "")]
+                    break
+
         def link(url, line, words):
             to = self.resolve(url, file.path, line)
             return '<a href="%s"%s>%s</a>' % (esc(to), "" if to[0] == "/" else ' rel="noopener"', words)
         reader = Reader(file.path, link, lambda url, line, alt: self.picture(url, file.path, line, alt), draw,
                         lambda ats, line: self.ways(ats, file.path, line), shift=1 - page.level, names=file.names)
-        out = reader.read(lines, sections=True)
+        out = self.releases(reader, lines, page) if page.at == CHANGELOG else reader.read(lines, sections=True)
         page.toc = reader.heads
         return out
+
+    def releases(self, reader, lines, page):
+        starts = [i for i, (_, line) in enumerate(lines) if line.startswith("## ")]
+        if not starts:
+            return reader.read(lines)
+        out = [reader.read(lines[:starts[0]])]
+        for start, end in zip(starts, starts[1:] + [len(lines)]):
+            n, heading = lines[start]
+            version = heading[3:].strip()
+            day, title = RELEASES.get(version, ("", ""))
+            if self.site.release and version == self.site.release[0]:
+                day = self.site.release[2]
+            stamp = '<time datetime="%s">%s</time>' % (day, spoken(day)) if day else '<span>Preview</span>'
+            out.append('<section class="release-note">' + reader.heading(n, heading))
+            out.append('<div class="stamp">%s</div>' % stamp)
+            if title:
+                out.append('<p class="benefit">%s</p>' % esc(title))
+            if version == "1.2.0":
+                out.append(self.clip(page))
+            groups = {}
+            intro = []
+            group = intro
+            for number, line in lines[start + 1:end]:
+                if line.startswith("- "):
+                    label = re.match(r"- \*\*(.+?)\*\*", line)
+                    key = label[1].rstrip(":") if label else ""
+                    kind = change_kind(version, version + ":" + key)
+                    group = groups.setdefault(kind, [])
+                elif line and not line[0].isspace():
+                    group = intro
+                group.append((number, line))
+            out.append(reader.read(intro))
+            for kind in ("New", "Improved", "Fixed"):
+                if kind in groups:
+                    out.append('<h3 class="kind %s">%s</h3>' % (kind.lower(), kind))
+                    out.append(reader.read(groups[kind]))
+
+            if version == "1.3.0":
+                out.append('<figure class="pic">' + self.still("docs/media/steps/notes-vim.webp",
+                           "Vim in Insert mode after removing a duplicate task.", ' loading="lazy"'))
+                out.append('<figcaption>Append <code>!</code> with <kbd>A</kbd> and return to Normal with <kbd>Esc</kbd>. ')
+                for suffix, layout in (("", "wide"), ("-s", "narrow")):
+                    name = "clips/notes-vim%s.mp4" % suffix
+                    url = self.site.asset(name, read("site/" + name, raw=True))
+                    out.append('<a class="watch-%s" href="%s">Watch the Vim edit (9 s)</a>' % (layout, url))
+                out.append("</figcaption></figure>")
+            out.append("</section>")
+        return "\n".join(out)
 
     def markdown(self, page):
         """The section as Markdown, with full addresses, for people and agents who take it elsewhere."""
@@ -316,11 +410,11 @@ class Docs:
                 rows.append('<li class="l%d"><a href="#%s"><span class="number">%s</span><span>%s</span></a></li>'
                             % (level, name, number, esc(words)))
             toc = ('<details class="toc"><summary>'
-                   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h9M8 18h11M3 6h.2M3 12h.2M3 18h.2"/></svg>'
-                   '<span class="label">On this page</span><span class="current"><span class="number"></span>'
-                   '<span class="title">%d sections</span></span>'
-                   '<svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
-                   '</summary><ul>%s</ul></details>' % (len(page.toc), "".join(rows)))
+                   f'<span class="sr">On this page</span>{DROP}'
+                   '<span class="number">01</span> / <span class="title">%s</span>'
+                   '<span class="arrow" aria-hidden="true"></span>'
+                   '<progress aria-label="Reading progress" max="1" value="0"></progress>'
+                   '</summary><ul>%s</ul></details>' % (esc(page.toc[0][2]), "".join(rows)))
         over = self.parent(page)
         path = '<a href="/docs/">docs</a><span aria-hidden="true">/</span>' + (
             '<a href="%s">%s</a>' % (over.at, esc(over.name.lower())) if over else "<span>%s</span>" % esc(page.group.lower()))
@@ -332,16 +426,17 @@ class Docs:
         if page.at == CHANGELOG:
             path = '<a href="%s/releases">GitHub releases</a>' % REPO
         else:
-            side = self.site.fill("sidebar.html", NAV=self.nav(page), FULL=self.site.art("belly-full.webp"), ASLEEP=self.site.art("blink-2.webp"))
+            side = self.site.fill("sidebar.html", NAV=self.nav(page), ASLEEP="/assets/M69.svg")
         links = '<nav class="near" aria-label="Next pages">%s</nav>' % "".join(near) if near else ""
-        return self.site.fill("docs.html", SIDE=side, PATH=path, MD=self.md(page), NAME=name, ASKS=esc(page.asks), TOC=toc, CLIP=self.clip(page),
+        return self.site.fill("docs.html", SIDE=side, FACE="M66" if page.at == CHANGELOG else "M70", PATH=path, MD=self.md(page), NAME=name, ASKS=esc(page.asks), TOC=toc, CLIP="" if page.at == CHANGELOG else self.clip(page),
                               BODY=body + shown, NEAR=links, EDIT="%s/edit/main/%s" % (REPO, page.file.path))
 
     def clip(self, page):
         """The clip of a page. Without a script, or with Reduce Motion, it is a still picture with controls."""
         if not page.clip:
             return ""
-        (name, words), path = page.clip, "site/clips/%s" % page.clip[0]
+        name, words = page.clip
+        path = "site/clips/" + name
         if any(os.path.isfile(os.path.join(ROOT, path + "-s" + end)) for end in (".mp4", ".webp")):
             read(path + "-s.webp", raw=True)  # the film and its still come together
             small, film = (self.site.asset("clips/" + name + end, read(path + end, raw=True)) for end in ("-s.mp4", ".mp4"))
@@ -363,13 +458,31 @@ class Docs:
         return page.at.rstrip("/") + ".md"
 
     def nav(self, page):
-        out, group = [], None
-        for p in self.guide:
-            if p.group != group:
-                out.append("%s<details open><summary>%s</summary><ul>" % ("</ul></details>" if group else "", esc(p.group)))
-                group = p.group
-            out.append('<li><a href="%s"%s>%s%s</a></li>' % (p.at, ' aria-current="page"' if p is page else "", DROP, esc(p.name)))
-        return "".join(out) + "</ul></details>"
+        marks = {
+            "Start": "M3 4v16M7 3l14 9-14 9Z",
+            "Use Muỗi": "M2 4h20v16H2ZM6 9l3 3-3 3m6 0h6",
+            "Functions": "M7 4H4v16h3M17 4h3v16h-3M14 6l-4 12",
+            "Extensions": "M3 5h6a3 3 0 0 1 6 0h6v5a3 3 0 0 0 0 6v5H3Z",
+            "Reference": "M3 3h18v18H3ZM8 3v18M11 8h7m-7 4h7",
+            "Examples": "M8 3h13v13H8ZM4 8H3v13h13v-1",
+            "With an AI agent": "M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z",
+            "More": "M3 6h18M3 12h18M3 18h12",
+        }
+        out = ['<div class="setlist"><img src="/assets/M66.svg" alt="" width="52" height="52">'
+               '<div>MUỖI / DOCS<strong>Setlist</strong></div></div>',
+               '<input type="search" aria-label="Find a guide" placeholder="Find a guide…" hidden>',
+               '<p role="status"></p>']
+        for group, guides in groupby(self.guide, key=lambda p: p.group):
+            guides = list(guides)
+            opened = " open" if page in guides else ""
+            out.append(f'<details{opened}><summary><svg aria-hidden="true" viewBox="0 0 24 24">'
+                       f'<path d="{marks[group]}"/></svg>{esc(group)}<span>{len(guides)}</span></summary><ul>')
+            for i, p in enumerate(guides, 1):
+                current = ' aria-current="page"' if p is page else ""
+                out.append(f'<li data-asks="{esc(p.asks)}"><a href="{p.at}"{current}>'
+                           f'<span aria-hidden="true">{i:02d}</span>{esc(p.name)}</a></li>')
+            out.append('</ul></details>')
+        return "".join(out)
 
 
 # ---- The store. All of it is written by strangers: checked, escaped, and read without trust
@@ -434,8 +547,7 @@ class Store:
     def html(self):
         n = len(self.items)
         return self.site.fill("store.html", CARDS="".join(map(self.card, self.items)), DROP=DROP, COUNT="%d extension%s" % (n, "" if n == 1 else "s"),
-                              BITE=ground(560, 200, 300, 150, 92, 105, 9, "#6d6860", True), THIN=self.site.art("belly-thin.webp"),
-                              SIT=self.site.art("sit.webp"))
+                              SIT="/assets/M67.svg")
 
     def item(self, d):
         folder = "extensions/%s" % d["id"]
@@ -516,7 +628,7 @@ class Site:
                      '<meta property="og:title" content="%s">' % esc(title), '<meta property="og:description" content="%s">' % esc(about),
                      '<meta property="og:url" content="%s">' % full, '<meta property="og:image" content="%s">' % self.full(self.share),
                      '<meta property="og:image:width" content="1200">', '<meta property="og:image:height" content="630">',
-                     '<meta property="og:image:alt" content="Muỗi, a mosquito for your Mac: an engraved mosquito on black">',
+                     '<meta property="og:image:alt" content="Muỗi’s five punk mosquitoes: Bone, Amber, Blood, Swamp and Vein">',
                      '<meta name="twitter:card" content="summary_large_image">']
             self.sitemap.append((full, day))
         else:
@@ -531,13 +643,17 @@ class Site:
             head.append('<script type="application/ld+json">%s</script>' % json.dumps(data, ensure_ascii=False).replace("<", "\\u003c"))
         section = {"docs": "/docs/", "store": "/store/", "changelog": CHANGELOG}.get(kind)
         links = "".join('<a href="%s"%s>%s</a>' % (to, ' aria-current="%s"' % ("page" if at == to else "true") if to == section else "", word)
-                        for to, word in (("/docs/", "docs"), ("/store/", "store"), (CHANGELOG, "changelog")))
-        text = self.fill("frame.html", HEAD="\n".join(head), KIND=kind, BASE=self.base, MAIN=main, LINKS=links, EXTRA=extra, BAR=bar, REPO=REPO,
+                        for to, word in (("/docs/", "Docs"), ("/store/", "Extensions"), (CHANGELOG, "changelog")))
+        if kind != "home":
+            bar = self.fill("search.html",
+                            MENU='<a class="menu" id="x-menu" href="#x-pages" aria-label="All pages"><svg viewBox="0 0 24 24" aria-hidden="true">'
+                                 '<path d="M4 7h16M4 12h11M4 17h16"/></svg></a>' if kind == "docs" else "")
+        header = self.fill("bar.html", HOME="#show" if kind == "home" else "/", LINKS=links, REPO=REPO, CONTROLS=bar)
+        text = self.fill("home.html" if kind == "home" else "frame.html", HEAD="\n".join(head), KIND=kind, BASE=self.base, MAIN=main,
+                         EXTRA=extra, BAR=header, BARCSS=self.bar_css, REPO=REPO,
                          RELEASEAPI=" https://api.github.com/repos/louishuyng/muoi/releases/latest" if kind == "home" else "",
-                         MENU='<a class="menu" id="x-menu" href="#x-pages" aria-label="All pages"><svg viewBox="0 0 24 24" aria-hidden="true">'
-                              '<path d="M4 7h16M4 12h11M4 17h16"/></svg></a>' if kind == "docs" else "",
-                         CSS=self.css, JS=self.js, DELA=self.fonts["dela.woff2"], REDDIT=self.fonts["reddit.woff2"],
-                         ICON=self.art("icon.png"), THIN=self.art("belly-thin.webp"), SIT=self.art("sit.webp"))
+                         CSS=self.css, JS=self.js, DELA=self.fonts["dela.woff2"], INTER=self.fonts["inter-latin.woff2"],
+                         ICON=self.art("icon.png"), SIT="/assets/M68.svg")
         if self.base != "/":
             text = re.sub(r'(\s(?:href|src|srcset|poster)=")/(?!/)', lambda m: m[1] + self.base, text)
         self.write("404.html" if not at else (at + "index.html").lstrip("/"), text)
@@ -545,12 +661,20 @@ class Site:
     # ---- All of it
     def build(self):
         self.share = self.asset("share.jpg", read("site/art/share.jpg", raw=True))
-        for name in ("blink-1", "blink-2", "sit", "left", "right", "you"):
-            self.art(name + ".webp")
-        self.fonts = {n: self.asset(n, read("site/art/" + n, raw=True)) for n in ("dela.woff2", "reddit.woff2", "mono.woff2")}
+        self.write("assets/visor.svg", read("site/art/visor.svg", raw=True))
+        for name in ("M66", "M67", "M68", "M69", "M70", "M70-app"):
+            self.write("assets/" + name + ".svg", read("art/punk/" + name + ".svg", raw=True))
+        fonts = ("dela.woff2", "mono.woff2", "inter-latin.woff2", "inter-vietnamese.woff2",
+                 "space-grotesk-latin.woff2", "space-grotesk-vietnamese.woff2")
+        self.fonts = {n: self.asset(n, read("site/art/" + n, raw=True)) for n in fonts}
         skin = self.asset("skin.svg", ground(700, 420, 240, 300, 120, 190, 9, "#4a4640"))
         near = dict(self.fonts, **{"skin.svg": skin})
-        self.css = self.asset("site.css", re.sub(r"url\(([^)]+)\)", lambda m: "url(%s)" % near[m[1]].rsplit("/", 1)[1], read("site/site.css")))
+        def stylesheet(name):
+            body = re.sub(r"url\(([^)]+)\)", lambda m: "url(%s)" % near[m[1]].rsplit("/", 1)[1], read("site/" + name))
+            return self.asset(name, body)
+
+        self.css = stylesheet("site.css")
+        self.bar_css = stylesheet("bar.css")
         self.js = self.asset("site.js", read("site/site.js"))
         self.write("assets/fonts-licence.txt", read("site/art/FONTS.txt"))
 
@@ -573,12 +697,12 @@ class Site:
             self.page("/store/%s/" % d["id"], "store", self.store.item(d), "%s: an extension for Muỗi" % d["title"], d["about"],
                       [("Store", "/store/"), (d["title"], "")], day=d["updated"])
         self.home(words["home"])
-        self.page("", "lost", self.fill("404.html", THIN=self.art("belly-thin.webp"), SIT=self.art("sit.webp")),
+        self.page("", "lost", self.fill("404.html", SIT="/assets/M68.svg"),
                   "No page here · Muỗi", "There is no page at this address.")
         self.lists()
 
     def home(self, words):
-        """site/home/: index.html is what stands in <main>, the rest is copied to /home/.
+        """Copy the home page scripts, styles and the media they name alongside index.html.
         An item of a list is left out while its page waits, and when its extension is withdrawn.
         <li class="release"></li> links to the latest stable GitHub release."""
         extra, folder = "", os.path.join(HERE, "home")
@@ -588,11 +712,15 @@ class Site:
                 self.write("home/" + name, body)
                 to = "/home/%s?v=%s" % (name, hashlib.sha256(body).hexdigest()[:8])
                 extra += '<link rel="stylesheet" href="%s">' % to if name.endswith("css") else '<script src="%s" defer></script>' % to
+        # Like the first-view check, require explicit media paths, not generated filenames.
+        sources = "\n".join(read("site/home/" + name) for name in ("index.html", "home.css", "home.js")
+                            if os.path.isfile(os.path.join(folder, name)))
+        sources += read("site/frame/bar.html")
         for where, _, names in os.walk(os.path.join(folder, "media")):
             for name in names:
-                if not name.startswith("."):
-                    path = os.path.relpath(os.path.join(where, name), HERE)
-                    self.write(path, read("site/" + path, raw=True))
+                path = os.path.relpath(os.path.join(where, name), folder)
+                if not name.startswith(".") and path in sources:
+                    self.write("home/" + path, read("site/home/" + path, raw=True))
         bar = read("site/home/bar.html") if os.path.isfile(os.path.join(folder, "bar.html")) else ""
         site = {"@type": "WebSite", "@id": self.full("/#site"), "url": self.full("/"), "name": "Muỗi", "alternateName": ["Muoi", "Muỗi launcher"]}
         app = {"@type": "SoftwareApplication", "name": "Muỗi", "alternateName": "Muoi", "url": self.full("/"), "description": words["about"],

@@ -29,7 +29,7 @@ pub struct Improve {
     step: Step = Step.Empty
     ask: ImproveAsk = ImproveAsk.None
     way: u64 = 0
-    /// Points the wheel has turned since the text last moved by a line.
+    /// Points hidden above the box on its first visible line.
     turned: f32 = 0.0
     spot: Spot = Spot {}
     app: str = ""
@@ -39,6 +39,7 @@ pub struct Improve {
     new: str = ""
     /// Bytes of `new` that are not in `old`.
     marks: Vec<(u64, u64)> = []
+    proof: RewriteProof = RewriteProof {}
     wrong: str = ""
     top: u64 = 0
     bite: Bite = Bite {}
@@ -87,8 +88,10 @@ fn rules_for(way: u64, wish: str) -> str {
 fn start_ask(mut s: State, text: str, wish: str) {
     s.improve.new = ""
     s.improve.marks = []
+    s.improve.proof = RewriteProof {}
     s.improve.wrong = ""
     s.improve.top = 0
+    s.improve.turned = 0.0
     s.improve.bite = Bite { moved: s.improve.bite.moved }
     let (chars, _) = text_counts(text)
     if chars > MOST_CHARS {
@@ -131,17 +134,30 @@ fn enter_improve(mut s: State) {
     if s.improve.step == Step.Ready { s.improve.ask = if s.clip.trusted { ImproveAsk.Replace } else { ImproveAsk.CopyNew } }
 }
 
+fn improve_offset(s: State) -> f32 { s.improve.top.to_f32() * box_line_h(s) + s.improve.turned }
+
+fn turn_improve(mut s: State, by: f32) {
+    if s.improve.step != Step.Ready || is_writing(s) { return }
+    let (text, _) = box_text(s)
+    let lines = text_lines(text, box_cols(s)).len()
+    let line = box_line_h(s)
+    let end = if lines > BOX_LINES { (lines - BOX_LINES).to_f32() * line } else { 0.0 }
+    let at = std.num.max<f32>(0.0, std.num.min<f32>(end, improve_offset(s) + by))
+    s.improve.top = (at / line).to_u64()
+    s.improve.turned = at - s.improve.top.to_f32() * line
+}
+
 fn scroll_improve(mut s: State, down: bool) {
-    let lines = text_lines(s.improve.new, box_cols(s)).len()
-    if down && s.improve.top + BOX_LINES < lines { s.improve.top += 1 }
-    if !down && s.improve.top > 0 { s.improve.top -= 1 }
+    turn_improve(mut s, if down { box_line_h(s) } else { 0.0 - box_line_h(s) })
 }
 
 fn begin(mut s: State, old: str) {
     s.improve.old = old.clone()
     s.improve.new = ""
     s.improve.marks = []
+    s.improve.proof = RewriteProof {}
     s.improve.top = 0
+    s.improve.turned = 0.0
     s.improve.step = Step.Empty
     resume_ai(mut s.improve.ai)
     if old.len() > 0 { start_ask(mut s, s.improve.old.clone(), "") }
@@ -304,7 +320,7 @@ fn hear_reply(mut s: State) -> bool {
             .Text(part) => s.improve.new = "${s.improve.new}$part"
             .Done => {
                 s.improve.new = in_place_of(s.improve.old, s.improve.new)
-                s.improve.marks = new_words(s.improve.old, s.improve.new)
+                mark_rewrite(mut s)
                 count_to(mut s, counted(s), true)
                 s.improve.step = if s.improve.new.len() > 0 { Step.Ready } else { Step.Failed }
                 if s.improve.new.len() == 0 { s.improve.wrong = "ChatGPT sent nothing back, ↵ tries again" }
@@ -323,7 +339,7 @@ fn run_improve(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Boar
     let now = std.sys.Clock.now()
     if s.improve.ask != ImproveAsk.None { do_improve(mut s, now); r.invalidate(Win.Panel) }
     if hear_reply(mut s) { r.invalidate(Win.Panel) }
-    let moving = s.shown && bite(mut s, now)
+    let moving = s.shown && write_rewrite(mut s)
     if moving { r.invalidate(Win.Panel) }
     if s.improve.step == Step.Copying || s.wanted && !improve_busy(s) { return 4 }
     if moving { return 12 }
@@ -359,6 +375,7 @@ fn finish(mut s: State) {
     s.improve.old = ""
     s.improve.new = ""
     s.improve.marks = []
+    s.improve.proof = RewriteProof {}
 }
 
 test "a paste counts only when the field shows it" {
