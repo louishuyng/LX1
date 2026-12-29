@@ -4,7 +4,11 @@ Press <kbd>⌘,</kbd> and choose *look* to change Muỗi’s theme, background, 
 
 The preview stays below the settings as you scroll. Change the mosquito, icon colour or icon size to see the result there. In *compact*, the layout control shows the search bar alone. The icon controls show the results you see after typing.
 
-Under *colour* → *theme*, select a mascot’s face: *blood* for red, *bone* for deep pink on cream, *amber* for orange, *swamp* for green or *vein* for cyan. Each palette has its own punk mosquito. The ring marks the current theme. The launcher preview changes as you choose. Muỗi doesn’t add a Dock or menu bar item.
+Under *colour* → *theme*, select a mascot’s face. *Blood* uses red, *bone* keeps a light background, *amber* uses gold, *swamp* uses green and *vein* uses violet. The ring marks the current theme.
+
+In *colour style*, press <kbd>←</kbd> or <kbd>→</kbd> to change the palette for all five mascots. *Graphite* starts with neutral greys. *Espresso* gives the window a warmer tint. *Carbon* uses the darkest background and brightest accents on dark themes. Your choice also applies when you switch mascots.
+
+![Colour style in the Look settings.](media/steps/look-style.webp "Compare styles in the launcher preview without changing the layout.")
 
 ![Compact layout selected, with only the search bar in the preview.](media/steps/look-compact.webp)
 

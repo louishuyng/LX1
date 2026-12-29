@@ -8,7 +8,11 @@ Click **‹** or **›** beside a value, or press <kbd>←</kbd> or <kbd>→</kb
 
 ## Change the look or sound
 
-Select *look* and press <kbd>↵</kbd>. Under *colour*, select *background* and use the Left or Right arrow key to switch between *glass* and *solid*. *Glass* is the default for all five themes.
+Select *look* and press <kbd>↵</kbd>. Under *colour*, choose a mascot in *theme*. Move to *colour style* and press <kbd>←</kbd> or <kbd>→</kbd> to preview *graphite* (the default), *espresso* or *carbon*. This changes the colours without switching mascots.
+
+![The colour style control in Look.](media/steps/look-style.webp "Use the arrows beside the style name to change it.")
+
+Select *background* to switch between *glass* and *solid*. *Glass* is the default for all five themes.
 
 Turn on [Glow](look-and-sound.md#preview-glow) to see the edges light up in the live preview. Glow is off by default. A solid background hides the effect but keeps your choice.
 

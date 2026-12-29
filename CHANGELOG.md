@@ -2,6 +2,18 @@
 
 New features, improvements and fixes for Muỗi on Mac and the web.
 
+## 1.3.1
+
+- **Keyboard focus:** If the launcher opens without keyboard focus, Muỗi tries once more. It stops if you close the launcher or switch to another window or app.
+
+- **Colour styles:** Choose Graphite, Espresso or Carbon during setup or in Settings → Look. Graphite is the default. Keep your mascot when you switch styles. The launcher background is now free of dots.
+
+- **Notes and actions:** Code blocks distinguish function calls, types, strings and numbers. Destructive confirmations use a warning colour independent of your mascot.
+
+- **Web:** The setup and Settings guides show how to preview a colour style. The README shows all five mascots and their launchers.
+
+- **Uninstall Application:** A missing Info.plist in an unrelated app no longer blocks removal of the selected app. Muỗi keeps all related files when it cannot rule out another copy.
+
 ## 1.3.0
 
 - **Five themes, five mascots:** Open Settings → Look and switch between Blood, Bone, Amber, Swamp and Vein. Each theme has its own punk sticker in the launcher and its own application icon while Muỗi runs. Finder keeps the Blood icon.

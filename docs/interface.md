@@ -86,15 +86,15 @@ Use the accent for the *open* label, switches that are on and Razor icons. Don�
 
 Use the feature’s 20 pt Razor icon before its name. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The square outline and the theme’s Rail mark show which row has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
 
-Take colours from [`paint_of`](../src/look/taste.blood). The five palettes use these solid backgrounds and accents:
+Use [`style_paint(theme, style)`](../src/look/taste.blood) for the selected palette. `paint_of(theme)` returns Graphite, the default. The mascot and the colour style are independent. Each pair below gives the solid background and the accent for the rail and caret.
 
-| Theme | Background | Accent |
-|---|---|---|
-| blood | `#100D11` | `#FF455C` |
-| bone | `#FFF6E5` | `#B10057` |
-| amber | `#1D100B` | `#FF732C` |
-| swamp | `#0A1711` | `#75F956` |
-| vein | `#0D1025` | `#48E6FF` |
+| Theme | Graphite | Espresso | Carbon |
+|---|---|---|---|
+| blood | `#101113` / `#FF3838` | `#171310` / `#FF4234` | `#090909` / `#FF263C` |
+| bone | `#F7F7F5` / `#324359` | `#FFFBEF` / `#7F361F` | `#FCFCFC` / `#282828` |
+| amber | `#101113` / `#FFC16A` | `#171310` / `#F1BF77` | `#090909` / `#FFE456` |
+| swamp | `#101113` / `#49E65C` | `#171310` / `#7AD946` | `#090909` / `#50FF47` |
+| vein | `#101113` / `#BCA6FF` | `#171310` / `#E5B1DC` | `#090909` / `#D4A0FF` |
 
 ## Glass
 

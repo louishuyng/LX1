@@ -28,9 +28,15 @@ The first time you open Muỗi from Applications or with its shortcut, press <kb
 
    ![The layout preview in Look.](media/steps/look-step-1.webp "Choose how the launcher opens.")
 
-   Pick a mascot, then choose a background. Glow applies only to glass.
+   Pick a mascot. Press <kbd>↵</kbd> to choose its colour style.
 
-   ![Five mascot faces in the theme picker.](media/steps/look-step-4.webp "Each mascot has its own colour palette.")
+   ![Five mascot faces in the theme picker.](media/steps/look-step-4.webp "Select a face to change the theme.")
+
+   Preview *graphite* (the default), *espresso* or *carbon* with <kbd>←</kbd> and <kbd>→</kbd>. The mascot stays the same.
+
+   ![The colour style step in Look.](media/steps/look-step-5.webp "Press ↵ to continue to the background.")
+
+   Choose *glass* or *solid*. Glow applies only to glass.
 
    Set the icon colour, icon size and mascot motion.
 5. **Where Muỗi may look for files.** Choose your home folder without Desktop, Documents and Downloads, all of it, only folders you choose, or nowhere. Muỗi reads names and dates, not what is inside.

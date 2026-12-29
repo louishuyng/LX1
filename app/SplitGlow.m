@@ -1,5 +1,50 @@
 #import <QuartzCore/QuartzCore.h>
 
+// Each explicit launcher reveal owns at most one more main-queue turn.
+static NSUInteger muoiFocusEpoch;
+
+static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
+    [panel orderFrontRegardless];
+    if (!view || ![panel.title isEqualToString:@"Muỗi"]) {
+        [panel makeKeyWindow];
+        if (view) [panel makeFirstResponder:view];
+        return;
+    }
+
+    NSUInteger epoch = ++muoiFocusEpoch;
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSRunningApplication *front = workspace.frontmostApplication;
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    id resigned = [center addObserverForName:NSWindowDidResignKeyNotification object:panel
+        queue:nil usingBlock:^(NSNotification *note) { ++muoiFocusEpoch; }];
+    id became = [center addObserverForName:NSWindowDidBecomeKeyNotification object:nil
+        queue:nil usingBlock:^(NSNotification *note) {
+            if (note.object != panel) ++muoiFocusEpoch;
+        }];
+    id switched = [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { ++muoiFocusEpoch; }];
+    void (^finish)(void) = ^{
+        [center removeObserver:resigned];
+        [center removeObserver:became];
+        [workspace.notificationCenter removeObserver:switched];
+    };
+
+    [panel makeKeyWindow];
+    [panel makeFirstResponder:view];
+    if (panel.keyWindow && panel.firstResponder == view) {
+        finish();
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        finish();
+        if (epoch != muoiFocusEpoch || !panel.visible || view.window != panel ||
+            ![front isEqual:workspace.frontmostApplication] ||
+            (NSApp.keyWindow && NSApp.keyWindow != panel)) return;
+        if (!panel.keyWindow) [panel makeKeyWindow];
+        if (panel.keyWindow && panel.firstResponder != view) [panel makeFirstResponder:view];
+    });
+}
+
 static const CGFloat MuoiGlowMargin = 16;
 static NSPanel *muoiGlow;
 static __weak NSWindow *muoiGlowOwner;

@@ -39,6 +39,8 @@ Press <kbd>⌘K</kbd> on a row, type to filter its actions, then press <kbd>↵<
    ![Fieldnote with no related files selected.](media/steps/fieldnote.webp "Only the app is selected. Review each path before adding any related files.")
 3. Choose *Review*. Check the paths before confirming *Move to Trash*. A selected folder includes everything inside it. Go back to change your choices.
 
+If another app is missing its Info.plist, Muỗi cannot tell whether the two apps share data. You can still move the selected app to the Trash, but Muỗi keeps all related files.
+
 If Muỗi closes during a move, it shows a reminder the next time you open it. It never resumes the move automatically. Closing the reminder clears only the reminder, not the recovered files.
 
 If a move stops, check the Trash and the original folder before trying again. Look for a folder starting with `Muoi Recovery` beside the original location. If the original name is free, move the item back to its original folder. If a new item has that name, keep both and compare them before deciding which to use. Muỗi does not empty the Trash.

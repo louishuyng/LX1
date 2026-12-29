@@ -13,6 +13,8 @@ private let home = files.homeDirectoryForCurrentUser.path
 private let roots = [home + "/Applications", "/Applications"]
 #endif
 
+private struct MissingPath: Error {}
+
 private enum Stop: String, Error {
     case denied, running, changed, failed, recovery
 }
@@ -21,6 +23,7 @@ private enum Stop: String, Error {
 private func inspect<T>(_ path: String, read: Bool = false,
                         _ body: (Int32, stat) throws -> T) throws -> T {
     let fd = open(path, (read ? O_RDONLY : O_EVTONLY) | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
+    if fd < 0 && errno == ENOENT { throw MissingPath() }
     guard fd >= 0 else { throw Stop.denied }
     defer { close(fd) }
     var s = stat()
@@ -117,8 +120,8 @@ private func signer(_ app: String, _ id: String, rechecking: Bool = false) -> St
     return team + ":" + hash.base64EncodedString()
 }
 
-private func checkUse(_ app: String, _ id: String, moved: Bool = false, original: String? = nil) throws {
-    try unique(original ?? app, id)
+private func checkUse(_ app: String, _ id: String, moved: Bool = false, original: String? = nil) throws -> Bool {
+    let complete = try checkDuplicates(original ?? app, id)
     if moved {
         var entry = stat()
         guard lstat(app, &entry) == -1, errno == ENOENT else { throw Stop.changed }
@@ -147,9 +150,11 @@ private func checkUse(_ app: String, _ id: String, moved: Bool = false, original
     for match in matches where !match.utf8.elementsEqual(app.utf8) {
         guard let original, match.utf8.elementsEqual(original.utf8) else { throw Stop.denied }
     }
+    return complete
 }
 
-private func unique(_ app: String, _ id: String) throws {
+private func checkDuplicates(_ app: String, _ id: String) throws -> Bool {
+    var complete = true
     func visit(_ folder: String, depth: Int) throws {
         guard depth < 128 else { throw Stop.denied }
         try inspect(folder, read: true) { fd, _ in
@@ -174,7 +179,15 @@ private func unique(_ app: String, _ id: String) throws {
                 guard fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0 else { throw Stop.denied }
                 if s.st_mode & S_IFMT != S_IFDIR { continue }
                 if name.lowercased().hasSuffix(".app") {
-                    guard let candidate = try metadata(path)["CFBundleIdentifier"] as? String,
+                    let info: [String: Any]
+                    do {
+                        info = try metadata(path)
+                    } catch is MissingPath {
+                        // Keep looking for known duplicates, but never offer shared data.
+                        complete = false
+                        continue
+                    }
+                    guard let candidate = info["CFBundleIdentifier"] as? String,
                           !candidate.isEmpty, candidate.lowercased() != id.lowercased() else { throw Stop.denied }
                 } else {
                     try visit(path, depth: depth + 1)
@@ -189,6 +202,7 @@ private func unique(_ app: String, _ id: String) throws {
         _ = try directory(root, allowRoot: true)
         try visit(root, depth: 0)
     }
+    return complete
 }
 
 private struct Item: Equatable {
@@ -345,10 +359,10 @@ private func run(_ args: [String]) throws -> String {
         mask = value
     }
     let id = try validate(app)
-    try checkUse(app, id)
+    let complete = try checkUse(app, id)
     let bundle = try Item(app, application: true)
     let identity = signer(app, id)
-    let items = folders.indices.map { identity == nil ? nil : try? related(id, $0) }
+    let items = folders.indices.map { !complete || identity == nil ? nil : try? related(id, $0) }
     let review = [id, identity ?? "-", bundle.digest] + items.map { $0?.digest ?? "-" }
     let token = SHA256.hash(data: Data(review.joined(separator: ":").utf8))
         .map { String(format: "%02x", $0) }.joined()
@@ -361,12 +375,12 @@ private func run(_ args: [String]) throws -> String {
     guard token == args[2], selected.allSatisfy({ items[$0] != nil }),
           try validate(app) == id, try Item(app, application: true) == bundle
     else { throw Stop.changed }
-    try checkUse(app, id)
+    guard try checkUse(app, id) || selected.isEmpty else { throw Stop.changed }
     guard try validate(app) == id, signer(app, id, rechecking: true) == identity else { throw Stop.changed }
     let destination: String?
     do {
         destination = try trash(bundle, 0) { staged in
-            try checkUse(app, id, moved: true, original: staged)
+            guard try checkUse(app, id, moved: true, original: staged) || selected.isEmpty else { throw Stop.changed }
         }
         #if UNINSTALL_TEST
         if simulation == "reinstall" || simulation == "reinstallElsewhere" || simulation == "nested" {
@@ -384,8 +398,10 @@ private func run(_ args: [String]) throws -> String {
     do {
         for i in selected {
             guard let item = items[i], try related(id, i) == item else { return "partial" }
-            try checkUse(app, id, moved: true, original: destination)
-            _ = try trash(item, i + 1) { _ in try checkUse(app, id, moved: true, original: destination) }
+            guard try checkUse(app, id, moved: true, original: destination) else { return "partial" }
+            _ = try trash(item, i + 1) { _ in
+                guard try checkUse(app, id, moved: true, original: destination) else { throw Stop.changed }
+            }
         }
     } catch Stop.recovery {
         throw Stop.recovery
@@ -400,6 +416,8 @@ struct MuoiUninstall {
     static func main() {
         do {
             print(try run(Array(CommandLine.arguments.dropFirst())))
+        } catch is MissingPath {
+            print(Stop.denied.rawValue)
         } catch let status as Stop {
             print(status.rawValue)
         } catch let error as CocoaError where [.fileWriteNoPermission, .fileReadNoPermission].contains(error.code) {
