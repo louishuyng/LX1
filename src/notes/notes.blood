@@ -116,23 +116,23 @@ fn read_note(path: str) -> Option<str> needs { std.sys.Fs } {
 /// Reads what changed in the folder since the last time, the newest first. True when something did.
 fn Shelf.read(mut n: Shelf) -> bool needs { std.sys.Fs } {
     let entries = std.sys.Fs.list(n.dir) catch { std.sys.IoError { .. } => [] }
-    let list: Vec<Note> = []
-    let changed = false
+    let changed: Vec<Note> = []
+    let kept = std.Set.new<u64>()
     for e in entries {
-        if !(e.kind is .File) || e.name.starts_with(".") || !e.name.ends_with(".md") || list.len() >= MOST_NOTES { continue }
+        if !(e.kind is .File) || e.name.starts_with(".") || !e.name.ends_with(".md") || kept.len() + changed.len() >= MOST_NOTES { continue }
         let path = n.path(e.name)
         let .Some((stamp, size)) = note_stamp(path) else { continue }
         let known: Option<u64> = .None
         for i in 0..n.list.len() { if n.list[i].file == e.name { known = .Some(i); break } }
-        if known is .Some(i) && n.list[i].stamp == stamp && n.list[i].size == size { list.push(n.list[i].clone()); continue }
+        if known is .Some(i) && n.list[i].stamp == stamp && n.list[i].size == size { let _ = kept.insert(n.list[i].id); continue }
         let .Some(text) = read_note(path) else { continue }
-        changed = true
         if known.is_none() { n.ids += 1 }
-        list.push(made_note(if known is .Some(i) { n.list[i].id } else { n.ids }, e.name, text, stamp, size))
+        changed.push(made_note(if known is .Some(i) { n.list[i].id } else { n.ids }, e.name, text, stamp, size))
     }
-    if !changed && list.len() == n.list.len() { return false }
-    list.sort_by { a, b => if a.stamp != b.stamp { if a.stamp > b.stamp { .Less } else { .Greater } } else { std.text.cmp(a.file, b.file) } }
-    n.list = move list
+    if changed.len() == 0 && kept.len() == n.list.len() { return false }
+    n.list.retain(|note| kept.contains(note.id))
+    for note in move changed { n.list.push(move note) }
+    n.list.sort_by { a, b => if a.stamp != b.stamp { if a.stamp > b.stamp { .Less } else { .Greater } } else { std.text.cmp(a.file, b.file) } }
     true
 }
 
@@ -422,5 +422,32 @@ test "checklist subtitles count tasks once, excluding code, in saved and live no
     for (text, expected) in cases {
         assert made_note(1, "plan.md", text, 1, 0).tasks.label() == expected
         assert spread_note(text, set_for(10, .Some(0))).tasks.label() == expected
+    }
+}
+
+test "note refresh performance: unchanged files need no second copy" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-refresh")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let n = Shelf { dir: tmp.path() }
+        let text = std.text.repeat("A paragraph about tea.\n", 6000)
+        for i in 0..8 { std.sys.Fs.write(n.path("$i.md"), std.bytes.of_str(text))? }
+        assert n.read() && n.list.len() == 8
+        let times: Vec<u64> = []
+        let before = std.perf.heap_bytes()
+        for _ in 0..20 {
+            let start = std.sys.Clock.now()
+            assert !n.read()
+            times.push(std.sys.Clock.now() - start)
+        }
+        let bytes = (std.perf.heap_bytes() - before) / times.len()
+        times.sort()
+        std.sys.Stdio.eprintln("notes refresh: ns p50 ${times[10]} p95 ${times[18]} max ${times[19]}, $bytes bytes/refresh")
+        assert bytes < text.len()
+        let id = n.list[0].id
+        std.sys.Fs.write(n.path(n.list[0].file), std.bytes.of_str("Changed"))?
+        std.sys.Fs.remove(n.path(n.list[1].file))?
+        assert n.read() && n.list.len() == 7 && n.at(id) is .Some(i) && n.list[i].text == "Changed"
+        assert !n.read()
     }
 }

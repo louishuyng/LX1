@@ -4,7 +4,7 @@ namespace muoi
 @derive(Eq)
 pub enum TranslateMsg { Download, Write(str), Compose(str, u64), Key(Chord), Point(u64, bool), Turn(bool, f32, bool) }
 @derive(Copy, Eq)
-pub enum TranslationWork { Idle, Capture, Delay, Waiting, Preparing }
+pub enum TranslationWork { Idle, Delay, Waiting, Preparing }
 
 pub struct TranslationLanguage { code: str, name: str, native: str, search: str }
 
@@ -12,6 +12,10 @@ pub struct Translation {
     finish_previous: bool = false
     check_focus: bool = false
     seated: bool = false
+    /// The editor has not yet looked for a selection or a copied text.
+    fresh: bool = false
+    /// The text did not come from typing, so its translation waits only for the panel to take the keyboard.
+    at_once: bool = false
     access_checked: bool = false
     languages: Vec<TranslationLanguage> = []
     languages_due: u64 = 0
@@ -86,6 +90,7 @@ fn changed_translation(mut t: Translation) {
     t.copy = ""
     t.right = 0.0
     t.due = 0
+    t.at_once = false
     if t.pad.text.len() > 16384 { t.status = "use a shorter text" }
     t.work = if t.status.len() == 0 && t.pad.mark.is_none() && std.text.trim(t.pad.text).len() > 0 { TranslationWork.Delay } else { TranslationWork.Idle }
 }
@@ -130,11 +135,9 @@ fn choose_language(mut t: Translation, side: u64, row: u64, last: str) {
         t.target = code
     }
     t.reversed_from = ""
-    if t.work != TranslationWork.Capture {
-        changed_translation(mut t)
-        // A committed choice needs no typing delay.
-        if t.work == TranslationWork.Delay { t.due = 1 }
-    }
+    changed_translation(mut t)
+    // A committed choice needs no typing delay.
+    if t.work == TranslationWork.Delay { t.due = 1 }
 }
 
 fn translation_action(mut t: Translation, i: u64) {
@@ -184,8 +187,8 @@ fn edit_translation(mut s: State, m: TranslateMsg) {
         .Turn(right, by, notched) => {
             if by == 0.0 || s.menu.open { return }
             let at = if right { s.translate.right } else { s.translate.left }
-            let count = translation_lines(if right { s.translate.result } else { s.translate.pad.text }, translate_cols(s)).len()
-            let rows = translate_rows(s)
+            let count = translation_lines(if right { s.translate.result } else { s.translate.pad.text }, translate_cols(s, right)).len()
+            let rows = translate_rows(s, right)
             let h = translation_line(s)
             let last = if count > rows { (count - rows).to_f32() * h } else { 0.0 }
             let next = std.num.min<f32>(at, last) + by
@@ -200,7 +203,7 @@ fn edit_translation(mut s: State, m: TranslateMsg) {
             else if k.key is .Char { ch } && k.mods.cmd && ch == 118u32 { s.translate.paste = true }
             else if k.key is .Char { ch } && k.mods.cmd && ch == 99u32 { s.translate.copy = s.translate.pad.selected() }
             else if !k.mods.cmd && (k.key is .Up || k.key is .Down) {
-                let lines = translation_lines(s.translate.pad.text, translate_cols(s))
+                let lines = translation_lines(s.translate.pad.text, translate_cols(s, false))
                 let row = translate_row(lines, s.translate.pad.caret)
                 let col = drawn_columns(s.translate.pad.text, lines[row].0, s.translate.pad.caret)
                 let next = if k.key is .Down { std.num.min<u64>(row + 1, lines.len() - 1) } else if row > 0 { row - 1 } else { 0 }
@@ -215,13 +218,18 @@ fn edit_translation(mut s: State, m: TranslateMsg) {
     reveal_translation(mut s)
 }
 
+/// Puts a text that was selected or copied into the editor. `over`: typing replaces it.
+fn take_text(mut t: Translation, text: str, over: bool) {
+    if text.len() > 16384 { t.status = "use a shorter text"; return }
+    t.pad = new_pad(text, text.len())
+    changed_translation(mut t)
+    if over { t.pad.select_all() }
+    t.at_once = t.work == TranslationWork.Delay
+}
+
 fn receive_translation(mut t: Translation, reply: str, language: str) {
     let work = t.work
-    if work == TranslationWork.Capture {
-        t.pad = new_pad(reply, reply.len())
-        changed_translation(mut t)
-        if reply.len() == 0 { t.status = "no readable selection · type or paste" }
-    } else if work == TranslationWork.Preparing {
+    if work == TranslationWork.Preparing {
         t.work = TranslationWork.Idle
         if reply == "#installed" && language == t.detected {
             // Download completion retries the same text, not a new detection.
@@ -343,7 +351,6 @@ test "translation skips unavailable selection access and never enters Improve" {
 test "translation selection cannot overwrite manual input or survive close" {
     let s = translation_state()
     open_view(mut s, View.Translate)
-    s.translate.work = TranslationWork.Capture
     edit_translation(mut s, TranslateMsg.Write("Xin chào"))
     receive_translation(mut s.translate, "late selection", "")
     assert s.translate.pad.text == "Xin chào" && s.translate.copy == ""
@@ -356,8 +363,7 @@ test "translation copy only on explicit enter with a current result" {
     let cmds = ui.Cmds.new<Msg>()
     s.shown = true
     open_view(mut s, View.Translate)
-    s.translate.work = TranslationWork.Capture
-    receive_translation(mut s.translate, "Xin chào.", "")
+    take_text(mut s.translate, "Xin chào.", false)
     assert s.translate.copy == "" && s.translate.work == TranslationWork.Delay
     on(mut s, .Open, mut cmds)
     assert s.translate.copy == ""
@@ -475,6 +481,8 @@ test "translation accepts native text and Return after slash and shortcut" {
             }
             r.invalidate(Win.Panel)
             assert r.next(mut s, shell, draw, on) && translating(s)
+            // The clipboard of whoever runs this test is not its business.
+            s.translate.fresh = false
             let _ = run_translation(mut s, mut r, 1)
             for ch in [66i64, 111, 110] {
                 assert ui.WindowHost.post_event(host, ui.engine.EV_TEXT.to_u64(), 0, 0, ch) != 0
@@ -668,7 +676,7 @@ test "translation scroll follows wheel direction in both panes" {
         for right in [false, true] {
             let x = if right { win_w(s) - 80.0 } else { 80.0 }
             let h = translation_line(s)
-            let last = (101 - translate_rows(s)).to_f32() * h
+            let last = (101 - translate_rows(s, right)).to_f32() * h
             let turns: Vec<(bool, f32, f32)> = [
                 (true, 8.0, 8.0), (true, 0.0, 8.0), (true, -2.5, 5.5),
                 (true, 5000.0, last), (true, -5000.0, 0.0),

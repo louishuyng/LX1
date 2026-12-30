@@ -25,7 +25,7 @@ Save your work first if the app still responds. Select it and press <kbd>⌘K</k
 
 | Action | Default key |
 |---|---|
-| Add to or remove from favorites | <kbd>⌘P</kbd> |
+| Pin or unpin | <kbd>⌘P</kbd> |
 | Show in Finder | <kbd>⌘↵</kbd> |
 | Copy path | <kbd>⇧⌘C</kbd> |
 | Quit normally | <kbd>⌃Q</kbd> |

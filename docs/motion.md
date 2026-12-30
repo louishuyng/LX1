@@ -4,8 +4,8 @@
 
 Show the result of a key press in the first frame. Return acts on the new selection immediately. Never queue an animation between views.
 
-- [List selection](../src/look/flood.blood) draws one highlight and the theme’s static [Rail mark](../src/look/drop.blood) at the selected row. When the Actions menu takes focus, dim the row behind it and omit its mark. On glass, keep the outline.
-- [Scrolling](../src/look/scroll.blood) follows the wheel or trackpad directly. Keyboard scrolling uses a short glide (90 ms, no bounce) to keep the row in view. The marker stays with the row.
+- [List selection](../src/look/flood.blood) draws one highlight at the selected row. On glass, [a glass of macOS](../app/RowGlass.m) lies under it and moves in the same frame as the words. When the Actions menu takes focus, the row behind it turns a faint grey.
+- [Scrolling](../src/look/scroll.blood) follows the wheel or trackpad directly and rests where it is left. Keyboard scrolling uses a short glide (90 ms, no bounce) to keep the row in view. The highlight stays with the row.
 - The [emoji grid](../src/emoji/emoji_motion.blood) and [search tabs](../src/panel/tabs.blood) mark the current choice without a trail. Switching views replaces the contents directly.
 - In [compact layout](look-and-sound.md#use-the-compact-bar), typing shows results immediately. Clearing the search collapses the list. Keep the top edge fixed.
 
@@ -30,7 +30,7 @@ The [theme picker](../src/settings/appearance.blood) moves its outline to the ch
 Run `make check`, then look at the real window:
 
 1. One ↓: exactly one row is tinted in the first new frame, and ↵ opens that row.
-2. ↓ held, then ↑: the Rail mark stays with the selected row. Repeat in Emoji and switch search tabs. Check for trails or a flash between views.
+2. ↓ held, then ↑: the highlight stays with the selected row, and its glass never trails the words. Repeat in Emoji and switch search tabs. Check for trails or a flash between views.
 3. The compact bar: type a letter, delete it immediately, type again.
 4. A new theme: no frame shows half of each look.
 5. All of it again with Reduce Motion on. Close and open the panel after you change that setting.

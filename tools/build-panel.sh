@@ -5,16 +5,19 @@ set -eu
 root=$PWD
 blood=$1
 out=$2
-echo '4bba6922e0e621582255dfd4a5cf9131a79f8b3e9a67a023383f0575cebb61cb  package.lock' | shasum -a 256 -c -
-"$blood" check --all-errors .
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# A package only the tests use never ships, so the reviewed lock is the one without it.
+awk '/^    LockedDep \{/{dep=""; inside=1} inside{dep=dep $0 "\n"} !inside{print}
+inside && /^    \}/{if (dep !~ /test_only: true/) printf "%s", dep; inside=0}' package.lock > "$work/shipped.lock"
+(cd "$work" && echo '4bba6922e0e621582255dfd4a5cf9131a79f8b3e9a67a023383f0575cebb61cb  shipped.lock' | shasum -a 256 -c -)
+"$blood" check --all-errors .
 mkdir "$work/app" "$work/pkg"
 cp -R src "$work/app/"
 echo 'Workspace { members: ["app","pkg/**"], toolchain: "0.0.22" }' > "$work/workspace.blood"
 # Workspace members resolve local dependencies instead of registry grants.
-sed '/toolchain:/d;s/, source: .Blood//g;s/, allow_callbacks: \["blood_ui_live_relayout_cb"\]//' package.blood > "$work/app/package.blood"
-awk -F'"' '/hash: "blake3:/{hash=substr($2,8)} /path: "pkg\//{print hash,$2}' package.lock |
+sed '/toolchain:/d;/test_deps:/d;s/, source: .Blood//g;s/, allow_callbacks: \["blood_ui_live_relayout_cb"\]//' package.blood > "$work/app/package.blood"
+awk -F'"' '/hash: "blake3:/{hash=substr($2,8)} /path: "pkg\//{print hash,$2}' "$work/shipped.lock" |
 while read -r hash path; do
     cp -R ".blood/pkgs/$hash" "$work/$path"
     chmod -R u+w "$work/$path"
@@ -28,6 +31,7 @@ if [ "${digest%% *}" != 63197ca88d4e5ffda1bdcd7e0dfbed517bd7d1d28fc73827939815d7
     exit 1
 fi
 git apply "$root/tools/blood-0.0.22.patch"
-# Compile the app's panel decoration in the verified scratch copy only.
+# Compile the app's own parts of a window in the verified scratch copy only.
 cp "$root/app/SplitGlow.m" pkg/ui/mac/SplitGlow.inc
+cp "$root/app/RowGlass.m" pkg/ui/mac/RowGlass.inc
 "$blood" build muoi.main -o "$out"

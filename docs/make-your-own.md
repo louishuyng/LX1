@@ -18,7 +18,7 @@ See [Write a function](functions.md) for script headers, inputs and results.
 
 ## Build a screen
 
-1. Open settings with <kbd>⌘,</kbd>, select *extensions*, press <kbd>→</kbd> for its options, then press <kbd>↵</kbd> on *folder*.
+1. Open settings with <kbd>⌘,</kbd>, open the *extensions* tab and press the button beside *folder*.
 2. Follow [Start with one file](extensions.md#start-with-one-file) to make an extension that displays a page.
 3. Type `hello`, select *Hello* and press <kbd>↵</kbd>. Check that Muỗi shows `/usr/bin/python3 hello.py`, then press <kbd>↵</kbd> to run the example you wrote. The page says *Hello* and *From Python.* If the example cannot start, check that Apple’s Command Line Tools are installed.
 

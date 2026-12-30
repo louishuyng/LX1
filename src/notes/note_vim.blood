@@ -6,7 +6,8 @@ pub enum VimMode { Normal, Insert, Visual, Search }
 
 struct VimInsert { keys: str = "", base: str = "", gap: u64 = 0, changed: bool = false }
 
-pub struct NoteVim { mode: VimMode = VimMode.Normal, query: str = "", last: str = "", pending: str = "", yank: str = "", line: bool = false, repeat: str = "", typed: str = "", insert: VimInsert = VimInsert {}, target: str = "", back: bool = false, till: bool = false, vertical: bool = false, column: u64 = 0 }
+/// `lines`: Visual takes whole lines, from the one with byte `from` to the one with byte `head`, where the cursor is.
+pub struct NoteVim { mode: VimMode = VimMode.Normal, query: str = "", last: str = "", pending: str = "", yank: str = "", line: bool = false, repeat: str = "", typed: str = "", insert: VimInsert = VimInsert {}, target: str = "", back: bool = false, till: bool = false, vertical: bool = false, column: u64 = 0, lines: bool = false, from: u64 = 0, head: u64 = 0 }
 
 fn vim_cursor(t: str, at: u64) -> u64 {
     if at < t.len() && std.text.byte(t, at) != 10u8 { return at }
@@ -21,6 +22,7 @@ fn vim_at(p: Pad) -> u64 {
 
 fn vim_move(mut s: Sheet, to: u64) {
     if s.vim.mode != VimMode.Visual { s.pad.go(to, false); return }
+    if s.vim.lines { s.vim.head = to; pick_lines(mut s); return }
     // Pad's upper edge is exclusive, even when selecting backwards.
     let start = if s.pad.caret < s.pad.anchor { char_before(s.pad.text, s.pad.anchor) } else { s.pad.anchor }
     if to < start {
@@ -32,14 +34,31 @@ fn vim_move(mut s: Sheet, to: u64) {
     }
 }
 
+/// Where the reader looks: the caret, which a selection of whole lines leaves at their edge.
+fn Sheet.cursor(sheet: Sheet) -> u64 { if sheet.vim.lines { vim_mark(sheet.pad.text, sheet.vim.head) } else { sheet.pad.caret } }
+
+/// A place kept while the text may have changed under it.
+fn vim_mark(t: str, at: u64) -> u64 { ui.doc.boundary(t, std.num.min<u64>(at, t.len()), ui.doc.Edge.Before) }
+
+fn picked_lines(s: Sheet) -> (u64, u64) {
+    let t = s.pad.text
+    let (a, b) = (vim_mark(t, s.vim.from), vim_mark(t, s.vim.head))
+    (line_from(t, std.num.min<u64>(a, b)), line_to(t, std.num.max<u64>(a, b)))
+}
+
+fn pick_lines(mut s: Sheet) {
+    let (from, to) = picked_lines(s)
+    s.pad.pick(from, std.num.min<u64>(to + 1, s.pad.text.len()))
+}
+
 fn vim_escape(mut sheet: Sheet) -> bool {
     if sheet.vim.mode == VimMode.Normal && sheet.vim.pending == "" { return false }
     sheet.vim.query = ""
     sheet.pad.settle()
     if sheet.vim.mode == VimMode.Insert { vim_finish(mut sheet.vim, sheet.pad) }
+    let at = if sheet.vim.lines { vim_cursor(sheet.pad.text, sheet.cursor()) } else { vim_at(sheet.pad) }
     vim_reset(mut sheet.vim)
     sheet.pad.group = UndoGroup.Off
-    let at = vim_at(sheet.pad)
     if sheet.vim.mode == VimMode.Insert && sheet.pad.caret > line_from(sheet.pad.text, sheet.pad.caret) {
         at = char_before(sheet.pad.text, sheet.pad.caret)
     }
@@ -77,6 +96,7 @@ fn vim_search(mut sheet: Sheet, text: str) {
 fn vim_reset(mut v: NoteVim) {
     v.pending = ""
     v.vertical = false
+    v.lines = false
     v.insert = VimInsert {}
 }
 
@@ -94,6 +114,13 @@ fn vim_finish(mut v: NoteVim, p: Pad) {
     if p.text[0..gap] != v.insert.base[0..gap] || p.text[end..p.text.len()] != v.insert.base[gap..size] { return }
     v.repeat = v.insert.keys.clone()
     v.typed = p.text[gap..end].clone()
+}
+
+/// A note that was just opened takes text at once.
+fn vim_open(mut s: Sheet) {
+    vim_reset(mut s.vim)
+    s.vim.pending = ""
+    vim_insert(mut s, "i", false, false)
 }
 
 fn vim_insert(mut s: Sheet, keys: str, changed: bool, replay: bool) {
@@ -205,6 +232,7 @@ fn vim_edit(mut p: Pad, from: u64, to: u64, words: str, caret: u64) {
 fn vim_take(mut s: Sheet, from: u64, to: u64, line: bool, erase: bool) {
     s.vim.yank = s.pad.text[from..to].clone()
     s.vim.line = line
+    s.vim.lines = false
     s.vim.mode = VimMode.Normal
     if !erase { s.pad.go(from, false); return }
     let lo = from
@@ -237,21 +265,29 @@ fn vim_command(mut sheet: Sheet, text: str) {
     if cmd.key != "j" && cmd.key != "k" { sheet.vim.vertical = false }
     sheet.pad.settle()
     let t = sheet.pad.text.clone()
-    let at = if visual { vim_at(sheet.pad) } else { vim_cursor(t, sheet.pad.caret) }
+    let at = if visual && sheet.vim.lines { sheet.cursor() } else if visual { vim_at(sheet.pad) } else { vim_cursor(t, sheet.pad.caret) }
     let key = if cmd.op == "" { cmd.key.clone() } else { "" }
-    if key == "v" {
-        if visual { let _ = vim_escape(mut sheet) }
-        else {
-            sheet.pad.go(at, false)
-            sheet.vim.mode = VimMode.Visual
-            vim_move(mut sheet, at)
-        }
+    if key == "v" || key == "V" {
+        let lines = key == "V"
+        if visual && sheet.vim.lines == lines { let _ = vim_escape(mut sheet); return }
+        if !visual { sheet.vim.from = at } else if lines { sheet.vim.from = if sheet.pad.caret < sheet.pad.anchor { char_before(t, sheet.pad.anchor) } else { sheet.pad.anchor } }
+        sheet.vim.mode = VimMode.Visual
+        sheet.vim.lines = lines
+        sheet.pad.go(vim_mark(t, sheet.vim.from), false)
+        vim_move(mut sheet, at)
         return
     }
-    if visual && (key == "d" || key == "y" || key == "x") {
+    if visual && (key == "d" || key == "y" || key == "x" || key == "c" || key == "s") {
         if key != "y" { sheet.vim.repeat = ""; sheet.vim.typed = "" }
-        let (from, to) = sheet.pad.range()
-        vim_take(mut sheet, from, to, false, key != "y")
+        let lines = sheet.vim.lines
+        let (from, to) = if lines { picked_lines(sheet) } else { sheet.pad.range() }
+        if key == "c" || key == "s" {
+            vim_take(mut sheet, from, to, false, true)
+            sheet.vim.line = lines
+            sheet.pad.go(from, false)
+            // Without keys to replay, "." leaves the change alone.
+            vim_insert(mut sheet, "", from < to, false)
+        } else { vim_take(mut sheet, from, to, lines, key != "y") }
         return
     }
     if key == "/" {
@@ -476,4 +512,36 @@ test "note vim regression: counted dot deletes in one undo step" {
     assert pad_text(s.pad) == "|c"
     vim_command(mut s, "u")
     assert pad_text(s.pad) == "|ếbc"
+}
+
+test "note vim V selects whole lines both ways, and c and s change a selection" {
+    let s = Sheet { pad: pad_from("một\nh|ai\nba\nbốn") }
+    for key in ["V", "j"] { vim_command(mut s, key) }
+    assert s.pad.selected() == "hai\nba\n" && s.cursor() == place_of_words(s.pad.text, "a\nbốn")
+    for key in ["k", "k"] { vim_command(mut s, key) }
+    assert s.pad.selected() == "một\nhai\n"
+    vim_command(mut s, "d")
+    assert pad_text(s.pad) == "|ba\nbốn" && s.vim.mode == VimMode.Normal
+    vim_command(mut s, "p")
+    assert s.pad.text == "ba\nmột\nhai\nbốn"
+    for (keys, expected) in [("vc", "x|b"), ("vlsx", "x|"), ("Vc", "x|"), ("vV", "ab"), ("Vv", "a"), ("VV", ""), ("vv", "")] {
+        let x = Sheet { pad: pad_from("|ab") }
+        for i in 0..keys.len() { if x.vim.mode == VimMode.Insert { x.pad.write("x") } else { vim_command(mut x, keys[i..i + 1].clone()) } }
+        if x.vim.mode == VimMode.Insert {
+            if keys != "vlsx" { x.pad.write("x") }
+            assert pad_text(x.pad) == expected
+            assert vim_escape(mut x)
+            vim_command(mut x, "u")
+            assert x.pad.text == "ab"
+        } else { assert x.pad.selected() == expected && (x.vim.mode == VimMode.Visual) == (expected != "") }
+    }
+}
+
+test "note vim line selection survives text that changed under it" {
+    let s = Sheet { pad: pad_from("one\ntwo\nthr|ee") }
+    vim_command(mut s, "V")
+    s.pad.reload("ế")
+    vim_command(mut s, "k")
+    assert s.pad.selected() == "ế"
+    assert vim_escape(mut s) && s.pad.caret == 0
 }

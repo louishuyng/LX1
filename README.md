@@ -1,4 +1,4 @@
-<p align="center"><a href="https://muoi.app/"><img src="docs/media/crew.png" alt="Muỗi — a keyboard launcher for macOS. Byte Me, Skill Lag, Ctrl Freak, No Sleep and Esc Artist." width="100%"></a></p>
+<p align="center"><a href="https://muoi.app/"><img src="docs/media/crew.png" alt="Muỗi — a keyboard launcher for macOS. Byte Me, Kill Lag, Ctrl Freak, No Sleep and Esc Artist." width="100%"></a></p>
 
 <p align="center"><strong>Find a file. Fix a sentence. Get back to work.</strong><br>An open-source Raycast alternative for Mac, built with <a href="https://blood-lang.org">Blood</a>.</p>
 
@@ -10,7 +10,7 @@
   <a href="https://muoi.app/">
     <picture>
       <source media="(max-width: 600px)" srcset="docs/media/stack-s.webp">
-      <img src="docs/media/stack.webp" alt="Muỗi in five themes. Blood shows favorite apps and suggestions for Translate, Monitor, Notes, Improve Text and Quick Links." width="820">
+      <img src="docs/media/stack.webp" alt="Muỗi in five themes. Blood shows pinned apps and suggestions for Translate, Monitor, Notes, Improve Text and Quick Links." width="820">
     </picture>
   </a>
 </p>

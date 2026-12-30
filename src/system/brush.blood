@@ -1,0 +1,109 @@
+/// Text drawn into pixels on any thread, so that the panel only uploads it.
+namespace muoi
+
+/// Only calls that Apple allows away from the main thread, each on objects that the caller alone holds.
+shareable extern service Brush {
+    fn make_text(allocator: Option<Obj>, @ptr bytes: [u8], length: i64, encoding: u32, external: bool) -> Option<Obj> = "CFStringCreateWithBytes"
+    fn push_pool() -> Obj = "objc_autoreleasePoolPush"
+    fn pop_pool(pool: Obj) = "objc_autoreleasePoolPop"
+    @objc("alloc") fn alloc(class: Obj) -> Obj
+    @objc("release") fn release(object: Obj)
+    @objc_class("NSBitmapImageRep") fn bitmap_class() -> Obj
+    @objc("initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:")
+    fn init_bitmap(allocated: Obj, planes: Option<Obj>, width: i64, height: i64, sample_bits: i64, samples: i64, alpha: bool, planar: bool, space: Obj, row_bytes: i64, pixel_bits: i64) -> Option<Obj>
+    @objc("setSize:") fn set_size(bitmap: Obj, move size: NsSize)
+    @objc("bitmapData") fn bitmap_data(bitmap: Obj) -> std.ffi.Ptr<u8>
+    @objc("bytesPerRow") fn row_bytes(bitmap: Obj) -> i64
+    fn copy_pixels(@ptr mut out: [u8], source: std.ffi.Ptr<u8>, size: u64) -> std.ffi.MutPtr<u8> = "memcpy"
+    @objc_class("NSGraphicsContext") fn context_class() -> Obj
+    @objc("graphicsContextWithBitmapImageRep:") fn context(class: Obj, bitmap: Obj) -> Option<Obj>
+    @objc("CGContext") fn canvas(context: Obj) -> Obj
+    @objc_class("NSFont") fn font_class() -> Obj
+    @objc("systemFontOfSize:") fn system_font(class: Obj, points: f64) -> Obj
+    @objc("capHeight") fn cap_height(font: Obj) -> f64
+    @objc_class("NSDictionary") fn dict_class() -> Obj
+    @objc("dictionaryWithObject:forKey:") fn dict(class: Obj, value: Obj, key: Obj) -> Obj
+    @objc_class("NSAttributedString") fn styled_class() -> Obj
+    @objc("initWithString:attributes:") fn styled(allocated: Obj, text: Obj, style: Obj) -> Option<Obj>
+    fn text_line(styled: Obj) -> Option<Obj> = "CTLineCreateWithAttributedString"
+    fn line_width(line: Obj, ascent: Option<Obj>, descent: Option<Obj>, leading: Option<Obj>) -> f64 = "CTLineGetTypographicBounds"
+    fn place_text(canvas: Obj, x: f64, y: f64) = "CGContextSetTextPosition"
+    fn draw_line(line: Obj, canvas: Obj) = "CTLineDraw"
+}
+
+fn brush_text(text: str) -> Option<Obj> needs { Brush } {
+    let bytes = std.bytes.of_str(text)
+    Brush.make_text(.None, bytes, bytes.len().to_i64(), UTF8, false)
+}
+
+/// A text in a cell. `x`: the cell's left edge in the window, in points. One that is not `drawn` only makes macOS look
+/// up its font.
+struct Stamp { text: str, x: f32, w: f32, pt: f64, drawn: bool }
+
+/// The pixel in the window where a centred text starts. pkg/ui rounds down, and in f32, so this does the same.
+fn stamp_left(x: f32, w: f32, wide: f32, scale: f32) -> f32 { std.f32.floor((x + (w - wide) / 2.0) * scale) }
+
+/// One row of texts in the system font as straight RGBA. Each is centred by the height of its capitals, as
+/// `text_trim: .Cap` does, and lies where pkg/ui would put it. `x`: the row's left edge in the window. Empty when none
+/// is drawn.
+fn stamp_row(stamps: Vec<Stamp>, x: f32, w: u64, h: u64, scale: f64) -> Vec<u8> needs { Brush } {
+    let none: Vec<u8> = []
+    let pool = Brush.push_pool()
+    defer Brush.pop_pool(pool)
+    let .Some(font_name) = brush_text("NSFont") else { return none }
+    defer Brush.release(font_name)
+    let .Some(space) = brush_text("NSDeviceRGBColorSpace") else { return none }
+    defer Brush.release(space)
+    let .Some(bitmap) = Brush.init_bitmap(Brush.alloc(Brush.bitmap_class()), .None, w.to_i64(), h.to_i64(), 8, 4, true, false, space, w.to_i64() * 4, 32) else { return none }
+    defer Brush.release(bitmap)
+    Brush.set_size(bitmap, NsSize { w: w.to_f64() / scale, h: h.to_f64() / scale })
+    let .Some(context) = Brush.context(Brush.context_class(), bitmap) else { return none }
+    let canvas = Brush.canvas(context)
+    let any = false
+    for stamp in stamps {
+        let font = Brush.system_font(Brush.font_class(), stamp.pt)
+        let .Some(text) = brush_text(stamp.text) else { continue }
+        defer Brush.release(text)
+        let .Some(styled) = Brush.styled(Brush.alloc(Brush.styled_class()), text, Brush.dict(Brush.dict_class(), font, font_name)) else { continue }
+        defer Brush.release(styled)
+        let .Some(line) = Brush.text_line(styled) else { continue }
+        defer Brush.release(line)
+        let wide = Brush.line_width(line, .None, .None, .None)
+        if !stamp.drawn { continue }
+        let left = (stamp_left(stamp.x, stamp.w, wide.to_f32(), scale.to_f32()) - std.f32.round(x * scale.to_f32())).to_f64()
+        let below = h.to_f64() - std.f64.round((h.to_f64() + Brush.cap_height(font) * scale) / 2.0)
+        Brush.place_text(canvas, left / scale, below / scale)
+        Brush.draw_line(line, canvas)
+        any = true
+    }
+    let data = Brush.bitmap_data(bitmap)
+    if !any || data.is_null() || Brush.row_bytes(bitmap) != w.to_i64() * 4 { return none }
+    let rgba = Vec.filled<u8>(w * h * 4, 0)
+    let _ = Brush.copy_pixels(mut rgba, data, w * h * 4)
+    make_straight(mut rgba)
+    rgba
+}
+
+/// AppKit bitmaps hold premultiplied colour; pkg/ui wants straight alpha. In place, because a row is 600 KB.
+fn make_straight(mut rgba: Vec<u8>) {
+    for i in 0..rgba.len() / 4 {
+        let a = rgba[i * 4 + 3]
+        if a == 0u8 || a == 255u8 { continue }
+        for c in 0..3u64 { rgba[i * 4 + c] = std.num.min<u64>(255, rgba[i * 4 + c].to_u64() * 255 / a.to_u64()).to_u8() }
+    }
+}
+
+test "straight alpha keeps clear and solid pixels and restores the colour of a half clear one" {
+    let rgba: Vec<u8> = [0u8, 0, 0, 0, 10, 20, 30, 255, 64, 128, 0, 128]
+    make_straight(mut rgba)
+    assert rgba == [0u8, 0, 0, 0, 10, 20, 30, 255, 127, 255, 0, 128]
+}
+
+test "a text starts on the pixel where pkg/ui puts it" {
+    let x: f32 = 16.0
+    let w: f32 = 528.0 / 10.0
+    for left in [14.0f32, 120.0, 226.0, 331.0, 437.0, 542.0, 648.0, 753.0, 859.0, 965.0] {
+        assert stamp_left(x, w, 38.0, 2.0) - 32.0 == left
+        x += w
+    }
+}

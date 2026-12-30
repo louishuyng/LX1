@@ -12,7 +12,7 @@ PUNK = Path(__file__).resolve().parent.parent / "punk"
 
 
 def build(name, out):
-    for part, size, top in (("head", "64", "7"), ("body", "192", "16.5")):
+    for part, size, top in (("head", "72", "8"), ("body", "192", "16.5")):
         subprocess.run(["rsvg-convert", "-w", size, "--page-width", size, "--page-height", size,
                         "--top", top, "-o", out / f"{name}-{part}.png", PUNK / f"{name}-{part}.svg"], check=True)
     source = PUNK / f"{name}-app.svg"

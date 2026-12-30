@@ -23,13 +23,18 @@ fn store_about(s: State) -> str {
     if s.store.looks { return "looking for new versions" }
     let n: u64 = 0
     for o in s.ext.owned { if next_version(s, o.id) is .Some(_) { n += 1 } }
-    if n > 0 { "$n with a new version" } else if s.store.wrong.len() > 0 { s.store.wrong.clone() } else { "looks once a day when one is installed" }
+    if n > 0 { "$n with a new version" } else if s.store.wrong.len() > 0 { s.store.wrong.clone() } else if s.store.asked && s.store.heard { "no newer versions" } else { "looks once a day when one is installed" }
 }
 
 fn version_about(s: State, ext: Extension) -> str {
     if s.store.busy == ext.id { return "on its way" }
     if stop_reason(s, ext.id) is .Some(why) { return "stopped: $why" }
-    let .Some(next) = next_version(s, ext.id) else { return "the newest" }
+    let .Some(next) = next_version(s, ext.id) else {
+        if s.store.looks { return "looking for a new version" }
+        // Only who asked is told how it went, as with Muỗi's own version.
+        if s.store.asked && s.store.wrong.len() > 0 { return s.store.wrong.clone() }
+        return if s.store.asked && s.store.heard { "the newest version" } else { "looks for a new version once a day" }
+    }
     if s.store.sure == ext.id { "you changed its files" } else if needs_muoi(s, next) { "${next.version} needs Muỗi ${next.from}" } else if reaches_further(s, next) { "${next.version} uses more: ${uses_text(next.uses)}" } else { "${next.version} is here" }
 }
 
@@ -90,7 +95,7 @@ fn ext_item_control(s: State, i: u64, item: Item, lk: Look, mut v: ui.View<Msg>)
         .ExtKey => if read_chord(o.chord) is .Some(chord) { key_caps("caps", chord_text(chord, s.leader), NO_KEYS, false, lk, mut v) } else { v.text("none", "none", lk.muted) }
         .ExtVersion => v.row("version", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
             v.text("now", o.version, lk.muted)
-            if s.store.busy == ext.id { busy_button("btn", "${(s.store.part * 100.0).to_u64()} %", "update", s.store.part, lk, mut v) } else {
+            if s.store.busy == ext.id { busy_button("btn", "${(s.store.part * 100.0).to_u64()} %", "update", s.store.part, lk, mut v) } else if s.store.looks && next_version(s, ext.id) is .None { busy_button("btn", "…", "check", 0.0, lk, mut v) } else {
                 v.row("target", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                     v.on_click(.PickItem(i, .Activate))
                     button("btn", if s.store.sure == ext.id { "replace" } else if next_version(s, ext.id) is .Some(_) { "update" } else { "check" }, Cap.Main, lk, mut v)
@@ -102,22 +107,6 @@ fn ext_item_control(s: State, i: u64, item: Item, lk: Look, mut v: ui.View<Msg>)
         .ExtRemove => button("btn", if s.store.sure == "-${ext.id}" { "again" } else { "move" }, Cap.Main, lk, mut v)
         _ => {}
     }
-}
-
-fn ext_item_hint(s: State, item: Item) -> Option<str> {
-    match item {
-        .StoreOpen | .ExtFolder => .Some("↵ open · ← back")
-        .StoreLook => .Some("↵ check now · ← back")
-        .ExtKey => .Some("↵ change · ⌫ none · ← back")
-        .ExtVersion => .Some(version_hint(s))
-        .ExtRemove => .Some("↵ move to Trash · ← back")
-        _ => .None
-    }
-}
-
-fn version_hint(s: State) -> str {
-    if open_page(s) is .Some(page) && page_ext(s, page) is .Some(ext) && next_version(s, ext.id) is .Some(_) { return if s.store.sure == ext.id { "↵ replace your changes · ← back" } else { "↵ update now · ← back" } }
-    "↵ check now · ← back"
 }
 
 /// Under the rows: what a new version brings, or whose folder this is.
@@ -165,4 +154,39 @@ test "the page stays on its extension when the list changes under it, and goes t
     assert open_page(s) == .Some(Page.Ext(1))
     hear_extension(mut s, .Found([]))
     assert open_page(s) == .Some(Page.Store) && !s.settings.pane
+}
+
+test "checking an extension that is the newest says that it looks, then what it found" {
+    let s = store_state()
+    s.store.list[1].version = "1.0"
+    s.store.looked = 900_000
+    let ext = s.ext.list[0].clone()
+    assert version_about(s, ext) == "looks for a new version once a day"
+    press_version(mut s, "pulls")
+    assert store_due(mut s, 900_010) && s.store.looks
+    assert version_about(s, ext) == "looking for a new version" && store_about(s) == "looking for new versions"
+    // A second press while it looks changes nothing.
+    press_version(mut s, "pulls")
+    assert !store_due(mut s, 900_011) && s.store.looks
+    hear_store(mut s, .Listed { list: Catalogue { muoi: 1, serial: 2, list: s.store.list.clone() }, fresh: true }, 900_012)
+    assert version_about(s, ext) == "the newest version" && store_about(s) == "no newer versions"
+    press_version(mut s, "pulls")
+    assert store_due(mut s, 900_020)
+    hear_store(mut s, .NoAnswer("GitHub gave no answer"), 900_021)
+    assert version_about(s, ext) == "GitHub gave no answer"
+}
+
+test "the daily look at the store tells nobody, unless a press joins it" {
+    let s = store_state()
+    s.store.list[1].version = "1.0"
+    let ext = s.ext.list[0].clone()
+    assert store_due(mut s, 900_000)
+    hear_store(mut s, .NoAnswer("GitHub gave no answer"), 900_001)
+    assert version_about(s, ext) == "looks for a new version once a day"
+    s.store.looked = 0
+    assert store_due(mut s, 900_000)
+    press_version(mut s, "pulls")
+    assert !store_due(mut s, 900_001)
+    hear_store(mut s, .NoAnswer("GitHub gave no answer"), 900_002)
+    assert version_about(s, ext) == "GitHub gave no answer"
 }

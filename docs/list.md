@@ -25,7 +25,7 @@ Press <kbd>⌘K</kbd> on a row, type to filter its actions, then press <kbd>↵<
 |---|---|
 | Move down or up | Arrow keys, <kbd>⌃J</kbd> or <kbd>⌃K</kbd> |
 | Complete a name | <kbd>Tab</kbd> |
-| Add or remove an app from favorites | <kbd>⌘P</kbd> |
+| Pin or unpin an app | <kbd>⌘P</kbd> |
 | Show an app or file in Finder | <kbd>⌘↵</kbd> |
 | Copy a path | <kbd>⇧⌘C</kbd> |
 | Reset ranking for the selected learned result | <kbd>⌘R</kbd> |
@@ -33,13 +33,17 @@ Press <kbd>⌘K</kbd> on a row, type to filter its actions, then press <kbd>↵<
 
 ## Uninstall an application
 
-1. Quit the app. Select it in Muỗi and press <kbd>⌘K</kbd> → *Uninstall Application*. You can also type `uninstall applications` to browse apps or `uninstall Fieldnote` to filter by name, then press <kbd>↵</kbd>.
+1. Select the app in Muỗi and press <kbd>⌘K</kbd> → *Uninstall Application*. You can also type `uninstall applications` to browse apps or `uninstall Fieldnote` to filter by name, then press <kbd>↵</kbd>.
 2. Leave the boxes empty to keep your data. Use the arrows or <kbd>Ctrl+J</kbd> and <kbd>Ctrl+K</kbd> to move. Press <kbd>Space</kbd> on *Select All* to toggle all eligible items, or on a single row to change just that item. The total includes the app and your choices.
 
    ![Fieldnote with no related files selected.](media/steps/fieldnote.webp "Only the app is selected. Review each path before adding any related files.")
 3. Choose *Review*. Check the paths before confirming *Move to Trash*. A selected folder includes everything inside it. Go back to change your choices.
 
-If another app is missing its Info.plist, Muỗi cannot tell whether the two apps share data. You can still move the selected app to the Trash, but Muỗi keeps all related files.
+If the app is open, press <kbd>↵</kbd> for *Quit and Continue*. Muỗi asks the app to quit, waits for it and then shows the review. It never forces the app to quit, so you can save your work first.
+
+Muỗi can move any app that is not running, except itself and the apps that macOS protects, such as Safari. For an app from the App Store, macOS may ask for your password.
+
+Muỗi keeps all related files when it cannot be sure whose they are. This happens when a second app has the same identifier, as a renamed copy does, when an app in your Applications folders cannot be read, and for apps from Apple.
 
 If Muỗi closes during a move, it shows a reminder the next time you open it. It never resumes the move automatically. Closing the reminder clears only the reminder, not the recovered files.
 
@@ -47,6 +51,6 @@ If a move stops, check the Trash and the original folder before trying again. Lo
 
 ## Change what comes first
 
-Favorites keep apps you choose near the top. Suggestions use what you open: a result you choose can rank higher next time you type the same letters. Reset its ranking if it keeps beating the result you want. To hide a quick link or function from the main search without deleting it, choose *hide from search* in its action menu.
+Pin an app to keep it near the top. A dot under its icon means that the app is open. Suggestions use what you open: a result you choose can rank higher next time you type the same letters. Reset its ranking if it keeps beating the result you want. To hide a quick link or function from the main search without deleting it, choose *hide from search* in its action menu.
 
 Change shortcuts in settings. If files are missing, see [Find a file](files.md). See [Privacy](privacy.md) for what Muỗi remembers.

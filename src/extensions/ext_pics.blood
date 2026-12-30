@@ -28,49 +28,79 @@ fn ext_pic(ext: Extension) -> str { "${ext.dir}/icon.png" }
 /// A new version may have a new picture in the same file.
 fn pic_key(path: str, version: str) -> str { "$version $path" }
 
-fn pic_of(s: State, key: str) -> ui.ImageId {
-    for (k, id) in s.store.pics { if k == key { return id } }
+fn pic_of(pics: Vec<(str, ui.ImageId)>, key: str) -> ui.ImageId {
+    for (k, id) in pics { if k == key { return id } }
     ui.ImageId.none()
 }
 
 fn wanted_pics(s: State) -> Vec<(str, str, str)> {
     let out: Vec<(str, str, str)> = []
-    let named = false
-    for r in s.rows { if r.target is .Extension(_) { named = true } }
-    if named || s.view == View.Settings { for e in s.ext.list { out.push((installed_pic(s, e), ext_pic(e), installed_art(s, e))) } }
-    if s.view == View.Store { for o in s.store.list { out.push((offer_pic(s, o), icon_file(s.store.dir, o), store_art(o))) } }
+    if s.view != View.Store && !s.rows.any(|r| r.target is .Extension(_)) { return out }
+    // A working set larger than the cache would evict its own first picture on every turn.
+    let first = 0u64
+    if s.rows.len() > MOST_PICS {
+        let shown = window_at(list_lay(s), s.slide.at, 1.0)
+        if shown.seats.len() > 0 { first = shown.seats[0].i }
+    }
+    for i in first..std.num.min<u64>(s.rows.len(), first + MOST_PICS) {
+        match s.rows[i].target {
+            .Extension(k) => if k < s.ext.list.len() {
+                let e = s.ext.list[k]
+                out.push((installed_pic(s, e), ext_pic(e), installed_art(s, e)))
+            }
+            .Offer(k) => if k < s.store.list.len() {
+                let o = s.store.list[k]
+                out.push((offer_pic(s, o), icon_file(s.store.dir, o), store_art(o)))
+            }
+            _ => {}
+        }
+    }
     out
+}
+
+/// Keeps the pictures that the rows of the open view show. A search or a scroll keeps up to `MOST_PICS`.
+fn let_go_unseen_pics(mut s: State) {
+    if s.store.pics.len() == 0 { return }
+    let wanted = wanted_pics(s)
+    for (key, image) in s.store.pics { if !wanted.any(|w| w.0 == key) { loosen(mut s, image) } }
+    s.store.pics.retain(|p| wanted.any(|w| w.0 == p.0))
 }
 
 /// Loads one picture that the panel shows and does not have. True when there was one to load.
 fn load_pic(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Mac, ui.WindowHost } {
     if !s.shown { return false }
-    for (key, path, art) in move wanted_pics(s) {
+    let wanted = wanted_pics(s)
+    for (key, path, art) in wanted {
         let known = false
         for (k, _) in s.store.pics { if k == key { known = true } }
         if known { continue }
         if s.store.pics.len() >= MOST_PICS {
-            let (_, old) = s.store.pics.remove(0) catch { std.NotFound { .. } => return false }
+            let .Some(at) = s.store.pics.find_index(|p| !wanted.any(|w| w.0 == p.0)) else { return false }
+            let (_, old) = s.store.pics.remove(at) catch { std.NotFound { .. } => return false }
             release(mut r, old)
         }
-        let rgba: Vec<u8> = []
-        if art.len() > 0 {
-            let root = brand_resources() ?? "."
-            rgba = file_rgba("$root/extensions/$art/icon.png", PIC_PX, PIC_PX)
-        }
-        if rgba.len() == 0 { rgba = file_rgba(path, PIC_PX, PIC_PX) }
-        s.store.pics.push((key, if rgba.len() == 0 { ui.ImageId.none() } else { upload(mut r, rgba, PIC_PX) }))
+        let rgba = pic_rgba(path, art)
+        s.store.pics.push((key.clone(), if rgba.len() == 0 { ui.ImageId.none() } else { upload(mut r, rgba, PIC_PX) }))
         r.invalidate(Win.Panel)
         return true
     }
     false
 }
 
+fn pic_rgba(path: str, art: str) -> Vec<u8> needs { Mac } {
+    if art.len() > 0 {
+        let root = brand_resources() ?? "."
+        let own = file_rgba("$root/extensions/$art/icon.png", PIC_PX, PIC_PX)
+        if own.len() > 0 { return own }
+    }
+    file_rgba(path, PIC_PX, PIC_PX)
+}
+
 /// The picture of an extension, or the sign of all extensions when it has none.
 fn draw_pic(s: State, key: str, large: bool, dim: bool, lk: Look, mut v: ui.View<Msg>, points: f32 = 0.0) {
-    let image = pic_of(s, key)
+    let image = pic_of(if lk.desk { s.art.pics } else { s.store.pics }, key)
     if image.is_none() { draw_icon(s, Icon.Extensions, large, dim, lk, mut v); return }
-    let side = std.f32.round((if points > 0.0 { points } else if large { 32.0 } else { 18.0 }) * lk.k)
+    let side = std.f32.round((if points > 0.0 { points } else if large && !lk.desk { row_side(s) / lk.k } else if large { 32.0 } else { 18.0 }) * lk.k)
     v.row("pic", ui.Box { style: v.style(ui.Style { radius: side * 0.22, clip_children: true, opacity: if dim { 0.45 } else { 1.0 } }), w: .Fixed(side), h: .Fixed(side) }) { mut v =>
         v.decorative()
         v.image_styled("i", ui.Size { w: side, h: side }, image, ui.StyleId.none())
@@ -81,7 +111,7 @@ fn draw_ext_pic(s: State, ext: Extension, large: bool, dim: bool, lk: Look, mut 
 
 test "installed store icons match the catalogue without replacing local icons" {
     let s = test_state([])
-    s.view = View.Settings
+    s.rows = [Row { target: .Extension(0), hits: [] }]
     for id in ["homebrew", "ports", "blood-rush"] {
         let e = Extension { id: id.clone(), title: "Example", dir: "/example/$id", author: "louishuyng", version: "1.0" }
         let local = installed_pic(s, e)
@@ -95,5 +125,29 @@ test "installed store icons match the catalogue without replacing local icons" {
         assert art == id && art == store_art(test_offer(id, "1.0"))
         e.version = "1.1"
         assert installed_art(s, e) == ""
+    }
+}
+
+test "picture cache performance: large lists settle and follow the last row" {
+    provide { ui.WindowHost, Mac } {
+        let s = test_state([])
+        s.shown = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        for i in 0..64 {
+            s.store.list.push(test_offer("trial-$i", "1.0"))
+            s.ext.list.push(Extension { id: "trial-$i", title: "Trial $i", dir: "/dev/null/$i" })
+        }
+        s.store.dir = "/dev/null"
+        for view in [View.Store, View.Extensions] {
+            open_view(mut s, view)
+            for at in [0u64, 63, 0] {
+                select(mut s, at)
+                for _ in 0..MOST_PICS { if !load_pic(mut s, mut r) { break } }
+                assert !load_pic(mut s, mut r) && s.store.pics.len() <= MOST_PICS
+                let key = if view == View.Store { offer_pic(s, s.store.list[at]) } else { installed_pic(s, s.ext.list[at]) }
+                assert s.store.pics.any(|p| p.0 == key)
+            }
+        }
     }
 }

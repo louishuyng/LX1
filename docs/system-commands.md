@@ -41,4 +41,4 @@ Once Finder starts deleting, closing Muỗi does not cancel it.
 
 Muỗi has no command to restart, shut down, log out or change the volume. The three commands have no shortcut of their own, and <kbd>⇧⌘⌫</kbd> on *Trash* cannot be changed. They never appear among the suggestions, so *sleep* cannot move to the front of an empty list.
 
-Finder tells Muỗi how many items are in the Trash, not their names. Muỗi saves nothing about these commands. To turn them off, open settings with <kbd>⌘,</kbd> and select *system commands*. See [Privacy](privacy.md) for the permissions Muỗi uses.
+Finder tells Muỗi how many items are in the Trash, not their names. Muỗi saves nothing about these commands. To turn them off, open settings with <kbd>⌘,</kbd> and use the switch of *system commands* under *features*. See [Privacy](privacy.md) for the permissions Muỗi uses.

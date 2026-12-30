@@ -173,7 +173,6 @@
   }
   function tint(i) {
     theme = i;
-    page.dataset.mark = i;
     const c = colors[i];
     ['paper', 'ink', 'muted', 'accent', 'sel'].forEach((key, j) =>
       page.style.setProperty('--' + key, '#' + c[2 + j]),
@@ -246,7 +245,6 @@
     filtered.forEach((s, n) => {
       const el = document.createElement('button'),
         label = document.createElement('span'),
-        num = document.createElement('i'),
         icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
         p = document.createElementNS(icon.namespaceURI, 'path');
       el.className = 'result';
@@ -255,10 +253,9 @@
       icon.setAttribute('viewBox', '0 0 24 24');
       p.setAttribute('d', glyphs[at]);
       icon.append(p);
-      num.textContent = '0' + (n + 1);
       label.textContent = s;
       icon.classList.toggle('pulse', n === choice);
-      el.append(num, icon, label);
+      el.append(icon, label);
       if (n === choice) {
         const arrow = document.createElement('b');
         arrow.textContent = '↵';
@@ -1197,7 +1194,6 @@
     if (!items.length) list.append(el('p', 'No matches. Try a shorter search.', 'empty'));
     items.forEach(([label, icon, id], i) => {
       let row = el('button', undefined, 'rr'),
-        num = el('i', String(i + 1).padStart(2, '0')),
         name = el('span');
       let pos = label.toLowerCase().indexOf(q);
       if (q && pos >= 0)
@@ -1213,7 +1209,7 @@
         g.src = appArt[label];
         g.alt = '';
       }
-      row.append(num, g, name);
+      row.append(g, name);
       if (pinned.has(label)) row.append(glyph('Pin'));
       if (i === idx) {
         row.append(el('b', $('command').textContent));

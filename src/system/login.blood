@@ -1,0 +1,80 @@
+/// Muỗi among the login items of macOS. macOS keeps the answer, so Muỗi saves none of its own.
+namespace muoi
+
+extern service LoginItem {
+    @objc_class("SMAppService") fn class() -> Obj
+    @objc("mainAppService") fn own(class: Obj) -> Obj
+    @objc("status") fn status(service: Obj) -> i64
+    @objc("registerAndReturnError:") fn add(service: Obj, @ptr mut error: [u64]) -> bool
+    @objc("unregisterAndReturnError:") fn remove(service: Obj, @ptr mut error: [u64]) -> bool
+    @objc_class("NSRunningApplication") fn app_class() -> Obj
+    @objc("runningApplicationsWithBundleIdentifier:") fn running(class: Obj, id: Obj) -> Obj
+    fn process(pid: i32, flavor: i32, arg: u64, @ptr mut out: [u64], size: i32) -> i32 = "proc_pidinfo"
+}
+
+const LOGIN_ON: i64 = 1
+/// Turned off by hand in System Settings, where only a person can turn it on again.
+const LOGIN_REFUSED: i64 = 2
+/// `PROC_PIDTBSDINFO`, its size, and where the second of the start is in it.
+const BSD_INFO: i32 = 3
+const BSD_INFO_SIZE: u64 = 136
+const BSD_INFO_START: u64 = 15
+/// macOS has started the login items by then, on a slow Mac too.
+const LOGIN_SECONDS: u64 = 120
+
+@derive(Copy, Eq) pub enum LoginAsk { None, Check, On, Off }
+
+/// `Check` looks at what macOS says, because the user can change it in System Settings. macOS takes about 12 ms to
+/// answer, so only opening the settings asks.
+pub struct Login { on: bool = false, ask: LoginAsk = LoginAsk.None }
+
+fn login_status() -> i64 needs { Board, LoginItem } {
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    LoginItem.status(LoginItem.own(LoginItem.class()))
+}
+
+/// The status after the change. An app that is not installed stays out: macOS would open the copy it is now.
+fn set_login(on: bool, app: str, home: str) -> Option<i64> needs { Board, LoginItem } {
+    if on && !is_installed(app, home) { return .None }
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    let own = LoginItem.own(LoginItem.class())
+    let error = [0u64]
+    let _ = if on { LoginItem.add(own, mut error) } else { LoginItem.remove(own, mut error) }
+    .Some(LoginItem.status(own))
+}
+
+fn is_installed(app: str, home: str) -> bool { app.starts_with("/Applications/") || home.len() > 0 && app.starts_with("$home/Applications/") }
+
+/// Whether the login that `began` is so recent that macOS started Muỗi, and nobody asked for its panel.
+fn is_login_start(began: u64, now: u64) -> bool { began > 0 && now >= began && now - began < LOGIN_SECONDS }
+
+/// The second in which this user logged in: `loginwindow` starts once for each login. 0 when macOS does not say.
+fn login_second() -> u64 needs { Board, Ax, Mac, LoginItem } {
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    let .Some(id) = ns("com.apple.loginwindow") else { return 0 }
+    defer Mac.release(id)
+    let apps = LoginItem.running(LoginItem.app_class(), id)
+    if Board.count(apps) == 0 { return 0 }
+    let info = Vec.filled<u64>(BSD_INFO_SIZE / 8, 0)
+    if LoginItem.process(Ax.pid(Board.item(apps, 0)), BSD_INFO, 0, mut info, BSD_INFO_SIZE.to_i32()) < BSD_INFO_SIZE.to_i32() { return 0 }
+    info[BSD_INFO_START]
+}
+
+test "only an installed Muỗi opens at login, and only a fresh login hides the panel" {
+    assert is_installed("/Applications/Muỗi.app", "/Users/a") && is_installed("/Users/a/Applications/Muỗi.app", "/Users/a")
+    assert !is_installed("/Volumes/Muỗi/Muỗi.app", "/Users/a") && !is_installed("/Users/a/build/Muỗi.app", "/Users/a") && !is_installed("", "")
+    assert is_login_start(1000, 1003) && is_login_start(1000, 1119)
+    assert !is_login_start(1000, 1120) && !is_login_start(0, 5) && !is_login_start(1000, 999)
+}
+
+test "macOS says when this user logged in" {
+    provide { Board, Ax, Mac, LoginItem, std.sys.Host } {
+        let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+        let began = login_second()
+        // A build machine may have nobody logged in.
+        assert began == 0 || began <= now && now - began < 400 * 86_400
+    }
+}

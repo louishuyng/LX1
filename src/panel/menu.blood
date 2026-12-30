@@ -36,7 +36,7 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Finder => "show in Finder"
         .EmptyTrash => "empty…"
         .CopyPath => "copy path"
-        .Pin => if selected_app(s) is .Some(app) && s.apps[app].pinned { "remove from favorites" } else { "add to favorites" }
+        .Pin => if selected_app(s) is .Some(app) && s.apps[app].pinned { "unpin" } else { "pin" }
         .Quit => "quit"
         .ForceQuit => if armed { "again, unsaved work is lost" } else { "force quit…" }
         .Trash => "uninstall application…"
@@ -45,12 +45,12 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Copy | .CopyOutput | .EmojiCopy => "copy"
         .CopyResult => "copy result"
         .Bring(a) => bring_text(s, a)
-        .PinClip => if selected_clip(s) is .Some(id) && clip_at(s, id) is .Some(i) && s.clip.clips.list[i].pinned { "remove from favorites" } else { "add to favorites" }
+        .PinClip => if selected_clip(s) is .Some(id) && clip_at(s, id) is .Some(i) && s.clip.clips.list[i].pinned { "unpin" } else { "pin" }
         .Forget => "delete"
-        .ForgetAll => if armed { "again, favorites too" } else { "delete everything…" }
+        .ForgetAll => if armed { "again, pinned too" } else { "delete everything…" }
         .AllowPaste => "let ↵ paste…"
         .EditSnippet => "edit"
-        .FavoriteSnippet => if selected_snippet(s) is .Some(id) && snippet_place(s, id) is .Some(k) && s.snips.list[k].favorite { "remove from favorites" } else { "add to favorites" }
+        .FavoriteSnippet => if selected_snippet(s) is .Some(id) && snippet_place(s, id) is .Some(k) && s.snips.list[k].favorite { "unpin" } else { "pin" }
         .DuplicateSnippet => "duplicate"
         .NewSnippet => "new snippet"
         .ImportSnippets => "import from Raycast…"
@@ -336,7 +336,7 @@ fn press_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
 /// The force quit shortcut selects that row of the menu; pressing it again ends the app.
 fn force_key(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let .Some(a) = selected_app(s) else { return }
-    if s.view == View.Settings { return }
+    if in_settings(s) { return }
     if !arm_menu(mut s, Action.ForceQuit, mut cmds) { refuse(mut s, "${s.apps[a].name} is not open") }
 }
 
@@ -476,29 +476,100 @@ fn starts_with_keys(chord: Option<Chord>, held: ui.Mods) -> bool {
     (!held.ctrl || k.mods.ctrl) && (!held.opt || k.mods.opt) && (!held.shift || k.mods.shift) && (!held.cmd || k.mods.cmd)
 }
 
+/// The keys held to move down or up, ⌃ unless changed, do not look for a shortcut.
+fn steers_menu(s: State, held: ui.Mods) -> bool {
+    held != NO_KEYS && [DOWN, UP].any(|k| s.keys[k] is .Some(chord) && chord.mods == held)
+}
+
+/// Whether the held keys push a row back, because its shortcut does not start with them.
+fn menu_row_far(s: State, chord: Option<Chord>, held: ui.Mods) -> bool { held != NO_KEYS && !starts_with_keys(chord, held) && !steers_menu(s, held) }
+
 fn find_row_h(s: State) -> f32 { std.f32.round(34.0 * zoom(s)) }
 
 // Settings opens upward so filtering keeps the bottom edge beside the control.
-fn setting_picker_edge(s: State) -> f32 {
+/// Where the languages open in the settings: under the row or over it, where there is more room, and at which height.
+fn picker_place(s: State) -> (bool, f32) {
     let layout = item_lay(s)
     let y = if s.settings.sel < layout.seats.len() { layout.seats[s.settings.sel].y - s.settings.items.at } else { 0.0 }
-    19.0 + head_h(s) + TITLE_H * zoom(s) + y
+    let top = TITLE_BAR + tabs_h(s) + 11.0 + page_title_h(s) + y
+    let end = top + layout.row
+    if s.settings.h - settings_foot_h(s) - end > top - TITLE_BAR { (true, end) } else { (false, top) }
 }
+
+/// The size of the window that the menu opens in, and of its footer.
+fn menu_ground(s: State) -> (f32, f32, f32) { if in_settings(s) { (s.settings.w, s.settings.h, settings_foot_h(s)) } else { (win_w(s), win_h(s), foot_h(s)) } }
 
 /// The rows that fit above the footer, at least one.
 fn menu_h(s: State) -> f32 {
     let row = row_h(s)
     if s.menu.language != 0 {
-        let space = if in_settings(s) { setting_picker_edge(s) - head_h(s) - 19.0 } else { win_h(s) - language_top(s) }
+        let space = if in_settings(s) { let (below, at) = picker_place(s); if below { s.settings.h - settings_foot_h(s) - at } else { at - TITLE_BAR } } else { win_h(s) - language_top(s) }
         let available = space - find_row_h(s) - 32.0
         let count = std.num.max<u64>(1, std.num.min<u64>(7, std.num.max<f32>(1.0, available / row).to_u64()))
         return std.num.max<u64>(1, std.num.min<u64>(menu_rows(s).len(), count)).to_f32() * row
     }
-    let most = std.num.max<f32>(2.0, (win_h(s) - foot_h(s) - 18.0 - 12.0 - menu_tools_h(s) - 24.0 * zoom(s) - find_row_h(s) - 7.0 - 12.0) / row).to_u64()
+    let (_, tall, foot) = menu_ground(s)
+    let most = std.num.max<f32>(2.0, (tall - foot - 18.0 - 12.0 - menu_tools_h(s) - 24.0 * zoom(s) - find_row_h(s) - 7.0 - 12.0) / row).to_u64()
     std.num.max<u64>(1, std.num.min<u64>(menu_rows(s).len(), most)).to_f32() * row
 }
 
 fn menu_tools_h(s: State) -> f32 { if s.menu.apps.len() > 0 || s.menu.language != 0 { 0.0 } else { find_row_h(s) } }
+
+/// The feature that the selected row, or the view without rows, belongs to.
+fn row_feature(s: State) -> Option<Feature> {
+    if s.sel < s.rows.len() && !is_box(s) {
+        match s.rows[s.sel].target {
+            .Place(p) => return p.feature
+            .Clip(_) => return .Some(Feature.Clipboard)
+            .Snippet(_) => return .Some(Feature.Snippets)
+            .Link(_) => return .Some(Feature.Links)
+            .File(_) | .AllFiles | .AskWhere | .Where(_) => return .Some(Feature.Files)
+            .Note(_) => return .Some(Feature.Notes)
+            .Function(_) => return .Some(Feature.Functions)
+            .Ask => return .Some(Feature.Ask)
+            .Sum => return .Some(Feature.Calculator)
+            _ => {}
+        }
+    }
+    for f in s.features { if feature_view(f) == .Some(s.view) { return .Some(f) } }
+    .None
+}
+
+/// Where the selected row is set up; none when only the general page fits.
+fn row_page(s: State) -> Option<Page> {
+    if s.sel < s.rows.len() {
+        match s.rows[s.sel].target {
+            .Extension(i) => return .Some(Page.Ext(i))
+            .Offer(_) => return .Some(Page.Store)
+            .Place(p) => if p.view == View.Store { return .Some(Page.Store) }
+            .Knob(i) => return .Some(knobs()[i].page)
+            _ => {}
+        }
+    }
+    if row_feature(s) is .Some(f) { .Some(Page.Of(f)) } else { .None }
+}
+
+fn open_row_page(mut s: State, page: Page, mut cmds: ui.Cmds<Msg>) {
+    go(mut s, View.Settings, mut cmds)
+    let items = page_items(s, page)
+    if items.len() > 0 { show_folder(mut s, page, items[0]) } else { show_folder(mut s, page, Item.Leader) }
+}
+
+/// The shortcut that Tab changes: the highlighted action's, or for the first one, which is ↵, the row's own.
+fn menu_key(s: State, rows: Vec<(Action, Vec<u64>)>) -> Option<(Page, Item)> {
+    if menu_slot(s, rows) is .Some(k) {
+        return .Some((if key_feature(k) is .Some(f) && k != COPY_ITEM && s.features.contains(f) { Page.Of(f) } else { Page.Keys }, Item.Key(k)))
+    }
+    if !s.menu.open || s.menu.armed || s.menu.fired.is_some() || menu_tools_h(s) == 0.0 || s.menu.sel >= rows.len() { return .None }
+    let action = rows[s.menu.sel].0
+    if action != Action.OpenIt && action != Action.Paste && action != Action.FnKey { return .None }
+    if fn_in_hand(s) is .Some(k) { return .Some((Page.Of(Feature.Functions), Item.FnKey(k))) }
+    if s.sel < s.rows.len() && s.rows[s.sel].target is .Extension(i) { return if is_ext_on(s, s.ext.list[i].id) { .Some((Page.Ext(i), Item.ExtKey)) } else { .None } }
+    let .Some(f) = row_feature(s) else { return .None }
+    let keys = feature_keys(f)
+    if keys.len() == 0 || !s.features.contains(f) { return .None }
+    .Some((Page.Of(f), Item.Key(keys[0])))
+}
 
 fn menu_slot(s: State, rows: Vec<(Action, Vec<u64>)>) -> Option<u64> {
     if !s.menu.open || s.menu.armed || s.menu.fired.is_some() || menu_tools_h(s) == 0.0 { return .None }
@@ -508,11 +579,10 @@ fn menu_slot(s: State, rows: Vec<(Action, Vec<u64>)>) -> Option<u64> {
 }
 
 fn change_menu_key(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    let .Some(k) = menu_slot(s, menu_rows(s)) else { return }
-    let page = if key_feature(k) is .Some(f) && k != COPY_ITEM && s.features.contains(f) { Page.Of(f) } else { Page.Keys }
+    let .Some((page, item)) = menu_key(s, menu_rows(s)) else { return }
     go(mut s, View.Settings, mut cmds)
-    show_folder(mut s, page, Item.Key(k))
-    if open_item(s) == .Some(Item.Key(k)) { change_setting(mut s, mut cmds) }
+    show_folder(mut s, page, item)
+    if open_item(s) == .Some(item) { change_setting(mut s, mut cmds) }
 }
 
 fn menu_tool(id: str, label: str, keys: str, msg: Msg, lk: Look, mut v: ui.View<Msg>) {
@@ -539,39 +609,41 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
     let find_h = find_row_h(s)
     let shown = window("menu", menu_lay(s), s.menu.slide, mut v)
     let h = menu_h(s)
-    let w = std.num.min<f32>(MENU_W * lk.k, win_w(s) - 2.0 * PAD)
+    let (wide, tall, foot) = menu_ground(s)
+    let w = std.num.min<f32>(MENU_W * lk.k, wide - 2.0 * PAD)
     let held = held_keys(s.menu.held)
     let picking = s.menu.language != 0
     if picking {
         v.col("dismiss", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(.Escape) }
     }
     let anchor = if picking && in_settings(s) {
-        ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: win_h(s) - setting_picker_edge(s) } }
+        let (below, at) = picker_place(s)
+        ui.Box { w: .Fill, h: .Fill, align: .End, justify: if below { ui.Justify.Start } else { ui.Justify.End }, pad: ui.Insets { right: PAD, top: if below { at + 4.0 } else { 0.0 }, bottom: if below { 0.0 } else { tall - at } } }
     } else if picking {
         ui.Box { w: .Fill, h: .Fill, align: if s.menu.language == 3 { .Start } else { .End }, pad: ui.Insets { top: language_top(s), left: PAD, right: PAD } }
-    } else { ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: foot_h(s) + 18.0 } } }
+    } else { ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: foot + 18.0 } } }
     v.col("menuw", anchor) { mut v =>
         v.col("menu", ui.Box { style: box_st, w: .Fixed(w), h: .Hug }) { mut v =>
             if picking {
                 find_row(s, find_h, lk, mut v)
                 hairline(lk, mut v, "rule")
                 v.spacer("gap", .Fill, .Fixed(6.0))
-            } else { v.row("title", ui.Box { w: .Fill, h: .Fixed(24.0 * lk.k), align: .Center, pad: ui.Insets { left: 18.0, right: 10.0 } }) { mut v =>
+            } else { v.row("title", ui.Box { w: .Fill, h: .Fixed(24.0 * lk.k), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
                 v.text("t", cut(menu_title(s), ((w - 40.0) / lk.em).to_u64()), lk.muted)
             } }
             v.stack("items", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
                 if list.len() == 0 {
-                    v.row("none", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0 } }) { mut v => v.text("t", if picking || s.menu.apps.len() > 0 { "no match" } else { "no action" }, lk.muted) }
+                    v.row("none", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT } }) { mut v => v.text("t", if picking || s.menu.apps.len() > 0 { "no match" } else { "no action" }, lk.muted) }
                     return
                 }
                 v.list("over", strip(h), slid(shown)) { mut v =>
                     v.stack("in", strip(h + shown.shift)) { mut v =>
-                        selection("menu", shown, s.menu.sel, ui.Size { w: w - 12.0, h: h + shown.shift }, held != NO_KEYS, lk, mut v)
+                        selection("menu", shown, s.menu.sel, ui.Size { w: w - 12.0, h: h + shown.shift }, held != NO_KEYS && !steers_menu(s, held), lk, mut v)
                         let fill = v.spring("arm", if s.menu.armed { 1.0 } else { 0.0 }, ARM)
                         for seat in shown.seats {
                             if !s.menu.armed || seat.i != s.menu.sel { continue }
                             v.col("armw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: seat.y } }) { mut v =>
-                                v.rect("arm", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)), radius: ROW_CORNER }), w: .Fixed((w - 12.0) * fill), h: .Fixed(lk.row) })
+                                v.rect("arm", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.danger)), radius: row_corner(lk.row) }), w: .Fixed((w - 12.0) * fill), h: .Fixed(lk.row) })
                             }
                         }
                         v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { menu_row(s, seat.i, list[seat.i].0, list[seat.i].1, held, lk, mut v) } }
@@ -583,8 +655,8 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
                 hairline(lk, mut v, "rule")
                 find_row(s, find_h, lk, mut v)
                 if menu_tools_h(s) > 0.0 {
-                    v.row("tools", ui.Box { w: .Fill, h: .Fixed(menu_tools_h(s)), align: .Center, pad: ui.Insets { left: 18.0, right: 8.0 } }) { mut v =>
-                        if menu_slot(s, list).is_some() {
+                    v.row("tools", ui.Box { w: .Fill, h: .Fixed(menu_tools_h(s)), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
+                        if menu_key(s, list).is_some() {
                             let key = if bindings(s).any(|b| b.0 == COMPLETE) { key_of(s, COMPLETE) } else { "" }
                             menu_tool("edit", "change key", key, Msg.Complete, lk, mut v)
                         }
@@ -605,7 +677,7 @@ fn find_row(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
         bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
         pad: ui.Insets.zero(), color: .Some(c(lk.p.ink)), font: f, caret_ink: .Some(c(lk.p.accent))
     })
-    v.row("find", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, pad: ui.Insets { left: 18.0, right: 8.0 } }) { mut v =>
+    v.row("find", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
         v.stack("qwrap", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v =>
             if s.menu.typed.len() == 0 {
                 v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
@@ -633,9 +705,9 @@ fn menu_row(s: State, i: u64, a: Action, hits: Vec<u64>, held: ui.Mods, lk: Look
     let chord = chord_of(s, a)
     let fired = s.menu.fired == .Some(a)
     let fits = starts_with_keys(chord, held)
-    let far = held != NO_KEYS && !fits && !armed
+    let far = menu_row_far(s, chord, held) && !armed
     let keys = if a is .QuietApp(_) { "" } else if armed || action_key(a) is .None && chord is .None { "↵" } else if chord is .Some(k) { chord_text(k, s.leader) } else { "" }
-    v.row("m$i", ui.Box { style: v.style(ui.Style { opacity: if far { 0.32 } else { 1.0 } }), w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 18.0, right: 8.0 } }) { mut v =>
+    v.row("m$i", ui.Box { style: v.style(ui.Style { opacity: if far { 0.32 } else { 1.0 } }), w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
         v.on_click(.MenuPick(i))
         if a is .Language(row) {
             let t = s.translate
@@ -696,8 +768,6 @@ test "Actions records the filtered shortcut without executing it" {
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Menu, mut cmds)
     assert menu_slot(s, menu_rows(s)) is .None
-    on(mut s, .Complete, mut cmds)
-    assert s.menu.open && !holds_note(s)
     on(mut s, .Find("new note"), mut cmds)
     assert menu_slot(s, menu_rows(s)) == .Some(NEW_NOTE)
     on(mut s, .Complete, mut cmds)
@@ -706,6 +776,7 @@ test "Actions records the filtered shortcut without executing it" {
     let chord = Chord { key: char_key(106u32), mods: ui.Mods { cmd: true, shift: true } }
     on(mut s, .Record(chord), mut cmds)
     assert s.keys[NEW_NOTE] == .Some(chord) && !s.settings.recording
+    on(mut s, .Settings(.Close), mut cmds)
     open_view(mut s, View.Notes)
     assert chord_of(s, Action.NewNote) == .Some(chord) && s.notes.shelf.list.len() == 2
 }
@@ -717,6 +788,7 @@ test "Actions edits the shared copy key and leaves confirmations alone" {
     on(mut s, .Find("copy path"), mut cmds)
     on(mut s, .Complete, mut cmds)
     assert open_page(s) == .Some(Page.Keys) && open_item(s) == .Some(Item.Key(COPY_ITEM))
+    on(mut s, .Settings(.Close), mut cmds)
     open_view(mut s, View.Notes)
     on(mut s, .Menu, mut cmds)
     on(mut s, .Find("trash"), mut cmds)
@@ -1054,4 +1126,49 @@ test "Force Quit requires confirmation with readable warning text on accent" {
         let p = paint_of(theme)
         assert contrast(p.bg, p.accent) >= 4.5
     }
+}
+
+test "the keys that move through the menu leave its rows readable" {
+    let s = test_state([])
+    let ctrl = ui.Mods { ctrl: true }
+    assert steers_menu(s, ctrl) && !steers_menu(s, ui.Mods { cmd: true }) && !steers_menu(s, NO_KEYS)
+    assert !steers_menu(s, ui.Mods { ctrl: true, shift: true })
+    s.keys[DOWN] = read_chord("opt+j")
+    s.keys[UP] = .None
+    assert !steers_menu(s, ctrl) && steers_menu(s, ui.Mods { opt: true })
+    let keys = read_chord("cmd+c")
+    assert menu_row_far(s, keys, ctrl) && !menu_row_far(s, keys, ui.Mods { opt: true }) && !menu_row_far(s, keys, ui.Mods { cmd: true })
+}
+
+test "in the menu Tab changes the shortcut of the selected row, and ⌘, opens its settings" {
+    let cmds = ui.Cmds.new<Msg>()
+    for (view, target, page, item) in [
+        (View.Open, Target.Place(Place { view: View.Notes, feature: .Some(Feature.Notes) }), Page.Of(Feature.Notes), Option.Some(Item.Key(NOTES)))
+        (View.Notes, Target.Note(1), Page.Of(Feature.Notes), Option.Some(Item.Key(NOTES)))
+        (View.Open, Target.Place(Place { view: View.Clipboard, feature: .Some(Feature.Clipboard) }), Page.Of(Feature.Clipboard), Option.Some(Item.Key(CLIPS)))
+        (View.Open, Target.Place(Place { view: View.Store, feature: .None }), Page.Store, Option<Item>.None)
+        (View.Open, Target.Extension(0), Page.Ext(0), Option.Some(Item.ExtKey))
+    ] {
+        for tab in [true, false] {
+            let s = store_state()
+            s.notes.shelf.list = [made_note(1, "a.md", "Milk", 2, 0)]
+            open_view(mut s, view)
+            s.rows = [Row { target, hits: [] }]
+            s.sel = 0
+            s.menu = Menu { open: true }
+            assert menu_rows(s)[0].0 == Action.OpenIt
+            if !tab {
+                on(mut s, .Go(View.Settings), mut cmds)
+                assert in_settings(s) && open_page(s) == .Some(page) && !s.settings.recording && !s.menu.open
+                continue
+            }
+            on(mut s, .Complete, mut cmds)
+            if item is .None { assert s.menu.open; continue }
+            assert open_page(s) == .Some(page) && open_item(s) == item && s.settings.recording
+        }
+    }
+    // Without the menu ⌘, still opens the settings as they were left.
+    let s = notes_state()
+    on(mut s, .Go(View.Settings), mut cmds)
+    assert in_settings(s) && s.settings.page == Settings {}.page && !s.settings.pane
 }

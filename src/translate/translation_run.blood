@@ -20,7 +20,8 @@ fn translation_service() -> Option<Obj> needs { Mac, Drag, Keys } {
 }
 
 fn take_ended_translation(mut s: State, quitting: bool) -> Option<Obj> {
-    if quitting || !s.shown || s.done || (!translating(s) && !translation_settings_open(s)) {
+    let edits = s.shown && !s.done && translating(s)
+    if quitting || !edits && !translation_settings_open(s) {
         if s.translator.is_none() && !quitting && !s.translate.languages_failed { return .None }
         s.translate = Translation {}
     } else if s.translate.finish_previous {
@@ -130,9 +131,9 @@ test "translation teardown closes before a same-turn summon captures again" {
     s.done = false
     open_view(mut s, s.next)
     s.translator = .Some(Obj { raw: 2 })
-    s.translate.work = TranslationWork.Capture
+    s.translate.work = TranslationWork.Waiting
     assert take_ended_translation(mut s, false).is_none()
-    assert s.translator.is_some() && s.translate.work == TranslationWork.Capture
+    assert s.translator.is_some() && s.translate.work == TranslationWork.Waiting
 }
 
 test "translation teardown discards queued work on quit even without a service" {
@@ -228,22 +229,156 @@ test "translate origin requires a hidden panel shortcut and forgets an escaped r
     assert translation_capture_pid(mut s, 73, 99, "/Different.app", true, 3) == .Some(73)
 }
 
-fn capture_translation(mut s: State) needs { Board, Ax, Mac, Drag, Keys, std.sys.Clock } {
+/// Asks for Accessibility when the shortcut needs it, or fills the editor before it is first drawn.
+fn capture_translation(mut s: State) needs { Board, Ax, Mac, std.sys.Clock } {
     if s.translate.finish_previous { finish_ended_translation(mut s, false) }
-    if !s.translate_prefs.selected { s.access.translation = TranslationOrigin.None; return }
-    if s.access.translation == TranslationOrigin.None { return }
-    if Ax.secret_typing() { s.access.translation = TranslationOrigin.None; s.translate.status = "password fields stay private"; return }
-    let .Some(app) = Board.frontmost(Board.workspace(Board.workspace_class())) else { s.access.translation = TranslationOrigin.None; return }
-    let path = running_app_path(app)
-    let returning = s.access.translation is .Returning(_)
-    let .Some(pid) = translation_capture_pid(mut s, Ax.pid(app), Ax.own_pid(), path, can_paste(), std.sys.Clock.now()) else { return }
-    let loaded = translation_service()
-    if front_pid() != pid || returning && std.sys.Clock.now() >= s.access.began + BACK_NS { return }
-    s.translator = loaded
-    if s.translator is .Some(service) {
-        Mac.capture_selection(service, pid)
-        s.translate.work = TranslationWork.Capture
-    } else { s.translate.status = "translation unavailable" }
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    if s.translate_prefs.selected && s.access.translation != TranslationOrigin.None {
+        let from = front_pid()
+        if translation_capture_pid(mut s, from, Ax.own_pid(), front_path(), can_paste(), std.sys.Clock.now()).is_none() { s.lifted = Selected.Hidden }
+    }
+    if s.access.step == AccessStep.Idle { fill_translation(mut s, Board.general(Board.class())) } else { s.lifted = Selected.Hidden }
+}
+
+/// Whether the shortcut may read the app `front`. After the permission page only the app it was called from counts.
+fn reads_selection(s: State, front: i32, trusted: bool) -> bool {
+    if !trusted || !s.translate_prefs.selected || s.access.step != AccessStep.Idle { return false }
+    match s.access.translation {
+        .None => false
+        .Shortcut => true
+        .Returning(pid) => pid == front
+    }
+}
+
+/// Reads the selection before the panel covers the app; false while it needs another turn.
+fn lift_translation(mut s: State, now: u64) -> bool needs { Board, Mac, Ax } {
+    // ⌘C may already be on its way, for Improve too. Its text is the same selection.
+    if s.improve.step != Step.Copying && !reads_selection(s, front_pid(), can_paste()) { s.lifted = Selected.Hidden; return true }
+    let .Some(found) = lift(mut s, now) else { return false }
+    s.lifted = found
+    begin(mut s, "")
+    true
+}
+
+/// Fills a new editor with the selection, or else with what was copied last.
+fn fill_translation(mut s: State, board: Obj) needs { Board } {
+    if !s.translate.fresh { return }
+    s.translate.fresh = false
+    let found = std.mem.replace<Selected>(mut s.lifted, Selected.Hidden)
+    if !s.translate_prefs.selected || s.translate.pad.text.len() > 0 { return }
+    match found {
+        .Secret => { s.translate.status = "password fields stay private"; return }
+        .Text(text) => if std.text.trim(text).len() > 0 { take_text(mut s.translate, text, false); return }
+        .Hidden => {}
+    }
+    if copied_words(board) is .Some(text) && std.text.trim(text).len() > 0 { take_text(mut s.translate, text, true) }
+}
+
+test "translate fills in the selection, else what was copied, and never a secret" {
+    provide { Board, Mac, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("translate-fill") else { assert false; return }
+        defer Board.release_board(board)
+        write_values(board, [(BOARD_TEXT, "Đã chép")], .None)
+        let s = translation_state()
+        open_view(mut s, View.Translate)
+        s.lifted = Selected.Text("Đang chọn")
+        fill_translation(mut s, board)
+        assert s.translate.pad.text == "Đang chọn" && s.translate.pad.selected() == ""
+        assert s.translate.work == TranslationWork.Delay && s.translate.at_once && s.lifted is .Hidden
+        for said in [false, true] {
+            open_view(mut s, View.Translate)
+            s.lifted = if said { Selected.Text(" \n") } else { Selected.Hidden }
+            fill_translation(mut s, board)
+            assert s.translate.pad.text == "Đã chép" && s.translate.pad.selected() == "Đã chép" && s.translate.at_once
+        }
+        // Typing replaces what was copied, and it does not come back.
+        edit_translation(mut s, .Write("Mới"))
+        fill_translation(mut s, board)
+        assert s.translate.pad.text == "Mới" && !s.translate.at_once
+        open_view(mut s, View.Translate)
+        s.lifted = Selected.Secret
+        fill_translation(mut s, board)
+        assert s.translate.pad.text == "" && s.translate.status == "password fields stay private"
+        open_view(mut s, View.Translate)
+        s.translate_prefs.selected = false
+        fill_translation(mut s, board)
+        assert s.translate.pad.text == ""
+        s.translate_prefs.selected = true
+        for mark in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", BOARD_FILE] {
+            write_values(board, [(BOARD_TEXT, "mật khẩu"), (mark.clone(), "file:///tmp/a")], .None)
+            open_view(mut s, View.Translate)
+            fill_translation(mut s, board)
+            assert s.translate.pad.text == "" && s.translate.work == TranslationWork.Idle
+        }
+        // A clip that Muỗi put back on the clipboard counts as copied.
+        assert write_board(board, std.bytes.of_str("Từ lịch sử"), false) is .Some(_)
+        open_view(mut s, View.Translate)
+        fill_translation(mut s, board)
+        assert s.translate.pad.text == "Từ lịch sử"
+    }
+}
+
+test "the text read before the panel opens is still there once Translate shows" {
+    provide { Board, Mac, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("translate-open") else { assert false; return }
+        defer Board.release_board(board)
+        let s = translation_state()
+        s.lifted = Selected.Text("Đang chọn")
+        // The panel always goes back to the main list before it shows the view that was asked for.
+        open_view(mut s, View.Open)
+        open_view(mut s, View.Translate)
+        fill_translation(mut s, board)
+        assert s.translate.pad.text == "Đang chọn" && s.lifted is .Hidden
+    }
+}
+
+test "translate reads only the app its shortcut was called from" {
+    let s = translation_state()
+    assert !reads_selection(s, 42, true)
+    on(mut s, .Summon(View.Translate), mut ui.Cmds.new<Msg>())
+    assert reads_selection(s, 42, true) && !reads_selection(s, 42, false)
+    s.translate_prefs.selected = false
+    assert !reads_selection(s, 42, true)
+    let back = translation_return_state()
+    assert reads_selection(back, 42, true) && !reads_selection(back, 73, true)
+}
+
+test "a text that was not typed is translated as soon as the panel has the keyboard" {
+    provide { ui.WindowHost, Board, Mac, Drag, Keys } {
+        let s = translation_state()
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        s.shown = true
+        open_view(mut s, View.Translate)
+        s.translate.fresh = false
+        s.translate.access_checked = true
+        s.translate.seated = true
+        take_text(mut s.translate, "Hello", false)
+        assert run_translation(mut s, mut r, 1_000_000_000) <= 4
+        assert s.translate.work == TranslationWork.Delay
+        s.had_focus = true
+        let _ = run_translation(mut s, mut r, 1_004_000_000)
+        // A test has no translation service, so asking it ends at once.
+        assert s.translate.work == TranslationWork.Idle && s.translate.status == "translation unavailable"
+    }
+}
+
+/// Loads Apple's model once, because the first translation of a process takes about a second longer.
+fn warm_translation(mut s: State) needs { Mac, Drag, Keys } {
+    if s.translation_warm || !s.features.contains(Feature.Translate) { return }
+    s.translation_warm = true
+    let .Some(service) = translation_service() else { return }
+    let target = s.translate_prefs.target.clone()
+    let .Some(from) = ns(if s.translate_prefs.source != "" { s.translate_prefs.source.clone() } else { reverse_target(target, "") }) else { return }
+    defer Mac.release(from)
+    let .Some(to) = ns(target) else { return }
+    defer Mac.release(to)
+    Mac.warm_translation(service, from, to)
 }
 
 fn send_translation(service: Obj, t: Translation) -> bool needs { Mac } {
@@ -340,8 +475,7 @@ test "translation reverses only auto detection and restores the preferred target
     accept_translation_reply(mut s, "=Chào", "ja")
     open_view(mut s, View.Open)
     open_view(mut s, View.Translate)
-    s.translate.work = TranslationWork.Capture
-    accept_translation_reply(mut s, "Chào", "")
+    take_text(mut s.translate, "Chào", false)
     assert s.translate.pad.text == "Chào" && s.translate.work == TranslationWork.Delay
     s.translate.work = TranslationWork.Waiting
     accept_translation_reply(mut s, "#reverse", "vi")
@@ -412,15 +546,22 @@ fn seat_translation(mut s: State) -> bool {
 
 fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Board, Mac, Drag, Keys, ui.WindowHost } {
     finish_ended_translation(mut s, false)
-    if !s.shown || s.done { return ui.app.DEFAULT_IDLE_WAIT_MS }
-    if translation_settings_open(s) { return load_translation_languages(mut s, mut r, now) }
-    if !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    warm_translation(mut s)
+    if translation_settings_open(s) && s.translate.languages.len() == 0 && !(s.shown && translating(s)) { return load_translation_languages(mut s, mut r, now) }
+    if !s.shown || s.done || !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
     if s.translate_prefs.selected && !s.translate.access_checked && s.access.step == AccessStep.Idle {
         check_translation_access(mut s, can_paste())
         if s.access.step == AccessStep.Asking { r.invalidate(Win.Panel) }
     }
     if s.access.step != AccessStep.Idle { return ui.app.DEFAULT_IDLE_WAIT_MS }
     if seat_translation(mut s) { let _ = r.send(mut s, Win.Panel, .Boot, on) }
+    if s.translate.fresh {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        fill_translation(mut s, Board.general(Board.class()))
+        reveal_translation(mut s)
+        r.invalidate(Win.Panel)
+    }
     if s.translate.paste {
         s.translate.paste = false
         if Board.items(Board.general(Board.class())) is .Some(items) && text_on_board(items) is .Some(text) {
@@ -450,7 +591,7 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
             if s.translator is .Some(service) { Mac.cancel_translation(service) }
             s.translate.due = now + 250_000_000
         }
-        if now < s.translate.due { return (s.translate.due - now) / 1_000_000 + 1 }
+        if now < s.translate.due && !(s.translate.at_once && s.had_focus) { return if s.translate.at_once { 4 } else { (s.translate.due - now) / 1_000_000 + 1 } }
     }
     if s.translator.is_none() { s.translator = translation_service() }
     let .Some(service) = s.translator else {
@@ -459,7 +600,6 @@ fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u6
         r.invalidate(Win.Panel)
         return ui.app.DEFAULT_IDLE_WAIT_MS
     }
-    if work == TranslationWork.Capture && s.translate.due == 0 { s.translate.due = now + 2_000_000_000 }
     if work == TranslationWork.Preparing && !s.reduced {
         s.translate.phase = (now % 2_400_000_000).to_f32() / 2_400_000_000.0
         r.invalidate(Win.Panel)

@@ -23,6 +23,7 @@ In the floating window, click **+** or press <kbd>⌘N</kbd> to start a new note
 | New note | <kbd>⌘N</kbd> |
 | Float, or page | <kbd>⌘↵</kbd> |
 | Find a note from the floating window | <kbd>⌘P</kbd> |
+| Vim on or off in an open note | <kbd>⌘/</kbd> |
 | Copy the selected note’s path | <kbd>⇧⌘C</kbd> |
 | Move a note to Trash | <kbd>⌘⌫</kbd> |
 
@@ -30,9 +31,11 @@ Use <kbd>⌘K</kbd> on a note in the list to see its actions. Confirm before mov
 
 ## Vim mode
 
-Click *Vim* in a note or turn on *Settings → Notes → Vim mode*. The switch applies to both floating notes and notes in the launcher. It starts off. Click the mode label to return to regular typing.
+Press <kbd>⌘/</kbd> in an open note, or click *Vim off* under it, to turn Vim on. The words then name the mode, such as *Vim NORMAL*. Press or click again to turn it off. You can also use *Settings → Notes → Vim mode*. The switch applies to both floating notes and notes in the launcher. It starts off.
 
-With Vim on, a note opens in Normal mode. Press <kbd>i</kbd> to type and <kbd>Esc</kbd> to return to Normal. Use `h j k l` to move, `v` to select, `dd` to delete a line and `u` to undo. Use `yy` and `p` to copy and paste a line inside the note without changing the system clipboard.
+With Vim on, a note opens in Insert mode, so you can type at once. Press <kbd>Esc</kbd> for Normal and <kbd>i</kbd> to type again. If you turn Vim on inside a note, it starts in Normal. Use `h j k l` to move, `dd` to delete a line and `u` to undo. Use `yy` and `p` to copy and paste a line inside the note without changing the system clipboard.
+
+Press `v` to select letters or <kbd>Shift</kbd> + <kbd>V</kbd> to select whole lines, then move to extend the selection. Press `d` to delete it, `y` to copy it, or `c` to replace it.
 
 In Normal mode, press <kbd>Shift</kbd> + <kbd>C</kbd> to delete from the cursor through the end of the line and start typing in its place. The next line stays intact.
 
@@ -44,10 +47,10 @@ Press <kbd>/</kbd>, type a word and press <kbd>Return</kbd> to find it in the cu
 
 ## Settings and saving
 
-Under *notes* in settings, choose the folder, shortcuts and whether notes open as *page* or *floating*. Drag any edge or corner to resize a floating note. Muỗi remembers the window size and position. Double-click the bottom-right grip to fit the note to its text again.
+Under *notes* in settings, choose the folder, shortcuts and whether notes open as *page* or *floating*. Drag any edge or corner to resize a floating note. Muỗi remembers the window size and position. A note longer than its window shows a scrollbar. Double-click the bottom-right grip to fit the note to its text again.
 
 ![A floating Tea time note with Buy tea unchecked.](media/steps/notes-float.webp "An example of a floating note.")
 
-Muỗi reads up to 2,000 Markdown files directly in the notes folder. If you edit the same file in another app while Muỗi is editing it, *kept both, yours is …* means Muỗi saved its copy under a new name. If it says *could not write to the folder*, check whether the folder is still present and writable. Muỗi keeps the unsaved text in memory and retries.
+Muỗi reads up to 2,000 Markdown files directly in the notes folder. If you edit the same file in another app while Muỗi is editing it, *kept both, yours is …* means Muỗi saved its copy under a new name. If it says *could not write to the folder*, or *unsaved* in red in a small window, check whether the folder is still present and writable. Muỗi keeps the unsaved text in memory and retries.
 
 See [Privacy](privacy.md) for what Muỗi reads from the notes folder.

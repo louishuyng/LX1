@@ -6,12 +6,13 @@ Type a question in the main list and press <kbd>⌘J</kbd> or click the *ask* ta
 
 ## Connect an AI account
 
-Ask can use your ChatGPT plan or your Claude API key. Follow *continue* to connect your ChatGPT account. To set up Claude, press <kbd>Tab</kbd>, paste your key on the key page and press <kbd>↵</kbd> to connect. If a question fails with *Anthropic did not accept this key*, press <kbd>↵</kbd> to reopen the key page, then enter a replacement and press <kbd>↵</kbd> to submit it.
+Ask can use your ChatGPT plan or your Claude API key. Follow *continue* to connect your ChatGPT account. To add Claude later, open *Settings → AI account*, paste your key under *API key* and press <kbd>↵</kbd>. If a question fails with *Anthropic did not accept this key*, press <kbd>↵</kbd> to reopen the key page, then enter a replacement and press <kbd>↵</kbd> to submit it.
 
 | Action in Ask | Default key |
 |---|---|
 | Send the next question | <kbd>↵</kbd> |
-| Switch AI | <kbd>Tab</kbd> |
+| Switch AI, when both are connected | <kbd>Tab</kbd> |
+| Send the next question, when only ChatGPT is connected | <kbd>Tab</kbd> |
 | Copy the answer | <kbd>⇧⌘C</kbd> |
 | Start a new question | <kbd>⌘N</kbd> |
 | Stop an answer in progress | <kbd>Esc</kbd> |

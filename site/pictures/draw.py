@@ -155,7 +155,7 @@ def main():
             fixture = fixture.replace("__IMAGE_BYTES__", str((raw / "sunset.png").stat().st_size))
         (repo / ("src/show_" + feature + ".blood")).write_text(fixture)
         require_build_slot()
-        run(["nice", "-n", "12", Path.home() / ".blood/bin/blood", "test", ".", "-k", "draw " + feature + " pictures", "--show-output"], cwd=repo)
+        run(["nice", "-n", "12", shutil.which("blood") or "blood", "test", ".", "-k", "draw " + feature + " pictures", "--show-output"], cwd=repo)
         results = {}
         for step in stills:
             for suffix in ("", "-s"):

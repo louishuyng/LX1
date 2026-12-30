@@ -15,6 +15,11 @@ pub struct NsRect { x: f64, y: f64, w: f64, h: f64 }
 @repr(C)
 pub struct NsPoint { x: f64, y: f64 }
 
+/// `NSSize`.
+@derive(Copy)
+@repr(C)
+pub struct NsSize { w: f64, h: f64 }
+
 const UTF8: u32 = 0x0800_0100
 const SOURCE_OVER: u64 = 2
 
@@ -25,7 +30,7 @@ extern service Mac {
     @objc("classNamed:") fn named_class(bundle: Obj, name: Obj) -> Option<Obj>
     @objc("load") fn load_bundle(bundle: Obj) -> bool
     @objc("shared") fn translator(class: Obj) -> Obj
-    @objc("capture:") fn capture_selection(service: Obj, pid: i32)
+    @objc("warmFrom:to:") fn warm_translation(service: Obj, source: Obj, target: Obj)
     @objc("translate:from:to:") fn translate_text(service: Obj, text: Obj, source: Obj, target: Obj)
     @objc("prepareFrom:to:") fn prepare_translation(service: Obj, source: Obj, target: Obj)
     @objc("preparationFocus") fn preparation_focus(service: Obj) -> i64
@@ -57,6 +62,15 @@ extern service Mac {
     @objc("iconForFile:") fn icon(workspace: Obj, path: Obj) -> Option<Obj>
     @objc_class("NSImage") fn image_class() -> Obj
     @objc("initWithContentsOfFile:") fn image_file(allocated: Obj, path: Obj) -> Option<Obj>
+    @objc_class("NSURL") fn url_class() -> Obj
+    @objc("fileURLWithPath:") fn file_url(class: Obj, path: Obj) -> Obj
+    @objc_class("NSNumber") fn number_class() -> Obj
+    @objc("numberWithLongLong:") fn number(class: Obj, value: i64) -> Obj
+    @objc_class("NSDictionary") fn dict_class() -> Obj
+    @objc("dictionaryWithObjects:forKeys:") fn dict(class: Obj, values: Obj, keys: Obj) -> Obj
+    fn picture_source(url: Obj, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCreateWithURL"
+    fn small_picture(source: Obj, index: u64, options: Obj) -> Option<Obj> = "CGImageSourceCreateThumbnailAtIndex"
+    @objc("initWithCGImage:size:") fn image_from(allocated: Obj, picture: Obj, move size: NsSize) -> Option<Obj>
     @objc("alloc") fn alloc(class: Obj) -> Obj
     @objc("release") fn release(object: Obj)
     @objc("initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:")
@@ -111,6 +125,9 @@ extern service Mac {
     @objc("runModal") fn run_box(box: Obj) -> i64
     @objc("URL") fn chosen_url(box: Obj) -> Option<Obj>
     @objc("activateIgnoringOtherApps:") fn activate(app: Obj, others: bool)
+    @objc("isActive") fn is_active(app: Obj) -> bool
+    @objc("hide:") fn hide_app(app: Obj, sender: Option<Obj>)
+    @objc("unhideWithoutActivation") fn unhide_app(app: Obj)
     @objc("forceTerminate") fn force_quit_app(app: Obj) -> bool
     @objc_class("NSUserDefaults") fn defaults_class() -> Obj
     @objc("standardUserDefaults") fn defaults(class: Obj) -> Obj
@@ -281,6 +298,14 @@ fn ask_folder(message: str) -> Option<str> needs { Mac } {
     run_box(box)
 }
 
+/// The app before gets the keyboard back, which macOS does not do when a window closes. A floating note stays.
+fn leave_front() needs { Mac } {
+    let app = Mac.shared_app(Mac.app_class())
+    if !Mac.is_active(app) { return }
+    Mac.hide_app(app, .None)
+    Mac.unhide_app(app)
+}
+
 fn run_box(box: Obj) -> Option<str> needs { Mac } {
     Mac.activate(Mac.shared_app(Mac.app_class()), true)
     if Mac.run_box(box) != 1 { return .None }
@@ -326,6 +351,30 @@ fn file_rgba(path: str, w: u64, h: u64) -> Vec<u8> needs { Mac } {
     let .Some(name) = ns(path) else { return [] }
     defer Mac.release(name)
     let .Some(image) = Mac.image_file(Mac.alloc(Mac.image_class()), name) else { return [] }
+    defer Mac.release(image)
+    image_rgba(image, w, h)
+}
+
+/// The same for a picture of any size, whose longer side becomes `longest` before it is drawn. macOS reads it in
+/// strips, so a screenshot of a 6K display takes 12 MB for a moment and not 82.
+fn shrunk_rgba(path: str, w: u64, h: u64, longest: u64) -> Vec<u8> needs { Mac } {
+    let pool = Mac.push_pool()
+    defer Mac.pop_pool(pool)
+    let .Some(name) = ns(path) else { return [] }
+    defer Mac.release(name)
+    let .Some(source) = Mac.picture_source(Mac.file_url(Mac.url_class(), name), .None) else { return [] }
+    defer Mac.release(source)
+    let keys = Mac.new_array(Mac.array_class())
+    let values = Mac.new_array(Mac.array_class())
+    for (key, value) in [("kCGImageSourceCreateThumbnailFromImageAlways", 1i64), ("kCGImageSourceThumbnailMaxPixelSize", longest.to_i64())] {
+        let .Some(text) = ns(key) else { return [] }
+        Mac.add_object(keys, text)
+        Mac.release(text)
+        Mac.add_object(values, Mac.number(Mac.number_class(), value))
+    }
+    let .Some(small) = Mac.small_picture(source, 0, Mac.dict(Mac.dict_class(), values, keys)) else { return [] }
+    defer Mac.release(small)
+    let .Some(image) = Mac.image_from(Mac.alloc(Mac.image_class()), small, NsSize { w: 0.0, h: 0.0 }) else { return [] }
     defer Mac.release(image)
     image_rgba(image, w, h)
 }
@@ -437,5 +486,26 @@ test "input selection compares values and falls back when the current source is 
         assert !needs_input_change(.Some(a), b)
         assert needs_input_change(.Some(a), c)
         assert needs_input_change(.None, c)
+    }
+}
+
+test "a picture made smaller keeps its colours and its sides, and a file that is no picture gives nothing" {
+    provide { Mac, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-shrunk")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/two.bmp"
+        // 80 x 40, the left half red and the right half blue.
+        let (w, h) = (80u64, 40u64)
+        let raw: Vec<u8> = [66u8, 77]
+        for n in [54 + w * h * 4, 0u64, 54, 40, w, h, 1 + (32 << 16), 0, w * h * 4, 2835, 2835, 0, 0] { for k in 0..4u64 { raw.push((n >> (k * 8) & 255).to_u8()) } }
+        for i in 0..w * h { for b in (if i % w < w / 2 { [0u8, 0, 255, 0] } else { [255u8, 0, 0, 0] }) { raw.push(b) } }
+        std.sys.Fs.write_atomic(path, raw)?
+        let out = shrunk_rgba(path, 20, 10, 20)
+        assert out.len() == 20 * 10 * 4
+        for y in 0..10u64 {
+            let (left, right) = (y * 80, y * 80 + 76)
+            assert out[left] > 200u8 && out[left + 2] < 60u8 && out[right] < 60u8 && out[right + 2] > 200u8 && out[left + 3] == 255u8
+        }
+        assert shrunk_rgba("${tmp.path()}/none.png", 20, 10, 20).len() == 0
     }
 }

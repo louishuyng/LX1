@@ -206,7 +206,7 @@ test "emoji skin tone applies to both people in a kiss or couple" {
     assert emoji_recent_indices(rows, ["👨🏽‍❤️‍👨🏽"]) == [1]
 }
 
-// On the reused string channel, each result row packs indices as three ASCII bytes.
+// Each result row packs its indices as three ASCII bytes.
 fn pack_emoji_rows(serial: str, recent_lines: u64, lines: Vec<Vec<u64>>) -> Vec<str> {
     let packet: Vec<str> = [serial.clone(), "$recent_lines"]
     for line in lines {
@@ -241,16 +241,29 @@ test "emoji wire packs split rows without losing large indices" {
     assert unpack_emoji_rows(packet) == [[0, 127, 128], [2302, 16384]]
 }
 
-fn load_emoji(app: str, asks: std.sync.Channel<Vec<str>>, replies: std.sync.Sink<Vec<str>>)
-    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let _ = asks.recv() catch { std.sync.ChannelClosed => return }
-    let mac = run_tool(["/usr/bin/sw_vers", "-productVersion"]) ?? ""
-    let rows = read_emoji(app, mac_emoji_major(mac)) ?? []
+/// Asks the worker to forget the catalogue until the page opens again.
+const EMOJI_REST: str = "rest"
+
+fn load_emoji(app: str, asks: std.sync.Channel<EmojiMail>, replies: std.sync.Sink<EmojiMail>)
+    needs { Brush, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let limit: Option<u64> = .None
+    let rows: Vec<str> = []
     let words: Vec<str> = []
-    let _ = replies.try_send(emoji_display_fields(rows))
+    let shown: Vec<Vec<u64>> = []
     loop {
-        let ask = asks.recv() catch { std.sync.ChannelClosed => return }
-        if ask.len() < 4 { continue }
+        let order = asks.recv() catch { std.sync.ChannelClosed => return }
+        let ask = order.words
+        if ask == [EMOJI_REST] { rows = []; words = []; shown = []; continue }
+        if ask.len() == 0 {
+            if limit is .None { limit = .Some(mac_emoji_major(run_tool(["/usr/bin/sw_vers", "-productVersion"]) ?? "")) }
+            rows = read_emoji(app, limit ?? 0) ?? []
+            let _ = replies.try_send(EmojiMail { words: emoji_display_fields(rows) })
+            continue
+        }
+        if ask.len() < 4 {
+            let _ = replies.try_send(EmojiMail { words: ask.clone(), sheet: order.sheet, strips: draw_emoji_rows(rows, shown, order.sheet, order.from, order.end) })
+            continue
+        }
         let wide = std.num.parse_u64(ask[3]) ?? 16
         if wide == 0 { continue }
         let recent: Vec<str> = []
@@ -258,7 +271,9 @@ fn load_emoji(app: str, asks: std.sync.Channel<Vec<str>>, replies: std.sync.Sink
         // The unfiltered grid needs no word index. Warm it after replying unless the user already typed.
         if words.len() == 0 && ask[1].trim().len() > 0 { words = emoji_word_index(rows) }
         let (lines, recent_lines) = emoji_lines(rows, words, ask[1], ask[2], emoji_recent_indices(rows, recent), wide)
-        let _ = replies.try_send(pack_emoji_rows(ask[0], recent_lines, lines))
+        let strips = draw_emoji_rows(rows, lines, order.sheet, order.from, order.end)
+        let _ = replies.try_send(EmojiMail { words: pack_emoji_rows(ask[0], recent_lines, lines), sheet: order.sheet, strips })
+        shown = move lines
         if words.len() == 0 { words = emoji_word_index(rows) }
     }
 }
@@ -314,7 +329,7 @@ test "emoji search keeps Vietnamese accent rules in the shipped catalogue" {
 }
 
 test "emoji catalogue is requested before the worker reads it" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { Brush, std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.test.TempDir.with_prefix("muoi-emoji")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = tmp.path()
@@ -323,21 +338,21 @@ test "emoji catalogue is requested before the worker reads it" {
         std.sys.Fs.make_dir_all(path)?
         std.sys.write_text("$path/emoji.tsv", "🦟\tanimals\t\tmosquito\tinsect\tcon muỗi\t\t11.0\n🫩\tsmileys\t\ttired face\t\tmặt mệt mỏi\t\t18.0\n")?
         scope {
-            let asks = std.sync.Channel.new<Vec<str>>(1)
-            let replies = std.sync.Channel.new<Vec<str>>(1)
+            let asks = std.sync.Channel.new<EmojiMail>(1)
+            let replies = std.sync.Channel.new<EmojiMail>(1)
             let sender = replies.sink()
             let request = asks.sink()
             let job = fork { load_emoji(dir, asks, sender) }
             assert replies.try_recv() is .Err(.Empty)
-            let _ = request.try_send([])
-            let loaded = replies.recv() catch { std.sync.ChannelClosed => [] }
-            assert loaded == ["🦟", "animals", "", "mosquito", "con muỗi", "11.0"]
-            let _ = request.try_send(["3", "tired", "", "16"])
-            let absent = replies.recv() catch { std.sync.ChannelClosed => [] }
-            assert absent == ["3", "0"]
-            let _ = request.try_send(["4", "muỗi", "", "16"])
-            let found = replies.recv() catch { std.sync.ChannelClosed => [] }
-            assert found[0] == "4" && unpack_emoji_rows(found) == [[0]]
+            let _ = request.try_send(EmojiMail { words: [] })
+            let loaded = replies.recv() catch { std.sync.ChannelClosed => EmojiMail {} }
+            assert loaded.words == ["🦟", "animals", "", "mosquito", "con muỗi", "11.0"]
+            let _ = request.try_send(EmojiMail { words: ["3", "tired", "", "16"] })
+            let absent = replies.recv() catch { std.sync.ChannelClosed => EmojiMail {} }
+            assert absent.words == ["3", "0"]
+            let _ = request.try_send(EmojiMail { words: ["4", "muỗi", "", "16"] })
+            let found = replies.recv() catch { std.sync.ChannelClosed => EmojiMail {} }
+            assert found.words[0] == "4" && unpack_emoji_rows(found.words) == [[0]]
             request.close()
             job.join_ok()
             request.release()

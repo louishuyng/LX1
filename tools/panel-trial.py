@@ -108,13 +108,13 @@ def trial(root, solid, compact, monitor):
         batch = samples[1 + cycle * 12:13 + cycle * 12]
         target = "monitor" if cycle % 3 == 2 else "open"
         for step, row in enumerate(batch):
-            expected = "settings" if cycle % 3 == 1 and step > 0 else target
+            expected = "emoji" if cycle % 3 == 1 and step > 0 else target
             hidden_step = step == 11
             if monitor:
                 hidden_step = step in (1, 4, 6, 11)
                 expected = "open" if step == 3 else "monitor"
                 if step == 8:
-                    expected = ("settings", "clipboard", "notes")[cycle % 3]
+                    expected = ("emoji", "clipboard", "notes")[cycle % 3]
             seq = int(row[1])
             launcher, visible, key, peer, peer_visible, peer_key, owner = panels[seq]
             transfer = args.monitor_focus and (step == 6 or (step == 11 and cycle % 2 == 0))
@@ -134,7 +134,7 @@ def trial(root, solid, compact, monitor):
                     mismatch = True
                 ok = False
                 break
-    phases = ("escape", "switch", "pair") if monitor else ("type", "clear", "settings", "keys", "scroll")
+    phases = ("escape", "switch", "pair") if monitor else ("type", "clear", "emoji", "find", "scroll")
     for phase in ("open", "close", *phases):
         turns = [r for r in samples[2:] if r[2] == phase]
         ms = sorted(int(r[3]) / 1e6 for r in turns)

@@ -2,6 +2,54 @@
 
 New features, improvements and fixes for Muỗi on Mac and the web.
 
+## 1.4.0
+
+- **Settings:** Settings open in a window of their own, with tabs for general, look, features, shortcuts, extensions and your AI account. Features and extensions are tables with their switches and shortcuts. All shortcuts are on one page over a keyboard that shows which letters are taken. Press ⌘F to find a setting.
+
+- **Translate:** Select or copy text in any app, then press ⌥T. If nothing is selected, Muỗi uses what you copied last. Languages you have installed get ready ahead of time, so the first translation comes sooner. Password fields and copies marked as passwords are skipped. The translation lies on its own plate, each message appears on the side it is about, and the language Muỗi finds is shown next to Detect.
+
+- **Vim in notes:** A note opens ready to type. Press ⌘/ to turn Vim on or off. The bar under the note shows the shortcut and the mode. Select letters with `v` or whole lines with `V`, then delete, copy or replace them. Typing with Telex and VNI works in Insert mode.
+
+- **Launch at login:** Choose it during setup or in Settings → General. It is on for new installations and stays off when you upgrade.
+
+- **Long notes:** A note longer than its window shows a scrollbar, as Settings does.
+
+- **The bar under a note:** It no longer shows where the file is. It still says when a note is not saved. To get the path, select the note in the list and press ⇧⌘C.
+
+- **Shortcuts in the launcher:** The row of a feature, function or extension shows its shortcut in place of its description. Without a shortcut it still says what it is.
+
+- **Icons and rows:** App icons are larger: small is 24 pt, medium 30 pt (the default) and large 36 pt. Muỗi’s own icons and the face beside the search now match them, rows have more space, and the numbers before the names are gone. ⌘1 to ⌘9 still open the first nine rows. Choose a size during setup or in Settings → Look.
+
+- **Window size:** Each size is one step larger: small is 560 × 520 pt, medium 680 × 620 pt (the default), large 800 × 720 pt and huge 920 × 820 pt. A custom size stays as it is.
+
+- **Selected row:** The row you are on is a rounded piece of Liquid Glass in every list, menu and form. On a solid background, in Settings → Look or in macOS, it is a flat colour. *Selection colour* is *simple* and neutral at first. Choose *mascot* to give the row your mascot’s colour, during setup or in Settings → Look. It needs macOS 26 for the glass.
+
+- **Glass:** Colours behind the launcher and floating notes shine through, as behind a macOS notification. They are blurred enough that text behind them no longer distracts from yours.
+
+- **Scrolling:** Lists fill the window down to the footer and stop where you leave them. Before, they kept a row free at the end and jumped to the next whole row.
+
+- **Open apps:** A dot under the icon marks an app that is open, as in the Dock. The word at the end of the row is gone. VoiceOver still says it.
+
+- **Pinned:** What you keep at the top is now called pinned. Press ⌘P to pin or unpin. Everything you had in favorites is still there.
+
+- **Emoji:** The grid opens with every emoji in place, and stays full while you scroll and search.
+
+- **Desktops and full-screen apps:** The launcher stays open and keeps the keyboard when you switch desktops, also to one with a full-screen app. A click in a different app still closes it.
+
+- **Accessibility:** The button in Settings → General opens System Settings with a card below it. Drag Muỗi from the card into the list. If you turn the permission off later, the row says so.
+
+- **Actions:** In ⌘K, Tab changes the shortcut of the row you selected and ⌘, opens its settings. Rows stay readable while you hold Ctrl to move with J and K.
+
+- **Ask:** With only ChatGPT connected, Tab sends your follow-up. It no longer asks for a Claude key.
+
+- **Extensions:** Checking for updates says that it is looking, then tells you when you have the newest version or why it could not check.
+
+- **CPU and memory:** Muỗi rests fully about ten seconds after you close a floating note. Reading large copied pictures takes far less memory. A screen you leave lets go of its pictures, lists and text, and closing the launcher clears what was open in it.
+
+- **Uninstall Application:** You can now remove almost any app that is not running, including Google Chrome, apps from the App Store and renamed copies of an app. macOS asks for your password when an app needs it. Muỗi keeps all related files when it cannot be sure whose they are. If the app is open, *Quit and Continue* quits it and goes on. Messages now stand in the middle of the window with the app’s icon, say what happened and offer the next step.
+
+- **Web and docs:** The home page, the guides and the README show the new launcher and Settings. Every step in the guides has a new picture.
+
 ## 1.3.1
 
 - **Keyboard focus:** If the launcher opens without keyboard focus, Muỗi tries once more. It stops if you close the launcher or switch to another window or app.

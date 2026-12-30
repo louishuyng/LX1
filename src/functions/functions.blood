@@ -29,6 +29,7 @@ pub struct Functions {
     keys_changed: bool = false
     chords: Vec<(u64, Chord)> = []
     asks: Vec<FnAsk> = []
+    scans: u64 = 0
     runs: Vec<FnRun> = []
     serial: u64 = 0
     step: FnStep = FnStep.List
@@ -75,10 +76,10 @@ fn shown_run(s: State) -> Option<u64> { if holds_fn(s) && s.fns.step == FnStep.S
 
 fn is_running(s: State) -> bool { for r in s.fns.runs { if r.over is .None { return true } }; false }
 
-/// Whether a restart would stop a function or lose a result that the user has not seen.
+/// Whether a restart would stop a function or an uninstall, or lose a result that the user has not seen.
 fn needs_muoi_up(s: State, now: u64) -> bool {
     for r in s.fns.runs { if r.over is .None || r.fresh && now < r.ended + UNSEEN_NS { return true } }
-    s.fns.strip is .Some(_) || starts(s)
+    s.fns.strip is .Some(_) || starts(s) || uninstall_waits(s.uninstall.status)
 }
 
 /// Before each turn of the update: Muỗi goes on looking for new versions, but restarts for none while that
@@ -117,7 +118,8 @@ fn fn_rows(s: State) -> Vec<Row> {
 
 /// Forgets the page, and with it every answer that was typed.
 fn close_function(mut s: State) {
-    if run_named(s, s.fns.id) is .Some(k) && s.fns.step == FnStep.Show && s.fns.runs[k].over is .Some(_) { s.fns.runs[k].page = FnText {} }
+    // What a function printed stays while it runs, and until the user has looked at it.
+    for k in 0..s.fns.runs.len() { if s.fns.runs[k].over is .Some(_) && !s.fns.runs[k].fresh { s.fns.runs[k].page = FnText {} } }
     s.fns.step = FnStep.List
     s.fns.id = ""
     s.fns.hash = ""
@@ -132,8 +134,8 @@ fn close_function(mut s: State) {
 /// Turns to a page, and keeps the place in the list it was opened from.
 fn turn_to(mut s: State, step: FnStep, id: str) {
     if !holds_fn(s) {
-        let from = if s.view == View.Functions || s.view == View.Settings { s.view } else { View.Open }
-        let place = FnBack { view: from, query: if s.view == from && !is_slash(s.query) && !in_settings(s) { s.query.clone() } else { "" }, sel: s.sel }
+        let from = if s.view == View.Functions { s.view } else { View.Open }
+        let place = FnBack { view: from, query: if s.view == from && !is_slash(s.query) { s.query.clone() } else { "" }, sel: s.sel }
         open_view(mut s, View.Functions)
         s.fns.back = place
     }
@@ -167,8 +169,9 @@ fn open_function(mut s: State, i: u64) {
     let f = s.fns.list[i].clone()
     if f.wrong.len() > 0 { refuse(mut s, f.wrong); return }
     if run_named(s, f.id) is .Some(k) && (s.fns.runs[k].over is .None || s.fns.runs[k].fresh) {
-        s.fns.runs[k].fresh = false
+        // Its output goes when the user leaves it, so it is seen only once its page is open.
         turn_to(mut s, FnStep.Show, f.id)
+        s.fns.runs[k].fresh = false
         return
     }
     if is_allowed(s, f) { ask_or_run(mut s, f) } else {
@@ -401,6 +404,7 @@ fn hear_function(mut s: State, move news: FnNews, now: u64) {
         .Import(w) => hear_import(mut s, move w, now)
         .Snippets(reply) => hear_snippets(mut s, move reply)
         .Found(list) => {
+            if s.fns.scans > 0 { s.fns.scans -= 1 }
             s.fns.list = move list
             rechord_fns(mut s)
             let waits = s.fns.landing.clone()
@@ -495,7 +499,11 @@ fn run_fns(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, now: u64)
     }
     // Moved out, so that no answer stays behind in the state.
     let asks = std.mem.replace<Vec<FnAsk>>(mut s.fns.asks, [])
-    for ask in move asks { let _ = wire.ask.try_send(move ask) }
+    for ask in move asks {
+        // Both requests reply with Found, even for an empty folder.
+        let scans = ask is .Look || ask is .Make { .. }
+        if wire.ask.try_send(move ask) is .Ok(_) && scans { s.fns.scans += 1 }
+    }
     let heard = false
     for _ in 0..4 {
         let next = wire.news.try_recv()
@@ -506,7 +514,7 @@ fn run_fns(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, now: u64)
     if heard && s.shown && !s.done { let _ = r.send(mut s, Win.Panel, .Boot, on) }
     save_fns(mut s)
     do_fn_jobs(mut s)
-    let wait = if s.fns.landing.len() > 0 { 8 } else if s.shown && s.fns.list.len() == 0 { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+    let wait = if s.fns.landing.len() > 0 { 8 } else if s.shown && s.fns.scans > 0 { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
     if time_runs(mut s, now) || heard { r.invalidate(Win.Panel) }
     if is_running(s) { wait = 60 }
     wait = std.num.min<u64>(wait, time_early(mut s.fns.early, now))
@@ -671,7 +679,7 @@ fn fn_item_about(s: State, item: Item) -> str {
 fn change_fn_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
     match item {
         .FnFolder => s.fns.shows_folder = true
-        .FnNew => { new_function(mut s); focus_view(s, mut cmds) }
+        .FnNew => if in_settings(s) { leave_for(mut s, View.Functions, .Some(item)) } else { new_function(mut s); focus_view(s, mut cmds) }
         .FnKey(i) => if i < s.fns.list.len() {
             s.settings.recording = true
             if fn_chord(s, s.fns.list[i].id) is .Some(chord) { s.settings.held = chord.mods }
@@ -700,22 +708,10 @@ fn fn_item_control(s: State, item: Item, lk: Look, mut v: ui.View<Msg>) {
     }
 }
 
-fn fn_item_hint(item: Item) -> Option<str> {
-    match item {
-        .FnFolder => .Some("↵ open · ← back")
-        .FnNew => .Some("↵ write · ← back")
-        .FnKey(_) => .Some("↵ change · ⌫ none · ← back")
-        _ => .None
-    }
-}
-
 /// ⌘, on a function: its shortcut, on the page of all functions.
 fn set_up_fn(mut s: State, k: u64, mut cmds: ui.Cmds<Msg>) {
     go(mut s, View.Settings, mut cmds)
-    let all = pages(s, "")
-    for i in 0..all.len() { if all[i] == Page.Of(Feature.Functions) { s.settings.page = i } }
-    let items = open_items(s)
-    for i in 0..items.len() { if items[i] == Item.FnKey(k) { s.settings.pane = true; s.settings.sel = i } }
+    show_folder(mut s, Page.Of(Feature.Functions), Item.FnKey(k))
 }
 
 fn fn_state() -> State {

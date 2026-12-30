@@ -20,7 +20,7 @@ pub struct Uninstall {
 }
 
 @derive(Copy, Eq)
-pub enum UninstallAction { Check(u64), Review(u64), Preview(u64), Move(u64), Back, Paths(u64) }
+pub enum UninstallAction { Check(u64), Review(u64), Preview(u64), Move(u64), Back, Paths(u64), Quit, Again, Finder }
 
 @derive(Eq)
 pub struct UninstallMsg {
@@ -63,6 +63,8 @@ fn uninstall_total(u: Uninstall) -> u64 {
     n
 }
 
+fn uninstall_waits(status: str) -> bool { status == "quit" || status == "quitting" || status == "moving" }
+
 fn uninstall_back(mut u: Uninstall) {
     if u.page != 0 {
         u.page = 0
@@ -80,7 +82,8 @@ fn act_uninstall(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     if !s.uninstall.open { return msg is .Uninstall(_) }
     match msg {
         .Focus(false) | .Toggle => {
-            if s.uninstall.status != "moving" && s.uninstall.status != "recovery" { s.uninstall = Uninstall {} }
+            // The app may come to the front to ask about unsaved work.
+            if !uninstall_waits(s.uninstall.status) && s.uninstall.status != "recovery" { s.uninstall = Uninstall {} }
             return false
         }
         .Escape => uninstall_back(mut s.uninstall)
@@ -113,6 +116,24 @@ fn act_uninstall(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
                     s.uninstall.review += 1
                 }
                 .Back => uninstall_back(mut s.uninstall)
+                .Quit | .Again | .Finder => {
+                    if !(uninstall_says(u) is .Some(say) && say.key != "" && say.action == m.action) { return true }
+                    match m.action {
+                        .Quit => {
+                            // The next scan may find less, so what was chosen before is chosen again.
+                            s.uninstall.picked = 0
+                            s.uninstall.mask = 0
+                            s.uninstall.reviewed = 0
+                            s.uninstall.status = "quit"
+                            s.uninstall.review += 1
+                        }
+                        .Finder => { s.job = Job.Reveal(u.path.clone()); s.uninstall = Uninstall {} }
+                        _ => {
+                            s.uninstall_epoch += 1
+                            s.uninstall = Uninstall { open: true, name: u.name.clone(), path: u.path.clone(), status: "scan" }
+                        }
+                    }
+                }
                 .Check(row) => if valid && u.page == 0 && u.status == "ready" && row <= 5 {
                     if bits == 0 { return true }
                     if row == 0 { s.uninstall.picked = if u.picked == bits { 0 } else { bits } }
@@ -198,36 +219,73 @@ fn uninstall_choice(s: State, row: u64, bits: u64, tall: bool, lk: Look, mut v: 
     let checked = if all { eligible != 0 && u.picked == eligible } else { u.picked & (1 << (row - 1)) != 0 }
     let mark = if checked { "[✓]" } else if all && u.picked != 0 { "[−]" } else { "[ ]" }
     let focus = row == u.row
-    let style = if focus { v.style(ui.Style { bg: .Some(c(lk.row_ink(false))), border: .Some(c(lk.p.accent)), border_w: 1.0 }) } else { ui.StyleId.none() }
-    v.row("row$row", ui.Box { style, w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-        if focus {
-            v.canvas_static("drop", ui.Size { w: 2.0 * DROP_X, h: 18.0 }) { mut cx => draw_drop(mut cx, 9.0, lk.theme, 18.0, c(lk.p.accent)) }
-        } else { v.spacer("gut", .Fixed(2.0 * DROP_X), .Fixed(1.0)) }
-        let lk = lk.on_row(focus)
-        v.text("box", mark, if checked || focus { lk.accent } else { lk.muted })
-        v.col("label", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            v.text("name", if all { "Select All" } else { uninstall_folder(row - 1) }, lk.text)
-            if !all && tall {
-                let label = uninstall_label(uninstall_path(u, row - 1), inner_w(s) - 164.0 * lk.k - 2.0 * DROP_X - 8.0 + lk.em, lk, mut v)
-                v.text("path", label, lk.muted)
+    v.stack("row$row", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if focus { row_ground("ground", .Fill, .Fill, row_corner(lk.row), false, lk, mut v) }
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
+            let lk = lk.on_row(focus)
+            v.text("box", mark, if checked || focus { lk.accent } else { lk.muted })
+            v.col("label", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.text("name", if all { "Select All" } else { uninstall_folder(row - 1) }, lk.text)
+                if !all && tall {
+                    let label = uninstall_label(uninstall_path(u, row - 1), inner_w(s) - 164.0 * lk.k - 2.0 * ROW_LEFT + lk.em, lk, mut v)
+                    v.text("path", label, lk.muted)
+                }
             }
+            v.text("size", if all { "${uninstall_count(u.picked)} / ${uninstall_count(eligible)}" } else { size_text(u.sizes[row].to_u64()) }, lk.muted)
         }
-        v.text("size", if all { "${uninstall_count(u.picked)} / ${uninstall_count(eligible)}" } else { size_text(u.sizes[row].to_u64()) }, lk.muted)
     }
     v.on_click(uninstall_action(s, .Check(row)))
 }
 
-fn uninstall_notice(status: str) -> str {
-    match status {
-        "scan" | "scanning" => "Looking for related files…"
-        "move" | "moving" => "Moving to Trash…"
-        "ok" => "Moved to Trash."
-        "running" => "Quit this app before uninstalling it."
-        "changed" => "Files changed. Review them again."
-        "denied" => "macOS denied access."
-        "recovery" => "Check the Muoi Recovery folders next to the original items."
-        "partial" => "Some items moved. Check the Trash."
-        _ => "Could not uninstall this app."
+/// A message in the middle of the page. `key` is what ↵ does, or empty.
+struct UninstallSay { title: str, line: str, mark: str = "–", key: str = "", action: UninstallAction = UninstallAction.Back }
+
+fn uninstall_says(u: Uninstall) -> Option<UninstallSay> {
+    let name = cut(u.name, 28)
+    let again = "Try Again ↵"
+    let finder = "Show in Finder ↵"
+    .Some(match u.status {
+        "ready" | "confirm" | "scan" | "scanning" => return .None
+        "quit" | "quitting" => UninstallSay { title: "Waiting for $name to quit…", line: "It may ask you to save your work.", mark: "…" }
+        "move" | "moving" => UninstallSay { title: "Moving $name to the Trash…", line: "macOS may ask for your password.", mark: "…" }
+        "ok" => UninstallSay { title: "$name is in the Trash", line: "It stays there until you empty the Trash.", mark: "✓" }
+        "running" => UninstallSay { title: "$name is open", line: "Quit it, and Muỗi can move it to the Trash.", mark: "!", key: "Quit and Continue ↵", action: .Quit }
+        "stuck" => UninstallSay { title: "$name is still open", line: "It may be waiting for you to save your work.", mark: "!", key: again, action: .Quit }
+        "changed" => UninstallSay { title: "$name has changed", line: "Nothing was moved. Review it again before you remove it.", mark: "!", key: "Review Again ↵", action: .Again }
+        "cancelled" => UninstallSay { title: "Nothing was moved", line: "You closed the password window. $name is still on your Mac.", key: again, action: .Again }
+        "blocked" => UninstallSay { title: "macOS did not allow this", line: "Nothing was moved. Remove it in Finder instead.", mark: "!", key: finder, action: .Finder }
+        "protected" => UninstallSay { title: "$name stays on your Mac", line: "It is a part of macOS, and macOS protects it." }
+        "denied" => UninstallSay { title: "Muỗi cannot remove $name", line: "Nothing was moved. Remove it in Finder instead.", key: finder, action: .Finder }
+        "partial" => UninstallSay { title: "$name is only partly removed", line: "Look in the Trash to see what was moved.", mark: "!" }
+        "recovery" => UninstallSay { title: if u.path == "" { u.name.clone() } else { "The uninstall stopped early" }, line: "Look for a Muoi Recovery folder next to the app. Your files may be in it.", mark: "!" }
+        _ => UninstallSay { title: "Could not remove $name", line: "Nothing was moved.", mark: "!", key: again, action: .Again }
+    })
+}
+
+const UNINSTALL_ICON: f32 = 64.0
+
+fn draw_uninstall_mark(mark: str, lk: Look, mut v: ui.View<Msg>) {
+    let ring = v.style(ui.Style { bg: .Some(if lk.glass > 0.0 { ui.Color.clear() } else { c(lk.p.bg) }), radius: 14.0 })
+    let ink = v.style(ui.Style { bg: .Some(c(if mark == "!" { lk.p.warning } else { lk.p.muted })), radius: 11.0 })
+    let sign = v.style(ui.Style { color: .Some(c(lk.p.bg)), font: ui.Font.aligned(14.0, HEADING_FACE, ui.TextAlign.Center) })
+    v.row("ring", ui.Box { style: ring, w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
+        v.row("in", ui.Box { style: ink, w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v => v.text("t", mark, sign) }
+    }
+}
+
+fn draw_uninstall_say(s: State, say: UninstallSay, lk: Look, mut v: ui.View<Msg>) {
+    let head = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.aligned(text_pt(s) + 3.0, HEADING_FACE, ui.TextAlign.Center) })
+    let line = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.aligned(text_pt(s), FONT, ui.TextAlign.Center) })
+    v.col("say", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        if !s.uninstall_icon.image.is_none() {
+            v.stack("icon", ui.Box { w: .Fixed(UNINSTALL_ICON + 8.0), h: .Fixed(UNINSTALL_ICON + 12.0) }) { mut v =>
+                v.decorative()
+                placed("app", 4.0, 0.0, mut v) { mut v => v.image("i", ui.Size { w: UNINSTALL_ICON, h: UNINSTALL_ICON }, s.uninstall_icon.image) }
+                placed("mark", UNINSTALL_ICON - 20.0, UNINSTALL_ICON - 20.0, mut v) { mut v => draw_uninstall_mark(say.mark, lk, mut v) }
+            }
+        }
+        v.text_box("title", say.title, .Fill, .Hug, head)
+        v.text_box("line", say.line, .Fixed(std.num.min<f32>(inner_w(s), 48.0 * lk.em)), .Hug, line)
     }
 }
 
@@ -248,6 +306,10 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
     let check = uninstall_action(s, .Check(u.row))
     let review = uninstall_action(s, .Review(pages))
     let trash = uninstall_action(s, .Move(pages))
+    let says = if !blocked { uninstall_says(u) }
+        else if ready { Option<UninstallSay>.Some(UninstallSay { title: "This window is too small", line: "Make it larger to see every path before you remove the app.", mark: "!" }) }
+        else { Option<UninstallSay>.Some(UninstallSay { title: "The window or text changed size", line: "Go back and review the paths again.", mark: "!" }) }
+    let deed: Option<Msg> = if says is .Some(say) && say.key != "" { .Some(uninstall_action(s, say.action)) } else { .None }
     v.col("uninstall", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
         v.row("header", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             mark(lk, mut v)
@@ -257,6 +319,7 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
             else if ready && bits != 0 { v.text("keys", "↑↓ choose · space select", lk.muted) }
         }
         hairline(lk, mut v, "top")
+        if says is .Some(say) { draw_uninstall_say(s, say, lk, mut v) } else {
         let title = if confirm { "Move to Trash?" } else if ready { "Uninstall ${u.name}?" } else { u.name.clone() }
         let question = uninstall_label(title, inner_w(s) - 6.0, lk, mut v)
         v.text("question", question, lk.text)
@@ -265,9 +328,7 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
             v.text_box("path", app, .Fill, .Hug, lk.muted)
             if u.sizes.len() == 6 && u.sizes[0] >= 0 { v.text("size", size_text(u.sizes[0].to_u64()), lk.text) }
         }
-        if blocked {
-            v.text_box("notice", "Panel size or text changed. Restore the panel size and review again.", .Fill, .Fill, lk.text)
-        } else if paths {
+        if paths {
             v.col("paths", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 for i in (page - 1) * 5..std.num.min<u64>(lines.len(), page * 5) {
                     v.text("line$i", lines[i], lk.text)
@@ -285,13 +346,14 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
             }
         } else {
             v.col("details", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
-                v.text_box("notice", uninstall_notice(u.status), .Fill, .Hug, lk.text)
+                v.text_box("notice", "Looking for related files…", .Fill, .Hug, lk.text)
             }
         }
         if confirm {
             v.text("warning", if u.picked == 0 { "All related files stay on your Mac." } else { "Check ownership. Folders include all contents." }, lk.muted)
         }
-        if (ready || confirm || paths) && u.sizes.len() == 6 && u.sizes[0] >= 0 {
+        }
+        if !blocked && (ready || confirm || paths) && u.sizes.len() == 6 && u.sizes[0] >= 0 {
             let summary = if u.picked == 0 { "App only" } else { "App + ${uninstall_count(u.picked)} selected" }
             v.row("summary", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
                 v.text("total", "$summary · ${size_text(uninstall_total(u))}", lk.text)
@@ -303,14 +365,15 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
             }
         }
         hairline(lk, mut v, "bottom")
-        if u.status != "moving" {
+        // Without its buttons the page keeps their room, so that the message does not jump.
+        if u.status == "moving" { v.spacer("buttons", .Fill, .Fixed(std.f32.round(26.0 * lk.k))) } else {
             v.row("buttons", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
                 if final_page {
                     button("move", "Move to Trash ⌘↵", .Danger, lk, mut v)
                     v.on_click(trash.clone())
                     v.spacer("between", .Fixed(12.0), .Fixed(1.0))
                 }
-                button("back", if confirm || paths { "Back esc" } else if ready || u.status == "scan" || u.status == "scanning" { "Cancel esc" } else { "Close esc" }, .Plain, lk, mut v)
+                button("back", if confirm || paths { "Back esc" } else if ready || u.status == "scan" || u.status == "scanning" || uninstall_waits(u.status) { "Cancel esc" } else { "Close esc" }, .Plain, lk, mut v)
                 v.on_click(uninstall_action(s, .Back))
                 v.spacer("gap", .Fill, .Fixed(1.0))
                 if paths && !blocked && pages > 1 {
@@ -322,6 +385,10 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
                         button("next", "Next →", .Plain, lk, mut v)
                         v.on_click(next.clone())
                     }
+                }
+                if says is .Some(say) && say.key != "" {
+                    button("deed", say.key, .Lit, lk, mut v)
+                    v.on_click(uninstall_action(s, say.action))
                 }
                 if ready && !blocked {
                     button("review", "Review ↵", .Lit, lk, mut v)
@@ -337,6 +404,7 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
             .Key { key, repeat } => {
                 if repeat { return .Take }
                 if key == ui.KeyIn.Escape { return .Send(Msg.Escape) }
+                if deed is .Some(msg) && key == ui.KeyIn.Enter && ev.mods == NO_KEYS { return .Send(msg.clone()) }
                 if blocked { return .Take }
                 let down = key == ui.KeyIn.Down || down_key == .Some(Chord { key, mods: ev.mods }) || (key == ui.KeyIn.Tab && !ev.mods.shift)
                 let up = key == ui.KeyIn.Up || up_key == .Some(Chord { key, mods: ev.mods }) || (key == ui.KeyIn.Tab && ev.mods.shift)

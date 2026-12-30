@@ -139,6 +139,7 @@ CHANGELOG = "/docs/changelog/"
 
 # GitHub Releases published_at, UTC. A local preview has no release date.
 RELEASES = {
+    "1.4.0": ("", "Translate what you copy"),
     "1.3.0": ("", "Make the launcher yours"),
     "1.2.1": ("2026-12-29", "Download languages without leaving Translate"),
     "1.2.0": ("2026-12-28", "Translate selected text on your Mac"),
@@ -158,7 +159,7 @@ def change_kind(version, label):
     }:
         return "Fixed"
     if version == "1.0.0" or label in {
-        "1.3.0:Five themes, five mascots", "1.3.0:Uninstall Application", "1.3.0:Notes",
+        "1.3.0:Five themes, five mascots", "1.3.0:Uninstall Application", "1.3.0:Notes", "1.4.0:Launch at login",
         "1.2.1:Offline languages", "1.2.0:Translate", "1.2.0:Custom window size", "1.2.0:Glass Glow",
         "1.1.0:A guided first start", "1.1.0:Import from Raycast", "1.1.0:Snippets", "1.1.0:Calculator",
         "1.1.0:Emoji and symbols", "1.1.0:System commands", "1.1.0:Functions",

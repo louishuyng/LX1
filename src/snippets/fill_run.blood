@@ -9,13 +9,15 @@ const LAST_PASTE_MS: u64 = 800
 
 /// How long an answer about the permission holds. Asking macOS can take some milliseconds.
 const TRUST_NS: u64 = 1_000_000_000
+/// How often to ask which app is in front while no key and no event came. Each time asks another process.
+const FRONT_ASK_NS: u64 = 250_000_000
 
-pub struct NearAsk { pid: i32, serial: u64, units: u64 }
-pub struct NearNews { serial: u64, said: Nearby }
-pub linear struct NearWire { ask: std.sync.Sink<NearAsk>, news: std.sync.Channel<NearNews> }
+/// Asks what stands before the caret of `pid`, and brings back what was `said`.
+pub struct NearMail { serial: u64, pid: i32 = 0, units: u64 = 0, said: Nearby = Nearby.Closed }
+pub linear struct NearWire { ask: std.sync.Sink<NearMail>, news: std.sync.Channel<NearMail> }
 
-/// `pid` and `front`: the app the keys go to. `into`: the app the snippet goes to, also after another came to the front. `fails`: macOS did not let Muỗi hear, so it asks only when the app changes.
-pub struct Typing { ears: Ears = Ears {}, tail: Tail = Tail {}, words: Vec<Keyword> = [], swap: Swap = Swap {}, pid: i32 = 0, into: i32 = 0, front: str = "", away: bool = false, fails: bool = false, trust: Trust = Trust {} }
+/// `pid` and `front`: the app the keys go to. `into`: the app the snippet goes to, also after another came to the front. `fails`: macOS did not let Muỗi hear, so it asks only when the app changes. `asked`: when macOS last said which app is in front.
+pub struct Typing { ears: Ears = Ears {}, tail: Tail = Tail {}, words: Vec<Keyword> = [], swap: Swap = Swap {}, pid: i32 = 0, into: i32 = 0, front: str = "", away: bool = false, fails: bool = false, asked: u64 = 0, trust: Trust = Trust {} }
 
 /// Whether macOS let Muỗi hear and press keys when it was asked last, and when to ask again.
 @derive(Copy)
@@ -46,6 +48,13 @@ fn Typing.faces(mut t: Typing, pid: i32, moved: bool) -> bool {
     true
 }
 
+/// Whether to ask macOS now which app is in front. Always before a key counts and while a snippet is on its way.
+fn Typing.asks_front(mut t: Typing, heard: bool, now: u64) -> bool {
+    if !heard && !t.swap.busy() && t.pid != 0 && now < t.asked + FRONT_ASK_NS { return false }
+    t.asked = now
+    true
+}
+
 /// Filling in was turned off. Turned on again, it looks at the app in front anew.
 fn Typing.turn_off(mut t: Typing, now: u64) needs { Keys, Ender } {
     t.ears.end(now)
@@ -59,10 +68,10 @@ fn wants_typing(s: State) -> bool { s.snips.fills && s.features.contains(Feature
 fn may_hear(f: Facts, front: str, quiet: Vec<QuietApp>) -> bool { f.on && f.words && f.trusted && !f.shown && !f.away && !is_left_alone(front, quiet) }
 
 /// Answers what stands before a caret until `asks` closes.
-pub fn look_near(asks: std.sync.Channel<NearAsk>, news: std.sync.Sink<NearNews>) needs { Near } {
+pub fn look_near(asks: std.sync.Channel<NearMail>, news: std.sync.Sink<NearMail>) needs { Near } {
     while true {
         let ask = asks.recv() catch { std.sync.ChannelClosed => return }
-        if news.send(NearNews { serial: ask.serial, said: near_caret(ask.pid, ask.units) }) is .Err(_) { return }
+        if news.send(NearMail { serial: ask.serial, said: near_caret(ask.pid, ask.units) }) is .Err(_) { return }
     }
 }
 
@@ -120,7 +129,7 @@ fn Typing.start_over(mut t: Typing) needs { Keys } {
 fn do_typing(mut s: State, mut t: Typing, wire: NearWire, what: Do, now: u64) needs { Board, Mac, Keys, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
     match what {
         .Nothing => {}
-        .Look { serial, units } => { let _ = wire.ask.try_send(NearAsk { pid: t.into, serial, units }) }
+        .Look { serial, units } => { let _ = wire.ask.try_send(NearMail { pid: t.into, serial, units }) }
         .Erase(n) => if can_paste() && (t.swap.call.asks || typed_body(s, t.swap.call.hit.id) is .Some(_)) { press_erase(n); t.start_over() } else { t.swap.disturb() }
         .Fill(n) => { let units = put_body(mut s, mut t, n); t.swap.filled(units, now) }
         .Open => ask_the_rest(mut s, t.swap.call.hit.id)
@@ -170,7 +179,7 @@ fn run_typing(mut s: State, mut t: Typing, wire: NearWire, now: u64) -> u64 need
     if !on && t.ears.store is .None { return ui.app.DEFAULT_IDLE_WAIT_MS }
     let (caught, moved, away) = t.ears.take()
     t.away = away
-    let changed = t.faces(front_pid(), moved)
+    let changed = t.asks_front(moved || caught.len() > 0, now) && t.faces(front_pid(), moved)
     if changed { t.front = front_id() }
     if changed || s.shown {
         // Whatever was typed belongs to the app before.
@@ -273,4 +282,15 @@ test "Muỗi hears keys only when everything allows it" {
     for no in [Facts { on: false, ..yes }, Facts { words: false, ..yes }, Facts { trusted: false, ..yes }, Facts { shown: true, ..yes }, Facts { away: true, ..yes }] { assert !may_hear(no, "com.apple.TextEdit", quiet) }
     for id in ["", "com.apple.loginwindow", "com.1password.1password", "com.apple.Passwords", "com.apple.Passwords.MenuBarExtra", "com.apple.keychainaccess", "com.bitwarden.desktop", "com.agilebits.onepassword7"] { assert !may_hear(yes, id, quiet) }
     assert may_hear(yes, "com.apple.PasswordsLater", quiet) && !may_hear(yes, "com.apple.TextEdit", [QuietApp { id: "com.apple.TextEdit", name: "TextEdit" }])
+}
+
+test "macOS is asked which app is in front before each key, and four times a second at rest" {
+    let t = Typing {}
+    // Nothing is known yet.
+    assert t.asks_front(false, 5)
+    let _ = t.faces(7, false)
+    let asked = 0u64
+    for turn in 1..63u64 { if t.asks_front(false, 5 + turn * 16_000_000) { asked += 1 } }
+    assert asked == 3
+    assert t.asks_front(true, 6) && t.asks_front(true, 7)
 }

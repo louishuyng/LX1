@@ -163,7 +163,7 @@ fn enter_chat(mut s: State) {
     match trouble {
         .SignedOut | .NoConsent => sign_in_to_ask(mut s)
         .BadKey => open_key_page(mut s)
-        .LimitReached => next_ai(mut s)
+        .LimitReached | .NotEligible => pick_next_ai(mut s)
         _ => {}
     }
     ask_again(mut s)
@@ -178,9 +178,17 @@ fn sign_in_to_ask(mut s: State) {
 fn next_ai(mut s: State) {
     if s.chat.work != ChatWork.None { return }
     if s.chat.connecting { close_key_page(mut s); return }
-    if !s.chat.claude && !s.chat.keyed { open_key_page(mut s); return }
-    s.chat.claude = !s.chat.claude
+    if !switches_ai(s) {
+        if std.text.trim(s.query).len() > 0 { enter_chat(mut s) } else { s.note = "to add Claude: settings, AI account" }
+        return
+    }
+    pick_next_ai(mut s)
 }
+
+/// With ChatGPT connected and no Claude key there is nothing to switch to, and the key sends what is typed.
+fn switches_ai(s: State) -> bool { s.chat.claude || s.chat.keyed || !is_connected(s) }
+
+fn pick_next_ai(mut s: State) { if !s.chat.claude && !s.chat.keyed { open_key_page(mut s) } else { s.chat.claude = !s.chat.claude } }
 
 fn on_chat(mut s: State, msg: ChatMsg) {
     match msg {
@@ -248,7 +256,7 @@ fn ask_trouble(t: Trouble, claude: bool, keyed: bool) -> (str, str) {
     match t {
         .SignedOut => ("ChatGPT signed you out", "↵ signs in again")
         .NoConsent => ("Muỗi may not use your ChatGPT plan yet", "↵ asks ChatGPT for it")
-        .NotEligible => ("this ChatGPT account can't be used outside ChatGPT", if keyed { "Tab picks Claude" } else { "Tab connects Claude" })
+        .NotEligible => ("this ChatGPT account can't be used outside ChatGPT", if keyed { "↵ asks Claude instead" } else { "↵ connects Claude" })
         .LimitReached => if claude { ("your Claude API key has no credit left", "↵ asks ChatGPT instead") } else { ("your ChatGPT plan has no more questions for now", if keyed { "↵ asks Claude instead" } else { "↵ connects Claude, or try again later" }) }
         .Busy => ("$who is busy", "↵ tries again")
         .Offline => ("no connection", "↵ tries again")
@@ -384,6 +392,7 @@ test "a spent plan hands the question to Claude" {
 
 test "without a key the question waits until there is one" {
     let s = chat_state()
+    s.improve.ai.account = Account.Out
     next_ai(mut s)
     assert s.chat.connecting && !s.chat.claude
     s.chat.pending = "one?"
@@ -439,5 +448,58 @@ test "a question that is taken back leaves the screen with its lines" {
         for l in s.chat.lines { assert l.turn == 0 }
         assert lay_chat(mut s)
         forget_chat(mut s)
+    }
+}
+
+test "Tab sends the follow-up while ChatGPT is the only AI, and never asks for a Claude key" {
+    let s = chat_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.chat.turns = [Turn { question: "one?", answer: "yes" }]
+    s.query = " and two? "
+    on(mut s, .Chat(.NextAi), mut cmds)
+    assert !s.chat.connecting && s.chat.pending == "and two?" && s.query == ""
+    s.chat.pending = ""
+    on(mut s, .Chat(.NextAi), mut cmds)
+    assert !s.chat.connecting && s.chat.pending == "" && std.text.contains(s.note, "settings")
+    assert !switches_ai(s)
+    s.chat.keyed = true
+    s.query = "three?"
+    on(mut s, .Chat(.NextAi), mut cmds)
+    assert switches_ai(s) && s.chat.claude && s.query == "three?"
+}
+
+test "an account that cannot be used, or a spent plan, reaches the Claude key page with return" {
+    for trouble in [Trouble.NotEligible, Trouble.LimitReached] {
+        let s = chat_state()
+        send_question(mut s, "one?")
+        s.improve.ai.replies = [Reply.Failed(trouble.clone())]
+        let _ = hear_answer(mut s)
+        assert std.text.contains(ask_trouble(trouble, false, false).1, "↵ connects Claude")
+        enter_chat(mut s)
+        assert s.chat.connecting && s.chat.pending == "one?"
+    }
+}
+
+test "Ask performance: growing an answer does not copy it for every line" {
+    provide { std.sys.Host } {
+        let s = chat_state()
+        let part = "- Read **this** before you open the next page.\n"
+        s.chat.turns = [Turn { question: "Where next?", answer: std.text.repeat(part, 480) }]
+        s.chat.work = ChatWork.Answer
+        let times: Vec<u64> = []
+        let before = std.perf.heap_bytes()
+        for i in 1..21 {
+            s.chat.turns[0].answer.push(part)
+            s.chat.typed = s.chat.turns[0].answer.len()
+            let start = std.sys.Clock.now()
+            assert lay_chat(mut s)
+            times.push(std.sys.Clock.now() - start)
+            assert s.chat.lines.len() >= 481 + i
+        }
+        let bytes = (std.perf.heap_bytes() - before) / times.len()
+        times.sort()
+        std.sys.Stdio.eprintln("Ask layout: ns p50 ${times[10]} p95 ${times[18]} max ${times[19]}, $bytes bytes/turn")
+        assert bytes < 4 * 1024 * 1024
+        if std.sys.Env.var("MUOI_PERF_GATE") == .Some("1") { assert times[18] < 5_000_000 }
     }
 }

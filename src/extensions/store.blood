@@ -2,8 +2,8 @@
 namespace muoi
 
 /// `looked`: when it last asked for the list, in seconds. `busy`: the extension on its way, `part` of
-/// it here. `sure`: what a second press confirms. `tried`: versions that did not come in this run.
-pub struct ExtStore { list: Vec<Offer> = [], looked: u64 = 0, looks: bool = false, wants: bool = false, wrong: str = "", asks: Vec<StoreAsk> = [], busy: str = "", part: f32 = 0.0, sure: str = "", tried: Vec<str> = [], dir: str = "", changed: bool = false, pics: Vec<(str, ui.ImageId)> = [] }
+/// it here. `asked`: the user pressed for the last look, and `heard`: it ended well. `sure`: what a second press confirms. `tried`: versions that did not come in this run.
+pub struct ExtStore { list: Vec<Offer> = [], looked: u64 = 0, looks: bool = false, wants: bool = false, asked: bool = false, heard: bool = false, wrong: str = "", asks: Vec<StoreAsk> = [], busy: str = "", part: f32 = 0.0, sure: str = "", tried: Vec<str> = [], dir: str = "", changed: bool = false, pics: Vec<(str, ui.ImageId)> = [] }
 
 /// What ↵ does with an offer. `Own`: the user has a folder of that name that is not from the store.
 @derive(Eq)
@@ -133,7 +133,7 @@ fn hear_store(mut s: State, move news: StoreNews, wall: u64) {
     match move news {
         .Listed { list, fresh } => {
             s.store.list = list.list
-            if fresh { s.store.looks = false; s.store.wrong = "" }
+            if fresh { s.store.looks = false; s.store.heard = true; s.store.wrong = "" }
             if s.view == View.Store { relist(mut s) }
         }
         .NoAnswer(why) => {
@@ -160,7 +160,7 @@ fn hear_store(mut s: State, move news: StoreNews, wall: u64) {
         .Failed { id, why } => {
             s.store.busy = ""
             if offer_of(s, id) is .Some(o) { s.store.tried.push("$id ${o.version}") }
-            if s.shown { refuse(mut s, why) }
+            if s.shown || s.settings.open { refuse(mut s, why) }
         }
     }
 }
@@ -177,7 +177,7 @@ fn take_offer(mut s: State, offer: Offer) {
     s.ext.allowed_changed = true
     own(mut s, move o)
     s.ext.asks.push(ExtAsk.Look)
-    if s.shown { tell(mut s, true, if is_new { "${offer.title} is installed" } else { "${offer.title} is now ${offer.version}" }, "", Cue.Done) }
+    if s.shown || s.settings.open { tell(mut s, true, if is_new { "${offer.title} is installed" } else { "${offer.title} is now ${offer.version}" }, "", Cue.Done) }
 }
 
 fn has_from_store(s: State) -> bool {
@@ -205,6 +205,20 @@ fn should_look(s: State, wall: u64) -> bool {
     has_from_store(s) && (wall >= s.store.looked + DAY_S || wall + DAY_S < s.store.looked)
 }
 
+/// Starts a look when it is time. A press during one only makes its end worth telling.
+fn store_due(mut s: State, wall: u64) -> bool {
+    let due = should_look(s, wall)
+    if due {
+        s.store.looks = true
+        s.store.heard = false
+        s.store.looked = wall
+        s.store.changed = true
+        s.store.asked = s.store.wants
+    } else if s.store.wants && s.store.looks { s.store.asked = true }
+    s.store.wants = false
+    due
+}
+
 fn read_store(mut s: State, saved: Vec<str>) { for line in saved { if line.starts_with("looked=") { s.store.looked = std.num.parse_u64(line[7..line.len()]) ?? 0 } } }
 
 /// Carries messages to and from the thread. Returns the milliseconds until it wants another turn.
@@ -215,20 +229,13 @@ fn run_store_wire(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: StoreWire,
         hear_store(mut s, move news, wall)
         r.invalidate(Win.Panel)
     }
-    if should_look(s, wall) {
-        s.store.asks.push(StoreAsk.Look)
-        s.store.looks = true
-        s.store.looked = wall
-        s.store.changed = true
-        r.invalidate(Win.Panel)
-    }
-    s.store.wants = false
+    if store_due(mut s, wall) { s.store.asks.push(StoreAsk.Look); r.invalidate(Win.Panel) }
     if due_offer(s) is .Some(o) { let note = s.note.clone(); get_offered(mut s, o, false); s.note = note }
     for ask in s.store.asks { let _ = wire.ask.try_send(ask.clone()) }
     s.store.asks = []
     if s.store.changed { s.store.changed = false; write_list("store", ["looked=${s.store.looked}"]) }
     if s.ext.owned_changed { s.ext.owned_changed = false; write_list("owned", owned_lines(s.ext.owned)) }
-    if s.shown && (s.store.busy.len() > 0 || s.store.looks) { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+    if (s.shown || s.settings.open) && (s.store.busy.len() > 0 || s.store.looks) { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
 }
 
 pub fn close_store_wire(move wire: StoreWire) {
