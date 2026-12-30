@@ -3,7 +3,7 @@
 namespace muoi
 
 test "application icons match the three row sizes at display resolution" {
-    for (size, points) in [(0u64, 24u64), (1, 30), (2, 36)] { assert app_icon_pixels(size, 1.0) == points && app_icon_pixels(size, 2.0) == 2 * points }
+    for (size, points) in [(0u64, 24u64), (1, 32), (2, 40)] { assert app_icon_pixels(size, 1.0) == points && app_icon_pixels(size, 2.0) == 2 * points }
 }
 const ICONS_PER_TURN: u64 = 12
 /// A hidden panel can reopen on the next turn. One icon takes about 1.2 ms.
@@ -252,7 +252,17 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let emoji_ask = emoji_asks.sink()
             let emoji_reply = emoji_replies.sink()
             let emoji_loader = fork { load_emoji(app, emoji_asks, emoji_reply) }
-            let code = run(mut current, files, programs, functions, updates, store, near, system, uninstall, emoji_ask, emoji_replies)
+            let icon_asks = std.sync.Channel.new<IconMail>(1)
+            let icon_news = std.sync.Channel.new<IconMail>(1)
+            let icon_ask = icon_asks.sink()
+            let icon_reply = icon_news.sink()
+            let icon_drawer = fork { draw_file_icons(icon_asks, icon_reply) }
+            let file_icons = IconWire { ask: move icon_ask, news: move icon_news }
+            let code = run(mut current, files, programs, functions, updates, store, near, system, uninstall, emoji_ask, emoji_replies, file_icons)
+            close_icon_wire(move file_icons)
+            icon_drawer.join_ok()
+            icon_reply.release()
+            icon_asks.release()
             system_stop.cancel()
             let UninstallWire { ask: end_uninstall, news: results } = move uninstall
             end_uninstall.close()
@@ -621,7 +631,7 @@ fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str
     r.invalidate(Win.Panel)
 }
 
-fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, uninstall: UninstallWire, emoji_ask: std.sync.Sink<EmojiMail>, emoji_replies: std.sync.Channel<EmojiMail>) -> u8 needs { Speaker, Keys, Ender, Flags, LoginItem, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, uninstall: UninstallWire, emoji_ask: std.sync.Sink<EmojiMail>, emoji_replies: std.sync.Channel<EmojiMail>, file_icons: IconWire) -> u8 needs { Speaker, Keys, Ender, Flags, LoginItem, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
     // What Muỗi writes is for this user alone.
     let _ = Mac.umask(0o077u16)
     stay_out_of_dock()
@@ -726,8 +736,6 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let icon_px: u64 = 0
     let meter = new_meter()
     let monitor_round: Option<Round> = .None
-    let vein_meter = new_meter()
-    let vein_round: Option<Round> = .None
     let scan_due = false
     let center = read_center()
     fit_at_mouse(mut s)
@@ -781,6 +789,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         let emoji_output_wait = run_emoji_output(mut s, mut r)
         let clip_wait = run_clipboard(mut s, mut r)
         let emoji_wait = std.num.min<u64>(emoji_output_wait, run_emoji(mut s, mut r, emoji_ask, emoji_replies))
+        let icon_wait = run_file_icons(mut s, mut r, file_icons)
         let account_wait = run_account(mut s, mut wire, std.sys.Clock.now())
         let improve_wait = std.num.min<u64>(account_wait, std.num.min<u64>(run_improve(mut s, mut r), run_chat(mut s, mut r)))
         if s.chat.refocus {
@@ -924,7 +933,8 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
                 exterior = accent
             }
         }
-        run_mascot(mut s, mut r)
+        let stage_wait = if ready && !s.resize.active { run_stage(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        run_mascot(mut s, mut r, mascot_side(s))
         if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
         if s.taste_changed {
             s.taste_changed = false
@@ -953,7 +963,6 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             save_prefs("translate", mut saved_translate, translate_pref_lines(s.translate_prefs))
         }
         if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter, mut monitor_round) } else { monitor_round = .None; if meter.at > 0 { meter = new_meter() } }
-        let vein_wait = if ready && !s.resize.active { run_veins(mut s, mut r, mut vein_meter, mut vein_round) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         if ready { run_icons(mut s, mut r) }
         free_loose(mut s, mut r)
         let px = if r.window(Win.Panel) is .Some(panel) { app_icon_pixels(s.taste.icon_size, panel.scale) } else { icon_px }
@@ -1011,7 +1020,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if monitor_round is .Some(_) { link_wait = std.num.min<u64>(link_wait, 1) }
         link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(settings_wait, std.num.min<u64>(ext_wait, fn_wait)))
         let wait = if busy || drawing || s.done || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, vein_wait), std.num.min<u64>(std.num.min<u64>(access_wait, file_wait), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
+        r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, stage_wait), std.num.min<u64>(std.num.min<u64>(access_wait, std.num.min<u64>(file_wait, icon_wait)), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
     }
     finish_ended_translation(mut s, true)
     restore_input(input)

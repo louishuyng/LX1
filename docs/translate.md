@@ -24,9 +24,9 @@ With automatic detection, if the text is already in your target language, Muỗi
 
 ## Start With a Selection
 
-Muỗi tries ⌥T only when *translate* is on and you have never configured *translate selected text*. It keeps shortcuts already saved for commands, links, functions and extensions. Changing the leader does not move ⌥T. If you remove the shortcut, it stays off.
+Muỗi tries ⌥T only when *Translate* is on and you have never configured *Translate selected text*. It keeps shortcuts already saved for commands, links, functions and extensions. Changing the leader does not move ⌥T. If you remove the shortcut, it stays off.
 
-If macOS refuses the shortcut, use `/translate` or [record a different shortcut](settings.md#change-a-shortcut) under *shortcuts* → *translate*. macOS cannot tell Muỗi about every shortcut that works inside an app.
+If macOS refuses the shortcut, use `/translate` or [record a different shortcut](settings.md#change-a-shortcut) under *Shortcuts* → *Translate*. macOS cannot tell Muỗi about every shortcut that works inside an app.
 
 Select a sentence in an app, then use the shortcut. The translation starts at once.
 

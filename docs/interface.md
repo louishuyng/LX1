@@ -10,6 +10,7 @@ Follow these rules when you add a row, a page or a message. A reader should know
 4. A name comes from macOS or plain English, not from our code or a setup of our own.
 5. A row that needs a second <kbd>↵</kbd> ends in `…`.
 6. Ids in saved lists never change, even when the word on screen does.
+7. On screen, a name, title, label or button starts with a capital, and only its first word does: *Move to Trash*. Write it in lower case in code and draw it with [`cased`](../src/text/cased.blood), which also knows *CPU* and *AI*. Never use it for words that belong to the user or another app: files, apps, notes, snippets, links, extensions, functions and tags.
 
 | Idea | Word |
 |---|---|
@@ -63,6 +64,18 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | Under the icon | A 3 pt dot for an open app. It is muted, and in ink on the selected row |
 | Title over rows | Why these rows are together. In the main list it lines up with the icons, with 8 pt more over every title but the first |
 
+The weight and slant of a word say what it is. Take them from [`Look`](../src/look/look.blood):
+
+| Style | For |
+|---|---|
+| **Bold** | A title over rows, the page you are in, the name on the selected row, and what <kbd>↵</kbd> does |
+| *Italic* | What describes something: the line after a name, a folder, help under a setting |
+| Regular | The rest: names, values, shortcuts and everything the user wrote |
+
+A font without an italic shows these words upright.
+
+An empty list says what is missing in one bold line and what to do in one italic line, with the mascot beside them. Write both in [`stage_words`](../src/panel/stage.blood).
+
 Put no other state at the right edge. If every row would say the same, say it once in the title or the footer, or leave it out.
 
 Use a word, not a mark, for a state. The dot of an open app is the one exception: it means the same as in the Dock.
@@ -80,16 +93,18 @@ Write a shortcut with `chord_text`. When it starts with the leader key, it shows
 | Colour | Means |
 |---|---|
 | Accent, red in the blood theme | Now: the row <kbd>↵</kbd> acts on, the letters you typed, the page you are in, how many rows the list has, and what Muỗi just said |
-| Ink | The name or value to read. Also *on*, and a value the user changed or that is over a limit |
-| Muted | The rest: titles, shortcuts, *off*, defaults |
+| Ink | The name or value to read, and titles. Also *on*, and a value the user changed or that is over a limit |
+| Muted | The rest: shortcuts, *off*, defaults |
 
-Use the accent for switches that are on and Razor icons. Don’t rely on colour alone to show a lasting state such as *connected*.
+Found letters that touch share one mark, drawn with `name_stamps`. A letter the user did not type stays unmarked, so `seting` marks *set* and *ing* in *Settings*.
+
+Use the accent for switches that are on and the caret. Muỗi’s icons keep their own colours in every theme. Don’t rely on colour alone to show a lasting state such as *connected*.
 
 ## Row prefixes
 
-Use the feature’s Razor icon before its name. In the launcher it follows *icon size*, 2 pt smaller than an app’s icon and centred in the same column. Everywhere else it is 20 pt. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The rounded ground under a row shows which one has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
+Use the feature’s icon before its name. Muỗi’s icons are stickers cut from a thick board: upright, with a white edge, ink lines and a second colour on the side. Never tilt one, and never use its colour to show a state. The one exception is a function that runs or just ended: its icon turns yellow with three lights, green with a tick or red with a cross, always with *Running*, *Done* or *Failed* in words on the same row or in the footer. In the launcher it follows *icon size*, 2 pt smaller than an app’s icon and centred in the same column. Everywhere else it is 20 pt. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The rounded ground under a row shows which one has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
 
-Use [`style_paint(theme, style)`](../src/look/taste.blood) for the selected palette. `paint_of(theme)` returns Graphite, the default. The mascot and the colour style are independent. Each pair below gives the solid background and the accent for icons and the caret.
+Use [`style_paint(theme, style)`](../src/look/taste.blood) for the selected palette. `paint_of(theme)` returns Graphite, the default. The mascot and the colour style are independent. Each pair below gives the solid background and the accent for switches and the caret.
 
 | Theme | Graphite | Espresso | Carbon |
 |---|---|---|---|
@@ -114,7 +129,7 @@ On glass the colours of the page behind Muỗi glow through, blurred until nothi
 | What Muỗi just said, in red | The theme’s mark before the words, from `alarm_drop` |
 | The choices of a form that are not taken, faint | A line under the one that is |
 
-4. **No faint words.** What is faint on the solid look is muted on glass. In *improve text*, the words waiting for a rewrite use muted ink directly on the pane. The mascot moves beside the text. Hiding it gives the words the full width.
+4. **No faint words.** What is faint on the solid look is muted on glass. In *improve text*, the words waiting for a rewrite use muted ink directly on the pane.
 5. **A selected row is a glass of its own**, and has only ink. Draw it with `selection` or `row_ground` from [`flood.blood`](../src/look/flood.blood) and nothing else, so that every list, menu and form follows *selection colour*. Give its words `lk.on_row(true)`. While something else has the keyboard, the row is a faint grey. On the solid look it is a flat colour.
 6. **Menus, dialogs, code and charts stay solid.** Draw a menu or a dialog with `look`, and give code and charts `lk.flat()`.
 7. **Muỗi is solid when macOS asks for it**, with Reduce Transparency or Increase Contrast. The saved choice stays, and settings say why under the row.

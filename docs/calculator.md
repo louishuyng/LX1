@@ -46,7 +46,7 @@ Capital letters do not matter, and most units also work by their full name, such
 | Action | Default key |
 |---|---|
 | Copy what the row shows, with its unit | <kbd>↵</kbd> |
-| *copy result* | <kbd>⇧⌘C</kbd>, or choose it from <kbd>⌘K</kbd> |
+| *Copy result* | <kbd>⇧⌘C</kbd>, or choose it from <kbd>⌘K</kbd> |
 
 An app, a quick link or a feature whose name starts with what you typed stays above the result. Use the arrow keys to reach it.
 
@@ -60,4 +60,4 @@ An app, a quick link or a feature whose name starts with what you typed stays ab
 
 If the result uses the wrong decimal sign after you changed the region in macOS, quit Muỗi and start it again.
 
-The calculator works on your Mac and sends nothing. Muỗi does not save what you work out, and only copying puts the result on the clipboard. To turn it off, open settings with <kbd>⌘,</kbd> and use the switch of *calculator* under *features*. See [Privacy](privacy.md) for what Muỗi reads and stores.
+The calculator works on your Mac and sends nothing. Muỗi does not save what you work out, and only copying puts the result on the clipboard. To turn it off, open settings with <kbd>⌘,</kbd> and use the switch of *Calculator* under *Features*. See [Privacy](privacy.md) for what Muỗi reads and stores.

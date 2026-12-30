@@ -10,7 +10,7 @@
   <a href="https://muoi.app/">
     <picture>
       <source media="(max-width: 600px)" srcset="docs/media/stack-s.webp">
-      <img src="docs/media/stack.webp" alt="Muỗi in five themes. Blood shows pinned apps and suggestions for Translate, Monitor, Notes, Improve Text and Quick Links." width="820">
+      <img src="docs/media/stack.webp" alt="Muỗi in five themes. Blood shows pinned apps and suggestions for Clipboard, Quick Links, Monitor, Notes and Translate, each with its sticker." width="820">
     </picture>
   </a>
 </p>

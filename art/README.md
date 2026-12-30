@@ -8,7 +8,7 @@ Run commands from the repository root. Use scratch folders for `WORK` and `OUT`.
 
 | Command | Makes |
 |---|---|
-| `python3 art/app-icon/make.py OUT` | Five sets of app, head and body PNGs for `art/icons/`, Finder’s `app/AppIcon.icns`, optional ICNS exports and `icon.png` |
+| `python3 art/app-icon/make.py OUT` | Five Dock icon PNGs for `art/icons/`, Finder’s `app/AppIcon.icns`, optional ICNS exports and `icon.png` |
 | `python3 art/icons/icons.py OUT/icons.json` | Twelve icons of `src/look/icon_art.blood`, pasted in by hand |
 | `python3 art/extensions/icons.py OUT` | `extensions/*/icon.png`, and `ART_STORE` in `src/look/icon_art.blood` |
 | `python3 art/sounds/export.py OUT` | `app/sounds/*.wav` |

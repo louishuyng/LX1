@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys,json,subprocess as sp,wave,array,hashlib,re
 raw,sounds,out=map(Path,sys.argv[1:4])
-SIZES={3379200:'960x880',4659200:'1120x1040',1138464:'1062x268',1372800:'660x520',10897920:'1892x1440',6336000:'1200x1320'}
+SIZES={3379200:'960x880',4608000:'1200x960',1138464:'1062x268',1372800:'660x520',10897920:'1892x1440',6336000:'1200x1320'}
 def run(*cmd,**kw):
     return sp.run([str(x) for x in cmd],check=True,stdout=sp.PIPE,**kw).stdout
 def loadcue(name):
@@ -68,7 +68,7 @@ def readme(suffix):
     from itertools import groupby
     name='open-demo'+suffix
     ids=(raw/(name+'.txt')).read_text().split()
-    size='960x880' if suffix else '1120x1040'
+    size='960x880' if suffix else '1200x960'
     base=out/'docs/media'/('readme-app'+suffix)
     args=['webpmux']
     durations=[]

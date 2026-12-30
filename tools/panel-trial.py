@@ -160,7 +160,7 @@ mode.add_argument("--spaces", action="store_true", help="record timings during m
 args = parser.parse_args()
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for path in ("src", "app", "art/icons"):
+    for path in ("src", "app", "art/icons", "art/punk"):
         shutil.copytree(path, root / path)
     for name in ("blood-rush", "homebrew", "ports"):
         icon = Path("extensions") / name / "icon.png"

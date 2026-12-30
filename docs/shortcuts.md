@@ -1,10 +1,10 @@
 # Every shortcut
 
-Press <kbd>⌘K</kbd> and highlight an action with the arrow keys. Choose *change key* or press <kbd>Tab</kbd> by default to record a shortcut without running the action. Press <kbd>Esc</kbd> to cancel. Fixed actions such as opening a row with Return have no *change key* button. The copy shortcut is shared across views.
+Press <kbd>⌘K</kbd> and highlight an action with the arrow keys. Choose *Change key* or press <kbd>Tab</kbd> by default to record a shortcut without running the action. Press <kbd>Esc</kbd> to cancel. Fixed actions such as opening a row with Return have no *Change key* button. The copy shortcut is shared across views.
 
-Choose *settings* or press <kbd>⌘,</kbd> in the same menu to open the settings of the selected row. For a note, that is the page of Notes.
+Choose *Settings* or press <kbd>⌘,</kbd> in the same menu to open the settings of the selected row. For a note, that is the page of Notes.
 
-Find the view you are in, then use the key listed there. Keys can do different things in different views. To change a key, press <kbd>⌘,</kbd>, open the *shortcuts* tab and click the keys you want to change. The keyboard on that page shows which letters are free.
+Find the view you are in, then use the key listed there. Keys can do different things in different views. To change a key, press <kbd>⌘,</kbd>, open the *Shortcuts* tab and click the keys you want to change. The keyboard on that page shows which letters are free.
 
 ![Three columns of shortcuts over a keyboard. Clipboard is selected.](media/steps/settings-shortcuts.webp "Clipboard is selected with ⌥V.")
 
@@ -19,7 +19,7 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 | <kbd>⌥V</kbd> | Open Clipboard |
 | <kbd>⌥I</kbd> | Improve selected text |
 | <kbd>⌥T</kbd> if available | [Translate selected or copied text](translate.md#start-with-a-selection). This shortcut does not follow the leader key. If you remove it, it stays off. |
-| <kbd>⌥N</kbd> | Open Notes, or show or hide the last floating note if *open notes as* is set to *floating* |
+| <kbd>⌥N</kbd> | Open Notes, or show or hide the last floating note if *Open notes as* is set to *Floating* |
 
 ## In the main list
 

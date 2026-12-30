@@ -139,7 +139,8 @@ CHANGELOG = "/docs/changelog/"
 
 # GitHub Releases published_at, UTC. A local preview has no release date.
 RELEASES = {
-    "1.4.0": ("", "Translate what you copy"),
+    "1.4.1": ("", "A lighter Monitor and a sharper launcher"),
+    "1.4.0": ("2026-12-30", "Translate what you copy"),
     "1.3.0": ("", "Make the launcher yours"),
     "1.2.1": ("2026-12-29", "Download languages without leaving Translate"),
     "1.2.0": ("2026-12-28", "Translate selected text on your Mac"),
@@ -155,11 +156,12 @@ RELEASES = {
 def change_kind(version, label):
     if version == "1.1.1" or label in {
         "1.2.1:Actions", "1.2.0:Shortcuts", "1.2.0:Settings", "1.2.0:Glass", "1.1.4:Fonts",
-        "1.1.3:Reopening Muỗi", "1.1.0:Links in notes", "1.1.0:Typing in notes", "1.1.0:Moving through notes",
+        "1.1.3:Reopening Muỗi", "1.4.1:Monitor", "1.4.1:Blurry pictures", "1.1.0:Links in notes", "1.1.0:Typing in notes", "1.1.0:Moving through notes",
     }:
         return "Fixed"
     if version == "1.0.0" or label in {
         "1.3.0:Five themes, five mascots", "1.3.0:Uninstall Application", "1.3.0:Notes", "1.4.0:Launch at login",
+        "1.4.1:New icons", "1.4.1:Functions", "1.4.1:File icons", "1.4.1:A new version",
         "1.2.1:Offline languages", "1.2.0:Translate", "1.2.0:Custom window size", "1.2.0:Glass Glow",
         "1.1.0:A guided first start", "1.1.0:Import from Raycast", "1.1.0:Snippets", "1.1.0:Calculator",
         "1.1.0:Emoji and symbols", "1.1.0:System commands", "1.1.0:Functions",

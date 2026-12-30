@@ -1,12 +1,12 @@
 # Ask
 
-Type a question in the main list and press <kbd>⌘J</kbd> or click the *ask* tab to get an answer in Muỗi. After the answer, type a follow-up and press <kbd>↵</kbd>.
+Type a question in the main list and press <kbd>⌘J</kbd> or click the *Ask* tab to get an answer in Muỗi. After the answer, type a follow-up and press <kbd>↵</kbd>.
 
 ![An Ask example shows a question about longer shadows near sunset and an answer about the Sun’s lower angle.](media/steps/ask-answer.webp "An example Ask question and answer explain why shadows lengthen near sunset.")
 
 ## Connect an AI account
 
-Ask can use your ChatGPT plan or your Claude API key. Follow *continue* to connect your ChatGPT account. To add Claude later, open *Settings → AI account*, paste your key under *API key* and press <kbd>↵</kbd>. If a question fails with *Anthropic did not accept this key*, press <kbd>↵</kbd> to reopen the key page, then enter a replacement and press <kbd>↵</kbd> to submit it.
+Ask can use your ChatGPT plan or your Claude API key. Follow *Continue* to connect your ChatGPT account. To add Claude later, open *Settings → AI account*, paste your key under *API key* and press <kbd>↵</kbd>. If a question fails with *Anthropic did not accept this key*, press <kbd>↵</kbd> to reopen the key page, then enter a replacement and press <kbd>↵</kbd> to submit it.
 
 | Action in Ask | Default key |
 |---|---|

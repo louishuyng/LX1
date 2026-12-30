@@ -12,8 +12,8 @@ Scroll with a trackpad or mouse wheel. The list follows your movement immediatel
 - Type a sum or a unit conversion, such as `12*7`, to see its result in the list. See [Calculator](calculator.md).
 - Type `/` to look for features rather than files or apps. For example, type `/monitor` and press <kbd>↵</kbd>.
 - An app, file, note or quick link opens. A snippet is pasted where you were working. A feature or settings result takes you to its page. An extension opens its own screen. A function may ask for input before it runs.
-- *Lock screen* and *sleep* act at once. *Trash* opens in Finder. See [System commands](system-commands.md).
-- The *google* and *ask* tabs take the text already in the search bar. Google sends it to your browser. Ask opens a conversation in Muỗi.
+- *Lock screen* and *Sleep* act at once. *Trash* opens in Finder. See [System commands](system-commands.md).
+- The *Google* and *Ask* tabs take the text already in the search bar. Google sends it to your browser. Ask opens a conversation in Muỗi.
 
 ## Choose an action
 
@@ -51,6 +51,6 @@ If a move stops, check the Trash and the original folder before trying again. Lo
 
 ## Change what comes first
 
-Pin an app to keep it near the top. A dot under its icon means that the app is open. Suggestions use what you open: a result you choose can rank higher next time you type the same letters. Reset its ranking if it keeps beating the result you want. To hide a quick link or function from the main search without deleting it, choose *hide from search* in its action menu.
+Pin an app to keep it near the top. A dot under its icon means that the app is open. Suggestions use what you open: a result you choose can rank higher next time you type the same letters. Reset its ranking if it keeps beating the result you want. To hide a quick link or function from the main search without deleting it, choose *Hide from search* in its action menu.
 
 Change shortcuts in settings. If files are missing, see [Find a file](files.md). See [Privacy](privacy.md) for what Muỗi remembers.

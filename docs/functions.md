@@ -9,7 +9,7 @@ To bring over Raycast Script Commands, [choose your scripts folder](import.md#ge
 ## Start with one file
 
 1. In Muỗi, type `new function` and press <kbd>↵</kbd>.
-2. Enter `Say Hello` in *name* and press <kbd>↵</kbd> to go to *asks for*. Enter `name`, then press <kbd>↵</kbd> to go to *shows*. Leave it set to *all of it*. You can enter up to three labels separated by commas in *asks for*, or leave it empty.
+2. Enter `Say Hello` in *Name* and press <kbd>↵</kbd> to go to *Asks for*. Enter `name`, then press <kbd>↵</kbd> to go to *Shows*. Leave it set to *All of it*. You can enter up to three labels separated by commas in *Asks for*, or leave it empty.
 
    ![New function form with Say Hello as the name, name under asks for, and all of it under shows.](media/steps/function-make.webp "These settings give the script one text input and a full output page.")
 
@@ -30,7 +30,7 @@ ln -s "$HOME/scripts/tea-timer.sh" "$HOME/.config/muoi/functions/"
 
 ## Bring a Raycast Script Command
 
-Type `import from Raycast`, choose *scripts* and select the folder that contains the script. No export is needed. Choose each subfolder separately.
+Type `import from Raycast`, choose *Scripts* and select the folder that contains the script. No export is needed. Choose each subfolder separately.
 
 ![After importing, type the title. Here Say Hello appears in the search results.](media/steps/function-find.webp)
 
@@ -91,7 +91,7 @@ The script gets the answers as `$1`, `$2` and `$3`. No shell reads them on the w
 
 ## Results
 
-Create [Say Hello](#start-with-one-file) with *shows* set to *all of it*, then run it with `Fern`. The `fullOutput` page shows `name: Fern`.
+Create [Say Hello](#start-with-one-file) with *Shows* set to *All of it*, then run it with `Fern`. The `fullOutput` page shows `name: Fern`.
 
 ![The Say Hello output page reads name: Fern.](media/steps/function-output.webp "The example output reads ‘name: Fern’.")
 
@@ -106,7 +106,15 @@ The table assumes you stay in Muỗi. If you close the panel before a run finish
 A nonzero exit code marks a run as failed. The page shows plain text. Muỗi removes colour codes and trims long output from the start. What a script writes to standard output and to standard error at the same moment can change places.
 
 > [!TIP]
-> A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Muỗi. Its row says *running*, then *done* or *failed* until you look. On the running function’s output page, press <kbd>⌘.</kbd> to stop it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
+> A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Muỗi. Its row says *Running*, then *Done* or *Failed* until you look, and so does the footer. The [icon](#watch-a-run) shows it too. On the running function’s output page, press <kbd>⌘.</kbd> to stop it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
+
+## Watch a run
+
+The function’s icon goes down like a key when it starts, and three lights run on it. It comes back up with a green tick when it is done, or a red cross when it failed.
+
+![Three functions. Backup Photos is running with three lights, Deploy Site has a tick and Sync Notes a cross.](media/steps/release-1-4-1-functions.webp "The word at the end of the row says the same as the icon.")
+
+The mascot beside the search wears a small sign with the same news on every other page, so you can go on with something else. The tick, the cross and the word stay until you look. With **Reduce Motion** on in macOS, the icons hold still.
 
 ## Keys
 
@@ -142,8 +150,8 @@ A nonzero exit code marks a run as failed. The page shows plain text. Muỗi rem
 | Muỗi says | Do this |
 |---|---|
 | Nothing, and the function is not in the list | Add `# @raycast.title`, and check that the file is not in a folder inside the functions folder |
-| *its first line must say what runs it* | Start the file with a line such as `#!/bin/sh` |
+| *Its first line must say what runs it* | Start the file with a line such as `#!/bin/sh` |
 | *Muỗi cannot read its argument1* | Put the whole JSON on one line. A `dropdown` needs `data` |
-| *it may not run yet: chmod +x …* | Run that command. Muỗi changes no file outside its own folder |
-| *it could not start* | Check that the program on the first line is there |
+| *It may not run yet: chmod +x …* | Run that command. Muỗi changes no file outside its own folder |
+| *It could not start* | Check that the program on the first line is there |
 | `command not found` on the page | Use the whole path, or `#!/bin/zsh -l` |

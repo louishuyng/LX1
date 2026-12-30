@@ -33,6 +33,7 @@ What a screen, function, extension, note or settings page loads goes when the us
 - Before opening a release PR, complete the [release checklist](CONTRIBUTING.md#release) on the integrated candidate. Feature-level checks alone do not count. Prepare and verify both GitHub notes and in-app *What’s New*.
 - Run `make check`, or `make check-extension id=…` for an extension.
 - Run `make budget` when you touched search or added code of some size. Never raise a number in `bench/budget.txt` or delete a test to get past it: say what it costs and let the maintainer decide.
+- Every change to what people see needs a picture in the changelog on the web. Draw it with the app’s own code in `site/pictures/`, with invented data, and put it under its bullet in [CHANGELOG.md](CHANGELOG.md). [Pictures of a release](CONTRIBUTING.md#pictures-of-a-release) has the steps. Draw the docs pictures and films that show the old look again too.
 - Say what you could not check. How a key press feels is for a person to try in the installed app.
 - Leave commits, pushes and releases to the maintainer unless they explicitly authorise you to perform those actions for a named version. That authorisation applies only to that version. Follow the [release checklist](CONTRIBUTING.md#release), including all required reviews, checks and signing steps.
 - Leave `make install` to the maintainer.

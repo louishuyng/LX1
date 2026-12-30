@@ -1,6 +1,6 @@
 """Usage: python3 art/app-icon/make.py OUT (requires rsvg-convert and iconutil).
 
-Build the runtime tiles and transparent stickers, ICNS exports and icon.png for the docs.
+Build the runtime tiles, ICNS exports and icon.png for the docs.
 """
 import shutil
 import subprocess
@@ -12,9 +12,6 @@ PUNK = Path(__file__).resolve().parent.parent / "punk"
 
 
 def build(name, out):
-    for part, size, top in (("head", "72", "8"), ("body", "192", "16.5")):
-        subprocess.run(["rsvg-convert", "-w", size, "--page-width", size, "--page-height", size,
-                        "--top", top, "-o", out / f"{name}-{part}.png", PUNK / f"{name}-{part}.svg"], check=True)
     source = PUNK / f"{name}-app.svg"
     subprocess.run(["rsvg-convert", "-w", "192", "-h", "192", "-o", out / f"{name}-app.png", source], check=True)
     with tempfile.TemporaryDirectory() as d:

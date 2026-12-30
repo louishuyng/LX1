@@ -2,7 +2,7 @@
 
 Bring your quick links, snippets and scripts from Raycast to Muỗi. You see what comes over before anything is taken, and Raycast stays as it is.
 
-Type `import from Raycast` in the main list, or open settings and choose *general* → *import from Raycast*.
+Type `import from Raycast` in the main list, or open settings and choose *General* → *Import from Raycast*.
 
 ![After importing a script, type its title to check that Muỗi can find it. This example finds Say Hello.](media/steps/function-find.webp)
 
@@ -18,11 +18,11 @@ Muỗi reads only the file or folder you choose. It does not open a `.rayconfig`
 
 ## Bring them over
 
-1. Select *quick links*, *snippets* or *scripts* and press <kbd>↵</kbd>. Choose the file or folder.
+1. Select *Quick links*, *Snippets* or *Scripts* and press <kbd>↵</kbd>. Choose the file or folder.
 
    ![The import screen offers quick links and snippets.](media/steps/import-kind.webp "Choose what to bring over.")
 
-2. Look through the list. Rows under *comes over* are ticked. Rows under *does not come over* say why.
+2. Look through the list. Rows under *Comes over* are ticked. Rows under *Does not come over* say why.
 
    ![The import preview shows Greeting and Thanks ticked.](media/steps/import-review.webp "Review what will come over before you continue.")
 
@@ -43,14 +43,14 @@ Shortcuts, aliases, clipboard history and extensions stay in Raycast.
 
 | Muỗi says | Why, and what to do |
 |---|---|
-| *it is in Muỗi already* | You brought it over before. Nothing comes twice |
-| *the name is taken* | Muỗi has one with this name. Rename one of the two, then choose the file again |
-| *a snippet would go online* | The link puts the text of a snippet into a web address. Muỗi does not take such links |
-| *it runs code* | The link starts with `javascript:`. Muỗi opens none of these |
-| *comes without its keyword* | The snippet comes over, and the row says what is wrong with the keyword |
-| *it may not run yet* | The script has no permission to run. Press <kbd>⇧⌘C</kbd> to copy the line for Terminal, then choose the folder again |
-| *it has no title* | The script needs a line such as `# @raycast.title Notes` |
-| *its blanks are empty* | It is a template. Fill in its values and save it under a name without `.template.` |
+| *It is in Muỗi already* | You brought it over before. Nothing comes twice |
+| *The name is taken* | Muỗi has one with this name. Rename one of the two, then choose the file again |
+| *A snippet would go online* | The link puts the text of a snippet into a web address. Muỗi does not take such links |
+| *It runs code* | The link starts with `javascript:`. Muỗi opens none of these |
+| *Comes without its keyword* | The snippet comes over, and the row says what is wrong with the keyword |
+| *It may not run yet* | The script has no permission to run. Press <kbd>⇧⌘C</kbd> to copy the line for Terminal, then choose the folder again |
+| *It has no title* | The script needs a line such as `# @raycast.title Notes` |
+| *Its blanks are empty* | It is a template. Fill in its values and save it under a name without `.template.` |
 
 Muỗi does not look into folders inside the one you choose. Choose each of them in turn. A script that Raycast runs again on a timer runs in Muỗi only when you run it.
 

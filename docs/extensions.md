@@ -12,7 +12,7 @@ See [the Hello example](#start-with-one-file) for the fields in `muoi.json` and 
 
 ![The finished Hello extension displays From Python.](media/steps/extension-hello-page.webp)
 
-1. In Muỗi, press <kbd>⌘,</kbd> for settings. Open the *extensions* tab and press the button beside *folder*. Muỗi creates `~/.config/muoi/extensions` if needed and opens it.
+1. In Muỗi, press <kbd>⌘,</kbd> for settings. Open the *Extensions* tab and press the button beside *Folder*. Muỗi creates `~/.config/muoi/extensions` if needed and opens it.
 2. Make a folder named `hello` in it, with this `muoi.json`:
 
    ```json

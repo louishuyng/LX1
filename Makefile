@@ -87,7 +87,7 @@ endif
 	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)/Contents/PlugIns/Translate.bundle
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
-	cp art/icons/M[67]?-app.png art/icons/M[67]?-head.png art/icons/M[67]?-body.png $(APP)/Contents/Resources/
+	cp art/icons/M[67]?-app.png art/punk/M[67]?-head.svg art/punk/M[67]?-body.svg $(APP)/Contents/Resources/
 	for id in blood-rush homebrew ports; do \
 		mkdir -p "$(APP)/Contents/Resources/extensions/$$id" && \
 		cp "extensions/$$id/icon.png" "$(APP)/Contents/Resources/extensions/$$id/" || exit 1; \
@@ -132,9 +132,9 @@ define pack
 	codesign --force $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(DMG)
 endef
 
-# The part of CHANGELOG.md for this version. Fails when there is none.
+# The part of CHANGELOG.md for this version, with its pictures from the tag. Fails when there is none.
 notes:
-	@awk '/^## /{on=($$2=="$(VERSION)"); next} on{print; if(NF)some=1} END{exit !some}' CHANGELOG.md
+	@awk '/^## /{on=($$2=="$(VERSION)"); next} on{gsub(/\]\(docs\/media\//, "](https://raw.githubusercontent.com/$(REPO)/v$(VERSION)/docs/media/"); print; if(NF)some=1} END{exit !some}' CHANGELOG.md
 
 build/sign: src/update/sign.blood src/update/release.blood src/update/update_run.blood src/system/signed.blood
 	mkdir -p build

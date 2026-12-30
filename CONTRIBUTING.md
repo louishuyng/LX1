@@ -97,6 +97,16 @@ If people who use Muỗi will notice the change, add a line to [CHANGELOG.md](CH
 
 For maintainers. [Guard main](docs/guarding-main.md) has the settings that protect `main` and the tags. `main` is the only long-lived branch, and a release is a tag on it.
 
+### Pictures of a release
+
+A change to what people see has a picture under its bullet in the changelog. The web shows it, and `make notes` puts it in the notes on GitHub.
+
+1. Add the scene to [release.blood](site/pictures/release.blood) as `release-1-4-1-files` and `release-1-4-1-files-s`, the smaller one for phones. If a docs picture shows the change already, use that one.
+2. Draw it with `python3 site/pictures/draw.py release`. It writes both files to `docs/media/steps/` and their digests to `site/pictures/drawn.json`.
+3. Put it under the bullet, indented by two spaces: `![What it shows](docs/media/steps/release-1-4-1-files.webp "The caption")`.
+4. Draw again what shows the old look in the guides, their films and the README.
+5. Look at the page with `python3 site/build.py` before you open the pull request.
+
 ### Before opening a release pull request
 
 Record the exact candidate revision, machine, macOS version and baseline. Review every feature, including unchanged ones. For each, record the result, evidence and any missing work. Do not open the release PR with unresolved critical bugs, missing required media or unverified checks. Repeat affected checks if the candidate changes.
@@ -107,8 +117,8 @@ Record the exact candidate revision, machine, macOS version and baseline. Review
 - **Content:** Check every feature against the README, landing page and docs. Review each docs page for accurate steps, shortcuts, screenshots and a playable example. Check the artist’s feature clips, captions, posters and sound against the final UI. Run `python3 -m unittest discover site` and `python3 site/build.py --out <empty-directory>`. Review the rendered pages and links, not just the files.
 
 1. Prepare both sets of release notes before opening the PR:
-   - **GitHub:** Match the version in [Info.plist](app/Info.plist) and [package.blood](package.blood). Finish that version’s [changelog](CHANGELOG.md) entry and check the output of `make notes`.
-   - **In the app:** If the release adds something to try, set `NEWS_OF` to the release series (for example, `1.3` for `1.3.0`) and update `new_things` in [news.blood](src/update/news.blood). Give each item a short explanation, a demo and a destination that opens with ↵. Keep the current series and items for fixes alone.
+   - **GitHub:** Match the version in [Info.plist](app/Info.plist) and [package.blood](package.blood). Finish that version’s [changelog](CHANGELOG.md) entry, with a picture for each change people can see, and check the output of `make notes`.
+   - **In the app:** If the release adds something to try, set `NEWS_OF` to the release series (for example, `1.3` for `1.3.0`) and update `new_things` in [news.blood](src/update/news.blood). Give each item a short explanation, a demo and a destination that opens with ↵. If a patch release adds something to try, add it to the items of its series and set `NEWS_WITHOUT` to the version before it, so that the row shows once more. Keep the current series and items for fixes alone.
    - **Verify the upgrade:** Run `make check` and test an upgrade from the previous series (1.2.1 for 1.3.0) with a disposable profile. Check that unread *What’s New* leads the list without taking the default selection. Restart before reading it and check again. Try each item with ↵. After reading it, reopen the launcher and check that the unread row stays gone, including after a patch update in the same series. Test rollback with a disposable profile and verify the earlier version starts.
    - **Muỗi 1.3.0:** Capture What’s New at small and large text sizes and check every destination. Compare all five themes in Look, the search prefix and the running app icon: Blood M70, Bone M66, Amber M67, Swamp M69, Vein M68. Finder keeps M70. Verify the README, site, docs and videos against the same artwork. Attach narrated or sound-enabled PR evidence. Publish the site only after the app release and its disk image are available.
    - **Visual approval:** Get maintainer approval of the punk prototypes for themes, feature icons, dividers, the default font, Kéo máu selection, Glow, Compact Pour and the area below search before implementation. In all five themes, switch from Search to Settings mid-keystroke and mid-pour. Check the first frame and subsequent frames for stray effects below search. Return to Search, repeat with Reduce Motion, and measure scroll latency.

@@ -13,9 +13,13 @@ Use the theme’s accent. Stop requesting frames when motion settles. Check macO
 
 ## Feedback
 
-[Running functions](../src/functions/fn_page.blood) show their status without covering output. [File filters](../src/look/controls.blood) show the new selection immediately.
+[Running functions](../src/functions/fn_face.blood) show it on their icon. It goes down like a key for a third of a second when a run starts or ends. In between, one of its three lights is lit and moves on every 330 ms. After the end it holds still. The strip on a closed panel shows the same icon. [File filters](../src/look/controls.blood) show the new selection immediately.
 
 [Notes](../src/notes/note_view.blood) display the text immediately, including in floating windows. A fixed line marks the editing position. Saving changes the status without moving the text.
+
+## An empty list
+
+The [mosquito](../src/panel/stage.blood) comes up once from under the list, after the list has been empty for 150 ms, in 200 ms. It does not move after that. Letters that find something take it away in the same frame.
 
 ## A new theme or window size
 
