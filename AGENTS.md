@@ -24,6 +24,10 @@ Two skills hold the steps. Read the one that fits before you start:
 
 `make rules` checks who may call whom between the folders of `src/`. When it stops you, move the function to the folder it belongs to.
 
+## Leave no memory behind
+
+What a screen, function, extension, note or settings page loads goes when the user leaves it. Drop it in `leave_view` in `src/panel/leave.blood`, and give pictures to `loosen`. `src/panel/leave_tests.blood` proves this for every way through the screens, and a new screen does not compile until it says there what it holds. Never answer `0` in its `held_in` to get past it. [Memory](docs/architecture.md#memory) says what may stay, and why.
+
 ## Before you say it is done
 
 - Before opening a release PR, complete the [release checklist](CONTRIBUTING.md#release) on the integrated candidate. Feature-level checks alone do not count. Prepare and verify both GitHub notes and in-app *What’s New*.

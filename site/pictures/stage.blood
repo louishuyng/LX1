@@ -5,7 +5,8 @@ const SHOW: str = "__DRAW_OUTPUT__"
 
 struct ShowBeat { frames: u64, input: Option<ui.Input> = .None, settle: bool = false, files: Option<Vec<str>> = .None, emoji: Option<Vec<str>> = .None, screen: Option<ExtScreen> = .None, fn_step: Option<FnStep> = .None, reading: bool = false }
 
-/// `phone`: the small window with the same 15 pt text, both real settings, so that a picture 350 px wide can be read.
+/// The small window, or for a `phone` the least a user can choose, with 15 pt text. All are real settings, so that a
+/// picture 350 px wide can be read.
 fn show_stage(names: Vec<str>, phone: bool) -> State {
     let s = test_state([])
     for n in names {
@@ -16,18 +17,20 @@ fn show_stage(names: Vec<str>, phone: bool) -> State {
     s.shown = true
     s.reduced = true
     s.taste.solid = true
-    s.taste.window = if phone { 0 } else { 1 }
+    s.taste.window = if phone { CUSTOM_WINDOW } else { 0 }
+    if phone { s.taste.custom = PanelSize { w: 480, h: 440 } }
     s.taste.size = 15
     s.taste.icon_colour = 2
     s.taste.mosquito = 1
-    s.worn = Worn { theme: 0, window: s.taste.window }
+    s.worn = worn_look(s.taste)
     s.improve.ai.account = Account.In("you@example.com")
     s.improve.ai.defaults = AiDefaults { profiles: [AiProfile { client_id: "a", sub: "1", email: "you@example.com" }], active: "a" }
     s
 }
 
-fn show_bring(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac } {
+fn show_bring(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac, Brush } {
     let _ = sh.font(FONT, FONT_NAME, 4u8)
+    let _ = sh.font(HEADING_FACE, "JetBrainsMono-Bold", 0u8)
     for i in 0..4u8 { let _ = sh.font(NOTE_FACE + i, ["JetBrainsMono-Regular", "JetBrainsMono-Bold", "JetBrainsMono-Italic", "JetBrainsMono-BoldItalic"][i.to_u64()], 0u8) }
     let pixels = app_icon_pixels(s.taste.icon_size, 2.0)
     for a in 0..s.apps.len() {
@@ -36,16 +39,16 @@ fn show_bring(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs
         s.apps[a].icon = sh.upload_image(rgba, pixels, pixels)
         s.apps[a].dither = sh.upload_image(list_icon_pixels(move rgba, pixels, paint(s), s.taste.icon_colour), pixels, pixels)
     }
-    s.icons = Icons { theme: s.worn.theme, size: s.taste.size }
+    s.icons = Icons { theme: s.worn.theme, size: s.taste.size, large: if in_settings(s) { std.f32.round(32.0 * zoom(s)) } else { row_side(s) } }
     for icon in all_icons() { for large in [false, true] {
         if large && sign_icons().contains(icon) { s.icons.sides.push(ui.ImageId.none()); continue }
-        let px = 2 * icon_side(icon, large, zoom(s)).to_u64()
+        let px = 2 * (if large { s.icons.large } else { icon_side(icon, zoom(s)) }).to_u64()
         let rgba = icon_picture(icon, px, paint(s))
         s.icons.sides.push(if rgba.len() == 0 { ui.ImageId.none() } else { sh.upload_image(rgba, px, px) })
     } }
     s.notes.signs = []
     for icon in sign_icons() {
-        let px = 2 * icon_side(icon, false, zoom(s)).to_u64()
+        let px = 2 * icon_side(icon, zoom(s)).to_u64()
         let rgba = icon_picture(icon, px, paint(s))
         s.notes.signs.push(if rgba.len() == 0 { ui.ImageId.none() } else { sh.upload_image(rgba, px, px) })
     }
@@ -56,10 +59,17 @@ fn show_bring(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs
         heads.push(sh.upload_image(face, HEAD_PX, HEAD_PX))
     }
     let head = heads[s.worn.theme]
+    s.start.setup.heads = heads.clone()
     let pixels = file_rgba(brand_asset(s.worn.theme, "body"), MASCOT_PX, MASCOT_PX)
     assert pixels.len() == MASCOT_PX * MASCOT_PX * 4
     let image = sh.upload_image(pixels, MASCOT_PX, MASCOT_PX)
-    s.mascot = Mascot { theme: .Some(s.worn.theme), heads: move heads, head, image, pixels: move pixels }
+    if s.settings.open {
+        // One headless window draws both, so the settings can show the launcher's pictures.
+        let samples: Vec<ui.ImageId> = []
+        for i in preview_apps(s, SAMPLES) { samples.push(s.apps[i].dither) }
+        s.art = SettingsArt { live: true, icons: s.icons.clone(), heads: heads.clone(), body: image, samples }
+    }
+    s.mascot = Mascot { theme: .Some(s.worn.theme), head, side: app_side(s), image, pixels: move pixels }
     if s.view == View.Clipboard {
         let sunset = "$SHOW/sunset.png"
         for clip in s.clip.clips.list { if clip.kind == ClipKind.Image {
@@ -70,19 +80,45 @@ fn show_bring(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs
     }
 }
 
+/// The pictures that the emoji worker makes for the rows on screen.
+fn show_emoji(mut s: State, entries: Vec<str>, mut sh: ui.Window) needs { ui.WindowHost, Brush } {
+    let sheet = emoji_sheet(s, s.emoji.columns, 2.0)
+    let (w, h) = sheet.pixels()
+    s.emoji.pictures = []
+    for t in draw_emoji_rows(entries, s.emoji.lines, sheet, 0, 14) { s.emoji.pictures.push(EmojiPicture { row: t.row, sheet, image: if t.rgba.len() == 0 { ui.ImageId.none() } else { sh.upload_image(t.rgba, w, h) } }) }
+}
+
+fn show_size(s: State) -> (f32, f32) {
+    if in_settings(s) { (s.settings.w, s.settings.h) } else if s.notes.made { (s.notes.frame.w, s.notes.frame.h) } else { (win_w(s), win_h(s)) }
+}
+
+/// macOS draws these on the title bar of the settings window. Headless there is no title bar.
+fn show_buttons(mut px: Vec<u8>, width: f32) {
+    let row = (2.0 * width).to_u64()
+    for (x, blue, green, red) in [(52.0f32, 94.0f32, 106.0f32, 237.0f32), (98.0, 79.0, 191.0, 245.0), (144.0, 84.0, 197.0, 98.0)] {
+        for dy in 0..32u64 {
+            for dx in 0..32u64 {
+                let (a, b) = (dx.to_f32() - 15.5, dy.to_f32() - 15.5)
+                let on = std.num.max<f32>(0.0, std.num.min<f32>(1.0, 14.5 - std.f32.sqrt(a * a + b * b)))
+                let at = ((36 + dy) * row + x.to_u64() - 16 + dx) * 4
+                for (k, ink) in [(0u64, blue), (1, green), (2, red)] { px[at + k] = (px[at + k].to_f32() * (1.0 - on) + ink * on).to_u8() }
+            }
+        }
+    }
+}
+
 fn show_draw(s: State, mut v: ui.View<Msg>) {
-    if s.notes.made { draw_note_window(s, mut v) } else { draw_panel(s, mut v) }
+    if in_settings(s) { draw_settings(s, mut v) } else if s.notes.made { draw_note_window(s, mut v) } else { draw_panel(s, mut v) }
 }
 
 /// Plays `beats` at 60 frames a second and writes each picture that differs, and which picture each frame shows.
-fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac } fails { std.sys.IoError } {
+fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac, Brush } fails { std.sys.IoError } {
     if name.starts_with("notes-") || name.starts_with("vim-") { s.taste.theme = 1 }
     if name.starts_with("calculator-") || name.starts_with("emoji-") { s.taste.theme = 2 }
     if name.starts_with("ask-") || name.starts_with("clipboard-") { s.taste.theme = 3 }
     if name.starts_with("monitor-") || name.starts_with("files-") { s.taste.theme = 4 }
     s.worn.theme = s.taste.theme
-    let width = if s.notes.made { s.notes.frame.w } else { win_w(s) }
-    let height = if s.notes.made { s.notes.frame.h } else { win_h(s) }
+    let (width, height) = show_size(s)
     let sh = ui.Window.open(width, height, "show", .Dark, .Headless { scale: .Retina2x })
     defer sh.close()
     assert sh.is_open() && sh.pixel_size().byte_len() > 0
@@ -97,7 +133,7 @@ fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHos
         let _ = w.step_host_with(s, mut sh, show_draw)
         let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
     }
-    if !s.notes.made { w.input_with(mut s, .Focus { id: if holds_note(s) { pad_id(false) } else { bar_id(s) } }, show_draw, sent_on) }
+    if !s.notes.made && !in_settings(s) { w.input_with(mut s, .Focus { id: if holds_note(s) { pad_id(false) } else { bar_id(s) } }, show_draw, sent_on) }
     let last: Vec<u8> = []
     let list = ""
     let kept: u64 = 0
@@ -128,9 +164,10 @@ fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHos
             s.emoji.fields = emoji_display_fields(entries.clone())
             s.emoji.lines = move lines
             s.emoji.recent_lines = recent
+            s.emoji.columns = emoji_columns(s)
             s.emoji.loaded = true
             s.emoji.applied = s.emoji.serial
-            for i in 0..entries.len() { admit_emoji_glyph(mut s.emoji, i) }
+            show_emoji(mut s, entries.clone(), mut sh)
             count_emoji(mut s)
         }
         if s.view == View.Clipboard { let _ = count_text(mut s) }
@@ -151,6 +188,7 @@ fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHos
             let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
             let px = Vec.filled<u8>(sh.pixel_size().byte_len(), 0)
             assert sh.read_pixels(mut px) == px.len()
+            if in_settings(s) { show_buttons(mut px, width) }
             if px != last {
                 kept += 1
                 std.sys.Fs.write("$SHOW/$name-$kept.bgra", px)?

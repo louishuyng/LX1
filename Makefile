@@ -17,7 +17,7 @@ REPO := louishuyng/muoi
 TAP ?= git@github.com:louishuyng/homebrew-muoi.git
 OLDEST_MACOS := $(shell plutil -extract LSMinimumSystemVersion raw app/Info.plist)
 
-.PHONY: toolchain rules check app install dmg notarized notes update-key release-files upload tap publish proofs budget extension try check-extension store store-pack store-upload clean
+.PHONY: toolchain rules check app install dmg notarized notes update-key release-files upload tap publish proofs budget rest extension try check-extension store store-pack store-upload clean
 
 # The compiler version that package.blood asks for, by an installer that checks its SHA-256.
 BLOOD_VERSION := $(shell sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
@@ -46,6 +46,11 @@ against ?=
 budget: build/budget
 	build/budget $(against)
 
+# What Muỗi costs while hidden, on a Mac with a display.
+rest: app
+	python3 tools/rest-trial.py
+	python3 tools/rest-trial.py --screens
+
 build/budget: tools/budget/src/budget.blood
 	$(BLOOD) pkg fetch
 	mkdir -p build
@@ -65,7 +70,6 @@ check:
 .PHONY: check-translate
 check-translate:
 	python3 tools/test-translate-cancel.py
-	python3 tools/test-translate-selection.py
 
 app:
 	$(BLOOD) pkg fetch

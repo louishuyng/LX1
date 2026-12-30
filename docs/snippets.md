@@ -73,7 +73,7 @@ Select a snippet and press <kbd>⌘K</kbd> to see its actions.
 |---|---|---|
 | *new snippet* | <kbd>⌘N</kbd> | Starts an empty form. |
 | *edit* | <kbd>⌘E</kbd> | Reopens the form. |
-| *add to favorites* or *remove from favorites* | <kbd>⌘P</kbd> | Moves the snippet into or out of *favorites*. The main list shows favorites before you type. |
+| *pin* or *unpin* | <kbd>⌘P</kbd> | Moves the snippet into or out of *pinned*. The main list shows pinned snippets before you type. |
 | *duplicate* | <kbd>⌘D</kbd> | Starts a new snippet with the same text and no keyword. |
 | *import from Raycast…* | <kbd>⇧⌘I</kbd> | Reads a file of snippets that Raycast or Muỗi exported, and takes them at once. To choose among them first, see [Import from Raycast](import.md). |
 | *export to a file…* | <kbd>⇧⌘E</kbd> | Saves names, texts and keywords in a file that Raycast reads too. |

@@ -21,6 +21,21 @@
 }
 #ifndef REAL_KEY
 - (BOOL)isKeyWindow { return self.simulatedKey; }
+- (void)orderOut:(id)sender {
+    self.simulatedKey = NO;
+    [super orderOut:sender];
+}
+#endif
+@end
+
+@interface App : NSApplication
+@end
+@implementation App
+#ifndef REAL_KEY
+- (NSWindow *)keyWindow {
+    for (NSWindow *window in self.windows) if (window.keyWindow) return window;
+    return nil;
+}
 #endif
 @end
 
@@ -43,7 +58,8 @@ static UiPanel *panel(NSString *title, int failures) {
 }
 
 static void drain(void) {
-    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.1];
+    // A busy WindowServer can hold one window call for 100 ms.
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.5];
     while (until.timeIntervalSinceNow > 0) {
         NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
             inMode:NSDefaultRunLoopMode dequeue:YES];
@@ -51,9 +67,32 @@ static void drain(void) {
     }
 }
 
+// What macOS does to a launcher with the key. `how` says what came before. Returns how often the app heard of the loss.
+typedef enum { Nothing, Space, SpaceLongAgo, SpaceThenNote, SpaceThenHide } How;
+static int lose(UiPanel *p, How how) {
+    static int blurs;
+    blurs = 0;
+    MuoiRevealPanel(p, p.contentView);
+    if (how != Nothing) [NSWorkspace.sharedWorkspace.notificationCenter
+        postNotificationName:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
+    if (how == SpaceLongAgo) [NSThread sleepForTimeInterval:MuoiSpaceSettles + 0.1];
+    p.simulatedKey = NO;
+    MuoiPanelResigned(p, p.contentView, ^{ ++blurs; });
+    UiPanel *note = nil;
+    if (how == SpaceThenNote) {
+        note = panel(@"Muỗi note", 0);
+        [note orderFrontRegardless];
+        [note makeKeyWindow];
+    }
+    if (how == SpaceThenHide) [p orderOut:nil];
+    drain();
+    [note orderOut:nil];
+    return blurs;
+}
+
 int main(void) {
     @autoreleasepool {
-        [NSApplication sharedApplication];
+        [App sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
         UiPanel *launcher = panel(@"Muỗi", 1);
@@ -105,6 +144,28 @@ int main(void) {
         drain();
         assert(launcher.attempts == 1);
         [launcher orderOut:nil];
-        puts("PASS: recovery, bounded failure, peer takeover, supersession, hide, resignation, app switch");
+#ifndef REAL_KEY
+        launcher = panel(@"Muỗi", 0);
+        assert(lose(launcher, Space) == 0 && launcher.keyWindow && launcher.firstResponder == launcher.contentView);
+        // One change of Space gives the key back once. After that somebody else wants it.
+        launcher.simulatedKey = NO;
+        __block int blurs = 0;
+        MuoiPanelResigned(launcher, launcher.contentView, ^{ ++blurs; });
+        assert(blurs == 1 && !launcher.keyWindow);
+        assert(lose(launcher, Nothing) == 1 && !launcher.keyWindow);
+        assert(lose(launcher, SpaceLongAgo) == 1 && !launcher.keyWindow);
+        assert(lose(launcher, SpaceThenNote) == 1 && !launcher.keyWindow);
+        lose(launcher, SpaceThenHide);
+        assert(!launcher.visible && !launcher.keyWindow);
+        launcher = panel(@"Muỗi", 0);
+        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher.failures = 9;
+        assert(lose(launcher, Space) == 1 && !launcher.keyWindow);
+        [launcher orderOut:nil];
+        peer = panel(@"Muỗi note", 0);
+        assert(lose(peer, Space) == 1);
+        [peer orderOut:nil];
+#endif
+        puts("PASS: recovery, bounded failure, peer takeover, supersession, hide, resignation, app switch, Space change");
     }
 }

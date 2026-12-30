@@ -56,20 +56,11 @@ fn count_to(mut s: State, names: u64, at_once: bool) {
     } else { let _ = s.odo.set(n, at_once) }
 }
 
-fn visible_rows(s: State) -> u64 {
-    if shows_veins(s) { return rows_in(s, room(s) - band(s) - 4.0) }
-    if !shows_monitor(s) { return rows_in(s, room(s)) - 1 }
-    std.num.max<f32>(1.0, (room(s) / zoom(s) - SECTION_H) / TALL_ROW).to_u64()
-}
-
 fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
     if is_tick(s, q) { tick(mut s, s.sift.sel); return }
     s.sift.stepped = false
     // In the box there is nothing to go to, only a wish to type.
     if is_box(s) && is_slash(q) { q = "" }
-    if s.fonts.picking { search_font(mut s, move q); return }
-    // A search starts at the first page; clearing it goes back to the first feature.
-    s.settings = Settings { page: if q.len() > 0 { 0 } else { 1 }, pages: new_slide(s.settings.pages), items: new_slide(s.settings.items) }
     s.query = move q
     if shows_emoji(s) { reset_emoji(mut s) }
     // There is nothing to look for in the news, so typing is a search of everything.
@@ -100,8 +91,11 @@ fn time_early(mut early: Option<u64>, now: u64) -> u64 {
 
 /// Shows `view` with nothing typed.
 fn open_view(mut s: State, view: View) {
+    if view == View.Settings { open_settings(mut s); return }
+    leave_view(mut s, view)
     if s.view == View.Translate || view == View.Translate { s.translate = Translation { finish_previous: s.translator.is_some() } }
     if view == View.Translate {
+        s.translate.fresh = true
         s.translate.source = s.translate_prefs.source.clone()
         s.translate.target = s.translate_prefs.target.clone()
     }
@@ -123,26 +117,21 @@ fn open_view(mut s: State, view: View) {
     s.note = ""
     if view == View.Notes { s.notes.looked = 0 }
     if view == View.Store { s.store.wants = true }
-    if view == View.Emoji { s.emoji.group = 0; s.emoji.drawn = []; reset_emoji(mut s) }
+    if view == View.Emoji { s.emoji.group = 0; reset_emoji(mut s) }
     s.store.sure = ""
     s.sift = Sift {}
     s.menu = Menu {}
-    s.settings = Settings {}
-    s.fonts.picking = false
     s.unrolled = false
     s.rolled = !wants_list(s)
-    if view == View.Monitor {
-        let sort = s.monitor.sort
-        s.monitor = new_monitor()
-        s.monitor.sort = sort
-    }
     s.rows = list_rows(s)
+    let_go_unseen_pics(mut s)
     s.sel = if view == View.Import && s.bring.batch.items.len() == 0 { s.bring.row } else { first_sel(s) }
     s.slide = new_slide(s.slide)
     count_to(mut s, counted(s), true)
 }
 
 fn go(mut s: State, view: View, mut cmds: ui.Cmds<Msg>) {
+    if in_settings(s) && view != View.Settings { leave_for(mut s, view, .None); return }
     if view == View.Improve {
         // Only the app behind the panel knows what is selected, so the panel leaves and comes back.
         s.done = true
@@ -161,10 +150,8 @@ fn select(mut s: State, i: u64) {
     reveal_row(mut s.slide, list_lay(s), s.sel)
 }
 
-/// The mosquito has the rest of the room.
-fn list_h(s: State) -> f32 { if shows_veins(s) { room(s) - band(s) - 4.0 } else { visible_rows(s).to_f32() * (if shows_monitor(s) { TALL_ROW * zoom(s) } else { row_h(s) }) } }
-
-fn in_settings(s: State) -> bool { s.view == View.Settings && !is_slash(s.query) }
+/// All the room, but for the mosquito under the list or what Monitor says above it.
+fn list_h(s: State) -> f32 { room(s) - (if shows_veins(s) { band(s) + 4.0 } else if shows_monitor(s) { SECTION_H * zoom(s) } else { 0.0 }) }
 
 fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
     if i >= s.rows.len() { return }
@@ -272,9 +259,6 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if tab_of(s, msg) is .Some(f) { learn_tab(mut s, f) }
     act(mut s, move msg, mut cmds)
     if !turned { follow(mut s, was) }
-    if in_settings(s) && !s.settings.pane && !s.menu.open && (typed || s.settings.page != was.page) && searched_row(s) is .Some(at) {
-        reveal_row(mut s.settings.items, item_lay(s), at)
-    }
     if s.cue is .None && !turned && !typed { s.cue = cue_of(s, stands, stepped) }
     if s.menu.open != had_menu || s.uninstall.open { focus_view(s, mut cmds) }
     roll(mut s)
@@ -282,6 +266,8 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Settings(m) { on_settings(mut s, m, mut cmds); return }
+    if in_settings(s) && act_settings(mut s, msg, mut cmds) { return }
     if in_start(mut s, msg) { return }
     if act_trash(mut s, msg, mut cmds) { return }
     if on_access(mut s, msg) {
@@ -324,7 +310,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Settle(turns) => settle(mut s, turns)
         // A second shortcut can arrive before the loop has applied the dismissal.
         .Toggle => if s.shown && !s.done { s.done = true } else { want_plain_panel(mut s) }
-        .Go(view) => if view == View.Settings && ext_in_hand(s) is .Some(k) && !is_slash(s.query) { set_up_ext(mut s, k, mut cmds) } else if view == View.Settings && fn_in_hand(s) is .Some(k) && !is_slash(s.query) { set_up_fn(mut s, k, mut cmds) } else { go(mut s, if s.view == view && !is_slash(s.query) { View.Open } else { view }, mut cmds) }
+        .Go(view) => if view == View.Settings && ext_in_hand(s) is .Some(k) && !is_slash(s.query) { set_up_ext(mut s, k, mut cmds) } else if view == View.Settings && fn_in_hand(s) is .Some(k) && !is_slash(s.query) { set_up_fn(mut s, k, mut cmds) } else if view == View.Settings && s.menu.open && row_page(s) is .Some(page) { open_row_page(mut s, page, mut cmds) } else { go(mut s, if s.view == view && !is_slash(s.query) { View.Open } else { view }, mut cmds) }
         .Summon(view) => if view == View.Notes && opens_floating(s) && !s.shown { toggle_float(mut s) } else if s.shown && !s.done && s.view == view { s.done = true } else if s.shown && !s.done { go(mut s, view, mut cmds) } else {
             if s.access.step == AccessStep.Idle { s.access.translation = if view == View.Translate && s.translate_prefs.selected { TranslationOrigin.Shortcut } else { TranslationOrigin.None } }
             s.next = view
@@ -332,55 +318,21 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.start.plain_open = false
         }
         .Record(chord) => record(mut s, chord, mut cmds)
-        .Hold(mods) => {
-            hold(mut s, mods)
-            if in_settings(s) && !s.menu.open { focus_view(s, mut cmds) }
-        }
-        .Left => if shows_emoji(s) && !s.menu.open { move_emoji(mut s, -1, 0) } else { sideways(mut s, false) }
-        .Right => if shows_emoji(s) && !s.menu.open { move_emoji(mut s, 1, 0) } else { sideways(mut s, true) }
-        .Wear(i, at) => {
-            s.settings.pane = true
-            s.settings.sel = taste_row(s, i)
-            wear(mut s, i, at)
-            if !s.dimensions.open { cmds.focus(field_id()) }
-        }
-        .PickFont(i) => {
-            if i == s.fonts.sel { close_fonts(mut s, true) } else { select_font(mut s, i) }
-            cmds.focus(field_id())
-        }
-        .Erase => if is_box(s) || shows_chat(s) && s.chat.turns.len() > 0 { () } else if s.view == View.Settings { reset_key(mut s) } else { go(mut s, View.Open, mut cmds) }
-        .PickPage(i) => {
-            s.settings.recording = false
-            enter_page(mut s, false)
-            s.settings.page = i
-            cmds.focus(field_id())
-        }
-        .Flip(f) => {
-            s.settings.recording = false
-            toggle_feature(mut s, f)
-            cmds.focus(field_id())
-        }
-        .PickItem(i, click) => {
-            s.settings.recording = false
-            enter_page(mut s, true)
-            s.settings.sel = i
-            cmds.focus(field_id())
-            match click {
-                .Focus => {}
-                .Activate => change_setting(mut s, mut cmds)
-                .Previous | .Next => sideways(mut s, click == ItemClick.Next)
-            }
-        }
-        .Down => if s.fonts.picking { select_font(mut s, s.fonts.sel + 1) } else if in_settings(s) && !s.menu.open { move_setting(mut s, true) } else if s.menu.open { move_menu(mut s, true) } else if shows_emoji(s) { move_emoji(mut s, 0, 1) } else if shows_improve(s) { scroll_improve(mut s, true) } else if shows_chat(s) { turn_chat(mut s, prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.sift.side { move_tick(mut s, true) } else { select(mut s, s.sel + 1) }
-        .Up => if s.fonts.picking { select_font(mut s, if s.fonts.sel > 0 { s.fonts.sel - 1 } else { 0 }) } else if in_settings(s) && !s.menu.open { move_setting(mut s, false) } else if s.menu.open { move_menu(mut s, false) } else if shows_emoji(s) { move_emoji(mut s, 0, -1) } else if shows_improve(s) { scroll_improve(mut s, false) } else if shows_chat(s) { turn_chat(mut s, 0.0 - prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.sift.side { move_tick(mut s, false) } else if s.sel > 0 { select(mut s, s.sel - 1) }
+        .Hold(mods) => hold(mut s, mods)
+        .Left => if shows_emoji(s) && !s.menu.open { move_emoji(mut s, -1, 0) }
+        .Right => if shows_emoji(s) && !s.menu.open { move_emoji(mut s, 1, 0) }
+        .Settings(_) | .Wear(_, _) | .PickFont(_) | .PickPage(_) | .Flip(_) | .PickItem(_, _) => {}
+        .Erase => if is_box(s) || shows_chat(s) && s.chat.turns.len() > 0 { () } else { go(mut s, View.Open, mut cmds) }
+        .Down => if s.menu.open { move_menu(mut s, true) } else if shows_emoji(s) { move_emoji(mut s, 0, 1) } else if shows_improve(s) { scroll_improve(mut s, true) } else if shows_chat(s) { turn_chat(mut s, prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.sift.side { move_tick(mut s, true) } else { select(mut s, s.sel + 1) }
+        .Up => if s.menu.open { move_menu(mut s, false) } else if shows_emoji(s) { move_emoji(mut s, 0, -1) } else if shows_improve(s) { scroll_improve(mut s, false) } else if shows_chat(s) { turn_chat(mut s, 0.0 - prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.sift.side { move_tick(mut s, false) } else if s.sel > 0 { select(mut s, s.sel - 1) }
         .Select(i) => {
             s.menu = Menu {}
             select(mut s, i)
             cmds.focus(field_id())
         }
-        .Open => if s.fonts.picking { close_fonts(mut s, true) } else if in_settings(s) && !s.menu.open { change_setting(mut s, mut cmds) } else if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if translating(s) { translation_action(mut s.translate, 0) } else if shows_emoji(s) { ask_emoji_output(mut s, true) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_snippets(s) && s.rows.len() == 0 { open_snippet_form(mut s, Snippet {}); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else if shows_files(s) && s.sift.side { tick(mut s, s.sift.sel) } else { open_nth(mut s, s.sel, mut cmds) }
-        .OpenNth(n) => if in_settings(s) { () } else if s.menu.open { s.menu = Menu {} } else { open_nth(mut s, n, mut cmds) }
-        .Menu => if s.menu.apps.len() > 0 { s.menu = Menu {} } else if !in_settings(s) && !is_box(s) { toggle_menu(mut s) }
+        .Open => if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if translating(s) { translation_action(mut s.translate, 0) } else if shows_emoji(s) { ask_emoji_output(mut s, true) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_snippets(s) && s.rows.len() == 0 { open_snippet_form(mut s, Snippet {}); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else if shows_files(s) && s.sift.side { tick(mut s, s.sift.sel) } else { open_nth(mut s, s.sel, mut cmds) }
+        .OpenNth(n) => if s.menu.open { s.menu = Menu {} } else { open_nth(mut s, n, mut cmds) }
+        .Menu => if s.menu.apps.len() > 0 { s.menu = Menu {} } else if !is_box(s) { toggle_menu(mut s) }
         .Access(_) => {}
         .Force => force_key(mut s, mut cmds)
         .Find(text) => find_action(mut s, move text)
@@ -418,11 +370,10 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Do(i) => { do_action(mut s, i); focus_view(s, mut cmds) }
             .Call(k) => call_ext(mut s, k, mut cmds)
             .SetUp(k) => set_up_ext(mut s, k, mut cmds)
-            .Flip(k) => if k < s.ext.list.len() { s.settings.recording = false; flip_ext(mut s, s.ext.list[k].id); cmds.focus(field_id()) }
-            .Field(_) | .Send | .Write(_) | .Rub(_) => {}
+            .Flip(_) | .Field(_) | .Send | .Write(_) | .Rub(_) => {}
         }
         .Files(m) => { on_all_files(mut s, m); cmds.focus(field_id()) }
-        .Emoji(m) => { on_emoji(mut s, m); cmds.focus(field_id()) }
+        .Emoji(m) => { on_emoji(mut s, m); focus_view(s, mut cmds) }
         .Filter => {
             s.monitor.filter = (s.monitor.filter + 1) % FILTERS.len()
             resort(mut s)
@@ -436,11 +387,11 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             pick_menu(mut s, i, mut cmds)
             focus_view(s, mut cmds)
         }
-        .Complete => if s.fonts.picking { all_or_fixed(mut s) } else if s.menu.open { change_menu_key(mut s, mut cmds) } else {
+        .Complete => if s.menu.open { change_menu_key(mut s, mut cmds) } else {
             let rest = ghost(s)
             if rest.len() > 0 { set_query(mut s, "${s.query}$rest", mut cmds) }
         }
-        .Escape => if s.fonts.picking { close_fonts(mut s, false) } else if in_settings(s) && !s.menu.open { leave_settings(mut s, mut cmds) } else if s.menu.open { leave_menu(mut s) } else if shows_chat(s) && escape_chat(mut s) { focus_view(s, mut cmds) } else if shows_files(s) { leave_all_files(mut s) } else if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else if s.unrolled { s.unrolled = false } else if is_box(s) {
+        .Escape => if s.menu.open { leave_menu(mut s) } else if shows_chat(s) && escape_chat(mut s) { focus_view(s, mut cmds) } else if shows_files(s) { leave_all_files(mut s) } else if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else if s.unrolled { s.unrolled = false } else if is_box(s) {
             if s.improve.step == Step.Asking { cancel(mut s.improve.ai) }
             s.done = true
         } else if s.view == View.Store { go(mut s, View.Extensions, mut cmds) } else if s.view != View.Open && s.view != View.Ask { go(mut s, View.Open, mut cmds) } else { s.done = true }
@@ -466,7 +417,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 fn shows_monitor(s: State) -> bool { s.view == View.Monitor && !is_slash(s.query) }
 
-fn focus_view(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if s.uninstall.open { uninstall_id() } else if starts(s) { start_id() } else if s.trash.count.is_some() { trash_question_id() } else if s.settings.recording { settings_id() } else if s.menu.open { find_id() } else if translating(s) { translate_id() } else if holds_note(s) { pad_id(false) } else if shows_chat(s) && s.chat.connecting { key_field_id() } else if takes_keys(s) { type_id() } else { bar_id(s) }) }
+fn focus_view(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if in_settings(s) { if s.settings.recording { settings_id() } else if s.menu.open { find_id() } else if s.settings.finding || s.fonts.picking { find_setting_id() } else { settings_id() } } else if s.uninstall.open { uninstall_id() } else if starts(s) { start_id() } else if s.trash.count.is_some() { trash_question_id() } else if s.menu.open { find_id() } else if translating(s) { translate_id() } else if holds_note(s) { pad_id(false) } else if shows_chat(s) && s.chat.connecting { key_field_id() } else if takes_keys(s) { type_id() } else { bar_id(s) }) }
 
 test "the counter shows a thousand" {
     let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords() }

@@ -60,4 +60,4 @@ An app, a quick link or a feature whose name starts with what you typed stays ab
 
 If the result uses the wrong decimal sign after you changed the region in macOS, quit Muỗi and start it again.
 
-The calculator works on your Mac and sends nothing. Muỗi does not save what you work out, and only copying puts the result on the clipboard. To turn it off, open settings with <kbd>⌘,</kbd> and select *calculator*. See [Privacy](privacy.md) for what Muỗi reads and stores.
+The calculator works on your Mac and sends nothing. Muỗi does not save what you work out, and only copying puts the result on the clipboard. To turn it off, open settings with <kbd>⌘,</kbd> and use the switch of *calculator* under *features*. See [Privacy](privacy.md) for what Muỗi reads and stores.

@@ -8,9 +8,11 @@ Try `Hẹn gặp bạn vào thứ Sáu.` Choose Vietnamese on the left and Engli
 
 Click a language name or press <kbd>⌘1</kbd> for the source and <kbd>⌘2</kbd> for the target. Type to filter the list, then click a language or use <kbd>↑</kbd> and <kbd>↓</kbd> and press <kbd>↵</kbd>. Press <kbd>Esc</kbd> to close the list without changing the language.
 
-Choose automatic detection on the left, or pick a language if detection guesses wrong. If you pick the language on the opposite side, Muỗi swaps the pair and keeps your text. For example, choosing Vietnamese as the source for English → Vietnamese changes the pair to Vietnamese → English.
+Choose automatic detection on the left, or pick a language if detection guesses wrong. Once Muỗi knows the language, its name appears next to **Detect**. If you pick the language on the opposite side, Muỗi swaps the pair and keeps your text. For example, choosing Vietnamese as the source for English → Vietnamese changes the pair to Vietnamese → English.
 
 To use the translated result as your new text instead, press <kbd>⌘⇧S</kbd>.
+
+The translation lies on its own plate. A message about your text appears under your text, and one about the translation appears on the plate.
 
 Press ↵ to copy the result. Press ⌘K to find actions by name. Leaving the page forgets the text.
 
@@ -26,17 +28,19 @@ Muỗi tries ⌥T only when *translate* is on and you have never configured *tra
 
 If macOS refuses the shortcut, use `/translate` or [record a different shortcut](settings.md#change-a-shortcut) under *shortcuts* → *translate*. macOS cannot tell Muỗi about every shortcut that works inside an app.
 
-Select a sentence in an app, then use the shortcut. Only the shortcut reads a selection. Opening `/translate` starts with an empty editor.
+Select a sentence in an app, then use the shortcut. The translation starts at once.
 
-If **Use selected text** is on and Muỗi lacks Accessibility access, choose **Open System Settings** and allow Muỗi. Return to Translate without restarting the app. To type or paste instead, choose **Continue without selection** or press Esc. Turn off **Use selected text** in *Settings → Translate* to skip this prompt on future opens.
+If nothing is selected, Muỗi uses the text you copied last. Opening `/translate` from the launcher does the same. The copied text arrives selected, so you can type to replace it.
 
-If Muỗi can’t verify that the field is safe to read, type or paste the sentence into Translate instead.
+Some apps don’t say what is selected. There Muỗi presses <kbd>⌘C</kbd> for you, reads the text and puts your clipboard back. It skips password fields and anything an app marks as a password.
+
+If **Use selected or copied text** is on and Muỗi lacks Accessibility access, choose **Open System Settings** and allow Muỗi. Return to Translate without restarting the app. To type or paste instead, choose **Continue without selection** or press Esc. Turn off **Use selected or copied text** in *Settings → Translate* to skip this prompt on future opens.
 
 Press ↵ to copy the translation. Switch back to your app, check where you want the text to go and press ⌘V. Muỗi never replaces the original selection.
 
 ## Offline Languages
 
-If the language list doesn’t load, press ⌘2 to retry without losing your text. Once the list loads, press ⌘2 again to change the target.
+If the language list doesn’t load, click **Retry** or press ⌘2. You keep your text. Once the list loads, press ⌘2 again to change the target.
 
 Translate needs macOS 15 or later. The list includes languages you haven’t installed yet.
 

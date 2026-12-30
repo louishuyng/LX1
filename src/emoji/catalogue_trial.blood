@@ -3,7 +3,7 @@ namespace muoi
 
 struct EmojiTurnTrial { clock: u64 = 0 }
 
-fn trial_turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<Vec<str>>, replies: std.sync.Channel<Vec<str>>, move event: Msg, mut result: EmojiTurnTrial)
+fn trial_turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<EmojiMail>, replies: std.sync.Channel<EmojiMail>, move event: Msg, mut result: EmojiTurnTrial)
     needs { ui.WindowHost, std.sys.Clock } {
     let began = std.sys.Clock.now()
     if r.is_open(Win.Panel) { let _ = r.send(mut s, Win.Panel, move event, on) }
@@ -14,7 +14,7 @@ fn trial_turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<V
 }
 
 test "emoji headless launcher turns" {
-    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+    provide { Brush, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
         let s = test_state([])
         s.shown = true
         s.reduced = true
@@ -29,8 +29,8 @@ test "emoji headless launcher turns" {
         let data = ""
         for _ in 0..192 { data = "$data$row" }
         std.sys.write_text("$path/emoji.tsv", data)?
-        let asks = std.sync.Channel.new<Vec<str>>(1)
-        let replies = std.sync.Channel.new<Vec<str>>(1)
+        let asks = std.sync.Channel.new<EmojiMail>(1)
+        let replies = std.sync.Channel.new<EmojiMail>(1)
         let ask = asks.sink()
         let sender = replies.sink()
         scope {
@@ -98,7 +98,7 @@ test "emoji headless launcher turns" {
 }
 
 test "emoji cold grid and first query" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { Brush, std.sys.Host, std.tasks.PoolTasks } {
         let tmp = std.test.TempDir.with_prefix("muoi-grid")?
         defer std.test.TempDir.close_quiet(move tmp)
         let app = tmp.path()
@@ -108,24 +108,24 @@ test "emoji cold grid and first query" {
         for i in 0..2304 { data = "$data🦟\tanimals\t\tmosquito $i\tinsect\tcon muỗi\t\t11.0\n" }
         std.sys.write_text("$path/emoji.tsv", data)?
         for _ in 0..5 {
-            let asks = std.sync.Channel.new<Vec<str>>(1)
-            let replies = std.sync.Channel.new<Vec<str>>(1)
+            let asks = std.sync.Channel.new<EmojiMail>(1)
+            let replies = std.sync.Channel.new<EmojiMail>(1)
             let ask = asks.sink()
             let sender = replies.sink()
             scope {
                 let worker = fork { load_emoji(app, asks, sender) }
                 let start = std.sys.Clock.now()
-                let _ = ask.try_send([])
-                let fields = replies.recv() catch { std.sync.ChannelClosed => [] }
-                assert fields.len() == 2304 * EMOJI_DISPLAY_STRIDE
-                let _ = ask.try_send(["1", "", "", "10"])
-                let grid = replies.recv() catch { std.sync.ChannelClosed => [] }
+                let _ = ask.try_send(EmojiMail { words: [] })
+                let fields = replies.recv() catch { std.sync.ChannelClosed => EmojiMail {} }
+                assert fields.words.len() == 2304 * EMOJI_DISPLAY_STRIDE
+                let _ = ask.try_send(EmojiMail { words: ["1", "", "", "10"] })
+                let grid = replies.recv() catch { std.sync.ChannelClosed => EmojiMail {} }
                 let ready = std.sys.Clock.now()
-                assert unpack_emoji_rows(grid).len() == 231
-                let _ = ask.try_send(["2", "muỗi", "", "10"])
-                let found = replies.recv() catch { std.sync.ChannelClosed => [] }
+                assert unpack_emoji_rows(grid.words).len() == 231
+                let _ = ask.try_send(EmojiMail { words: ["2", "muỗi", "", "10"] })
+                let found = replies.recv() catch { std.sync.ChannelClosed => EmojiMail {} }
                 let end = std.sys.Clock.now()
-                assert unpack_emoji_rows(found).len() == 231
+                assert unpack_emoji_rows(found.words).len() == 231
                 std.sys.Stdio.eprintln("grid ns ${ready - start}, through search ns ${end - start}")
                 ask.close()
                 worker.join_ok()
@@ -135,5 +135,88 @@ test "emoji cold grid and first query" {
             asks.release()
             replies.release()
         }
+    }
+}
+
+/// One line that `.github/workflows/check.yml` looks for.
+fn say_times(name: str, mut times: Vec<u64>, gate: bool) needs { std.sys.Stdio, std.sys.Env } {
+    times.sort()
+    let n = times.len()
+    std.sys.Stdio.eprintln("$name: $n turns, ns p50 ${times[n / 2]} p95 ${times[(95 * n - 1) / 100]} max ${times[n - 1]}")
+    if gate && std.sys.Env.var("MUOI_PERF_GATE") == .Some("1") { assert times[(95 * n - 1) / 100] < 5_000_000 }
+}
+
+/// Rows in sight that have no picture yet.
+fn emoji_gaps(s: State) -> u64 {
+    let (first, end) = emoji_in_sight(s)
+    let n: u64 = 0
+    for row in first..end { if emoji_picture(s.emoji, row) is .None { n += 1 } }
+    n
+}
+
+test "emoji page performance: the grid opens and searches with every row drawn, and rows are ready before a scroll" {
+    provide { Brush, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let tmp = std.test.TempDir.with_prefix("muoi-emoji-page")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let app = tmp.path()
+        std.sys.Fs.make_dir_all("$app/Contents/Resources")?
+        std.sys.write_text("$app/Contents/Resources/emoji.tsv", std.sys.Fs.read_text("app/emoji.tsv")?)?
+        let s = test_state([])
+        s.shown = true
+        s.reduced = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        let asks = std.sync.Channel.new<EmojiMail>(1)
+        let replies = std.sync.Channel.new<EmojiMail>(1)
+        let ask = asks.sink()
+        let sender = replies.sink()
+        let turns: Vec<u64> = []
+        let opened: Vec<u64> = []
+        let scrolled: Vec<u64> = []
+        let gaps: u64 = 0
+        scope {
+            let worker = fork { load_emoji(app, asks, sender) }
+            assert r.next(mut s, shell, draw, on)
+            for _ in 0..10 {
+                let _ = r.send(mut s, Win.Panel, .Go(View.Emoji), on)
+                for q in ["", "cat", "c", "muỗi", ""] {
+                    if q.len() > 0 || s.query.len() > 0 { let _ = r.send(mut s, Win.Panel, .Query(q.clone()), on) }
+                    let began = std.sys.Clock.now()
+                    while !emoji_count_ready(s) {
+                        let start = std.sys.Clock.now()
+                        let _ = run_emoji(mut s, mut r, ask, replies)
+                        turns.push(std.sys.Clock.now() - start)
+                        assert std.sys.Clock.now() - began < 10_000_000_000
+                        std.sys.Clock.sleep(std.time.millis(1))
+                    }
+                    if s.query.len() == 0 { opened.push(std.sys.Clock.now() - began) }
+                    assert s.emoji.lines.len() > 0 && emoji_gaps(s) == 0
+                }
+                for i in 0..40u64 {
+                    let start = std.sys.Clock.now()
+                    on(mut s, .Wheel(20.0, if i < 30 { 45.0 } else { -45.0 }, false), mut ui.Cmds.new<Msg>())
+                    let _ = run_emoji(mut s, mut r, ask, replies)
+                    scrolled.push(std.sys.Clock.now() - start)
+                    gaps += emoji_gaps(s)
+                    r.wake_now()
+                    assert r.next(mut s, shell, draw, on)
+                    std.sys.Clock.sleep(std.time.millis(8))
+                }
+                assert s.emoji.pictures.len() <= 60
+                let _ = r.send(mut s, Win.Panel, .Go(View.Open), on)
+                assert s.emoji.pictures.len() == 0
+                free_loose(mut s, mut r)
+            }
+            ask.close()
+            worker.join_ok()
+        }
+        say_times("emoji turn", mut turns, true)
+        say_times("emoji scroll", mut scrolled, true)
+        say_times("emoji in sight", mut opened, false)
+        std.sys.Stdio.eprintln("emoji rows that came late in ${scrolled.len()} scroll turns: $gaps")
+        sender.release()
+        ask.release()
+        asks.release()
+        replies.release()
     }
 }

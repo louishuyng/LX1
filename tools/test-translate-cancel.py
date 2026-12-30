@@ -5,9 +5,9 @@ import tempfile
 
 
 source = (Path(__file__).resolve().parents[1] / "app/Translate.swift").read_text()
-# Compile the shipping service up to the SwiftUI entry, with a gated string reader.
+# Compile the shipping service up to the SwiftUI entry.
 start = source.index("@MainActor\n@objc(MuoiTranslation)")
-end = source.index("    @objc func translate(", start)
+end = source.index("    // The first translation of a process", start)
 # Exercise both completion paths with a session that returns before the next panel turn.
 begin = source.index("                        guard panel.attachedSheet", end)
 finish = source.index("                        return\n                    }", begin)
@@ -49,30 +49,9 @@ struct NSView { let window: NSWindow; func removeFromSuperview() {} }
     }
 }
 
-final class Gate: Sendable {
-    let entered = DispatchSemaphore(value: 0)
-    let resume = DispatchSemaphore(value: 0)
-}
-
-private enum Selection {
-    static let gates = (0..<5).map { _ in Gate() }
-    static func read(_ pid: Int32) -> String? {
-        let gate = gates[Int(pid)]
-        gate.entered.signal()
-        precondition(gate.resume.wait(timeout: .now() + 5) == .success)
-        return "fixture-\(pid)"
-    }
-}
 """
 
 tests = r"""
-extension MuoiTranslation {
-    func submit(_ index: Int32) -> Task<Void, Never> {
-        capture(index)
-        return task!
-    }
-}
-
 @main struct Regression {
     @MainActor static func main() async {
         let service = MuoiTranslation.shared()
@@ -110,46 +89,6 @@ extension MuoiTranslation {
             precondition(service.reply == nil && service.preparationFocus() == 0)
             print("PASS fast and observed consent, dismissal, unrelated focus and cancellation: fails=\(fails)")
         }
-        func waitForRead(_ index: Int) async {
-            let entered = Selection.gates[index].entered
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().async {
-                    precondition(entered.wait(timeout: .now() + 5) == .success)
-                    continuation.resume()
-                }
-            }
-        }
-        for i in 0...1 {
-            let pending = service.submit(Int32(i))
-            if i == 0 { service.finish() } else { service.cancelWork() }
-            await pending.value
-            precondition(Selection.gates[i].entered.wait(timeout: .now()) == .timedOut)
-            precondition(service.reply == nil)
-            print(i == 0 ? "PASS finish before capture" : "PASS cancel before capture")
-        }
-        let old = service.submit(2)
-        await waitForRead(2)
-        service.finish()
-        let fresh = service.submit(3)
-        await waitForRead(3)
-        Selection.gates[3].resume.signal()
-        await fresh.value
-        precondition(service.reply == "fixture-3")
-        print("PASS new session")
-        Selection.gates[2].resume.signal()
-        await old.value
-        precondition(service.reply == "fixture-3")
-        print("PASS late read cannot overwrite new reply")
-        service.finish()
-        precondition(service.reply == nil)
-        print("PASS close clears reply")
-        let pending = service.submit(4)
-        await waitForRead(4)
-        service.cancelWork()
-        Selection.gates[4].resume.signal()
-        await pending.value
-        precondition(service.reply == nil)
-        print("PASS cancel during capture")
     }
 }
 """

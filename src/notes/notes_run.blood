@@ -4,6 +4,8 @@ namespace muoi
 
 const NOTE_EDGE: f32 = 24.0
 const DEFAULT_NOTES: str = "Notes"
+/// How long a hidden window stays for the note to come back at once.
+const NOTE_KEEP_NS: u64 = 10_000_000_000
 
 /// Where the mouse and the window were when a drag began.
 struct NoteGrip { mouse: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, frame: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
@@ -164,8 +166,27 @@ fn trash_note(mut s: State, wanted: u64) needs { std.sys.Process, std.sys.Fs } {
     tell(mut s, moved, "${cut(title, 24)} is in the Trash", "could not move it to Trash", Cue.Delete)
 }
 
+/// Lets go of the window some time after it was hidden. With two windows Blood wakes the main loop every 16 ms, and
+/// the window keeps its pictures and its drawing memory. True when it went.
+fn drop_hidden(mut s: State, now: u64) -> bool {
+    if !s.notes.made || floats(s) { s.notes.hidden = 0; return false }
+    if s.notes.hidden == 0 { s.notes.hidden = now }
+    if now < s.notes.hidden + NOTE_KEEP_NS { return false }
+    // Its pictures go with the window.
+    s.notes.made = false
+    s.notes.ready = false
+    s.notes.hidden = 0
+    s.notes.boot = 0
+    s.notes.front = false
+    s.notes.signs = []
+    s.notes.face = ui.ImageId.none()
+    s.notes.shown_theme = Notes {}.shown_theme
+    s.notes.glass = Glazing {}
+    true
+}
+
 /// Dresses the window as the panel is, and gives it its own pictures of the keys.
-fn dress_note(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { ui.WindowHost, Mac } {
+fn dress_note(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { Board, ui.WindowHost, Mac } {
     if !s.notes.made || !r.is_open(Win.Note) { return }
     let news = s.notes.glass.turn(NOTES_ON_GLASS && wants_glass(s), is_light(paint(s)), now, true)
     if news && s.notes.ready { dress_window(r, Win.Note, s.notes.glass); r.invalidate(Win.Note) }
@@ -174,19 +195,19 @@ fn dress_note(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { ui
         s.notes.ready = true
         r.invalidate(Win.Note)
     }
-    if s.notes.shown_theme == s.worn.theme && s.notes.shown_colour_style == s.taste.colour_style && s.notes.shown_size == s.taste.size { return }
-    if s.notes.shown_theme != s.worn.theme {
+    if s.notes.shown_theme == s.worn.theme && s.notes.shown_colour_style == s.taste.colour_style && s.notes.shown_size == s.taste.size && s.notes.shown_side == app_side(s) { return }
+    if s.notes.shown_theme != s.worn.theme || s.notes.shown_side != app_side(s) {
         release_from(mut r, Win.Note, s.notes.face)
-        let face = file_rgba(brand_asset(s.worn.theme, "head"), HEAD_PX, HEAD_PX)
-        s.notes.face = if face.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Note, face, HEAD_PX, HEAD_PX) }
+        s.notes.face = load_face(mut r, Win.Note, s.worn.theme, app_side(s))
     }
     for id in s.notes.signs { release_from(mut r, Win.Note, id) }
     s.notes.signs = []
     s.notes.shown_theme = s.worn.theme
     s.notes.shown_colour_style = s.taste.colour_style
     s.notes.shown_size = s.taste.size
+    s.notes.shown_side = app_side(s)
     for icon in sign_icons() {
-        let px = 2 * icon_side(icon, false, zoom(s)).to_u64()
+        let px = 2 * icon_side(icon, zoom(s)).to_u64()
         let rgba = icon_picture(icon, px, paint(s))
         s.notes.signs.push(if rgba.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Note, rgba, px, px) })
     }
@@ -210,6 +231,7 @@ fn aim(mut s: State, mut r: ui.app.Runner<Win, Msg>, win: Win, left: u64) -> u64
 fn run_notes(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut grip: NoteGrip, now: u64) -> u64 needs { std.sys.Fs, std.sys.Process, Board, Mac, ui.WindowHost } {
     if !s.features.contains(Feature.Notes) { close_float(mut s) }
     let moved = run_note_input(mut s, mut r)
+    let _ = drop_hidden(mut s, now)
     let open = floats(s) || s.view == View.Notes
     if !open && s.notes.shelf.closed.len() == 0 && !s.notes.changed && !s.notes.stale { return ui.app.DEFAULT_IDLE_WAIT_MS }
     let fresh = floats(s) && s.notes.boot == AIMS
@@ -279,23 +301,21 @@ fn run_folder_box(mut s: State, turns: u64) -> u64 needs { Mac, std.sys.Fs } {
         if ask_folder("Choose a folder where Muỗi may look for files") is .Some(path) { add_root_folder(mut s, path) }
         // The first start goes on, or already asked for the panel.
         if starts(s) || s.wanted { return 0 }
-        s.next = View.Settings
-        s.wanted = true
-        s.files.picked = true
+        return_to_settings(mut s)
+        show_folder(mut s, Page.Of(Feature.Files), Item.AddRoot)
         return 0
     }
-    s.next = View.Settings
-    s.wanted = true
     s.notes.pick_folder = false
+    return_to_settings(mut s)
+    show_folder(mut s, Page.Of(Feature.Notes), Item.Folder)
     if ask_folder("Choose the folder for your notes") is .Some(path) && path != s.notes.shelf.dir {
         // An open note stays in the folder it came from.
         keep_notes(mut s)
         s.notes.shelf = Shelf { dir: path.clone(), ids: s.notes.shelf.ids, closed: s.notes.shelf.closed.clone() }
         s.notes.last = ""
         s.notes.changed = true
-        s.links.say = "notes are in ${short_path(path, s.home)}"
+        s.note = "notes are in ${short_path(path, s.home)}"
     }
-    s.notes.chosen = true
     0
 }
 
@@ -358,4 +378,21 @@ test "floating resize holds the opposite edge and saves on release or cancel" {
             assert restored.notes.sized && restored.notes.frame == expected
         }
     }
+}
+
+test "a hidden note window goes after ten seconds, and one on screen stays" {
+    let s = notes_state()
+    open_note(mut s, 1, true)
+    s.notes.ready = true
+    assert s.notes.made && !drop_hidden(mut s, 1) && !drop_hidden(mut s, 1 + 9 * NOTE_KEEP_NS)
+    close_float(mut s)
+    assert !drop_hidden(mut s, 5) && !drop_hidden(mut s, 4 + NOTE_KEEP_NS)
+    // It came back in time, so the wait starts anew.
+    open_note(mut s, 1, true)
+    assert !drop_hidden(mut s, 6 + NOTE_KEEP_NS)
+    close_float(mut s)
+    assert !drop_hidden(mut s, 7 + NOTE_KEEP_NS) && s.notes.made
+    assert drop_hidden(mut s, 7 + 2 * NOTE_KEEP_NS) && !s.notes.made && !s.notes.ready && s.notes.signs.len() == 0
+    open_note(mut s, 1, true)
+    assert s.notes.made && !s.notes.ready
 }

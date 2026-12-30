@@ -187,35 +187,34 @@ fn press_copy(mut s: State, step: Step, now: u64) needs { Board } {
     press_cmd(KEY_C)
 }
 
-/// What ⌘C brought: nothing yet, or the text. Empty after `COPY_NS`. The clipboard is back by then.
+/// What ⌘C brought: nothing yet, or the text. Empty after `COPY_NS`, and for a copy the app marks as secret. The clipboard is back by then.
 fn copied(mut s: State, now: u64) -> Option<str> needs { Board, Mac } {
     let board = Board.general(Board.class())
     let changed = Board.change(board) != s.improve.change
-    let text = if changed { board_words(board) } else { "" }
+    let text = if changed { copied_words(board) ?? "" } else { "" }
     if text.len() == 0 && now < s.improve.since + COPY_NS { return .None }
     if changed { return_board(mut s) } else { drop_borrowed(mut s) }
     .Some(text)
 }
 
-/// Reads the selection before the panel covers the app; false while it needs another turn.
-fn lift_text(mut s: State, now: u64) -> bool needs { Board, Mac, Ax } {
+/// What is selected in the app behind, asked before the panel covers it; none while it needs another turn.
+/// `Hidden`: Muỗi may not press ⌘C there.
+fn lift(mut s: State, now: u64) -> Option<Selected> needs { Board, Mac, Ax } {
     // A paste that is not done still holds the user's clipboard.
-    if s.snips.lends || improve_busy(s) && s.improve.step != Step.Copying { return false }
+    if s.snips.lends || improve_busy(s) && s.improve.step != Step.Copying { return .None }
     let pool = Board.push_pool()
     defer Board.pop_pool(pool)
     if s.improve.step == Step.Copying {
-        let .Some(text) = copied(mut s, now) else { return false }
+        let .Some(text) = copied(mut s, now) else { return .None }
         s.improve.by_key = true
-        begin(mut s, text)
-        return true
+        return .Some(.Text(text))
     }
     // The panel was just in front; the app behind it needs a moment.
     if front_pid() == Ax.own_pid() {
         if s.improve.since == 0 { s.improve.since = now }
-        if now < s.improve.since + FRONT_NS { return false }
+        if now < s.improve.since + FRONT_NS { return .None }
         s.improve.since = 0
-        begin(mut s, "")
-        return true
+        return .Some(.Text(""))
     }
     s.improve.since = 0
     if s.improve.step == Step.Asking { cancel(mut s.improve.ai) }
@@ -225,14 +224,21 @@ fn lift_text(mut s: State, now: u64) -> bool needs { Board, Mac, Ax } {
     s.improve.app = board_frontmost()
     s.improve.by_key = false
     s.improve.wrong = ""
-    match selected_in(s.improve.spot) {
+    let found = selected_in(s.improve.spot)
+    if found is .Hidden && can_paste() { press_copy(mut s, Step.Copying, now); return .None }
+    .Some(found)
+}
+
+/// Starts on the selection before the panel covers the app; false while it needs another turn.
+fn lift_text(mut s: State, now: u64) -> bool needs { Board, Mac, Ax } {
+    let .Some(found) = lift(mut s, now) else { return false }
+    match found {
         .Text(text) => begin(mut s, text)
         .Secret => {
             begin(mut s, "")
             s.improve.wrong = "a password field stays private"
         }
         .Hidden => {
-            if can_paste() { press_copy(mut s, Step.Copying, now); return false }
             begin(mut s, "")
             s.improve.wrong = "Muỗi needs Accessibility to read a selection"
             if is_connected(s) { need_access(mut s, View.Improve, .None) }
@@ -334,10 +340,20 @@ fn hear_reply(mut s: State) -> bool {
     replies.len() > 0
 }
 
+/// ⌘C is on its way for a view that is no longer wanted. Its copy still has to give the clipboard back.
+fn copy_abandoned(s: State) -> bool {
+    s.improve.step == Step.Copying && !s.links.copying && !(s.wanted && (s.next == View.Improve || s.next == View.Translate))
+}
+
 /// Listens to ChatGPT and follows a paste. Returns the milliseconds until it wants another turn.
 fn run_improve(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, Ax, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
     let now = std.sys.Clock.now()
     if s.improve.ask != ImproveAsk.None { do_improve(mut s, now); r.invalidate(Win.Panel) }
+    if copy_abandoned(s) {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        if copied(mut s, now) is .Some(_) { s.improve.step = Step.Empty }
+    }
     if hear_reply(mut s) { r.invalidate(Win.Panel) }
     let moving = s.shown && write_rewrite(mut s)
     if moving { r.invalidate(Win.Panel) }
@@ -368,6 +384,13 @@ fn run_improve(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Boar
         }
     }
     if improve_busy(s) || s.wanted { 4 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
+/// The text goes with the box, but not while a paste is on its way or the browser covers the box for a sign-in.
+fn let_go_rewrite(mut s: State) {
+    if improve_busy(s) || !is_connected(s) || s.improve.newcomer { return }
+    if s.improve.step == Step.Asking { cancel(mut s.improve.ai) }
+    finish(mut s)
 }
 
 fn finish(mut s: State) {
@@ -430,4 +453,19 @@ test "the original waits on disk until it is no longer needed" {
         assert last.old == "chữ \"gốc\"" && last.app == "Notes"
         assert private_dir(dir)
     }
+}
+
+test "a copy for a view that is no longer wanted is ended, and one that is wanted is not" {
+    let s = test_state([])
+    assert !copy_abandoned(s)
+    s.improve.step = Step.Copying
+    for next in [View.Improve, View.Translate] { s.next = next; s.wanted = true; assert !copy_abandoned(s) }
+    // ⌥I, then the launcher at once.
+    s.next = View.Open
+    assert copy_abandoned(s)
+    s.wanted = false
+    assert copy_abandoned(s)
+    // A link reads the selection the same way, with no view waiting.
+    s.links.copying = true
+    assert !copy_abandoned(s)
 }

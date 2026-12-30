@@ -1,20 +1,40 @@
 # Settings
 
-Press <kbd>⌘,</kbd> while Muỗi is visible. Type what you want to change or select a page such as *shortcuts*.
+Press <kbd>⌘,</kbd> while Muỗi is visible. Settings open in a window of their own, which stays open while you use the launcher or a different app.
 
-![Shortcuts is highlighted in the list of Settings pages.](media/steps/settings-index.webp "Select Shortcuts in Settings.")
+![The Settings window with six tabs. Shortcuts is open.](media/steps/settings-index.webp "Click a tab, or press ⌘F to search every page.")
 
-Click **‹** or **›** beside a value, or press <kbd>←</kbd> or <kbd>→</kbd>. After the last option comes the first, and before the first comes the last. Press <kbd>Esc</kbd> to go back.
+The window has six tabs: *general*, *look*, *features*, *shortcuts*, *extensions* and *AI account*. *Features* and *extensions* list each one in a table with its switch and shortcut. Click a name to see its options on the right. In a narrow window the options replace the table, and a click on the tab brings the table back.
+
+## Find a setting
+
+Press <kbd>⌘F</kbd> or <kbd>/</kbd> and type what you want to change, such as `sound`. Press <kbd>↵</kbd> to go to the selected match. This does not change the setting.
+
+## Use the keyboard
+
+| Key | What it does |
+|---|---|
+| <kbd>↓</kbd>, <kbd>↑</kbd> | Move through the rows. From the first row, <kbd>↑</kbd> reaches the tabs |
+| <kbd>←</kbd>, <kbd>→</kbd> | Change the tab or the value. In a table, <kbd>→</kbd> enters the options and <kbd>←</kbd> goes back |
+| <kbd>↵</kbd> | Turn the row on or off, record its shortcut or press its button |
+| <kbd>⌫</kbd> | Restore the default, when the footer offers it |
+| <kbd>⌘F</kbd> or <kbd>/</kbd> | Search the settings |
+| <kbd>Esc</kbd> | Clear the search, then close the window |
+| <kbd>⌘W</kbd> | Close the window |
+
+After the last value comes the first, and before the first comes the last.
 
 ## Change the look or sound
 
-Select *look* and press <kbd>↵</kbd>. Under *colour*, choose a mascot in *theme*. Move to *colour style* and press <kbd>←</kbd> or <kbd>→</kbd> to preview *graphite* (the default), *espresso* or *carbon*. This changes the colours without switching mascots.
+Open the *look* tab. Under *colour*, choose a mascot in *theme*. In *colour style*, choose *graphite* (the default), *espresso* or *carbon*. This changes the colours without switching mascots.
 
-![The colour style control in Look.](media/steps/look-style.webp "Use the arrows beside the style name to change it.")
+![Three colour style tiles in Look, with graphite chosen.](media/steps/look-style.webp "Click a tile. The preview at the bottom shows it at once.")
 
-Select *background* to switch between *glass* and *solid*. *Glass* is the default for all five themes.
+*Selection colour* is *simple* and neutral at first. Choose *mascot* to give the selected row your mascot’s colour.
 
-Turn on [Glow](look-and-sound.md#preview-glow) to see the edges light up in the live preview. Glow is off by default. A solid background hides the effect but keeps your choice.
+In *background*, choose *glass* or *solid* for the launcher. *Glass* is the default for all five themes. The Settings window itself is always solid.
+
+Turn on [Glow](look-and-sound.md#preview-glow) to see the edges light up in the preview. Glow is off by default. A solid background hides the effect but keeps your choice.
 
 To mute Muỗi, go to *general* → *sound* and set *actions* to *no sound*.
 
@@ -22,19 +42,31 @@ If *background* still says *glass* but the panel is solid, check the line below 
 
 Under *window* → *layout*, choose *compact* to start with just the search bar. The preview stays below the controls as you scroll through *look*.
 
-Under *window size*, choose a preset or [resize the window](look-and-sound.md#size-the-window). In *custom…*, drag an edge and press <kbd>↵</kbd> to save or <kbd>Esc</kbd> to cancel. Outside the editor, releasing the edge saves the size immediately.
+Under *window size*, choose a preset or [resize the launcher](look-and-sound.md#size-the-window). *Custom…* opens the launcher so that you can drag its edges. Press <kbd>↵</kbd> to save or <kbd>Esc</kbd> to cancel, and you are back in Settings.
 
 ![Compact is selected under layout. The preview at the bottom shows only the search bar.](media/steps/look-compact.webp "Move down to the icon controls to see how results will look once you type.")
 
 Under *motion*, [show or hide the mosquito](look-and-sound.md#show-or-hide-the-mosquito). Under *icons*, [change app icon colour and size](look-and-sound.md#change-app-icons).
 
+## Open Muỗi at login
+
+Turn on *general* → *macOS* → *launch at login*. Muỗi then starts hidden when you log in, ready for its shortcut. It is on after a new installation unless you turn it off during setup. An upgrade leaves it off.
+
+Muỗi must be in your Applications folder. If macOS asks, allow Muỗi in *System Settings → General → Login Items*.
+
+## Allow Accessibility
+
+Muỗi needs this permission to paste for you and to read selected text. In *general* → *macOS*, press *allow*. System Settings opens with a card under it. Drag Muỗi from the card into the list and turn it on. On macOS 27.3 or later, press **+** in the list and pick Muỗi, as the card says.
+
+Once it is allowed, the same row opens System Settings for you to check. [Privacy](privacy.md) says what Muỗi does with the permission.
+
 ## Change a shortcut
 
-1. Select *shortcuts* and press <kbd>↵</kbd>. Shortcuts are grouped by where they work: *from any app*, *inside Muỗi* and *on the selected row*.
+1. Open the *shortcuts* tab. Its three columns say where a shortcut works: *from any app*, *inside Muỗi* and *on the selected row*. The keyboard below shows which letters are taken. Click a key beside *hold* to see the letters for that key.
 
-   ![The Shortcuts pane highlights Clipboard and shows the Change action.](media/steps/settings-shortcuts.webp "Clipboard is selected with ⌥V.")
+   ![Three columns of shortcuts over a keyboard. Clipboard is selected.](media/steps/settings-shortcuts.webp "Clipboard is selected with ⌥V.")
 
-2. Select a shortcut, such as *clipboard*, and press <kbd>↵</kbd> to record. Press the keys you want or press <kbd>Esc</kbd> to cancel.
+2. Click the keys of a shortcut, such as *clipboard*, or select its row and press <kbd>↵</kbd>. Muỗi now records. Press the keys you want or press <kbd>Esc</kbd> to cancel.
 3. If Muỗi reports a conflict with a command or a macOS shortcut, choose different keys. If Muỗi cannot register or save the replacement, it keeps your previous shortcut.
 4. For a shortcut under *from any app*, switch to another app and press the keys. Check that Muỗi runs the command and the app you’re using does not respond. If both apps respond or Muỗi doesn’t, try a different combination.
 
@@ -48,6 +80,6 @@ To change the shortcut that brings up Muỗi, use *general* → *open Muỗi*. T
 
 ## Turn a feature on or off
 
-Select the feature in settings and press <kbd>↵</kbd> to toggle it. If the footer shows *→ options*, press the right arrow for that feature’s settings. A feature’s shortcut cannot open it while it is off.
+Open the *features* tab and click the switch of the feature, or select its row and press <kbd>↵</kbd>. Click its name for its options. A feature’s shortcut cannot open it while it is off.
 
 See [Every shortcut](shortcuts.md) for the defaults and [Privacy](privacy.md) for what Muỗi saves.

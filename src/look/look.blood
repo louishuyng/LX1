@@ -19,22 +19,27 @@ fn c(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 @derive(Copy)
 struct Look {
     text: ui.StyleId, muted: ui.StyleId, accent: ui.StyleId, ink: ui.StyleId
-    pop: ui.StyleId, pop_right: ui.StyleId, heading: ui.StyleId
-    faint: ui.StyleId, stamp: ui.StyleId, stamp_text: ui.StyleId, state: ui.StyleId, state_open: ui.StyleId
+    pop: ui.StyleId, heading: ui.StyleId
+    faint: ui.StyleId, stamp: ui.StyleId, stamp_text: ui.StyleId, state: ui.StyleId
     p: Paint, theme: u64
     /// How much of the glass look shows, from 0 to 1, and how much of the background covers the glass.
     glass: f32, cover: f32
     /// What colours mix over: lines over `low`, faces over `mid`. Both are the background on solid.
     low: u32, mid: u32
-    /// The selected row.
     blood: u32
+    /// The selected row is a glass of its own, and `dyed` in the colour of the mascot. `lined`: macOS wants more contrast.
+    lens: bool, dyed: bool, lined: bool
     /// The height of a row, the width of a character, and the text's size over the design's 13 pt.
     row: f32, em: f32, k: f32
     mascot: ui.ImageId, head: ui.ImageId
+    /// The side of the mascot's face in a header.
+    mark: f32
     /// Stands for a leader of several keys.
     sign: ui.ImageId
     /// The pictures of `SIGNS`.
     signs: [ui.ImageId; 7]
+    /// Drawn in the settings window, which has pictures of its own.
+    desk: bool = false
 }
 
 /// `rgb` at `alpha` over the panel background, mixed in sRGB: pkg/ui's own alpha blends in linear
@@ -51,33 +56,23 @@ fn Look.flat(lk: Look) -> Look {
     l
 }
 
-/// For the words of a row. On glass they are all in ink when the row is selected.
+/// For the words of a row. They are all in ink when it is selected, as accent or muted words would be too weak there.
 fn Look.on_row(lk: Look, selected: bool) -> Look {
     if !selected { return lk }
-    // Accent text falls below 4.5:1 on the Blood and Amber selections.
-    if lk.glass <= 0.0 {
-        let row = lk
-        row.accent = lk.pop
-        row.state_open = lk.pop_right
-        return row
-    }
     let l = lk
     l.p.muted = lk.p.ink
     l.muted = lk.text
     l.faint = lk.text
     l.state = lk.ink
-    l.state_open = lk.ink
+    l.accent = lk.text
     l
 }
-
-/// The colour of the selected row. `quiet`: something else has the keyboard.
-fn Look.row_ink(lk: Look, quiet: bool) -> u32 { if quiet { blend(lk.mid, lk.blood, 0.5) } else { lk.blood } }
 
 /// Blood that is on its way out, `gone` from 0 to 1.
 fn Look.fading(lk: Look, gone: f32) -> ui.Color { if lk.glass > 0.0 { ui.Color.from_rgb(lk.p.accent, 1.0 - gone) } else { c(blend(lk.p.accent, lk.p.bg, gone)) } }
 
 /// Ink with blood in it, for links. On glass no words may be redder.
-fn linked(p: Paint) -> u32 { blend(p.ink, p.accent, 0.62) }
+fn linked(p: Paint) -> u32 { blend(p.ink, p.accent, 0.50) }
 
 /// The colour of words that are wet with blood.
 fn Look.wet(lk: Look) -> u32 { blend(lk.p.accent, linked(lk.p), lk.glass) }
@@ -114,7 +109,6 @@ fn look_on(s: State, k: f32, cover: f32, mut v: ui.View<Msg>) -> Look {
         text: v.style(ui.Style { color: .Some(c(p.ink)), font: f })
         heading: v.style(ui.Style { color: .Some(c(p.muted)), font: ui.Font.sized(text_pt(s), HEADING_FACE) })
         pop: v.style(ui.Style { color: .Some(c(p.pop)), font: f })
-        pop_right: v.style(ui.Style { color: .Some(c(p.pop)), font: right })
         muted: v.style(ui.Style { color: .Some(c(p.muted)), font: f })
         // Red and faint words cannot be read on glass.
         accent: v.style(ui.Style { color: .Some(c(blend(p.accent, p.ink, k))), font: f })
@@ -123,9 +117,8 @@ fn look_on(s: State, k: f32, cover: f32, mut v: ui.View<Msg>) -> Look {
         stamp: v.style(ui.Style { bg: .Some(c(p.hit)), radius: 2.0 })
         stamp_text: v.style(ui.Style { color: .Some(c(p.bg)), font: f })
         state: v.style(ui.Style { color: .Some(c(p.muted)), font: right })
-        state_open: v.style(ui.Style { color: .Some(c(blend(p.accent, p.muted, k))), font: right })
-        glass: k, cover, low: pane.low(p, cover), mid: pane.mid(p, cover), blood: row
-        mascot: s.mascot.image, head: s.mascot.head,
+        glass: k, cover, low: pane.low(p, cover), mid: pane.mid(p, cover), blood: row, lens: s.liquid && wants_glass(s), dyed: s.taste.mascot_row, lined: s.solid_for == SolidFor.Contrast
+        mascot: s.mascot.image, head: s.mascot.head, mark: app_side(s),
         p, row: row_h(s), em: v.measure_text("0", f), k: zoom(s), sign: icon_image(s, Icon.Leader, false), signs
     }
 }
@@ -157,6 +150,16 @@ fn block(key: str, r: ui.Rect, ink: ui.Color, radius: f32, mut v: ui.View<Msg>) 
     placed(key, r.x, r.y, mut v) { mut v => v.rect("r", ui.Box { style: st, w: .Fixed(r.w), h: .Fixed(r.h) }) }
 }
 
+/// The thumb beside a page of height `h` that is `all` high and scrolled to `at`; none when all of it fits.
+fn scroll_thumb(h: f32, all: f32, at: f32, x: f32) -> Option<ui.Rect> {
+    let end = all - h
+    if end <= 0.0 || h <= 0.0 { return .None }
+    let tall = std.num.min<f32>(h, std.num.max<f32>(24.0, h * h / all))
+    .Some(ui.Rect { x, y: (h - tall) * std.num.max<f32>(0.0, std.num.min<f32>(1.0, at / end)), w: 4.0, h: tall })
+}
+
+fn draw_thumb(rect: ui.Rect, lk: Look, mut v: ui.View<Msg>) { block("scroll", rect, lk.line(0.5, 0.65), 2.0, mut v) }
+
 /// Stands before a message that is red on the solid look. On glass its words are in ink, so the drop is its sign.
 fn alarm_drop(lk: Look, mut v: ui.View<Msg>) {
     if lk.glass > 0.0 { v.canvas_static("alarm", ui.Size { w: ALARM_W, h: 18.0 }) { mut cx => draw_drop(mut cx, 9.0, lk.theme, 18.0, c(lk.p.danger)) } }
@@ -173,7 +176,7 @@ test "solid row text contrasts with its theme and selection" {
     }
 }
 
-test "a selected row uses pop on solid and ink on glass" {
+test "a selected row has all its words in ink, on solid and on glass" {
     provide { ui.WindowHost } {
         let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords(), liquid: true }
         let win = ui.Window.open(40.0, 40.0, "", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
@@ -181,15 +184,15 @@ test "a selected row uses pop on solid and ink on glass" {
         let scene = ui.Scene.open<Msg>(64, 40.0, 40.0)
         let _ = scene.step_host_with(s, mut win, |s: State, mut v: ui.View<Msg>| {
             let solid = look(s, mut v)
-            assert solid.on_row(true).p == solid.p && solid.p == paint(s) && solid.low == solid.p.bg && solid.mid == solid.p.bg
+            assert solid.p == paint(s) && solid.low == solid.p.bg && solid.mid == solid.p.bg
             assert solid.wet() == solid.p.accent && solid.lit() == c(solid.p.accent)
-            assert solid.row_ink(false) == solid.p.selection
-            assert solid.on_row(true).accent == solid.pop
+            assert solid.blood == solid.p.selection
+            assert solid.on_row(true).accent == solid.text && solid.on_row(true).p.muted == solid.p.ink
             assert solid.line(0.08, LINE) == c(solid.p.divider)
             let glass = glass_look(s, Glazing { on: true, k: 1.0 }, 0.55, mut v)
             assert glass.p.muted == GLASS_MUTED[0] && glass.on_row(true).p.muted == glass.p.ink && glass.on_row(false).p.muted == glass.p.muted
             assert glass.wet() == linked(glass.p) && glass.lit() == c(glass.p.ink)
-            assert glass.row_ink(false) == glass.p.selection && glass.flat().mid == glass.p.bg
+            assert glass.blood == glass.p.selection && glass.flat().mid == glass.p.bg
         })
     }
 }

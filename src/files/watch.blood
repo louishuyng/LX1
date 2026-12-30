@@ -146,16 +146,18 @@ const GATHER_MS: i64 = 50
 const LISTEN_MS: i32 = 2000i32
 
 /// Listens while the feature is on. With it off, the thread sleeps and macOS tells it nothing.
-pub fn watch_files(home: str, on: std.sync.Channel<Vec<str>>, out: std.sync.Sink<Errand>) needs { std.sys.Fs, std.sys.Clock } {
+pub fn watch_files(home: str, on: std.sync.Channel<Errand>, out: std.sync.Sink<Errand>) needs { std.sys.Fs, std.sys.Clock } {
     while true {
-        let roots = on.recv() catch { std.sync.ChannelClosed => return }
+        let roots = heard_roots(on.recv() catch { std.sync.ChannelClosed => return })
         while roots.len() > 0 { roots = listen(home, roots, on, out) }
     }
 }
 
+fn heard_roots(errand: Errand) -> Vec<str> { if errand is .Start { roots, .. } { roots.clone() } else { [] } }
+
 /// Tells `out` in which folders below `roots` a name came or went, until `on` closes or names others, which
 /// it gives back. macOS is asked about home once; a folder elsewhere is compared when the panel opens.
-fn listen(home: str, roots: Vec<str>, on: std.sync.Channel<Vec<str>>, out: std.sync.Sink<Errand>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
+fn listen(home: str, roots: Vec<str>, on: std.sync.Channel<Errand>, out: std.sync.Sink<Errand>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } {
     let next: Vec<str> = []
     let h = std.sys.pal_watch_darwin_open() catch { std.sys.IoError { .. } => return [] }
     if std.sys.pal_watch_darwin_stream_open(h, home) is .Some(stream) {
@@ -163,7 +165,7 @@ fn listen(home: str, roots: Vec<str>, on: std.sync.Channel<Vec<str>>, out: std.s
         while true {
             if on.is_closed() { break }
             let other = false
-            while on.try_recv() is .Ok(roots) { next = roots; other = true }
+            while on.try_recv() is .Ok(errand) { next = heard_roots(errand); other = true }
             if other { break }
             let woken = std.sys.pal_watch_darwin_wait(h, LISTEN_MS) catch { std.sys.IoError { .. } => break }
             if !woken { continue }
@@ -222,7 +224,7 @@ test "a new file is found while the threads run, and nothing after they stop" {
         std.sys.Fs.create_dir(made) catch { std.sys.IoError { .. } => {} }
         let root = std.sys.pal_watch_darwin_canonical(made) ?? made
         let errands = std.sync.Channel.new<Errand>(8)
-        let listens = std.sync.Channel.new<Vec<str>>(2)
+        let listens = std.sync.Channel.new<Errand>(2)
         let answers = std.sync.Channel.new<Answer>(8)
         let ask = errands.sink()
         let news = errands.sink()
@@ -233,7 +235,7 @@ test "a new file is found while the threads run, and nothing after they stop" {
             let keeper = fork { keep_files(root, errands, reply) }
             let watcher = fork { watch_files(root, listens, news) }
             let _ = ask.send(.Start { roots: [root.clone()], leave: [] })
-            let _ = listens.send([root.clone()])
+            let _ = listens.send(.Start { roots: [root.clone()], leave: [] })
             std.sys.Clock.sleep(std.time.millis(400))
             put_empty(root, "fresh plan.txt")
             for i in 1..200u64 {

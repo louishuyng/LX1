@@ -1,0 +1,295 @@
+/// The settings are a window of macOS with tabs, beside the launcher. What its keys and clicks do.
+namespace muoi
+
+const TABS: [str; 6] = ["general", "look", "features", "shortcuts", "extensions", "AI account"]
+const TAB_LOOK: u64 = 1
+const TAB_FEATURES: u64 = 2
+const TAB_KEYS: u64 = 3
+const TAB_EXTENSIONS: u64 = 4
+/// The store's rows stand under the table while the page of an extension is open, so a click on one says so.
+const STORE_ROWS: u64 = 1000
+
+/// `Seen`: the size of the window, and whether it has the keyboard. `Key`: records the shortcut of a row in a table.
+/// `Choose`: gives a choice the value at a place.
+@derive(Copy, Eq)
+pub enum SettingsMsg { Boot, Seen(f32, f32, bool), Close, Tab(u64), Find, Hit(u64), Key(u64), Choose(u64, u64) }
+
+fn page_tab(page: Page) -> u64 {
+    match page {
+        .General => 0
+        .Look => TAB_LOOK
+        .Of(_) => TAB_FEATURES
+        .Keys => TAB_KEYS
+        .Store | .Ext(_) => TAB_EXTENSIONS
+        .Account => 5
+    }
+}
+
+fn tab_at(s: State) -> u64 { if open_page(s) is .Some(page) { page_tab(page) } else { 0 } }
+
+/// The pages in the table of the open tab, as places in `pages`; none on a tab without one.
+fn table_pages(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let tab = tab_at(s)
+    if tab != TAB_FEATURES && tab != TAB_EXTENSIONS { return out }
+    let all = pages(s, "")
+    for i in 0..all.len() { if all[i] != Page.Store && page_tab(all[i]) == tab { out.push(i) } }
+    out
+}
+
+fn open_settings(mut s: State) {
+    let old = s.settings
+    s.settings = Settings { open: true, front: true, raise: true, w: old.w, h: old.h, room: if old.open { old.room } else { Settings {}.room }, pages: new_slide(old.pages), items: new_slide(old.items), hits: new_slide(old.hits) }
+    s.menu = Menu {}
+    s.fonts.picking = false
+    s.note = ""
+    s.snips.sure = ""
+    s.store.sure = ""
+    s.cue = .Some(Cue.Turn)
+    if s.shown { s.done = true }
+}
+
+/// The launcher shows what the settings sent it for.
+fn land_from_settings(mut s: State) {
+    let .Some(item) = s.settings.then else { return }
+    s.settings.then = .None
+    if item is .ApiKey { open_key_page(mut s) }
+    if item is .FnNew { new_function(mut s) }
+    if item == Item.Taste(WINDOW) { open_size_editor(mut s) }
+}
+
+/// The launcher itself shows the size that is being set.
+fn size_launcher(mut s: State) { if in_settings(s) { leave_for(mut s, View.Open, .Some(Item.Taste(WINDOW))) } else { open_size_editor(mut s) } }
+
+/// From the launcher back to the settings that sent it, if they are still open.
+fn back_to_settings(mut s: State) {
+    if !s.settings.open { return }
+    s.settings.front = true
+    s.settings.raise = true
+    s.done = true
+}
+
+/// Straight to System Settings: the window stays, so there is nothing to explain in the launcher.
+fn ask_access(mut s: State) {
+    need_access(mut s, View.Settings, .None)
+    s.access.app = ""
+    s.access.step = AccessStep.Leaving
+}
+
+fn open_tab(mut s: State, tab: u64) {
+    if tab >= TABS.len { return }
+    clear_note(mut s)
+    s.menu = Menu {}
+    let all = pages(s, "")
+    let at = all.find_index(|p| p is .Ext(_) && tab == TAB_EXTENSIONS) ?? (all.find_index(|p| page_tab(p) == tab) ?? all.len())
+    if at == all.len() {
+        // Without the feature there is no page of an extension. Its switch is on the page of the feature.
+        show_folder(mut s, Page.Of(Feature.Extensions), Item.Leader)
+        s.note = "extensions are off, turn them on here"
+        return
+    }
+    go_page(mut s, at)
+    s.settings.tabs = true
+    s.settings.pages = new_slide(s.settings.pages)
+}
+
+/// Where the selected shortcut is on the page with all of them: its column, and its row there.
+fn key_place(s: State) -> (u64, u64) {
+    let left = s.settings.sel
+    let groups = page_groups(s, Page.Keys)
+    for k in 0..groups.len() {
+        if left < groups[k].items.len() { return (k, left) }
+        left -= groups[k].items.len()
+    }
+    (0, 0)
+}
+
+fn key_index(s: State, column: u64, row: u64) -> u64 {
+    let groups = page_groups(s, Page.Keys)
+    let at: u64 = 0
+    for k in 0..std.num.min<u64>(column, groups.len()) { at += groups[k].items.len() }
+    if column >= groups.len() { return s.settings.sel }
+    at + std.num.min<u64>(row, groups[column].items.len() - 1)
+}
+
+fn move_in_column(mut s: State, down: bool) {
+    let (column, row) = key_place(s)
+    if !down && row == 0 { s.settings.pane = false; s.settings.tabs = true; return }
+    s.settings.sel = key_index(s, column, if down { row + 1 } else { row - 1 })
+}
+
+fn change_column(mut s: State, right: bool) {
+    let (column, row) = key_place(s)
+    if right && column + 1 < page_groups(s, Page.Keys).len() { s.settings.sel = key_index(s, column + 1, row) }
+    if !right && column > 0 { s.settings.sel = key_index(s, column - 1, row) }
+}
+
+/// The row of the layout that the selected setting is in: on the page with all shortcuts one row holds three.
+fn item_seat(s: State) -> u64 { if tab_at(s) == TAB_KEYS { key_place(s).1 } else { s.settings.sel } }
+
+/// Scrolls no further than it takes to show what is selected.
+fn reveal_setting(mut s: State) {
+    let rows = table_pages(s)
+    if rows.find_index(|i| i == s.settings.page) is .Some(at) { reveal_row(mut s.settings.pages, page_lay(s), at) }
+    if s.settings.pane { reveal_row(mut s.settings.items, item_lay(s), item_seat(s)) }
+    if s.settings.found.len() > 0 { reveal_row(mut s.settings.hits, hit_lay(s), s.settings.hit) }
+}
+
+fn find_setting(mut s: State, move q: str) {
+    clear_note(mut s)
+    s.settings.finding = true
+    s.settings.found = find_settings(s, q)
+    s.settings.query = move q
+    s.settings.hit = 0
+    s.settings.hits = new_slide(s.settings.hits)
+}
+
+fn end_search(mut s: State) {
+    s.settings.finding = false
+    s.settings.query = ""
+    s.settings.found = []
+    s.settings.hit = 0
+}
+
+fn take_hit(mut s: State, i: u64) {
+    if i >= s.settings.found.len() { return }
+    let hit = s.settings.found[i]
+    end_search(mut s)
+    let all = pages(s, "")
+    let .Some(at) = all.find_index(|p| p == hit.page) else { return }
+    if hit.item is .Some(item) { show_folder(mut s, hit.page, item) } else { show_setting_page(mut s, at) }
+}
+
+/// Opens page `i` with its row of the table selected, or its own first row when it is in none.
+fn show_setting_page(mut s: State, i: u64) {
+    go_page(mut s, i)
+    if table_pages(s).contains(i) { reveal_setting(mut s) } else { leave_tabs(mut s); s.settings.pane = open_items(s).len() > 0 }
+}
+
+fn on_settings(mut s: State, msg: SettingsMsg, mut cmds: ui.Cmds<Msg>) {
+    if !s.settings.open { return }
+    match msg {
+        .Boot => {}
+        .Seen(w, h, front) => {
+            let resized = s.settings.w != w || s.settings.h != h
+            s.settings.w = w
+            s.settings.h = h
+            if resized { reveal_setting(mut s) }
+            if !front && s.settings.front { s.settings.recording = false; if s.menu.open { s.menu = Menu {} } }
+            s.settings.front = front
+            if !front { return }
+        }
+        .Close => { close_settings(mut s); return }
+        .Tab(tab) => { end_search(mut s); if s.fonts.picking { close_fonts(mut s, true) }; open_tab(mut s, tab) }
+        .Find => { s.settings.finding = true; s.settings.recording = false }
+        .Hit(i) => take_hit(mut s, i)
+        .Choose(i, at) => {
+            end_search(mut s)
+            enter_page(mut s, true)
+            s.settings.sel = open_items(s).find_index(|item| item == Item.Choice(i)) ?? 0
+            set_choice(mut s, i, choice_values(i)[at])
+        }
+        .Key(i) => {
+            end_search(mut s)
+            go_page(mut s, i)
+            let items = open_items(s)
+            let at: Option<u64> = match open_page(s) {
+                .Some(.Of(f)) => items.find_index(|item| item == Item.Key(feature_keys(f)[0]))
+                .Some(.Ext(_)) => items.find_index(|item| item == Item.ExtKey)
+                _ => .None
+            }
+            if at is .Some(sel) {
+                s.settings.pane = true
+                s.settings.sel = sel
+                change_setting(mut s, mut cmds)
+            }
+        }
+    }
+    focus_view(s, mut cmds)
+}
+
+/// The message of a key or a click in the window. False for what is not its own.
+fn act_settings(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        .Query(q) => { if s.fonts.picking { search_font(mut s, q.clone()) } else { find_setting(mut s, q.clone()) }; return true }
+        .Up | .Down => {
+            let down = msg is .Down
+            if s.menu.open { move_menu(mut s, down) } else if s.fonts.picking { select_font(mut s, if down { s.fonts.sel + 1 } else { step(s.fonts.sel, false, 1) }) }
+            else if s.settings.query.len() > 0 { s.settings.hit = step(s.settings.hit, down, s.settings.found.len()) }
+            else { s.settings.finding = false; move_setting(mut s, down) }
+        }
+        .Left | .Right => if !s.menu.open && !s.fonts.picking && s.settings.query.len() == 0 { sideways(mut s, msg is .Right) }
+        .Open => if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if s.fonts.picking { close_fonts(mut s, true) }
+            else if s.settings.query.len() > 0 { take_hit(mut s, s.settings.hit) } else { s.settings.finding = false; change_setting(mut s, mut cmds) }
+        .Escape => if s.menu.open { leave_menu(mut s) } else if s.fonts.picking { close_fonts(mut s, false) }
+            else if s.settings.query.len() > 0 { end_search(mut s) } else { close_settings(mut s); return true }
+        .Erase => if !s.menu.open && can_reset(s) { reset_key(mut s) }
+        .Complete => if s.fonts.picking { all_or_fixed(mut s) }
+        .Record(chord) => record(mut s, chord, mut cmds)
+        .Hold(mods) => hold(mut s, mods)
+        .Wheel(x, by, notched) => { wheel_settings(mut s, x, by, notched, mut cmds); return true }
+        .Settle(turns) => { settle(mut s, turns); return true }
+        .Find(text) => { find_action(mut s, text.clone()); return true }
+        .MenuPick(i) => pick_menu(mut s, i, mut cmds)
+        .PickPage(i) => { end_search(mut s); s.settings.recording = false; clear_note(mut s); s.menu = Menu {}; go_page(mut s, i); if is_narrow(s) { enter_page(mut s, true) } }
+        .Flip(f) => {
+            end_search(mut s)
+            s.settings.recording = false
+            if pages(s, "").find_index(|p| p == Page.Of(f)) is .Some(i) { go_page(mut s, i) }
+            toggle_feature(mut s, f)
+        }
+        .Ext(.Flip(k)) => if k < s.ext.list.len() {
+            end_search(mut s)
+            if pages(s, "").find_index(|p| p == Page.Ext(k)) is .Some(i) { go_page(mut s, i) }
+            flip_ext(mut s, s.ext.list[k].id)
+        }
+        .PickItem(at, click) => {
+            end_search(mut s)
+            s.settings.recording = false
+            if at >= STORE_ROWS { show_store(mut s) }
+            enter_page(mut s, true)
+            s.settings.sel = at % STORE_ROWS
+            match click {
+                .Focus => {}
+                .Activate => change_setting(mut s, mut cmds)
+                .Previous | .Next => sideways(mut s, click == ItemClick.Next)
+            }
+        }
+        .Wear(i, at) => {
+            s.settings.tabs = false
+            s.settings.pane = true
+            s.settings.sel = taste_row(s, i)
+            wear(mut s, i, at)
+        }
+        .PickFont(i) => if i == s.fonts.sel { close_fonts(mut s, true) } else { select_font(mut s, i) }
+        .Press(key) => if press_of(s, key) is .Some(m) { act(mut s, m.clone(), mut cmds) }
+        .OpenNth(_) | .Menu => {}
+        // A click on this window while the launcher was over it.
+        .Focus(false) => if s.shown { s.done = true }
+        _ => return false
+    }
+    focus_view(s, mut cmds)
+    true
+}
+
+/// Scrolls what the pointer is over, `x` points from the left edge of the window.
+fn wheel_settings(mut s: State, x: f32, by: f32, notched: bool, mut cmds: ui.Cmds<Msg>) {
+    if s.settings.recording { return }
+    if s.menu.open { turn(mut s.menu.slide, menu_lay(s), by, notched); s.menu.sel = row_in_sight(s.menu.slide, menu_lay(s), s.menu.sel) }
+    else if s.fonts.picking { turn(mut s.fonts.slide, font_lay(s), by, notched) }
+    else if s.settings.found.len() > 0 { turn(mut s.settings.hits, hit_lay(s), by, notched); s.settings.hit = row_in_sight(s.settings.hits, hit_lay(s), s.settings.hit) }
+    else if table_pages(s).len() > 0 && (if is_narrow(s) { !s.settings.pane } else { x < table_w(s) }) { turn(mut s.settings.pages, page_lay(s), by, notched) }
+    else {
+        let l = item_lay(s)
+        turn(mut s.settings.items, l, by, notched)
+        if s.settings.pane && tab_at(s) != TAB_KEYS { s.settings.sel = row_in_sight(s.settings.items, l, s.settings.sel) }
+    }
+    s.turns += 1
+    cmds.after(std.time.millis(SETTLE_WAIT_MS), .Settle(s.turns))
+}
+
+fn settle_settings(mut s: State) {
+    s.settings.pages.at = page_lay(s).nearest_stop(s.settings.pages.at)
+    s.settings.items.at = item_lay(s).nearest_stop(s.settings.items.at)
+    s.settings.hits.at = hit_lay(s).nearest_stop(s.settings.hits.at)
+}

@@ -40,6 +40,7 @@ flowchart TD
 | File | What it holds |
 |---|---|
 | `state.blood`, `moves.blood` | All that Muỗi knows and every message, and what each message changes |
+| `leave.blood` | What a screen lets go of when it is left, and freeing pictures in the main loop |
 | `panel.blood`, `bars.blood`, `rows.blood` | Drawing the panel, its search bar and footer, and the rows of the main list |
 | `frame.blood`, `tall_list.blood` | How the window is divided into a list and a detail, and the list of tall rows |
 | `wheel.blood` | Which list the wheel turns, and which row the keys are on |
@@ -79,7 +80,8 @@ flowchart TD
 | `look.blood`, `taste.blood` | The colours, font and sizes of a frame, and the themes and sizes the user picks from |
 | `glass.blood` | Every number of the glass look, the background of a window, and the test that its words can be read over any page |
 | `scroll.blood` | How every list scrolls, and which rows show |
-| `flood.blood`, `drop.blood` | The shared row highlight and its static Rails marker |
+| `flood.blood` | The selected row, for every list, menu and form. On glass, `app/RowGlass.m` puts a glass of macOS under it |
+| `drop.blood` | The Rails mark and the drop before a message |
 | `keycaps.blood`, `controls.blood` | The one look of a key and of a button, and the switches and choices of settings |
 | `prose.blood` | Drawing Markdown: the lines of an answer and the boxes around code |
 | `icons.blood`, `icon_art.blood` | Razor feature icons, drawn in the theme’s accent |
@@ -102,11 +104,13 @@ flowchart TD
 
 | File | What it holds |
 |---|---|
+| `brush.blood` | Drawing a row of text into pixels on any thread |
 | `mac.blood`, `processes.blood` | Calls to AppKit and Carbon, and what the kernel says about processes |
 | `pasteboard.blood`, `selection.blood` | Reading and writing the macOS clipboard, and the selected text of the app behind |
 | `keychain.blood`, `transport.blood` | Keeping tokens, and HTTPS through `curl` |
 | `own_files.blood` | The folders Muỗi keeps its own files in, which only this user can open |
 | `web.blood`, `signed.blood` | Downloads through `curl`, and what a key of the maker signed |
+| `login.blood` | Whether macOS starts Muỗi at login, and whether this start came from it |
 | `heard_keys.blood` | The one file that hears keys pressed in other apps, only while filling in is on. It listens and cannot hold a key back |
 
 ### Features
@@ -114,7 +118,8 @@ flowchart TD
 | File | What it holds |
 |---|---|
 | `clipboard/clipboard.blood`, `clips.blood` | The clipboard view, and its history on disk |
-| `emoji/emoji.blood`, `emoji_page.blood`, `emoji_motion.blood` | A worker loads the bundled catalogue, filters it by macOS version, and searches it in English and Vietnamese. The page keeps the grid, admits one new glyph per turn, and queues clipboard work for the main loop |
+| `emoji/emoji.blood`, `emoji_page.blood`, `emoji_motion.blood` | A worker loads the bundled catalogue, filters it by macOS version, and searches it in English and Vietnamese. The page keeps the grid and queues clipboard work for the main loop |
+| `emoji/emoji_pictures.blood` | The rows of the grid as pictures. The worker draws those in sight with its answer, then six more on each side, and the main loop only uploads them |
 | `monitor/monitor.blood`, `usage.blood` | The activity monitor, and reading CPU, memory and disk |
 | `files/files.blood` | File results in the main list: asking for them, how many stay, where they go, what a row says |
 | `files/where.blood` | The question where Muỗi may look, the folders the user chose, and the *files* page in settings |
@@ -147,8 +152,10 @@ flowchart TD
 | `extensions/store_tool.blood`, `store_files.blood`, `store_rules.blood`, `store_pack.blood` | The tool of the store, which is a program of its own: checks an extension against the rules, packs them all and signs the list |
 | `functions/functions.blood`, `fn_page.blood` | The open function: its question, form and result, what each key does, its shortcuts, and how it looks |
 | `functions/fn_files.blood`, `fn_run.blood`, `fn_text.blood` | The folder of scripts and their headers, the thread that runs them and reads what they print, and that text as rows |
-| `settings/settings.blood`, `settings_page.blood`, `keyboard.blood` | What the settings hold, how they look, and the keyboard shown while you record a shortcut |
-| `settings/appearance.blood`, `fonts.blood` | The controls and the preview of the look page, and the font list |
+| `settings/settings.blood`, `settings_page.blood`, `keyboard.blood` | What the settings hold, how a row looks, and the keyboard shown under the shortcuts |
+| `settings/settings_window.blood`, `settings_moves.blood` | The settings window: its tabs, search, tables and footer, and what its keys and clicks do |
+| `settings/settings_form.blood`, `settings_art.blood` | The pages about Muỗi itself as forms, and the pictures of the window, which go when it closes |
+| `settings/appearance.blood`, `fonts.blood`, `window_size.blood` | The preview of the look page, the font list, and sizing the launcher |
 | `update/update.blood`, `update_run.blood` | When Muỗi looks for a new version, and the thread that gets it, proves it and trades the two apps |
 | `update/release.blood`, `sign.blood` | The signed file that names a version, and the maker's tool that signs it, which is a program of its own |
 | `update/news.blood` | The page with what a version brought, and a moving picture of each thing |
@@ -156,6 +163,7 @@ flowchart TD
 ## Rules worth knowing
 
 - **A shortcut with ⌥ alone is registered system-wide while the panel shows.** An input method would otherwise turn ⌥M into `µ`.
+- **What a screen loads goes when the screen goes.** See [Memory](#memory).
 - **Saved names never change.** `feature_id`, `choice_id`, `action_id` and `taste_id` are keys in the user's settings.
 - **Colours and sizes come from `Look`.** A fixed colour breaks the light theme, and a fixed height breaks 18 pt text.
 - **Apply the new look directly.** The page changes `taste`. The main loop calls `change_look` to update `worn` and the panel geometry.
@@ -182,8 +190,42 @@ flowchart TD
 - **All snippets together hold up to 8 MB.** The main loop copies them for each save, so `SNIPPETS_SIZE` is what keeps that turn short.
 - **A snippet looks up at most 20 different values.** Each copy, date or id is work in the turn that pastes, so `MOST_VALUES` limits them, and the same date is written once.
 - **A paste that waits is for one app.** A snippet with `{selection}` is dropped when the panel opens again or another app comes to the front.
+- **Emoji are drawn by the worker, not by the renderer.** The first drawing of an emoji takes macOS about 0.3 ms, and the renderer has room for about 300 of them before it starts over. A row comes as one picture instead, with the same pixels. Symbols stay text, because they have the colour of the theme.
 - **A picture belongs to one window.** The floating note has its own copies of the key signs, uploaded with `upload_to`.
 - **A talk with the AI is never written to disk.** `forget_chat` drops it when the panel closes.
 - **The original text is on disk before Muỗi pastes over it.** See `keep_last` in `improve.blood`.
 - **Settings live in the app's defaults,** under `dev.louishuyng.muoi`. Append new IDs to the tables. [ADR 4](adr/0004-keep-new-settings-separate.md) explains why the new entries stay out of the lists that 1.1.4 replaces.
 - **`SIGUSR1` shows or hides the panel.** Use it to open Muỗi from another tool: `pkill -USR1 -x Muoi`.
+
+## Memory
+
+Muỗi runs all day with its windows closed, so what stays in memory stays for hours. The rule is short: **what a screen loads for itself goes when the user leaves the screen,** by <kbd>Esc</kbd>, by a shortcut that opens a different screen, or by closing the panel.
+
+```mermaid
+flowchart LR
+  A[Screen is open] -->|a different screen| B[leave_view]
+  A -->|the panel closes| C[rest_panel] --> B
+  B -->|text and lists| D[Dropped at once]
+  B -->|pictures| E[loosen] -->|main loop| F[free_loose]
+```
+
+*A handler cannot free a picture, because that calls macOS. It puts the picture in `s.loose`, and the main loop frees it.*
+
+`leave_view` and `rest_panel` are in [`src/panel/leave.blood`](../src/panel/leave.blood). Windows of their own, such as Settings and a floating note, free what they hold when they close.
+
+These stay on purpose, and each has a limit:
+
+| What stays | Why | Until |
+|---|---|---|
+| Apps, file names, clips, note texts, links and snippets | The search answers from memory | The feature is turned off, or the item is deleted |
+| A conversation in *ask* | You can look something up and come back | The panel closes |
+| A form you changed and did not save | It would lose what you typed | You save or discard it |
+| Output of a function you have not looked at, up to 1 MiB for each function | You left while it ran | You looked at it and left |
+| The window of a floating note | A note that opens again at once | 10 seconds after it closes |
+| Up to 16 app icons in colour | The next opening shows them at once | A newer icon takes the place |
+
+### How it is proved
+
+[`leave_tests.blood`](../src/panel/leave_tests.blood) holds the rule as a small model: which screen is open, whether it loaded something, whether Settings is open. `verify`, the model checker that comes with Blood, visits **every** state that model can reach. Then it takes each step in the real `State` and compares. It also counts each picture that is made and freed. A test of one path can miss a screen. This one cannot, because `next_view`, `held_in` and `fill` match every `View`: a new screen does not compile until they say what it holds.
+
+The proof sees what is in `State`. It does not see memory that macOS or Metal keeps for a window. For that, `make rest` opens and leaves the screens of the real app 45 times and compares its memory after round 25 with its memory after round 45. The hidden app then takes more than right after a start, because macOS keeps freed blocks for the next use. That part levels off. Memory that a screen forgets does not.

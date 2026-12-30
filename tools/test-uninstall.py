@@ -1,6 +1,8 @@
 """Compile with the fixture-only sink. Never launch the production binary."""
 from pathlib import Path
+import os
 import plistlib
+import stat
 import subprocess
 import tempfile
 
@@ -32,45 +34,66 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out.endswith(b"\n") and out.count(b"\n") == 1
         return out[:-1].decode()
 
-    def scan():
-        status, token, size, *sizes, bundle = call("scan", app).split("\t")
+    def scan(mode=""):
+        status, token, size, *sizes, bundle = call("scan", app, mode=mode).split("\t")
         assert bundle == identifier
         assert status == "ok" and len(token) == 64
         assert int(size) == 4 + info.stat().st_size
         return token, list(map(int, sizes))
 
-    for name in ("dev.louishuyng.muoi", "com.apple.fake", "../x", "group.example.shared", "a..b"):
+    def alone(mode=""):
+        """Muỗi may move this app and offers none of its files."""
+        status, token, _, *sizes, bundle = call("scan", app, mode=mode).split("\t")
+        assert (status, sizes, bundle) == ("ok", ["-1"] * 5, "")
+        return token
+
+    metadata("dev.louishuyng.muoi")
+    assert call("scan", app) == "denied"
+    for name in ("com.apple.fake", "../x", "group.example.shared", "a..b"):
         metadata(name)
-        assert call("scan", app) == "denied"
+        alone()
     metadata(identifier)
     for path in ("Applications/Example.app", str(apps) + "/../Applications/Example.app", root):
         assert call("scan", path) == "denied"
     assert call("scan", app, mode="running") == "running"
+    # Quitting only asks. The review starts once the app has gone.
+    assert call("scan", app, mode="open") == "running"
+    assert call("quit", app, mode="open").startswith("ok\t")
+    assert call("quit", app, mode="running") == "running"
+    assert app.exists()
     duplicate = apps / "Duplicate.app/Contents"
     duplicate.mkdir(parents=True)
     (duplicate / "Info.plist").write_bytes(info.read_bytes())
-    assert call("scan", app) == "denied"
+    assert scan()[1] == [-1] * 5
     duplicate.parent.rename(root / "unused")
     vendor = apps / "Vendor"
     vendor.mkdir()
     nested = vendor / "Another.app"
     (root / "unused").rename(nested)
     vendor.joinpath("loop").symlink_to(apps)
-    assert call("scan", app) == "denied"
+    assert scan()[1] == [-1] * 5
     nested.rename(root / "unused")
     nested.mkdir()
     assert scan()[1] == [-1] * 5
     (nested / "Contents").symlink_to(contents)
-    assert call("scan", app) == "denied"
+    assert scan()[1] == [-1] * 5
     (nested / "Contents").unlink()
     nested.rmdir()
-    assert call("scan", app, mode="registered") == "denied"
-    assert call("move", app, scan()[0], "0", mode="stagedRegistered") == "denied"
+    apps.chmod(0o500)
+    assert call("move", app, scan()[0], "0") == "blocked"
+    apps.chmod(0o000)
+    assert call("scan", app) == "blocked"
+    apps.chmod(0o700)
     assert app.exists() and not (root / "sink0").exists()
     for target in (app, info, executable):
         original = target.rename(root / "original")
         target.symlink_to(original)
-        assert call("scan", app) == "denied"
+        if target == app:
+            assert call("scan", app) == "denied"
+            os.chflags(app, stat.UF_HIDDEN, follow_symlinks=False)
+            assert call("scan", app, mode="system") == "protected"
+        else:
+            alone()
         target.unlink()
         original.rename(target)
     versions = contents / "Frameworks/Test.framework/Versions"
@@ -108,14 +131,74 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sizes == [-1] * 5
     assert call("move", app, token, "1") == "changed"
     assert call("move", app, limited, "1") == "changed"
-    assert call("scan", app, mode="registered") == "denied"
-    (root / "unused").rename(nested)
-    assert call("scan", app) == "denied"
-    nested.rename(root / "unused")
     assert call("move", app, limited, "0") == "ok"
     assert incomplete.exists() and all(p.exists() for p in items)
     (root / "sink0").rename(app)
     incomplete.rmdir()
+    token, sizes = scan()
+    assert sizes == [0, 1, 2, 3, 4]
+    # Two apps can share one identifier. Remove the reviewed one and keep the data of both.
+    assert scan("registered")[1] == [-1] * 5
+    assert call("move", app, token, "1", mode="stagedRegistered") == "changed"
+    assert app.exists() and not (root / "sink0").exists()
+    for twin in (apps / "Twin.app", nested):
+        (root / "unused").rename(twin)
+        for mode in ("", "twinRunning"):
+            limited, sizes = scan(mode)
+            assert sizes == [-1] * 5
+            assert call("move", app, token, "1", mode=mode) == "changed"
+            assert call("move", app, limited, "1", mode=mode) == "changed"
+            assert app.exists()
+            assert call("move", app, limited, "0", mode=mode) == "ok"
+            assert not app.exists() and twin.exists() and all(p.exists() for p in items)
+            (root / "sink0").rename(app)
+        # macOS may run a quarantined app from a path of its own.
+        for mode in ("running", "translocated"):
+            assert call("move", app, limited, "0", mode=mode) == "running"
+        twin.rename(root / "unused")
+    assert scan()[1] == [0, 1, 2, 3, 4]
+    # What is odd inside an app never stops its removal. Only its files stay.
+    metadata("com.apple.fake")
+    assert call("move", app, alone(), "0") == "ok"
+    (root / "sink0").rename(app)
+    info.rename(root / "info")
+    assert call("scan", app, mode="running") == "running"
+    assert call("move", app, alone(), "0") == "ok"
+    (root / "sink0").rename(app)
+    (root / "info").unlink()
+    metadata(identifier)
+    odd = contents / "odd"
+    odd.mkdir()
+    (odd / "file").write_bytes(b"")
+    (odd / "file").chmod(0o666)
+    (odd / "hard").hardlink_to(odd / "file")
+    (odd / "closed").mkdir()
+    (odd / "closed").chmod(0o000)
+    odd.chmod(0o777)
+    assert scan()[1] == [0, 1, 2, 3, 4]
+    assert call("move", app, scan()[0], "0") == "ok"
+    (root / "sink0").rename(app)
+    (odd / "closed").chmod(0o700)
+    odd.rename(root / "odd")
+    app.rename(vendor / app.name)
+    inside = vendor / app.name
+    assert call("scan", inside).startswith("ok\t")
+    inside.rename(app)
+    # Finder asks for a password when this user may not move the app.
+    app.chmod(0o500)
+    token = scan()[0]
+    for mode, answer in (("cancel", "cancelled"), ("noFinder", "blocked"), ("running", "running")):
+        assert call("move", app, token, "2", mode=mode) == answer
+        assert app.exists() and cache.exists() and not (root / "sink0").exists()
+    assert call("move", app, token, "2", mode="swapFinder") == "partial"
+    assert cache.exists() and not app.exists()
+    (root / "sink0").rename(root / "swapped")
+    (root / "original0").rename(app)
+    app.chmod(0o500)
+    assert call("move", app, scan()[0], "2") == "ok"
+    assert not app.exists() and not cache.exists() and support.exists()
+    (root / "sink0").rename(app)
+    (root / "sink2").rename(cache)
     assert scan()[1] == [0, 1, 2, 3, 4]
     def app_only():
         status, review, _, *sizes, bundle = call("scan", app, mode="verify").split("\t")

@@ -1,0 +1,178 @@
+/// How the settings window behaves: its tabs, its table, its search, and when it opens and closes.
+namespace muoi
+
+/// The middle of a tab.
+fn tab_x(s: State, tab: u64) -> f32 { (s.settings.w - TAB_W * TABS.len.to_f32()) / 2.0 + (tab.to_f32() + 0.5) * TAB_W }
+
+/// The middle of a row in the table.
+fn table_y(s: State, at: u64) -> f32 { TITLE_BAR + tabs_h(s) + 1.0 + std.f32.round(TABLE_HEAD * zoom(s)) + (at.to_f32() + 0.5) * page_lay(s).row }
+
+test "a click on a tab opens it, and the arrows go around" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        open_view(mut s, View.Settings)
+        let sh = ui.Window.headless(.Dark)
+        let w = settings_scene(s, mut sh)
+        for tab in [3u64, 1, 5, 2, 4, 0] {
+            click_setting(mut sh, mut w, mut s, tab_x(s, tab), TITLE_BAR + 30.0)
+            assert tab_at(s) == tab && s.settings.tabs
+        }
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Left, mut cmds)
+        assert tab_at(s) == 5
+        on(mut s, .Right, mut cmds)
+        assert tab_at(s) == 0
+    }
+}
+
+test "in the table a name selects, a switch switches and a shortcut records" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        open_view(mut s, View.Settings)
+        show_folder(mut s, Page.Of(Feature.Monitor), Item.Leader)
+        let sh = ui.Window.headless(.Dark)
+        let w = settings_scene(s, mut sh)
+        let at = table_pages(s).find_index(|i| pages(s, "")[i] == Page.Of(Feature.Notes)) ?? 0
+        let was = s.features.clone()
+        let y = table_y(s, at)
+        click_setting(mut sh, mut w, mut s, 90.0, y)
+        assert open_page(s) == .Some(Page.Of(Feature.Notes)) && s.features == was && !s.settings.recording
+        let end = table_w(s)
+        click_setting(mut sh, mut w, mut s, end - SWITCH_COL / 2.0, y)
+        assert !s.features.contains(Feature.Notes) && s.prefs_changed
+        click_setting(mut sh, mut w, mut s, end - SWITCH_COL / 2.0, y)
+        assert s.features.contains(Feature.Notes)
+        click_setting(mut sh, mut w, mut s, end - SWITCH_COL - KEY_COL + 30.0, y)
+        assert s.settings.recording && open_item(s) == .Some(Item.Key(feature_keys(Feature.Notes)[0]))
+    }
+}
+
+test "the search shows what it found, and Escape clears it before it closes the window" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        open_view(mut s, View.Settings)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Settings(.Find), mut cmds)
+        on(mut s, .Query("vim"), mut cmds)
+        assert open_page(s) == .Some(Page.General) && s.settings.found.len() == 2
+        on(mut s, .Escape, mut cmds)
+        assert s.settings.open && s.settings.query == ""
+        on(mut s, .Query("vim"), mut cmds)
+        let sh = ui.Window.headless(.Dark)
+        let w = settings_scene(s, mut sh)
+        click_setting(mut sh, mut w, mut s, s.settings.w - 200.0, TITLE_BAR + 10.0)
+        assert open_page(s) == .Some(Page.Of(Feature.Notes)) && open_item(s) == .Some(Item.Choice(NOTE_VIM)) && !note_vim_on(s)
+        on(mut s, .Escape, mut cmds)
+        assert !s.settings.open
+    }
+}
+
+test "the settings window exists only while it is open, and stays when it loses the keyboard" {
+    provide { Mac, Board, ui.WindowHost } {
+        let s = test_state([])
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        assert r.next(mut s, shell, draw, on) && !r.is_open(Win.Settings)
+        open_view(mut s, View.Settings)
+        let _ = run_settings(mut s, mut r)
+        assert s.settings.room.w > 0.0 && r.next(mut s, shell, draw, on) && r.is_open(Win.Settings)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Settings(.Seen(s.settings.w, s.settings.h, false)), mut cmds)
+        assert s.settings.open && !in_settings(s)
+        open_view(mut s, View.Settings)
+        assert r.next(mut s, shell, draw, on) && r.is_open(Win.Settings) && in_settings(s)
+        on(mut s, .Settings(.Close), mut cmds)
+        assert r.next(mut s, shell, draw, on) && !r.is_open(Win.Settings)
+    }
+}
+
+test "every tab has room at each text size, in the smallest window and on a small display" {
+    let s = test_state([])
+    open_view(mut s, View.Settings)
+    for room in [ui.Rect { x: 0.0, y: 0.0, w: 1728.0, h: 1000.0 }, ui.Rect { x: 0.0, y: 0.0, w: 1024.0, h: 700.0 }] {
+        for pt in SIZES {
+            s.taste.size = pt
+            let frame = settings_frame(room, zoom(s))
+            let least = settings_min(room, zoom(s))
+            assert frame.x >= 0.0 && frame.x + frame.w <= room.w && frame.y >= 0.0 && frame.y + frame.h <= room.h
+            assert least.w <= frame.w && least.h <= frame.h
+            for size in [(frame.w, frame.h), (least.w, least.h)] {
+                s.settings.w = size.0
+                s.settings.h = size.1
+                assert room.w < 1100.0 || !is_narrow(s)
+                assert table_w(s) - (KEY_COL + SWITCH_COL) * zoom(s) >= 180.0 * zoom(s)
+                assert TAB_W * TABS.len.to_f32() <= s.settings.w
+                for tab in 0..TABS.len {
+                    open_tab(mut s, tab)
+                    let l = item_lay(s)
+                    assert l.h >= l.row
+                    if table_pages(s).len() > 0 { assert page_lay(s).h >= page_lay(s).row }
+                }
+            }
+        }
+    }
+}
+
+test "in a window too narrow for both, a click on a row opens its details and its tab brings the table back" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        open_view(mut s, View.Settings)
+        s.settings.w = 700.0
+        open_tab(mut s, TAB_FEATURES)
+        assert is_narrow(s)
+        let sh = ui.Window.headless(.Dark)
+        let w = settings_scene(s, mut sh)
+        click_setting(mut sh, mut w, mut s, 90.0, table_y(s, 2))
+        assert s.settings.pane && open_page(s) == .Some(Page.Of(Feature.Monitor))
+        click_setting(mut sh, mut w, mut s, tab_x(s, TAB_FEATURES), TITLE_BAR + 30.0)
+        assert !s.settings.pane
+    }
+}
+
+test "the preview of the look shines when Glow is on, and only on glass" {
+    provide { ui.WindowHost } {
+        let s = test_state(["Music", "Mail"])
+        s.reduced = true
+        open_view(mut s, View.Settings)
+        show_folder(mut s, Page.Look, Item.Taste(GLASS_GLOW))
+        // Beside the frame of the preview, in the room that Glow has.
+        let x = std.f32.floor((s.settings.w - page_w(s)) / 2.0) + HALO - 2.0
+        let y = s.settings.h - settings_foot_h(s) - 80.0
+        s.taste.solid = false
+        let off = settings_pixel(s, x, y)
+        let inside = settings_pixel(s, x + 8.0, y)
+        s.taste.glow = true
+        assert settings_pixel(s, x, y) != off && settings_pixel(s, x + 8.0, y) == inside
+        s.taste.solid = true
+        assert settings_pixel(s, x, y) == off
+    }
+}
+
+fn settings_pixel(s: State, x: f32, y: f32) -> [u8; 4] needs { ui.WindowHost } { window_pixel(s, true, x, y) }
+
+test "an open extension page and a search follow the extension when the list changes behind the window" {
+    let s = test_state([])
+    open_view(mut s, View.Settings)
+    let b = Extension { id: "b", title: "Tides", dir: "/x/b" }
+    s.ext.list = [b.clone()]
+    show_ext_page(mut s, "b")
+    // The launcher is in front while it reads the folder again.
+    s.settings.front = false
+    hear_extension(mut s, .Found([Extension { id: "a", title: "Lamps", dir: "/x/a" }, b.clone()]))
+    assert open_page(s) == .Some(Page.Ext(1)) && open_ext(s) == "b"
+    find_setting(mut s, "tides")
+    assert s.settings.found[0].page == Page.Ext(1)
+    hear_extension(mut s, .Found([]))
+    for hit in s.settings.found { assert page_name(s, hit.page) != "" }
+}
+
+test "with extensions off, the arrows go past their tab" {
+    let s = test_state([])
+    open_view(mut s, View.Settings)
+    s.features.retain(|f| f != Feature.Extensions)
+    open_tab(mut s, TAB_KEYS)
+    sideways(mut s, true)
+    assert s.settings.tabs && open_page(s) == .Some(Page.Account)
+    sideways(mut s, false)
+    assert s.settings.tabs && tab_at(s) == TAB_KEYS
+}

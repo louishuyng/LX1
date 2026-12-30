@@ -1,0 +1,204 @@
+/// Proves that a screen keeps nothing once it is left: `verify` walks every state of the model below, then takes
+/// the same steps in the real `State` and compares. A new view does not compile until `held_in` knows it.
+namespace muoi
+
+/// `filled`: the open view loaded something. `talk`: a conversation of Ask, which lasts until the panel closes.
+/// `found`: the settings window is open and its search found something. `left`: something of a view that is not
+/// open, or a picture that nobody will free.
+@derive(Copy, Eq, Hash)
+struct Rest { view: u64, shown: bool = false, filled: bool = false, talk: bool = false, settings: bool = false, found: bool = false, left: bool = false }
+
+/// `Go`: from the panel or from a shortcut while it is hidden.
+@derive(Copy, Eq)
+enum Way { Go(u64), Fill, Hide, OpenSettings, Find, CloseSettings }
+
+/// Every view once, in the order of `View`.
+fn next_view(view: View) -> Option<View> {
+    match view {
+        .Open => .Some(.Monitor), .Monitor => .Some(.Clipboard), .Clipboard => .Some(.Emoji), .Emoji => .Some(.Improve)
+        .Improve => .Some(.Ask), .Ask => .Some(.Notes), .Notes => .Some(.Links), .Links => .Some(.Snippets)
+        .Snippets => .Some(.Functions), .Functions => .Some(.Extensions), .Extensions => .Some(.Store), .Store => .Some(.News)
+        .News => .Some(.Import), .Import => .Some(.Files), .Files => .Some(.Translate)
+        // The settings have a window of their own.
+        .Translate | .Settings => .None
+    }
+}
+
+fn every_view() -> Vec<View> {
+    let out = [View.Open]
+    while next_view(out[out.len() - 1]) is .Some(view) { out.push(view) }
+    out
+}
+
+/// How much of what belongs to `view` is in memory. What stays on purpose is not here: the lists that the search
+/// needs, a form that was changed and not saved, and output that the user has not seen.
+fn held_in(s: State, view: View) -> u64 {
+    match view {
+        .Open => s.query.len()
+        .Monitor => s.monitor.usage.len() + s.monitor.trails.len()
+        .Clipboard => s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 })
+        .Emoji => s.emoji.fields.len() + s.emoji.lines.len() + s.emoji.pictures.len()
+        .Improve => s.improve.old.len() + s.improve.new.len() + s.improve.marks.len()
+        .Ask => 0
+        .Notes => s.notes.page.id
+        .Links => if s.links.form is .Some(_) { 1 } else { 0 }
+        .Snippets => if s.snips.form is .Some(_) { 1 } else { 0 }
+        .Functions => {
+            let n = s.fns.values.len() + s.fns.made.text.len()
+            for run in s.fns.runs { n += run.page.text.len() }
+            n
+        }
+        .Extensions => s.ext.panes.len() + (if s.ext.open is .Some(_) { 1 } else { 0 })
+        // The list of extensions shows the same pictures.
+        .Store => if s.view == View.Extensions { 0 } else { s.store.pics.len() }
+        .News | .Settings => 0
+        .Import => s.bring.batch.items.len()
+        .Files => s.sift.counts.all
+        .Translate => s.translate.pad.text.len() + s.translate.result.len()
+    }
+}
+
+struct LeaveModel { forgets_talk: bool = true }
+
+fn holds_something(view: u64) -> bool {
+    let v = every_view()[view]
+    v != View.News && v != View.Ask
+}
+
+impl verify.Model<Rest, Way> for LeaveModel {
+    fn init(m: Self, mut out: Vec<Rest>) { out.push(Rest { view: 0 }) }
+    fn actions(m: Self, s: Rest, mut out: Vec<Way>) {
+        for v in 0..every_view().len() { if !s.shown || v != s.view { out.push(.Go(v)) } }
+        if s.shown { out.push(.Fill); out.push(.Hide) }
+        out.push(if s.settings { .CloseSettings } else { .OpenSettings })
+        if s.settings { out.push(.Find) }
+    }
+    fn step(m: Self, s: Rest, a: Way) -> Option<Rest> {
+        let next = s
+        match a {
+            .Go(v) => { next.view = v; next.shown = true; next.filled = false }
+            .Fill => { next.filled = holds_something(s.view); next.talk = s.talk || every_view()[s.view] == View.Ask }
+            .Hide => { next.view = 0; next.shown = false; next.filled = false; next.talk = s.talk && !m.forgets_talk }
+            .OpenSettings => { next.settings = true; next.found = false }
+            .Find => next.found = true
+            .CloseSettings => { next.settings = false; next.found = false }
+        }
+        .Some(next)
+    }
+    fn check(m: Self, s: Rest, mut broken: Vec<verify.FailureId>) {
+        if !s.shown && (s.filled || s.talk) { broken.push(verify.FailureId.invariant("hidden", .Custom("a hidden panel holds something"))) }
+        if s.left { broken.push(verify.FailureId.invariant("left", .Custom("a view that was left holds something"))) }
+        if !s.settings && s.found { broken.push(verify.FailureId.invariant("settings", .Custom("closed settings hold something"))) }
+    }
+}
+
+impl verify.Named<Way> for LeaveModel {
+    fn action_name(m: Self, a: Way) -> str {
+        match a { .Go(v) => "go ${v}", .Fill => "fill", .Hide => "hide", .OpenSettings => "open settings", .Find => "find", .CloseSettings => "close settings" }
+    }
+}
+
+/// The app itself. `made` and `freed`: pictures, by number. `skips`: leaves out one part of leaving, to show that
+/// the proof notices.
+struct LeaveApp { s: State, made: u64 = 0, freed: u64 = 0, skips: Skip = Skip.Nothing }
+
+@derive(Copy, Eq)
+enum Skip { Nothing, Pictures, Talk }
+
+fn LeaveApp.picture(mut a: LeaveApp) -> ui.ImageId {
+    a.made += 1
+    ui.ImageId { raw: a.made.to_u32() }
+}
+
+fn pictures_in(s: State) -> u64 { s.loose.len() + s.store.pics.len() + s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 }) + s.emoji.pictures.len() }
+
+/// Loads what the open view would load while someone uses it.
+fn LeaveApp.fill(mut a: LeaveApp) {
+    match a.s.view {
+        .Open => a.s.query = "mail"
+        .Monitor => { a.s.monitor.usage = [Usage { app: 0 }]; a.s.monitor.trails.insert(0, [1.0f32]) }
+        .Clipboard => {
+            let_go_clip_pictures(mut a.s)
+            let (small, large) = (a.picture(), a.picture())
+            a.s.clip.thumbs = [Thumb { clip: 1, image: small }]
+            a.s.clip.picture = Picture { clip: 1, w: 10, h: 10, image: large }
+        }
+        .Emoji => {
+            let_go_emoji_pictures(mut a.s)
+            let image = a.picture()
+            a.s.emoji.asked = true
+            a.s.emoji.loaded = true
+            a.s.emoji.fields = ["🦟"]
+            a.s.emoji.lines = [[0]]
+            a.s.emoji.pictures = [EmojiPicture { row: 0, sheet: EmojiSheet {}, image }]
+        }
+        .Improve => { a.s.improve.step = Step.Ready; a.s.improve.old = "helo"; a.s.improve.new = "hello"; a.s.improve.marks = [(0, 1)] }
+        .Ask => a.s.chat.turns = [Turn { question: "why?" }]
+        .Notes => a.s.notes.page = Sheet { id: 7, pad: new_pad("a note", 0) }
+        .Links => a.s.links.form = .Some(Form { link: QuickLink {} })
+        .Snippets => a.s.snips.form = .Some(new_snippet_form(Snippet {}))
+        .Functions => {
+            a.s.fns.values = ["one"]
+            a.s.fns.runs = [FnRun { serial: 1, id: "say", title: "Say", mode: FnMode.Page, page: FnText { text: "hello" }, over: .Some(.Code(0)) }]
+        }
+        .Extensions => {
+            a.s.ext.open = .Some(Extension { id: "ports", title: "Ports", dir: "/dev/null" })
+            a.s.ext.panes = [ExtPane { screen: .Page { title: "Ports" } }]
+            if a.s.store.pics.len() == 0 { let image = a.picture(); a.s.store.pics.push(("ports", image)) }
+        }
+        .Store => if a.s.store.pics.len() == 0 { let image = a.picture(); a.s.store.pics.push(("ports", image)) }
+        .Import => a.s.bring.batch.items = [Incoming { name: "a" }]
+        .Files => a.s.sift.counts = Tally { all: 3 }
+        .Translate => { a.s.translate.pad = new_pad("hello", 0); a.s.translate.result = "xin chào" }
+        .News | .Settings => {}
+    }
+}
+
+impl verify.Sut<Rest, Way> for LeaveApp {
+    fn reset(mut a: Self) {
+        a.s = test_state([])
+        a.s.improve.ai.account = Account.In("you@example.com")
+        a.made = 0
+        a.freed = 0
+    }
+    fn apply(mut a: Self, way: Way) fails { verify.Refused } {
+        match way {
+            .Go(v) => { a.s.shown = true; open_view(mut a.s, every_view()[v]) }
+            .Fill => a.fill()
+            .Hide => {
+                let turns = a.s.chat.turns.clone()
+                a.s.shown = false
+                rest_panel(mut a.s)
+                if a.skips == Skip.Talk { a.s.chat.turns = move turns }
+            }
+            .OpenSettings => open_view(mut a.s, View.Settings)
+            .Find => { a.s.settings.query = "vim"; a.s.settings.found = find_settings(a.s, "vim") }
+            .CloseSettings => close_settings(mut a.s)
+        }
+        // The end of a turn of the main loop.
+        if a.skips != Skip.Pictures { a.freed += a.s.loose.len() }
+        a.s.loose = []
+    }
+    fn observe(a: Self) -> Rest {
+        let views = every_view()
+        let left = a.made != a.freed + pictures_in(a.s)
+        for v in views { if v != a.s.view && held_in(a.s, v) > 0 { left = true } }
+        Rest { view: views.find_index(|v| v == a.s.view) ?? 99, shown: a.s.shown, filled: held_in(a.s, a.s.view) > 0, talk: a.s.chat.turns.len() > 0, settings: a.s.settings.open, found: a.s.settings.found.len() > 0, left }
+    }
+}
+
+test "proof: a screen that was left holds nothing, on every way through all of them" {
+    let spec = verify.spec<LeaveModel, Rest, Way>(LeaveModel {})
+    let space = spec.explore(.{ name: "leave", deadlock: true })
+    assert space.states_len() > 2 * every_view().len()
+    spec.conform(space, mut LeaveApp { s: test_state([]) }, .{ name: "leave" })
+}
+
+test "the proof notices a forgotten picture, a kept conversation and a wrong rule" {
+    let spec = verify.spec<LeaveModel, Rest, Way>(LeaveModel {})
+    let space = spec.explore(.{ name: "leave" })
+    for skips in [Skip.Pictures, Skip.Talk] {
+        assert spec.try_conform(space, mut LeaveApp { s: test_state([]), skips }, .{ name: "leave" }) is verify.Proof.Violated { .. }
+    }
+    assert verify.spec<LeaveModel, Rest, Way>(LeaveModel { forgets_talk: false }).try_explore(.{ name: "leave" }).verdict is verify.Proof.Violated { .. }
+}

@@ -55,7 +55,6 @@ pub struct Notes {
     board: NoteBoard = NoteBoard.None
     visit: str = ""
     pick_folder: bool = false
-    chosen: bool = false
     left: u64 = 0
     delete: Option<u64> = .None
     looked: u64 = 0
@@ -63,6 +62,8 @@ pub struct Notes {
     stale: bool = true
     retry: u64 = 0
     made: bool = false
+    /// Since when the window has been hidden; 0 while it is not.
+    hidden: u64 = 0
     ready: bool = false
     boot: u64 = 0
     boot_page: u64 = 0
@@ -71,6 +72,7 @@ pub struct Notes {
     shown_theme: u64 = 99
     shown_colour_style: u64 = 0
     shown_size: u64 = 0
+    shown_side: f32 = 0.0
     worn: str = ""
     glass: Glazing = Glazing {}
 }
@@ -157,13 +159,21 @@ fn show_float(mut s: State, move sheet: Sheet) {
     s.notes.float = sheet
     s.notes.boot = AIMS
     s.notes.made = true
+    s.notes.hidden = 0
+}
+
+fn ready_to_type(s: State, move sheet: Sheet) -> Sheet {
+    let out = sheet
+    if note_vim_on(s) { vim_open(mut out) }
+    out
 }
 
 /// The note, taken from where it is open.
 fn take_sheet(mut s: State, id: u64) -> Option<Sheet> {
     if s.notes.page.id == id { let sheet = s.notes.page.clone(); s.notes.page = Sheet {}; return .Some(sheet) }
     if s.notes.float.id == id { let sheet = s.notes.float.clone(); s.notes.float = Sheet {}; s.notes.find = .None; return .Some(sheet) }
-    s.notes.shelf.sheet(id)
+    let .Some(found) = s.notes.shelf.sheet(id) else { return .None }
+    .Some(ready_to_type(s, found))
 }
 
 /// Opens a note from the panel as the settings say, or the one beside it.
@@ -182,11 +192,16 @@ fn toggle_float(mut s: State) {
     let last: Option<u64> = .None
     for note in s.notes.shelf.list { if last is .None || note.file == s.notes.last { last = .Some(note.id) } }
     let sheet = if last is .Some(id) && s.notes.shelf.sheet(id) is .Some(found) { found } else { s.notes.shelf.new_sheet() }
-    show_float(mut s, sheet)
+    show_float(mut s, ready_to_type(s, sheet))
 }
 
 fn note_commands(s: State, float: bool) -> bool {
     note_vim_on(s) && (if float { s.notes.float.vim.mode } else { s.notes.page.vim.mode }) != VimMode.Insert
+}
+
+/// Letters are commands, so an input method must not hold them back. Words to search for may need it.
+fn note_letters(s: State, float: bool) -> bool {
+    note_commands(s, float) && (if float { s.notes.float.vim.mode } else { s.notes.page.vim.mode }) != VimMode.Search
 }
 
 fn note_command(mut x: Sheet, text: str) {
@@ -246,6 +261,8 @@ fn on_notes(mut s: State, move msg: NoteMsg, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             let letter = if c.key is .Char { ch } && c.mods.cmd && !c.mods.shift && !c.mods.opt { ch } else { 0u32 }
+            // Keys other than ⌘C choose text of their own, which Vim must not take for the lines of V.
+            if letter != 99u32 { if float { s.notes.float.vim.lines = false } else { s.notes.page.vim.lines = false } }
             if letter == 99u32 { s.notes.board = NoteBoard.Copy(float) } else if letter == 120u32 { s.notes.board = NoteBoard.Cut(float) } else if letter == 118u32 {
                 if float { edit_float(mut s) { mut x => x.pad.settle() } } else { edit_page(mut s) { mut x => x.pad.settle() } }
                 s.notes.board = NoteBoard.Paste(float)
@@ -280,7 +297,7 @@ fn on_notes(mut s: State, move msg: NoteMsg, mut cmds: ui.Cmds<Msg>) {
         .Boot => cmds.focus(if s.notes.find is .Some(_) { find_note_id() } else { pad_id(true) })
         .New(float) => {
             let sheet = s.notes.shelf.new_sheet()
-            put_note(mut s, sheet, float || !holds_note(s) && opens_floating(s))
+            put_note(mut s, ready_to_type(s, sheet), float || !holds_note(s) && opens_floating(s))
             if !float { focus_view(s, mut cmds) }
         }
         .Swap(false) => if holds_note(s) {
@@ -365,7 +382,7 @@ fn pick_found(mut s: State, i: u64) {
         let sheet = s.notes.shelf.new_sheet()
         sheet.pad.write(words)
         sheet.due = 1
-        show_float(mut s, sheet)
+        show_float(mut s, ready_to_type(s, sheet))
         return
     }
     let id = find.found[i].id
@@ -379,7 +396,7 @@ fn start_note(mut s: State) {
     sheet.pad.write(std.text.trim(s.query).clone())
     sheet.due = 1
     s.query = ""
-    put_note(mut s, sheet, opens_floating(s))
+    put_note(mut s, ready_to_type(s, sheet), opens_floating(s))
 }
 
 fn edit_note_text(mut s: State, float: bool, edit: (mut Pad) -> ()) {
@@ -434,7 +451,15 @@ fn sheet_note(s: State, sheet: Sheet) -> str {
     if s.notes.shelf.say.len() > 0 { return s.notes.shelf.say.clone() }
     if sheet.due != 0 { return "writing" }
     if sheet.view.fell != 0 { return "saved" }
-    if sheet.file.len() == 0 { "not saved yet" } else { short_path(s.notes.shelf.path(sheet.file), s.home) }
+    if sheet.file.len() == 0 { "not saved yet" } else { "" }
+}
+
+/// The columns to keep free for `text` from `sheet_note`. “writing” and “saved” need none: they give way to a shortcut, but a note that is not on disk always says so.
+fn status_cols(text: str) -> u64 { if text == "writing" || text == "saved" { 0 } else { columns(text) } }
+
+fn short_status(text: str, cols: u64) -> str {
+    if status_cols(text) == 0 && columns(text) > cols { return "" }
+    if cols < 16 && text.starts_with("could not write") || cols < 13 && text == "not saved yet" { "unsaved" } else { cut(text, cols) }
 }
 
 fn sheet_title(sheet: Sheet) -> str {
@@ -453,8 +478,8 @@ fn return_to_notes(mut s: State, mut cmds: ui.Cmds<Msg>) {
 /// The messages of the panel's own keys that mean something else while it holds a note.
 fn in_note(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     match msg {
-        .Down => edit_page(mut s) { mut x => note_key(mut x, Chord { key: ui.KeyIn.Down, mods: ui.Mods {} }) }
-        .Up => edit_page(mut s) { mut x => note_key(mut x, Chord { key: ui.KeyIn.Up, mods: ui.Mods {} }) }
+        .Down => edit_page(mut s) { mut x => x.vim.lines = false; note_key(mut x, Chord { key: ui.KeyIn.Down, mods: ui.Mods {} }) }
+        .Up => edit_page(mut s) { mut x => x.vim.lines = false; note_key(mut x, Chord { key: ui.KeyIn.Up, mods: ui.Mods {} }) }
         .Escape => {
             if leave_note_mode(mut s, false) { return true }
             return_to_notes(mut s, mut cmds)
@@ -473,8 +498,12 @@ fn note_hints(s: State) -> str {
 
 fn no_note(s: State) -> str { if s.query.len() == 0 { "no notes yet. ↵ starts one" } else { "no note has “${cut(s.query, 20)}”. ↵ starts one" } }
 
-/// A search takes plain letters, a note and the words of a snippet whatever the user writes with.
-fn wants_latin(s: State) -> bool { s.shown && !holds_note(s) && !writes_snippet(s) || floats(s) && s.notes.front && s.notes.find is .Some(_) }
+/// A search and Vim commands take plain letters, a note and the words of a snippet whatever the user writes with.
+fn wants_latin(s: State) -> bool {
+    if in_settings(s) { return true }
+    if floats(s) && s.notes.front && (s.notes.find is .Some(_) || note_letters(s, true)) { return true }
+    s.shown && !writes_snippet(s) && (!holds_note(s) || note_letters(s, false))
+}
 
 fn notes_state() -> State {
     let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
@@ -506,6 +535,7 @@ test "Vim handles committed input and Escape in a floating note" {
         let s = notes_state()
         s.choices[NOTE_VIM] = 1
         open_note(mut s, 1, true)
+        let _ = vim_escape(mut s.notes.float)
         s.shown = false
         let sh = ui.Window.headless(.Dark)
         let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
@@ -887,6 +917,7 @@ test "Vim C changes from a clicked character to the end of the line" {
         let s = notes_state()
         s.choices[NOTE_VIM] = 1
         open_note(mut s, 1, true)
+        let _ = vim_escape(mut s.notes.float)
         s.shown = false
         s.notes.float.pad = pad_from("|abế xyz\nnext")
         let sh = ui.Window.headless(.Dark)
@@ -918,6 +949,7 @@ test "Vim mouse selections enter Visual and a click cancels search" {
     let cmds = ui.Cmds.new<Msg>()
     s.choices[NOTE_VIM] = 1
     on(mut s, .Open, mut cmds)
+    on(mut s, .Escape, mut cmds)
     s.notes.page.pad = pad_from("|tea cup")
     lay_notes(mut s)
     on(mut s, .Note(.Write(false, "/")), mut cmds)
@@ -941,6 +973,7 @@ test "Vim pointer movement cancels a pending delete" {
     let cmds = ui.Cmds.new<Msg>()
     s.choices[NOTE_VIM] = 1
     on(mut s, .Open, mut cmds)
+    on(mut s, .Escape, mut cmds)
     let before = s.notes.page.pad.text.clone()
     on(mut s, .Note(.Write(false, "d")), mut cmds)
     on(mut s, .Note(.Press(false, 0.0, 4.0, 1u32, ui.Mods {})), mut cmds)
@@ -954,6 +987,7 @@ test "Vim pointer at line end draws the block on the character x deletes" {
         let s = notes_state()
         s.choices[NOTE_VIM] = 1
         open_note(mut s, 1, true)
+        let _ = vim_escape(mut s.notes.float)
         s.shown = false
         s.notes.float.pad = pad_from("abế|\nnext")
         let sh = ui.Window.headless(.Dark)
@@ -975,6 +1009,7 @@ test "note vim regression: losing focus cancels a pending delete" {
     let cmds = ui.Cmds.new<Msg>()
     s.choices[NOTE_VIM] = 1
     open_note(mut s, 1, true)
+    let _ = vim_escape(mut s.notes.float)
     s.notes.float.pad = pad_from("|tea\ncup")
     on(mut s, .Note(.Front(true)), mut cmds)
     on(mut s, .Note(.Write(true, "d")), mut cmds)
@@ -982,4 +1017,151 @@ test "note vim regression: losing focus cancels a pending delete" {
     on(mut s, .Note(.Front(true)), mut cmds)
     on(mut s, .Note(.Write(true, "d")), mut cmds)
     assert s.notes.float.pad.text == "tea\ncup" && s.notes.float.vim.pending == "d"
+}
+
+test "a note opened with Vim on takes letters at once, and Escape leads to the commands" {
+    let cmds = ui.Cmds.new<Msg>()
+    for way in 0..5u64 {
+        let s = notes_state()
+        s.choices[NOTE_VIM] = 1
+        match way {
+            0 => open_note(mut s, 1, true)
+            1 => { s.notes.last = "a.md"; toggle_float(mut s) }
+            2 => on(mut s, .Note(.New(true)), mut cmds)
+            3 => on(mut s, .Open, mut cmds)
+            _ => { s.query = "tea"; start_note(mut s) }
+        }
+        let float = floats(s)
+        let before = note_paste_pad(s, float).text.clone()
+        on(mut s, .Note(.Compose(float, "tr", 2)), mut cmds)
+        on(mut s, .Note(.Write(float, "trà")), mut cmds)
+        assert note_paste_pad(s, float).text == "${before}trà"
+        if float { on(mut s, .Note(.Leave), mut cmds) } else { on(mut s, .Escape, mut cmds) }
+        assert floats(s) == float && note_commands(s, float)
+        on(mut s, .Note(.Write(float, "u")), mut cmds)
+        assert note_paste_pad(s, float).text == before
+        // Moving an open note keeps its mode.
+        on(mut s, .Note(.Swap(float)), mut cmds)
+        let moved = if float { s.notes.landing } else { s.notes.float }
+        assert moved.vim.mode == VimMode.Normal
+    }
+}
+
+test "after V, ⌘A and d take the whole note" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = 1
+    for float in [true, false] {
+        open_note(mut s, 1, float)
+        s.shown = !float
+        s.notes.front = float
+        if float { on(mut s, .Note(.Leave), mut cmds) } else { on(mut s, .Escape, mut cmds) }
+        on(mut s, .Note(.Write(float, "V")), mut cmds)
+        on(mut s, .Note(.Key(float, Chord { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods { cmd: true } })), mut cmds)
+        on(mut s, .Note(.Write(float, "d")), mut cmds)
+        assert (if float { s.notes.float } else { s.notes.page }).pad.text == ""
+        on(mut s, .Note(.Write(float, "u")), mut cmds)
+        if float { close_float(mut s) }
+    }
+}
+
+test "an input method stays away from Vim commands and returns for typing and search" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = 1
+    for float in [true, false] {
+        let win = if float { Win.Note } else { Win.Panel }
+        open_note(mut s, 1, float)
+        s.shown = !float
+        s.notes.front = float
+        assert !wants_latin(s) && writes_in(s) == .Some(win)
+        if float { on(mut s, .Note(.Leave), mut cmds) } else { on(mut s, .Escape, mut cmds) }
+        assert wants_latin(s) && writes_in(s) is .None
+        on(mut s, .Note(.Write(float, "v")), mut cmds)
+        assert wants_latin(s) && writes_in(s) is .None
+        for key in ["v", "/"] { on(mut s, .Note(.Write(float, key.clone())), mut cmds) }
+        assert !wants_latin(s) && writes_in(s) == .Some(win)
+        if float { on(mut s, .Note(.Leave), mut cmds); close_float(mut s) }
+    }
+    s.choices[NOTE_VIM] = 0
+    assert !wants_latin(s)
+    // The settings hide the launcher, and their search takes plain letters too.
+    s.shown = false
+    s.settings.open = true
+    s.settings.front = true
+    assert wants_latin(s)
+}
+
+/// `keep` prepares a note, ⌘/ is pressed twice, and the text comes back as it was.
+fn turns_vim_twice(float: bool, keep: str) needs { ui.WindowHost } {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_note(mut s, 1, opens_floating(s) != float)
+    s.shown = !float
+    s.notes.front = float
+    if keep != "off" && keep != "composing" { on(mut s, .Note(.Vim(float)), mut cmds) }
+    for key in std.text.split_whitespace(keep) {
+        if key.starts_with(":") { on(mut s, .Note(.Write(float, key[1..key.len()].clone())), mut cmds) }
+    }
+    if keep.ends_with("composing") { on(mut s, .Note(.Compose(float, "ế", 3)), mut cmds) }
+    if keep == "find" { on(mut s, .Note(.Find), mut cmds) }
+    let text = if float { s.notes.float.pad.text.clone() } else { s.notes.page.pad.text.clone() }
+    let on_first = !note_vim_on(s)
+    lay_notes(mut s)
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, if float { s.notes.frame.w } else { win_w(s) }, if float { s.notes.frame.h } else { win_h(s) })
+    w.prefer(.Instant)
+    let key = ui.Input.Key { key: char_key(47u32), mods: ui.Mods { cmd: true } }
+    if float {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        w.input_with(mut s, .Focus { id: if keep == "find" { find_note_id() } else { pad_id(true) } }, draw_note_window, sent_on)
+    } else {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: pad_id(false) }, draw_panel, sent_on)
+    }
+    for want in [on_first, !on_first] {
+        s.prefs_changed = false
+        if float { w.input_with(mut s, key.clone(), draw_note_window, sent_on) } else { w.input_with(mut s, key.clone(), draw_panel, sent_on) }
+        assert note_vim_on(s) == want && s.prefs_changed
+        assert (if float { s.notes.float.pad.text } else { s.notes.page.pad.text }) == text
+        assert (if float { s.notes.float.pad.mark } else { s.notes.page.pad.mark }) is .None
+    }
+    assert s.notes.find.is_some() == (keep == "find")
+}
+
+test "⌘/ turns Vim on and off in every mode of both editors, and keeps a letter being composed" {
+    let s = notes_state()
+    assert s.keys[VIM_NOTE] == .Some(Chord { key: char_key(47u32), mods: ui.Mods { cmd: true } }) && action_id(VIM_NOTE) == "note-vim"
+    provide { ui.WindowHost } {
+        for float in [true, false] {
+            for keep in ["off", "composing", "normal", ":i", ":v", ":V", ":/ :te", ":d", ":i composing", ":/ composing"] { turns_vim_twice(float, keep) }
+        }
+        turns_vim_twice(true, "find")
+    }
+}
+
+test "a note longer than its view shows how far it is scrolled, and a short one does not" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        open_note(mut s, 1, true)
+        s.shown = false
+        s.notes.sized = true
+        let id = pad_id(true).child("scroll").child("r")
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        lay_notes(mut s)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        assert w.rect_of(id) is .None
+        s.notes.float.pad = new_pad(std.text.repeat("line\n", 80), 0)
+        lay_notes(mut s)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        let .Some(top) = w.rect_of(id) else { assert false; return }
+        turn_sheet(mut s.notes.float, 90_000.0)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        let .Some(end) = w.rect_of(id) else { assert false; return }
+        assert end.y > top.y && end.x + end.w <= s.notes.frame.w && end.h >= 24.0
+    }
 }

@@ -3,6 +3,19 @@
 // Each explicit launcher reveal owns at most one more main-queue turn.
 static NSUInteger muoiFocusEpoch;
 
+// Arriving on a Space, macOS activates the app that was last used there, which takes the key from the launcher
+// 10 to 25 ms after the change. When a person picks an app on another Space, it takes the key before the change.
+static const CFTimeInterval MuoiSpaceSettles = 0.25;
+static CFTimeInterval muoiSpaceChanged = -1;
+
+static void MuoiWatchSpaces(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
+            object:nil queue:nil usingBlock:^(NSNotification *note) { muoiSpaceChanged = CACurrentMediaTime(); }];
+    });
+}
+
 static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
     [panel orderFrontRegardless];
     if (!view || ![panel.title isEqualToString:@"Muỗi"]) {
@@ -11,6 +24,7 @@ static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
         return;
     }
 
+    MuoiWatchSpaces();
     NSUInteger epoch = ++muoiFocusEpoch;
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     NSRunningApplication *front = workspace.frontmostApplication;
@@ -42,6 +56,23 @@ static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
             (NSApp.keyWindow && NSApp.keyWindow != panel)) return;
         if (!panel.keyWindow) [panel makeKeyWindow];
         if (panel.keyWindow && panel.firstResponder != view) [panel makeFirstResponder:view];
+    });
+}
+
+// Takes the key back once after a change of Space. `blur` tells the app about every loss that stays.
+static void MuoiPanelResigned(NSWindow *panel, NSView *view, void (^blur)(void)) {
+    BOOL space = muoiSpaceChanged >= 0 && CACurrentMediaTime() - muoiSpaceChanged < MuoiSpaceSettles;
+    if (!space || !panel.visible || ![panel.title isEqualToString:@"Muỗi"]) {
+        blur();
+        return;
+    }
+    muoiSpaceChanged = -1;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (panel.visible && !NSApp.keyWindow) {
+            [panel makeKeyWindow];
+            [panel makeFirstResponder:view];
+        }
+        if (!panel.keyWindow) blur();
     });
 }
 

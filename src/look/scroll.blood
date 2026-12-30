@@ -1,4 +1,4 @@
-/// How every list scrolls, by key, wheel or trackpad: it glides, and always rests with a whole row on top.
+/// How every list scrolls, by key, wheel or trackpad. It rests where it is left, and its last row ends at the edge.
 namespace muoi
 
 const GLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.09, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.09, bounce: 0.0 } }
@@ -54,17 +54,11 @@ fn Lay.len_all(l: Lay) -> f32 { if l.seats.len() == 0 { 0.0 } else { l.row_end(l
 /// Where row `i` starts, with its title.
 fn Lay.stop(l: Lay, i: u64) -> f32 { l.seats[i].y - (if l.seats[i].head.len() > 0 { l.caption } else { 0.0 }) }
 
-/// The first place from which the end of the list shows.
-fn Lay.last_stop(l: Lay) -> f32 {
-    for i in 0..l.seats.len() { if l.len_all() - l.stop(i) <= l.h + 0.5 { return if i == 0 { 0.0 } else { l.stop(i) } } }
-    0.0
-}
+/// The place where the end of the list shows.
+fn Lay.last_stop(l: Lay) -> f32 { std.num.max<f32>(0.0, l.len_all() - l.h) }
 
-fn Lay.nearest_stop(l: Lay, at: f32) -> f32 {
-    let best: f32 = 0.0
-    for i in 1..l.seats.len() { if (l.stop(i) - at).abs() < (best - at).abs() { best = l.stop(i) } }
-    std.num.min<f32>(best, l.last_stop())
-}
+/// Where the list rests: on a whole pixel, so its text stays sharp.
+fn Lay.nearest_stop(l: Lay, at: f32) -> f32 { std.num.min<f32>(l.last_stop(), std.num.max<f32>(0.0, std.f32.round(at * 2.0) / 2.0)) }
 
 fn new_slide(old: Slide) -> Slide { Slide { run: old.run + 1, turns: old.turns } }
 
@@ -73,11 +67,8 @@ fn reveal_row(mut slide: Slide, l: Lay, sel: u64) {
     if sel >= l.seats.len() { slide.at = 0.0; return }
     let at = l.nearest_stop(slide.at)
     let top = if sel == 0 { 0.0 } else { l.stop(sel) }
-    if top < at { at = top }
-    for i in 1..sel + 1 {
-        if l.row_end(sel) <= at + l.h + 0.5 { break }
-        if l.stop(i) > at { at = l.stop(i) }
-    }
+    if l.row_end(sel) > at + l.h { at = l.row_end(sel) - l.h }
+    if top < at { at = if l.row_end(sel) - top > l.h { l.seats[sel].y } else { top } }
     slide.at = std.num.min<f32>(at, l.last_stop())
 }
 
@@ -115,7 +106,7 @@ fn row_in_sight(slide: Slide, l: Lay, sel: u64) -> u64 {
     at
 }
 
-/// The rows from the scroll position `at` on. At rest a row that does not fit is left out.
+/// The rows from the scroll position `at` on, with the one the edge cuts.
 fn window_at(l: Lay, at: f32, loose: f32) -> Window {
     let first: u64 = 0
     while first + 1 < l.seats.len() && l.stop(first + 1) <= at + 0.01 { first += 1 }
@@ -124,7 +115,7 @@ fn window_at(l: Lay, at: f32, loose: f32) -> Window {
     let out: Vec<Seat> = []
     for i in first..l.seats.len() {
         let y = l.seats[i].y - base
-        if out.len() > 0 && (if loose > 0.01 { y > l.h + shift } else { l.row_end(i) - base > l.h + 0.5 }) { break }
+        if out.len() > 0 && l.stop(i) - base >= l.h + shift { break }
         out.push(Seat { i, y, head: l.seats[i].head.clone(), h: l.seats[i].h })
     }
     Window { seats: out, base, shift, loose }
@@ -137,9 +128,8 @@ fn scroll_offset(key: str, at: f32, turns: u64, mut v: ui.View<Msg>) -> f32 {
 
 fn window(key: str, l: Lay, slide: Slide, mut v: ui.View<Msg>) -> Window {
     let at = scroll_offset("${key}_at${slide.run}", slide.at, slide.turns, mut v)
-    let moves = (at - slide.at).abs() > 0.5 || (slide.at - l.nearest_stop(slide.at)).abs() > 0.5
-    let loose = v.spring("${key}_loose${slide.run}_${slide.turns}", if moves { 1.0 } else { 0.0 }, ui.motion.SWIFT)
-    if loose < 0.01 && at == slide.at && at == l.nearest_stop(at) { window_at(l, at, 0.0) } else { window_at(l, at, std.num.max<f32>(0.02, loose)) }
+    let loose = v.spring("${key}_loose${slide.run}_${slide.turns}", if (at - slide.at).abs() > 0.5 { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    window_at(l, at, loose)
 }
 
 /// A list on screen is `v.list(key, strip(h), slid(w))` around one stack of `strip(h + w.shift)`: the list
@@ -174,28 +164,31 @@ test "a list with titles scrolls just enough for the selected row" {
     reveal_row(mut slide, l, 1)
     assert slide.at == 0.0
     reveal_row(mut slide, l, 4)
-    assert slide.at == l.stop(2) && slide.at == l.last_stop()
+    assert slide.at == l.row_end(4) - l.h && slide.at == l.last_stop()
+    // The second row of "a" shows its lower half, under the edge.
     let shown = window_at(l, slide.at, 0.0)
-    assert shown.seats.len() == 3 && shown.seats[0].head == "b" && shown.seats[0].y == 24.0
+    assert shown.seats.len() == 4 && shown.seats[0].i == 1 && shown.shift > 0.0
+    reveal_row(mut slide, l, 1)
+    assert slide.at == l.stop(1)
     reveal_row(mut slide, l, 0)
     assert slide.at == 0.0
 }
 
-test "the wheel stops at both ends, and settles on a whole row" {
+test "the wheel stops at both ends, and the list rests where it is left" {
     let l = plain_lay(20, 100.0)
     let slide = Slide {}
     turn(mut slide, l, -50.0, false)
     assert slide.at == 0.0
     turn(mut slide, l, 40.0, false)
-    assert slide.at == 40.0 && l.nearest_stop(slide.at) == 30.0
+    assert slide.at == 40.0 && l.nearest_stop(slide.at) == 40.0 && l.nearest_stop(40.3) == 40.5
     turn(mut slide, l, 5000.0, false)
-    assert slide.at == l.last_stop() && l.len_all() - slide.at <= 100.0
+    assert slide.at == l.last_stop() && l.len_all() - slide.at == 100.0
     assert window_at(plain_lay(2, 100.0), 0.0, 0.0).seats.len() == 2 && plain_lay(2, 100.0).last_stop() == 0.0
 }
 
-test "a cut row shows only while the list moves, and the selection stays in sight" {
+test "the list fills its height with a cut row, and the selection stays in sight" {
     let l = plain_lay(20, 100.0)
-    assert window_at(l, 0.0, 0.0).seats.len() == 3
+    assert window_at(l, 0.0, 0.0).seats.len() == 4 && window_at(plain_lay(20, 90.0), 0.0, 0.0).seats.len() == 3
     let moving = window_at(l, 40.0, 1.0)
     assert moving.seats[0].i == 1 && moving.shift == 10.0 && moving.seats.len() == 4
     assert row_in_sight(Slide { at: 150.0 }, l, 0) == 5

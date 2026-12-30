@@ -3,123 +3,6 @@ import NaturalLanguage
 import SwiftUI
 import Translation
 
-// AX calls can wait on the app that owns the document. Never make one on the panel thread.
-private enum Selection {
-    static func value(_ field: AXUIElement, _ key: String) -> CFTypeRef? {
-        var result: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(field, key as CFString, &result) == .success else { return nil }
-        return result
-    }
-
-    static func range(_ field: AXUIElement) -> CFRange? {
-        guard let raw = value(field, kAXSelectedTextRangeAttribute),
-              CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-        var result = CFRange()
-        guard AXValueGetValue(raw as! AXValue, .cfRange, &result) else { return nil }
-        return result
-    }
-
-    static func read(_ pid: pid_t) -> String? {
-        guard pid > 0, pid != getpid(), AXIsProcessTrusted() else { return nil }
-        let app = AXUIElementCreateApplication(pid)
-        guard AXUIElementSetMessagingTimeout(app, 0.25) == .success,
-              let raw = value(app, kAXFocusedUIElementAttribute),
-              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-        let field = raw as! AXUIElement
-        var owner: pid_t = 0
-        guard AXUIElementGetPid(field, &owner) == .success, owner == pid else { return nil }
-        guard AXUIElementSetMessagingTimeout(field, 0.25) == .success,
-              let role = value(field, kAXRoleAttribute) as? String else { return nil }
-        if role == "AXGroup" && NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "at.studio.AsideBrowser" {
-            return asideSelection(field, pid)
-        }
-        guard permitsSelection(field, role),
-              let range = range(field), range.location >= 0, (1...16384).contains(range.length),
-              let text = value(field, kAXSelectedTextAttribute) as? String,
-              text.utf16.count == range.length, text.utf8.count <= 16384, !text.utf8.contains(0)
-        else { return nil }
-        return text
-    }
-
-    // Aside focuses a group, not the text leaf. Never read the group's value.
-    static func asideSelection(_ field: AXUIElement, _ pid: pid_t) -> String? {
-        func readOnly(_ node: AXUIElement) -> Bool {
-            var subrole: CFTypeRef?
-            var writable = DarwinBoolean(true)
-            let status = AXUIElementCopyAttributeValue(node, kAXSubroleAttribute as CFString, &subrole)
-            guard (status == .noValue || status == .attributeUnsupported), subrole == nil,
-                  AXUIElementIsAttributeSettable(node, kAXValueAttribute as CFString, &writable) == .success,
-                  !writable.boolValue else { return false }
-            var editable: CFTypeRef?
-            switch AXUIElementCopyAttributeValue(node, "AXEditable" as CFString, &editable) {
-            case .success: return editable === kCFBooleanFalse
-            case .attributeUnsupported, .noValue: return editable == nil
-            default: return false
-            }
-        }
-        func parameter(_ name: String, _ argument: CFTypeRef) -> CFTypeRef? {
-            var result: CFTypeRef?
-            guard AXUIElementCopyParameterizedAttributeValue(field, name as CFString, argument, &result) == .success else { return nil }
-            return result
-        }
-        func leaf(_ marker: AXTextMarker) -> AXUIElement? {
-            guard let raw = parameter("AXUIElementForTextMarker", marker),
-                  CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-            let node = raw as! AXUIElement
-            var owner: pid_t = 0
-            guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
-                  AXUIElementSetMessagingTimeout(node, 0.25) == .success,
-                  value(node, kAXRoleAttribute) as? String == kAXStaticTextRole, readOnly(node) else { return nil }
-            return node
-        }
-        guard readOnly(field), let span = range(field), span.location >= 0, (1...16384).contains(span.length),
-              let raw = value(field, "AXSelectedTextMarkerRange"),
-              CFGetTypeID(raw) == AXTextMarkerRangeGetTypeID() else { return nil }
-        let selected = raw as! AXTextMarkerRange
-        let start = AXTextMarkerRangeCopyStartMarker(selected), end = AXTextMarkerRangeCopyEndMarker(selected)
-        guard let first = leaf(start), let last = leaf(end),
-              parameter("AXLengthForTextMarkerRange", selected) as? Int == span.length else { return nil }
-        var bounded = selected
-        var length = span.length
-        if !CFEqual(first, last) {
-            // A paragraph selection can end at offset zero of the next leaf.
-            // Exclude that separator and refuse spans crossing arbitrary nodes.
-            guard length > 1,
-                  let a = parameter("AXTextMarkerRangeForUIElement", first), CFGetTypeID(a) == AXTextMarkerRangeGetTypeID(),
-                  let b = parameter("AXTextMarkerRangeForUIElement", last), CFGetTypeID(b) == AXTextMarkerRangeGetTypeID(),
-                  CFEqual(end, AXTextMarkerRangeCopyStartMarker(b as! AXTextMarkerRange)) else { return nil }
-            let stop = AXTextMarkerRangeCopyEndMarker(a as! AXTextMarkerRange)
-            bounded = AXTextMarkerRangeCreate(nil, start, stop)
-            length -= 1
-            guard parameter("AXLengthForTextMarkerRange", bounded) as? Int == length else { return nil }
-        }
-        guard let current = value(field, "AXSelectedTextMarkerRange"), CFEqual(current, selected),
-              let text = parameter("AXStringForTextMarkerRange", bounded) as? String,
-              text.utf16.count == length, text.utf8.count <= 16384, !text.utf8.contains(0) else { return nil }
-        return text
-    }
-
-    static func permitsSelection(_ field: AXUIElement, _ role: String) -> Bool {
-        var raw: CFTypeRef?
-        switch AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &raw) {
-        case .attributeUnsupported, .noValue:
-            guard raw == nil else { return false }
-            if role == kAXTextAreaRole { return true }
-            // A document can be an editor. Missing editability is not proof of read-only text.
-            guard role == "AXWebArea" || role == "AXDocument" || role == kAXStaticTextRole,
-                  value(field, "AXEditable") === kCFBooleanFalse else { return false }
-            var writable = DarwinBoolean(true)
-            return AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &writable) == .success
-                && !writable.boolValue
-        case .success:
-            guard let subrole = raw as? String else { return false }
-            return role == kAXTextFieldRole && subrole == kAXSearchFieldSubrole
-        default:
-            return false
-        }
-    }
-}
-
 // macOS 15 supplies a session only through a mounted SwiftUI view.
 @MainActor
 @objc(MuoiTranslation)
@@ -135,6 +18,7 @@ final class MuoiTranslation: NSObject {
     private weak var preparingPanel: NSPanel?
     private weak var consentSheet: NSWindow?
     private var awaitingConsent = false
+    private var warmer: NSPanel?
 
     // The launcher is nonactivating. Check the actual key window, not app activation.
     @objc func preparationFocus() -> Int {
@@ -175,14 +59,22 @@ final class MuoiTranslation: NSObject {
         cancelWork()
     }
 
-    @objc func capture(_ pid: Int32) {
-        finish()
-        let id = generation
-        task = Task {
-            guard !Task.isCancelled else { return }
-            let captured = await Task.detached { Selection.read(pid) }.value
-            guard generation == id else { return }
-            reply = captured ?? ""
+    // The first translation of a process loads Apple's model, about a second. A window that is never shown
+    // does that ahead of time, and only for languages that are already installed.
+    @objc(warmFrom:to:) func warm(from: String, to: String) {
+        guard warmer == nil, from != to else { return }
+        let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        warmer = window
+        let a = Locale.Language(identifier: from), b = Locale.Language(identifier: to)
+        Task {
+            guard await LanguageAvailability().status(from: a, to: b) == .installed else { return }
+            window.contentView = NSHostingView(rootView: Color.clear.frame(width: 1, height: 1)
+                .translationTask(source: a, target: b) { session in
+                    _ = try? await session.translate("OK")
+                    MuoiTranslation.shared().warmer?.contentView = nil
+                })
         }
     }
 
@@ -211,7 +103,7 @@ final class MuoiTranslation: NSObject {
             }.value
             guard generation == id else { return }
             language = source
-            guard !source.isEmpty else { reply = "!choose a source language"; return }
+            guard !source.isEmpty else { reply = "!choose a language"; return }
             guard source != to else {
                 reply = from.isEmpty ? "#reverse" : "!change the target language"
                 return

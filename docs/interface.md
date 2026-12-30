@@ -5,16 +5,16 @@ Follow these rules when you add a row, a page or a message. A reader should know
 ## Words
 
 1. One idea has one word, everywhere: list, footer, <kbd>⌘K</kbd>, settings, messages and docs. Look in the table before you write a new one.
-2. One word has one idea. The one exception is *open*: in the footer it is what <kbd>↵</kbd> does, and at the end of an app's row it says that the app is open.
-3. An action is a verb: *delete*, *move to Trash*, *add to favorites*. A state is an adjective: *open*, *off*.
+2. One word has one idea. The one exception is *open*: in the footer it is what <kbd>↵</kbd> does, and VoiceOver says it of an app that has a process.
+3. An action is a verb: *delete*, *move to Trash*, *pin*. A state is an adjective: *pinned*, *off*.
 4. A name comes from macOS or plain English, not from our code or a setup of our own.
 5. A row that needs a second <kbd>↵</kbd> ends in `…`.
 6. Ids in saved lists never change, even when the word on screen does.
 
 | Idea | Word |
 |---|---|
-| Kept at the top by the user | favorites; *add to favorites*, *remove from favorites* |
-| Has a process | open |
+| Kept at the top by the user | pinned; *pin*, *unpin* |
+| Has a process | open; a dot under the icon, and the word for VoiceOver |
 | Go to an app, a page or a link | open |
 | A key or keys that do something | shortcut |
 | What the shortcuts of Muỗi start with | leader key |
@@ -56,19 +56,22 @@ Follow these rules when you add a row, a page or a message. A reader should know
 
 | Place | Holds |
 |---|---|
-| Number, icon | Where the row is and what it is. A page of Muỗi has its own icon, never an app's |
+| Icon | What the row is. A page of Muỗi has its own icon, never an app's |
 | Name | The name, cut with `…` when it is long |
 | After the name | One muted line, only when the name does not say enough. For an app that is its folder, and only when another row has the same name. For a quick link it is its alias. For a file it is always its folder, because many files share a name |
-| Right edge | One thing: *open* for an open app, the shortcut that does the same, the value the list is sorted by, or what a quick link still asks for, as `+ owner repo`. For a function, what it asks for, as `+ file, shelf`, and *running*, *done* or *failed* until the user looks. Otherwise empty |
-| Title over rows | Why these rows are together |
+| Right edge | One thing: the shortcut that does the same, the value the list is sorted by, or what a quick link still asks for, as `+ owner repo`. For a function, what it asks for, as `+ file, shelf`, and *running*, *done* or *failed* until the user looks. Otherwise empty |
+| Under the icon | A 3 pt dot for an open app. It is muted, and in ink on the selected row |
+| Title over rows | Why these rows are together. In the main list it lines up with the icons, with 8 pt more over every title but the first |
 
 Put no other state at the right edge. If every row would say the same, say it once in the title or the footer, or leave it out.
 
-Use a word, not a mark, for a state.
+Use a word, not a mark, for a state. The dot of an open app is the one exception: it means the same as in the Dock.
 
-In settings, clicking a row label or empty space only focuses the row. Click the switch, key, option or button to change a setting or run an action. Use ‹ and › to step back and forward. Keep the chosen option brighter than its neighbours even when the row has focus on glass.
+In settings, clicking a row label or empty space only focuses the row. Click the switch, key, option or button to change a setting or run an action. Show all values of a choice side by side, and use ‹ and › only where they do not fit. Keep the chosen option brighter than its neighbours even when the row has focus.
 
-Settings search looks through page and section names, labels, descriptions, option names and the launcher's search words. For example, `sound`, `volume` and `âm thanh` lead to the same row in General. Press → to focus the match without changing it.
+The settings window has three kinds of pages. Pages about Muỗi itself are forms, with the name at the left and its control beside it. Features and extensions are tables: one row each, the same columns under one header, and the options of the selected row in the pane at the right. Shortcuts are three columns over a keyboard.
+
+Settings search looks through page and section names, labels, descriptions, option names and the launcher's search words. For example, `sound`, `volume` and `âm thanh` lead to the same row in General. Press ↵ to show the match without changing it.
 
 Write a shortcut with `chord_text`. When it starts with the leader key, it shows the leader's sign and one letter: `⌥V` for a leader of one key, and a mosquito coil before the V for a leader of several. In code the sign is `LEADER_SIGN`; draw text that may hold it with `signed`, which puts the picture in its place. Only the *leader key* row in settings spells the keys out.
 
@@ -78,15 +81,15 @@ Write a shortcut with `chord_text`. When it starts with the leader key, it shows
 |---|---|
 | Accent, red in the blood theme | Now: the row <kbd>↵</kbd> acts on, the letters you typed, the page you are in, how many rows the list has, and what Muỗi just said |
 | Ink | The name or value to read. Also *on*, and a value the user changed or that is over a limit |
-| Muted | The rest: numbers, titles, shortcuts, *off*, defaults |
+| Muted | The rest: titles, shortcuts, *off*, defaults |
 
-Use the accent for the *open* label, switches that are on and Razor icons. Don’t rely on colour alone to show a lasting state such as *connected*.
+Use the accent for switches that are on and Razor icons. Don’t rely on colour alone to show a lasting state such as *connected*.
 
 ## Row prefixes
 
-Use the feature’s 20 pt Razor icon before its name. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The square outline and the theme’s Rail mark show which row has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
+Use the feature’s Razor icon before its name. In the launcher it follows *icon size*, 2 pt smaller than an app’s icon and centred in the same column. Everywhere else it is 20 pt. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The rounded ground under a row shows which one has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
 
-Use [`style_paint(theme, style)`](../src/look/taste.blood) for the selected palette. `paint_of(theme)` returns Graphite, the default. The mascot and the colour style are independent. Each pair below gives the solid background and the accent for the rail and caret.
+Use [`style_paint(theme, style)`](../src/look/taste.blood) for the selected palette. `paint_of(theme)` returns Graphite, the default. The mascot and the colour style are independent. Each pair below gives the solid background and the accent for icons and the caret.
 
 | Theme | Graphite | Espresso | Carbon |
 |---|---|---|---|
@@ -98,9 +101,9 @@ Use [`style_paint(theme, style)`](../src/look/taste.blood) for the selected pale
 
 ## Glass
 
-On glass the page behind Muỗi glows through, so a colour that reads well on the solid look may not read there. The numbers are in [`glass.blood`](../src/look/glass.blood), and a test there checks the words over every grey a page can have.
+On glass the colours of the page behind Muỗi glow through, blurred until nothing can be read, so a colour that reads well on the solid look may not read there. The numbers are in [`glass.blood`](../src/look/glass.blood), and a test there checks the words over every grey a page can have.
 
-1. **One see-through layer over any point.** The background is that layer. Everything else is opaque: mix a colour with `lk.tint`, `lk.mix` or `lk.line`, which know what lies under them. The optional theme glow at the edge is the one exception. Muỗi draws no white outline on glass.
+1. **One see-through layer over any point.** The background is that layer. Everything else is opaque: mix a colour with `lk.tint`, `lk.mix` or `lk.line`, which know what lies under them. There are two exceptions: the optional theme glow at the edge, and the plate under a translation, which `wash` lays over the background. Muỗi draws no white outline on glass.
 2. **No words in the accent.** Use the styles of `Look`, which turn accent words into ink. Only a link is reddish, and `linked` is as red as words may be.
 3. **What was red needs a shape.**
 
@@ -112,6 +115,6 @@ On glass the page behind Muỗi glows through, so a colour that reads well on th
 | The choices of a form that are not taken, faint | A line under the one that is |
 
 4. **No faint words.** What is faint on the solid look is muted on glass. In *improve text*, the words waiting for a rewrite use muted ink directly on the pane. The mascot moves beside the text. Hiding it gives the words the full width.
-5. **A selected row has only ink**, a line in the accent around it, and a lighter band inside that line. Give its words `lk.on_row(true)`. While something else has the keyboard, the row has only a thin line in ink.
+5. **A selected row is a glass of its own**, and has only ink. Draw it with `selection` or `row_ground` from [`flood.blood`](../src/look/flood.blood) and nothing else, so that every list, menu and form follows *selection colour*. Give its words `lk.on_row(true)`. While something else has the keyboard, the row is a faint grey. On the solid look it is a flat colour.
 6. **Menus, dialogs, code and charts stay solid.** Draw a menu or a dialog with `look`, and give code and charts `lk.flat()`.
 7. **Muỗi is solid when macOS asks for it**, with Reduce Transparency or Increase Contrast. The saved choice stays, and settings say why under the row.

@@ -1,5 +1,5 @@
-/// How the settings look: icons and names on the left, the page's cards on the right. The keyboard
-/// shows while a shortcut is being recorded.
+/// The page of a feature, an extension or the store in the settings: its title, and its rows in cards.
+/// `settings_window.blood` draws what is around it, and `settings_form.blood` the pages without cards.
 namespace muoi
 
 const ITEM_H: f32 = 40.0
@@ -7,27 +7,133 @@ const TITLE_H: f32 = 58.0
 const CAPTION_H: f32 = 24.0
 const CARD_GAP: f32 = 8.0
 
-fn settings_thumb(l: Lay, at: f32, width: f32) -> Option<ui.Rect> {
-    let end = l.last_stop()
-    if end <= 0.0 || l.h <= 0.0 { return .None }
-    let h = std.num.min<f32>(l.h, std.num.max<f32>(24.0, l.h * l.h / l.len_all()))
-    let y = (l.h - h) * std.num.max<f32>(0.0, std.num.min<f32>(1.0, at / end))
-    .Some(ui.Rect { x: width + 4.0, y, w: 4.0, h })
+/// The rows of the open page.
+fn item_lay(s: State) -> Lay {
+    let page = open_page(s) ?? Page.General
+    if page == Page.Keys { return key_lay(s) }
+    if page == Page.Store { return card_lay(s, page, store_h(s)) }
+    if is_form(page) { form_lay(s, page) } else { card_lay(s, page, page_room(s) - page_title_h(s)) }
 }
 
-fn settings_scroll(l: Lay, shown: Window, width: f32, lk: Look, mut v: ui.View<Msg>) {
-    if settings_thumb(l, shown.base + shown.shift, width) is .Some(rect) {
-        block("scroll", rect, lk.line(0.5, 0.65), 2.0, mut v)
+fn card_lay(s: State, page: Page, h: f32) -> Lay {
+    let titles: Vec<str> = []
+    let taller: Vec<(u64, f32)> = []
+    for g in page_groups(s, page) {
+        for item in g.items {
+            let n = whole_lines(s, page, item).len()
+            if n > 1 { taller.push((titles.len(), std.f32.round((ITEM_H + 15.0 * (n - 1).to_f32()) * zoom(s)))) }
+            titles.push(g.name.clone())
+        }
+    }
+    lay_rows(first_titles(titles), std.f32.round(ITEM_H * zoom(s)), CAPTION_H * zoom(s), CARD_GAP, h, taller)
+}
+
+/// What the page is about, in as many lines as it takes.
+fn about_lines(s: State, page: Page) -> Vec<str> { wrapped(page_about(s, page), (std.num.max<f32>(120.0, page_w(s) - 64.0 - 32.0 * zoom(s)) / (std.f32.round(text_pt(s) * 11.0 / 13.0) * 0.66)).to_u64(), 3) }
+
+// At the largest text sizes the keyboard needs the title's space for a row and its caption.
+fn page_title_h(s: State) -> f32 {
+    let .Some(page) = open_page(s) else { return 0.0 }
+    let h = std.f32.round((TITLE_H + 15.0 * (std.num.max<u64>(1, about_lines(s, page).len()) - 1).to_f32()) * zoom(s))
+    if shows_keyboard(s) && page_room(s) - h < std.f32.round(ITEM_H * zoom(s)) + CAPTION_H * zoom(s) { return 0.0 }
+    h
+}
+
+/// `w`: how wide the cards are. The store's page may stand under the table while another one is open.
+fn draw_page(s: State, page: Page, w: f32, layout: Lay, lk: Look, mut v: ui.View<Msg>) {
+    let open = open_page(s) == .Some(page)
+    let store = page == Page.Store
+    let title = if store { 0.0 } else { page_title_h(s) }
+    if title > 0.0 { page_title(s, page, title, lk, mut v) }
+    let items = page_items(s, page)
+    let tall = lk
+    tall.row = layout.row
+    let shown = if open && shows_keyboard(s) { recording_window(s, layout) } else { window(if store { "store" } else { "items" }, layout, if open { s.settings.items } else { Slide {} }, mut v) }
+    let list = shown.seats
+    // The viewport belongs to the page, not the rows visible in this frame.
+    let used = std.num.min<f32>(layout.h, layout.len_all())
+    let on = open && s.settings.pane && !s.settings.finding
+    v.stack("items${if open { s.settings.items.run } else { 0 }}", ui.Box { w: .Fill, h: .Fixed(used) }) { mut v =>
+        v.list("over", strip(used), slid(shown)) { mut v =>
+            v.stack("in", strip(used + shown.shift)) { mut v =>
+                draw_cards(list, tall, mut v)
+                if on { selection("item", shown, s.settings.sel, ui.Size { w, h: used + shown.shift }, false, tall, mut v) }
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in list {
+                        if seat.head.len() > 0 { caption(seat, lk, mut v) }
+                        item_row(s, page, seat, items[seat.i], if store && !open { STORE_ROWS + seat.i } else { seat.i }, tall.on_row(on && seat.i == s.settings.sel), mut v)
+                    }
+                }
+            }
+        }
+        soft_edges(shown, used, lk, mut v)
+        if scroll_thumb(layout.h, layout.len_all(), shown.base + shown.shift, w + 5.0) is .Some(rect) { draw_thumb(rect, lk, mut v) }
+    }
+    if !store && !shows_keyboard(s) { page_note(s, page, page_room(s) - title - used, lk, mut v) }
+}
+
+fn page_title(s: State, page: Page, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    v.row("title", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 12.0, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
+        draw_page_icon(s, page, true, false, lk, mut v)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("name", cut(page_name(s, page), std.num.max<f32>(8.0, (page_w(s) - 100.0 * lk.k) / lk.em / 1.2).to_u64()), strong(s, 16.0, c(lk.p.ink), mut v))
+            let lines = about_lines(s, page)
+            for i in 0..lines.len() { v.text("about$i", lines[i], small(s, lk, mut v)) }
+        }
+        let (on, msg) = match page { .Of(f) => (s.features.contains(f), Msg.Flip(f)), .Ext(k) => (is_ext_on(s, s.ext.list[k].id), Msg.Ext(.Flip(k))), _ => return }
+        v.row("sw", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            v.on_click(msg.clone())
+            v.describe(if on { ui.SELECTED } else { 0u8 }, page_name(s, page))
+            switch("s", on, lk, mut v)
+        }
     }
 }
 
+fn caption(seat: Seat, lk: Look, mut v: ui.View<Msg>) {
+    if seat.y > CAPTION_H * lk.k + 0.5 { v.spacer("g_${seat.head}", .Fill, .Fixed(CARD_GAP)) }
+    v.row("c_${seat.head}", ui.Box { w: .Fill, h: .Fixed(CAPTION_H * lk.k), align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v => v.text("t", seat.head, lk.heading) }
+}
+
+/// `at`: the row in the messages it sends.
+fn item_row(s: State, page: Page, seat: Seat, item: Item, at: u64, lk: Look, mut v: ui.View<Msg>) {
+    let about = item_about(s, page, item)
+    v.row("i${seat.i}", ui.Box { w: .Fill, h: .Fixed(seat_end(seat, lk) - seat.y), align: .Center, pad: ui.Insets { left: 22.0, right: 12.0 } }) { mut v =>
+        v.on_click(.PickItem(at, .Focus))
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text("label", if item is .Root(k) { tail(spot_name(s.files.roots[k], s.home), ((page_w(s) - 130.0 * lk.k) / lk.em).to_u64()) } else { item_label(s, page, item) }, lk.text)
+            let lines = whole_lines(s, page, item)
+            if lines.len() > 0 {
+                for n in 0..lines.len() { v.text("about$n", lines[n], small(s, lk, mut v)) }
+            } else if item == Item.Choice(EMOJI_TONE) { v.text("about", choice_text(EMOJI_TONE, s.choices[EMOJI_TONE]), small(s, lk, mut v)) }
+            else if about.len() > 0 { v.text("about", cut(about, about_room(s, item, lk)), small(s, lk, mut v)) }
+        }
+        row_control(s, at, item, lk, mut v)
+    }
+}
+
+/// The control of a row, which changes it. The rest of the row only selects it.
+fn row_control(s: State, at: u64, item: Item, lk: Look, mut v: ui.View<Msg>) {
+    if s.settings.recording && open_item(s) == .Some(item) { recording(if item is .Leader { "hold it, let go" } else { "press keys" }, lk, mut v); return }
+    // Multi-part controls bind their own targets. Their gaps and captions only focus the row.
+    match item {
+        .Choice(k) if k != NOTE_VIM => item_control(s, at, item, lk, mut v)
+        .Taste(_) | .Level | .Version | .Folder | .ExtVersion | .Access => item_control(s, at, item, lk, mut v)
+        _ => v.row("target", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+            v.on_click(.PickItem(at, .Activate))
+            item_control(s, at, item, lk, mut v)
+        }
+    }
+}
+
+fn test_thumb(l: Lay, at: f32) -> Option<ui.Rect> { scroll_thumb(l.h, l.len_all(), at, 300.0) }
+
 test "settings scroll indicators follow the visible rows and hide when the page fits" {
-    assert settings_thumb(plain_lay(0, 120.0), 0.0, 300.0) is .None
-    assert settings_thumb(plain_lay(4, 120.0), 0.0, 300.0) is .None
+    assert test_thumb(plain_lay(0, 120.0), 0.0) is .None
+    assert test_thumb(plain_lay(4, 120.0), 0.0) is .None
     let l = plain_lay(8, 120.0)
-    assert settings_thumb(l, 0.0, 300.0) is .Some(top) && top.y == 0.0 && top.w == 4.0 && top.h == 60.0
-    assert settings_thumb(l, 60.0, 300.0) is .Some(mid) && mid.y == 30.0
-    assert settings_thumb(l, l.last_stop(), 300.0) is .Some(end) && end.y + end.h == l.h
+    assert test_thumb(l, 0.0) is .Some(top) && top.y == 0.0 && top.w == 4.0 && top.h == 60.0
+    assert test_thumb(l, 60.0) is .Some(mid) && mid.y == 30.0
+    assert test_thumb(l, l.last_stop()) is .Some(end) && end.y + end.h == l.h
 }
 
 test "switching between shortcuts and general starts with complete rows at the top" {
@@ -42,41 +148,57 @@ test "switching between shortcuts and general starts with complete rows at the t
         let l = item_lay(s)
         let first = window_at(l, s.settings.items.at, 0.0)
         assert first.seats[0].i == 0 && first.shift == 0.0
-        for seat in first.seats { assert l.row_end(seat.i) <= l.h + 0.5 }
+        for seat in first.seats { assert l.stop(seat.i) < l.h }
         on(mut s, .Wheel(600.0, 1000.0, false), mut cmds)
         assert s.settings.items.at > 0.0
     }
     for query in ["general", "shortcuts"] {
         let old = s.settings.items.run
         on(mut s, .Query(query.clone()), mut cmds)
+        on(mut s, .Open, mut cmds)
         assert s.settings.items.run != old && s.settings.items.at == 0.0
     }
 }
 
 fn click_setting(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) needs { ui.WindowHost } {
     for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
-        let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 9 }, mut w, mut s, draw_panel, sent_on)
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 9 }, mut w, mut s, draw_settings, sent_on)
     }
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
 }
+
+/// The settings drawn as they stand, ready for clicks.
+fn settings_scene(s: State, mut sh: ui.Window) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    let w = ui.Scene.open<Msg>(2048, s.settings.w, s.settings.h)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+    w
+}
+
+/// The middle of the control of row `i` on the open page, up and down.
+fn setting_y(s: State, i: u64) -> f32 {
+    let seat = item_lay(s).seats[i]
+    let form = is_form(open_page(s) ?? Page.General)
+    let h = if form { control_h(s, open_items(s)[i]) } else if seat.h > 0.0 { seat.h } else { item_lay(s).row }
+    TITLE_BAR + tabs_h(s) + 1.0 + (if form { 14.0 } else { 10.0 + page_title_h(s) }) + seat.y - s.settings.items.at + h / 2.0
+}
+
+/// Where the controls of a form begin, and where those of a card end.
+fn control_x(s: State) -> f32 { if is_form(open_page(s) ?? Page.General) { std.f32.floor((s.settings.w - page_w(s)) / 2.0) + label_w(s) + LABEL_GAP } else { s.settings.w - 28.0 } }
 
 test "Vim mode responds only to its switch on the notes row" {
     provide { ui.WindowHost } {
         let s = test_state([])
-        s.shown = true
         open_view(mut s, View.Settings)
         show_folder(mut s, Page.Of(Feature.Notes), Item.Choice(NOTE_VIM))
         let sh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-        w.prefer(.Instant)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        let y = 19.0 + head_h(s) + TITLE_H + ITEM_H / 2.0 + item_lay(s).seats[s.settings.sel].y - s.settings.items.at
+        let w = settings_scene(s, mut sh)
         for value in [false, true] {
             s.prefs_changed = false
-            click_setting(mut sh, mut w, mut s, win_w(s) - 260.0, y)
+            click_setting(mut sh, mut w, mut s, control_x(s) - 200.0, setting_y(s, s.settings.sel))
             assert open_item(s) == .Some(Item.Choice(NOTE_VIM))
             assert note_vim_on(s) == value && !s.prefs_changed
-            click_setting(mut sh, mut w, mut s, win_w(s) - PAD - 28.0, y)
+            click_setting(mut sh, mut w, mut s, control_x(s) - 12.0, setting_y(s, s.settings.sel))
             assert note_vim_on(s) != value && s.prefs_changed
         }
     }
@@ -85,26 +207,20 @@ test "Vim mode responds only to its switch on the notes row" {
 test "look pointer on a general title never records a shortcut or toggles caps" {
     provide { ui.WindowHost } {
         let s = test_state([])
-        s.shown = true
         open_view(mut s, View.Settings)
-        s.settings.page = pages(s, "").find_index(|p| p == Page.General) ?? 0
         let sh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-        w.prefer(.Instant)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        let top = 19.0 + head_h(s) + TITLE_H + ITEM_H / 2.0
-        let l = item_lay(s)
+        let w = settings_scene(s, mut sh)
         let before = s.caps.ask
         let sound = s.choices[SOUND]
+        let x = control_x(s)
         for i in 0..4u64 {
-            click_setting(mut sh, mut w, mut s, win_w(s) - 260.0, top + l.seats[i].y)
+            click_setting(mut sh, mut w, mut s, x - 60.0, setting_y(s, i))
             assert s.settings.pane && s.settings.sel == i && !s.settings.recording
             assert s.caps.ask == before && s.choices[SOUND] == sound
         }
-        let x = win_w(s) - PAD - 28.0
-        click_setting(mut sh, mut w, mut s, x, top + l.seats[2].y)
+        click_setting(mut sh, mut w, mut s, x + 12.0, setting_y(s, 2))
         assert s.caps.ask == CapsAsk.On
-        click_setting(mut sh, mut w, mut s, x, top + l.seats[0].y)
+        click_setting(mut sh, mut w, mut s, x + 12.0, setting_y(s, 0))
         assert s.settings.recording
     }
 }
@@ -114,27 +230,29 @@ test "window size caption and gaps only focus, custom opens the editor" {
         for preset in [0u64, 1u64] {
             for pt in [13u64, 18u64] {
                 let s = test_state([])
-                s.shown = true
                 s.taste.window = preset
                 s.taste.size = pt
                 s.worn = worn_look(s.taste)
                 open_view(mut s, View.Settings)
                 show_folder(mut s, Page.Look, Item.Taste(WINDOW))
                 let sh = ui.Window.headless(.Dark)
-                let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-                w.prefer(.Instant)
-                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                let w = settings_scene(s, mut sh)
                 let size = requested_size(s.worn)
-                assert contains_drawn(w.slab.v.decl.bytes.view_of(), "${WINDOWS[preset]} · ${size.w} × ${size.h} pt")
-                let left = win_w(s) - PAD - page_w(s) + 22.0
-                let right = win_w(s) - PAD - 12.0
-                let y = 19.0 + head_h(s) + TITLE_H * zoom(s) + item_lay(s).seats[s.settings.sel].y - s.settings.items.at
-                click_setting(mut sh, mut w, mut s, left + 12.0, y + 16.0 * zoom(s))
-                click_setting(mut sh, mut w, mut s, right - 36.0, y + 16.0 * zoom(s))
-                click_setting(mut sh, mut w, mut s, right - 16.0, y + 48.0 * zoom(s))
-                assert !s.dimensions.open && s.taste.window == preset
-                click_setting(mut sh, mut w, mut s, left + 16.0, y + 48.0 * zoom(s))
+                assert contains_drawn(w.slab.v.decl.bytes.view_of(), "${size.w} × ${size.h} pt")
+                let x = control_x(s)
+                let y = setting_y(s, s.settings.sel)
+                let wide = tile_w(s, 64.0, 5)
+                click_setting(mut sh, mut w, mut s, x - 40.0, y)
+                click_setting(mut sh, mut w, mut s, x + 12.0, y + control_h(s, Item.Taste(WINDOW)) / 2.0 + 6.0)
+                assert !s.wanted && s.taste.window == preset
+                click_setting(mut sh, mut w, mut s, x + 4.0 * (wide + 4.0) + wide / 2.0, y)
+                // The launcher takes over, with the size in hand.
+                assert s.wanted && s.next == View.Open && !in_settings(s) && s.settings.open && s.taste.window == preset
+                land_from_settings(mut s)
                 assert s.dimensions.open && s.dimensions.draft == size
+                let cmds = ui.Cmds.new<Msg>()
+                on(mut s, .Escape, mut cmds)
+                assert !s.dimensions.open && in_settings(s) && s.done
             }
         }
     }
@@ -160,10 +278,9 @@ test "look keeps a live preview below the scrollable settings" {
             s.taste.size = size
             show_folder(mut s, Page.Look, Item.Taste(ICON_SIZE))
             let l = item_lay(s)
-            let left = page_room(s) - TITLE_H * zoom(s) - l.h
-            assert left >= preview_h(s, 1) + 12.0
+            assert page_room(s) - l.h >= preview_h(s, 1) + 12.0
             assert l.row_end(s.settings.sel) <= s.settings.items.at + l.h + 0.5
-            assert l.h >= (ITEM_H + CAPTION_H) * zoom(s)
+            assert l.h >= 2.0 * control_h(s, Item.Taste(THEME))
         }
     }
 }
@@ -171,7 +288,6 @@ test "look keeps a live preview below the scrollable settings" {
 test "glass glow previews on the frame and respects solid" {
     provide { ui.WindowHost } {
         let s = test_state(["Music", "Mail"])
-        s.shown = true
         open_view(mut s, View.Settings)
         show_folder(mut s, Page.Look, Item.Taste(GLASS_GLOW))
         s.glass = Glazing { on: true, k: 1.0 }
@@ -209,102 +325,83 @@ test "glass glow shares upgrade storage without changing custom dimensions" {
     assert taste_lines(taste_from(joined_prefs("look", off.0, off.1))) == before
 }
 
-test "look pointer picks only the clicked option and keeps it visible on glass" {
+test "look pointer picks only the clicked option, and the preview stays" {
     provide { ui.WindowHost } {
         let s = test_state(["Music", "Mail"])
-        s.shown = true
         open_view(mut s, View.Settings)
         s.settings.page = pages(s, "").find_index(|p| p == Page.Look) ?? 0
-        s.glass = Glazing { on: true, k: 1.0 }
         let sh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-        w.prefer(.Instant)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        let edge = win_w(s) - PAD - 12.0
-        let top = 19.0 + head_h(s) + TITLE_H + ITEM_H / 2.0
+        let w = settings_scene(s, mut sh)
+        let x = control_x(s)
         let l = item_lay(s)
+        // The choice, how far into its control the click lands, and what is chosen then.
         let clicks: Vec<(u64, f32, u64)> = [
-            (STYLE, 16.0, 1), (STYLE, 16.0, 1), (STYLE, 36.0, 1),
-            (WINDOW, 16.0, 3), (WINDOW, 200.0, 3), (WINDOW, 96.0, 1),
-            (MOSQUITO_MODE, 10.0, 1), (MOSQUITO_MODE, 10.0, 2),
+            (STYLE, 100.0, 1), (STYLE, 100.0, 1), (STYLE, -30.0, 1),
+            (WINDOW, 236.0, 3), (WINDOW, -30.0, 3), (WINDOW, 100.0, 1),
+            (MOSQUITO_MODE, 120.0, 1), (MOSQUITO_MODE, 200.0, 2), (MOSQUITO_MODE, 330.0, 2),
             (GLASS_GLOW, 10.0, 1), (GLASS_GLOW, 200.0, 1), (GLASS_GLOW, 10.0, 0),
-            (ICON_COLOUR, 10.0, 2), (ICON_SIZE, 10.0, 2),
-            (THEME, 17.0, 4), (THEME, 200.0, 4), (THEME, 161.0, 0),
-            (COLOUR_STYLE, 200.0, 0), (COLOUR_STYLE, 10.0, 1), (COLOUR_STYLE, 10.0, 2), (COLOUR_STYLE, 10.0, 0),
-            (BACKGROUND, 10.0, 1), (BACKGROUND, 10.0, 0), (BACKGROUND, 200.0, 0),
-            (BACKGROUND, 74.0, 1), (BACKGROUND, 74.0, 0), (TEXT, 200.0, 2)
+            (ICON_COLOUR, 260.0, 2), (ICON_SIZE, 180.0, 2),
+            (THEME, 304.0, 4), (THEME, -30.0, 4), (THEME, 32.0, 0),
+            (COLOUR_STYLE, 300.0, 0), (COLOUR_STYLE, 120.0, 1), (COLOUR_STYLE, 200.0, 2), (COLOUR_STYLE, 30.0, 0),
+            (ROW_COLOUR, 90.0, 1), (ROW_COLOUR, 20.0, 0), (ROW_COLOUR, 220.0, 0),
+            (BACKGROUND, 90.0, 1), (BACKGROUND, 20.0, 0), (BACKGROUND, 220.0, 0), (TEXT, 300.0, 2)
         ]
-        for (k, x, expected) in clicks {
+        for (k, dx, expected) in clicks {
             let at = taste_row(s, k)
             reveal_row(mut s.settings.items, l, at)
             w.invalidate()
-            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-            let b = top + l.seats[at].y - s.settings.items.at
-            click_setting(mut sh, mut w, mut s, edge - x, b)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+            click_setting(mut sh, mut w, mut s, x + dx, setting_y(s, at))
             assert s.taste.compact && open_item(s) == .Some(Item.Taste(k))
             assert taste_at(s.taste, k) == expected
-            if k >= MOSQUITO_MODE {
+            if k != STYLE {
                 let bytes = w.slab.v.decl.bytes.view_of()
                 assert contains_drawn(bytes, "Music") && contains_drawn(bytes, "Mail")
             }
         }
         assert taste_from(taste_lines(s.taste)) == s.taste
-        s.settings.sel = taste_row(s, STYLE)
-        reveal_row(mut s.settings.items, l, s.settings.sel)
-        let y = top + l.seats[s.settings.sel].y - s.settings.items.at
-        for glass in [true, false] {
-            s.glass = if glass { Glazing { on: true, k: 1.0 } } else { Glazing {} }
-            let bar = panel_pixel(s, edge - 16.0, y - 4.0)
-            let full = panel_pixel(s, edge - 56.0, y - 4.0)
-            assert bar[1] > full[1]
-        }
     }
-}
-
-fn draw_settings(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let narrow = is_narrow(s)
-    v.row("set", ui.Box { w: .Fill, h: .Fill, gap: 18.0 }) { mut v =>
-        if !narrow || !s.settings.pane { page_list(s, lk, mut v) }
-        if narrow && !s.settings.pane { return }
-        if !narrow { v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(lk.line(0.08, LINE)) }), w: .Fixed(1.0), h: .Fill }) }
-        v.col("page", ui.Box { w: .Fill, h: .Fill }) { mut v => if open_page(s) is .Some(page) { draw_page(s, page, lk, mut v) } }
-    }
-    if s.settings.recording { take_keys(mut v) }
-}
-
-fn page_lay(s: State) -> Lay {
-    let titles: Vec<str> = []
-    for p in pages(s, page_query(s)) { titles.push(page_part(p)) }
-    lay_out(first_titles(titles), row_h(s), SECTION_H * zoom(s), 0.0, page_room(s))
-}
-
-/// The rows of the open page, in cards.
-fn item_lay(s: State) -> Lay {
-    let titles: Vec<str> = []
-    if open_page(s) is .Some(page) { for g in page_groups(s, page) { for _ in g.items { titles.push(g.name.clone()) } } }
-    let space = page_room(s) - page_title_h(s)
-    let h = if open_page(s) == .Some(Page.Look) { space - look_reserve(s, space) } else { space }
-    let l = lay_rows(first_titles(titles), std.f32.round(ITEM_H * zoom(s)), CAPTION_H * zoom(s), CARD_GAP, h, tall_rows(s))
-    // The line under a card moves the cards below it.
-    if open_page(s) == .Some(Page.Look) && s.solid_for != SolidFor.Nothing { for i in taste_row(s, BACKGROUND) + 1..l.seats.len() { l.seats[i].y += reason_h(s) } }
-    l
 }
 
 /// Keep explanations of key access and extension approvals intact.
-fn whole_words(s: State, item: Item) -> str {
+fn whole_words(s: State, page: Page, item: Item) -> str {
     match item {
         .FillIn => fill_about(s)
         .Quiet(k) => quiet_about(s, k)
-        .Programs => item_about(s, open_page(s) ?? Page.Store, item)
+        .Choice(i) if i != EMOJI_TONE => item_about(s, page, item)
+        .Programs | .StoreOpen | .StoreLook | .Folder => item_about(s, page, item)
         _ => ""
     }
+}
+
+test "no explanation of a setting is cut beside its control" {
+    let s = test_state([])
+    let bad = ""
+    open_view(mut s, View.Settings)
+    for size in SIZES {
+        s.taste.size = size
+        let all = pages(s, "")
+        for i in 0..all.len() {
+            s.settings.page = i
+            if is_form(all[i]) || all[i] == Page.Keys { continue }
+            for item in page_items(s, all[i]) {
+                let about = item_about(s, all[i], item)
+                let em = text_pt(s) * 0.6
+                let room = (page_w(s) - 44.0 - control_room(s, item, em)) / (std.f32.round(text_pt(s) * 11.0 / 13.0) * 0.6)
+                if whole_words(s, all[i], item).len() == 0 && columns(about).to_f32() > room { bad = "$bad\n$size ${page_name(s, all[i])}: $about" }
+                let lines = whole_lines(s, all[i], item)
+                if lines.len() > 0 && lines[lines.len() - 1].ends_with("…") { bad = "$bad\n$size ${page_name(s, all[i])}: $about" }
+            }
+        }
+    }
+    assert bad == ""
 }
 
 test "extensions and store show the full folder approval message at large text" {
     let s = test_state([])
     open_view(mut s, View.Settings)
-    s.worn.window = 0
-    s.taste.size = 18
+    s.taste.size = 15
+    s.settings.w = 1100.0
     s.settings.pane = true
     for page in [Page.Of(Feature.Extensions), Page.Store] {
         s.settings.page = pages(s, "").find_index(|p| p == page) ?? 0
@@ -312,7 +409,7 @@ test "extensions and store show the full folder approval message at large text" 
         let items = open_items(s)
         let at = items.find_index(|item| item == Item.Programs) ?? items.len()
         assert at < items.len()
-        let lines = whole_lines(s, whole_words(s, items[at]))
+        let lines = whole_lines(s, page, items[at])
         assert lines.len() > 1
         let whole = lines[0].clone()
         for i in 1..lines.len() { whole = "$whole ${lines[i]}" }
@@ -323,90 +420,33 @@ test "extensions and store show the full folder approval message at large text" 
 }
 
 /// Each letter counts as wide as in the widest font for code, because the layout cannot measure.
-fn whole_lines(s: State, words: str) -> Vec<str> { wrapped(words, ((page_w(s) - 44.0 - 84.0 * zoom(s)) / (std.f32.round(text_pt(s) * 11.0 / 13.0) * 0.66)).to_u64(), 4) }
-
-/// The rows with more than one such line, and their heights.
-fn tall_rows(s: State) -> Vec<(u64, f32)> {
-    let out: Vec<(u64, f32)> = []
-    let .Some(page) = open_page(s) else { return out }
-    let items = page_items(s, page)
-    for i in 0..items.len() {
-        if items[i] == Item.Taste(WINDOW) { out.push((i, std.f32.round(64.0 * zoom(s)))); continue }
-        let n = whole_lines(s, whole_words(s, items[i])).len()
-        if n > 1 { out.push((i, std.f32.round((ITEM_H + 15.0 * (n - 1).to_f32()) * zoom(s)))) }
-    }
-    out
+fn whole_lines(s: State, page: Page, item: Item) -> Vec<str> {
+    let em = text_pt(s) * 0.66
+    wrapped(whole_words(s, page, item), (std.num.max<f32>(40.0, page_w(s) - 44.0 - control_room(s, item, em)) / (std.f32.round(text_pt(s) * 11.0 / 13.0) * 0.66)).to_u64(), 4)
 }
 
-/// Two small lines, and their distance to the card above.
+/// Two small lines, and their distance to the control above.
 fn reason_h(s: State) -> f32 { std.f32.round(6.0 + 30.0 * zoom(s)) }
 
-/// Under the card with the background, why it is solid.
+/// Under the choice of the background, why it is solid.
 fn draw_reason(s: State, lk: Look, mut v: ui.View<Msg>) {
-    v.col("why", ui.Box { w: .Fill, h: .Fixed(reason_h(s)), pad: ui.Insets { left: 22.0, top: 6.0 } }) { mut v =>
-        let lines = wrapped(solid_reason(s.solid_for), std.num.max<f32>(8.0, (page_w(s) - 34.0) / small_em(lk)).to_u64(), 2)
+    v.col("why", ui.Box { w: .Fill, h: .Fixed(reason_h(s)) }) { mut v =>
+        let lines = wrapped(solid_reason(s.solid_for), std.num.max<f32>(8.0, control_w(s) / small_em(lk)).to_u64(), 2)
         for i in 0..lines.len() { v.text("l$i", lines[i], small(s, lk, mut v)) }
     }
-}
-
-fn page_list(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let all = pages(s, page_query(s))
-    let w = if is_narrow(s) { page_w(s) } else { PAGE_W * lk.k }
-    let tall = page_room(s)
-    let layout = page_lay(s)
-    let shown = window("pages", layout, s.settings.pages, mut v)
-    v.stack("pages", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
-        if all.len() == 0 { section("none", "no match", lk, mut v); return }
-        v.list("over", strip(tall), slid(shown)) { mut v =>
-            v.stack("in", strip(tall + shown.shift)) { mut v =>
-                selection("page", shown, s.settings.page, ui.Size { w, h: tall + shown.shift }, s.settings.pane, lk, mut v)
-                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    for seat in shown.seats {
-                        if seat.head.len() > 0 { section("s_${seat.head}", seat.head, lk, mut v) }
-                        page_row(s, seat.i, all[seat.i], lk.on_row(seat.i == s.settings.page && !s.settings.pane), mut v)
-                    }
-                }
-            }
-        }
-        soft_edges(shown, tall, lk, mut v)
-        settings_scroll(layout, shown, w, lk, mut v)
-    }
-}
-
-fn page_row(s: State, i: u64, page: Page, lk: Look, mut v: ui.View<Msg>) {
-    let off = if page is .Of(f) { !s.features.contains(f) } else if page is .Ext(k) { !is_ext_on(s, s.ext.list[k].id) } else { false }
-    let waits = page is .Ext(k) && next_version(s, s.ext.list[k].id) is .Some(_)
-    v.row("p$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: 22.0, right: 10.0 } }) { mut v =>
-        v.on_click(.PickPage(i))
-        draw_page_icon(s, page, false, off, lk, mut v)
-        v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
-        v.text("name", cut(page_name(s, page), ((PAGE_W - 80.0) * lk.k / lk.em).to_u64()), if off { lk.muted } else { lk.text })
-        v.spacer("fill", .Fill, .Fixed(1.0))
-        if off { v.text("off", "off", lk.muted) } else if waits { news_drop(lk, mut v) }
-    }
-}
-
-// At the largest text sizes the keyboard needs the title's space for a row and its caption.
-fn page_title_h(s: State) -> f32 {
-    let h = TITLE_H * zoom(s)
-    if shows_keyboard(s) && page_room(s) - h < std.f32.round(ITEM_H * zoom(s)) + CAPTION_H * zoom(s) { return 0.0 }
-    h
 }
 
 // Opening the keyboard shrinks the list without changing selection. Don't glide from a stale offset.
 fn recording_window(s: State, l: Lay) -> Window {
     let slide = s.settings.items
-    reveal_row(mut slide, l, s.settings.sel)
+    reveal_row(mut slide, l, item_seat(s))
     window_at(l, slide.at, 0.0)
 }
 
 test "the keyboard keeps clipboard in view through conflict, scrolling and reflow" {
     let s = test_state([])
     open_view(mut s, View.Settings)
-    s.worn.window = 0
-    s.settings.page = pages(s, "").find_index(|p| p == Page.Keys) ?? 0
-    s.settings.pane = true
-    s.settings.sel = open_items(s).find_index(|item| item == Item.Key(CLIPS)) ?? 0
+    show_folder(mut s, Page.Keys, Item.Key(CLIPS))
     assert open_item(s) == .Some(Item.Key(CLIPS))
     let before = s.keys[CLIPS]
     change_setting(mut s, mut ui.Cmds.new<Msg>())
@@ -417,7 +457,7 @@ test "the keyboard keeps clipboard in view through conflict, scrolling and reflo
         for offset in [0.0f32, l.last_stop()] {
             s.settings.items.at = offset
             let shown = recording_window(s, l)
-            let at = shown.seats.find_index(|seat| seat.i == s.settings.sel) ?? shown.seats.len()
+            let at = shown.seats.find_index(|seat| seat.i == item_seat(s)) ?? shown.seats.len()
             assert at < shown.seats.len()
             assert shown.seats[at].y >= 0.0 && shown.seats[at].y + l.row <= l.h + 0.5
         }
@@ -428,73 +468,6 @@ test "the keyboard keeps clipboard in view through conflict, scrolling and reflo
     assert shows_keyboard(s) && open_item(s) == .Some(Item.Key(CLIPS)) && s.keys[CLIPS] == before
     record(mut s, Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }, mut ui.Cmds.new<Msg>())
     assert !s.settings.recording && s.keys[CLIPS] == before
-}
-
-fn draw_page(s: State, page: Page, lk: Look, mut v: ui.View<Msg>) {
-    if s.fonts.picking {
-        draw_fonts(s, lk, mut v)
-        draw_preview(s, 3, lk, mut v)
-        return
-    }
-    let title = page_title_h(s)
-    if title > 0.0 { page_title(s, page, lk, mut v) }
-    let items = page_items(s, page)
-    let space = page_room(s) - title
-    let tall = lk
-    tall.row = std.f32.round(ITEM_H * lk.k)
-    let layout = item_lay(s)
-    let shown = if shows_keyboard(s) { recording_window(s, layout) } else { window("items", layout, s.settings.items, mut v) }
-    let list = shown.seats
-    // The viewport belongs to the page, not the rows visible in this frame.
-    let used = std.num.min<f32>(layout.h, layout.len_all())
-    v.stack("items${s.settings.items.run}", ui.Box { w: .Fill, h: .Fixed(used) }) { mut v =>
-        v.list("over", strip(used), slid(shown)) { mut v =>
-            v.stack("in", strip(used + shown.shift)) { mut v =>
-                draw_cards(list, tall, mut v)
-                if s.settings.pane { selection("item", shown, s.settings.sel, ui.Size { w: page_w(s), h: used + shown.shift }, false, tall, mut v) }
-                else if searched_row(s) is .Some(at) { selection("item", shown, at, ui.Size { w: page_w(s), h: used + shown.shift }, true, tall, mut v) }
-                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    for seat in list {
-                        if seat.head.len() > 0 { caption(seat, lk, mut v) }
-                        item_row(s, page, seat, items[seat.i], tall.on_row(s.settings.pane && seat.i == s.settings.sel), mut v)
-                        if items[seat.i] == Item.Taste(BACKGROUND) && s.solid_for != SolidFor.Nothing { draw_reason(s, lk, mut v) }
-                    }
-                }
-            }
-        }
-        soft_edges(shown, used, lk, mut v)
-        settings_scroll(layout, shown, page_w(s), lk, mut v)
-    }
-    if shows_keyboard(s) { return }
-    if page == Page.Look { look_preview(s, space - used, lk, mut v) } else { page_note(s, page, space - used, lk, mut v) }
-}
-
-fn page_title(s: State, page: Page, lk: Look, mut v: ui.View<Msg>) {
-    let big = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(text_pt(s) + 3.0, HEADING_FACE) })
-    v.row("title", ui.Box { w: .Fill, h: .Fixed(TITLE_H * lk.k), align: .Center, gap: 12.0, pad: ui.Insets { left: 4.0, right: 4.0 } }) { mut v =>
-        draw_page_icon(s, page, true, false, lk, mut v)
-        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            v.text("name", page_name(s, page), big)
-            v.text("about", cut(page_about(s, page), ((page_w(s) - 100.0) / small_em(lk)).to_u64()), small(s, lk, mut v))
-        }
-        if page is .Of(f) {
-            v.row("sw", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                v.on_click(.Flip(f))
-                switch("s_${feature_id(f)}", s.features.contains(f), lk, mut v)
-            }
-        }
-        if page is .Ext(k) {
-            v.row("sw", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                v.on_click(.Ext(.Flip(k)))
-                switch("x_${s.ext.list[k].id}", is_ext_on(s, s.ext.list[k].id), lk, mut v)
-            }
-        }
-    }
-}
-
-fn caption(seat: Seat, lk: Look, mut v: ui.View<Msg>) {
-    if seat.y > CAPTION_H * lk.k + 0.5 { v.spacer("g_${seat.head}", .Fill, .Fixed(CARD_GAP)) }
-    v.row("c_${seat.head}", ui.Box { w: .Fill, h: .Fixed(CAPTION_H * lk.k), align: .Center, pad: ui.Insets { left: 12.0 } }) { mut v => v.text("t", seat.head, lk.heading) }
 }
 
 fn seat_end(seat: Seat, lk: Look) -> f32 { seat.y + (if seat.h > 0.0 { seat.h } else { lk.row }) }
@@ -516,60 +489,34 @@ fn draw_cards(list: Vec<Seat>, lk: Look, mut v: ui.View<Msg>) {
     }
 }
 
-/// The height the keyboard leaves.
-fn page_room(s: State) -> f32 { room(s) - (if shows_keyboard(s) { keyboard_h(s) } else { 0.0 }) }
-
 /// The leader is a modifier key, which the keyboard under the page has no cap for.
 fn shows_keyboard(s: State) -> bool { s.settings.recording && !(open_item(s) is .Some(.Leader)) }
 
-fn item_row(s: State, page: Page, seat: Seat, item: Item, lk: Look, mut v: ui.View<Msg>) {
-    let i = seat.i
-    let mine = s.settings.pane && i == s.settings.sel
-    let about = item_about(s, page, item)
-    v.row("i$i", ui.Box { w: .Fill, h: .Fixed(seat_end(seat, lk) - seat.y), align: .Center, pad: ui.Insets { left: 22.0, right: 12.0 } }) { mut v =>
-        v.on_click(.PickItem(i, .Focus))
-        if item == Item.Taste(WINDOW) { screens(s, lk, mut v); return }
-        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
-            v.text("label", if item is .Root(k) { tail(spot_name(s.files.roots[k], s.home), ((page_w(s) - 130.0 * lk.k) / lk.em).to_u64()) } else { item_label(s, page, item) }, lk.text)
-            let lines = whole_lines(s, whole_words(s, item))
-            if lines.len() > 0 {
-                for n in 0..lines.len() { v.text("about$n", lines[n], small(s, lk, mut v)) }
-            } else if item == Item.Choice(EMOJI_TONE) { v.text("about", choice_text(EMOJI_TONE, s.choices[EMOJI_TONE]), small(s, lk, mut v)) }
-            else if about.len() > 0 { v.text("about", cut(about, about_room(s, item, lk)), small(s, lk, mut v)) }
+/// The width of the control of `item`, where a letter is `em` wide. A choice keeps the room of its longest value.
+fn control_room(s: State, item: Item, em: f32) -> f32 {
+    let k = zoom(s)
+    match item {
+        .Access => 29.0 * em + 34.0
+        .Where(_) => 20.0
+        .Choice(i) if i != NOTE_VIM => {
+            let most: u64 = 0
+            for value in choice_values(i) { most = std.num.max<u64>(most, columns(choice_text(i, value))) }
+            std.num.max<f32>(84.0 * k, (most + 2).to_f32() * em + 32.0)
         }
-        if mine && s.settings.recording { recording(if item is .Leader { "hold it, let go" } else { "press keys" }, lk, mut v); return }
-        // Multi-part controls bind their own targets. Their gaps and captions only focus the row.
-        match item {
-            .Choice(k) if k != NOTE_VIM => item_control(s, i, item, lk, mut v)
-            .Taste(_) | .Level | .Version | .Folder | .ExtVersion => item_control(s, i, item, lk, mut v)
-            .Access if s.clip.trusted => v.text("on", "allowed", lk.text)
-            _ => v.row("target", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
-                v.on_click(.PickItem(i, .Activate))
-                item_control(s, i, item, lk, mut v)
-            }
-        }
+        .Folder => folder_w(s, em)
+        .ExtVersion => 17.0 * em + 46.0
+        .Version => (s.update.version.len() + 6).to_f32() * em + 46.0
+        _ => 84.0 * k
     }
 }
 
 /// How many small letters fit beside the control of `item`.
-fn about_room(s: State, item: Item, lk: Look) -> u64 {
-    let control = match item {
-        .Taste(i) => if i == THEME { 182.0 } else if i >= MOSQUITO_MODE { 14.0 * lk.em + 32.0 } else { 100.0 }
-        .Access => 12.0 * lk.em
-        .Where(_) => 20.0
-        .Choice(i) => std.num.max<f32>(84.0 * lk.k, (columns(choice_text(i, s.choices[i])) + 5).to_f32() * lk.em)
-        .Folder => folder_w(s, lk)
-        .ExtVersion => 17.0 * lk.em + 46.0
-        .Version => (s.update.version.len() + 6).to_f32() * lk.em + 46.0
-        _ => 84.0 * lk.k
-    }
-    (std.num.max<f32>(40.0, page_w(s) - 44.0 - control) / small_em(lk)).to_u64()
-}
+fn about_room(s: State, item: Item, lk: Look) -> u64 { (std.num.max<f32>(40.0, page_w(s) - 44.0 - control_room(s, item, lk.em)) / small_em(lk)).to_u64() }
 
 /// The path beside the button of the notes folder, when the row has room for both.
-fn folder_text(s: State, lk: Look) -> str { if page_w(s) < 46.0 * lk.em { "" } else { tail(short_path(s.notes.shelf.dir, s.home), 18) } }
+fn folder_text(s: State, em: f32) -> str { if page_w(s) < 46.0 * em { "" } else { tail(short_path(s.notes.shelf.dir, s.home), 18) } }
 
-fn folder_w(s: State, lk: Look) -> f32 { folder_text(s, lk).len().to_f32() * lk.em + 8.0 * lk.em + 34.0 }
+fn folder_w(s: State, em: f32) -> f32 { folder_text(s, em).len().to_f32() * em + 8.0 * em + 34.0 }
 
 /// A value that ← and → change.
 fn stepper(i: u64, move value: str, lk: Look, mut v: ui.View<Msg>) {
@@ -597,26 +544,17 @@ fn item_control(s: State, i: u64, item: Item, lk: Look, mut v: ui.View<Msg>) {
     match item {
         .Leader => key_caps("caps", if is_long(s.leader) { LEADER_SIGN.clone() } else { mods_text(s.leader) }, NO_KEYS, false, lk, mut v)
         .Caps => switch("caps", s.caps.on, lk, mut v)
+        .Login => switch("login", s.login.on, lk, mut v)
         .UseSelected => switch("selected", s.translate_prefs.selected, lk, mut v)
         .TranslateLanguage(source) => button("btn", "${cut(translation_setting_name(s, source), 20)} ▾", Cap.Main, lk, mut v)
-        .Key(k) => if s.keys[k] is .Some(chord) { key_caps("caps", chord_text(chord, s.leader), NO_KEYS, false, lk, mut v) } else { v.text("none", "none", lk.muted) }
+        .Key(k) => shortcut_caps(if s.keys[k] is .Some(chord) { chord_text(chord, s.leader) } else { "" }, lk, mut v)
         .Choice(k) if k == NOTE_VIM => switch("vim", s.choices[k] == 1, lk, mut v)
         .Choice(k) => if k == EMOJI_TONE { emoji_hands(s, lk, mut v) } else { stepper(i, choice_text(k, s.choices[k]), lk, mut v) }
         .Level => stepper(i, level_text(s), lk, mut v)
         .Where(k) => tick_mark("where$k", where_now(s) == .Some(k), false, true, lk, mut v)
         .Root(_) => button("btn", "remove", Cap.Main, lk, mut v)
         .AddRoot => button("btn", "add", Cap.Main, lk, mut v)
-        .Taste(k) => match k {
-            0 => swatches(s, lk, mut v)
-            1 => styles(s, lk, mut v)
-            2 => stepper(i, cut(s.taste.font, 16), lk, mut v)
-            3 => notches(s, lk, mut v)
-            10 => v.row("glow", ui.Box { w: .Hug, h: .Hug }) { mut v =>
-                v.on_click(.PickItem(i, .Activate))
-                switch("switch", s.taste.glow, lk, mut v)
-            }
-            _ => stepper(i, taste_text(s.taste, k), lk, mut v)
-        }
+        .Taste(k) => taste_control(s, i, k, lk, mut v)
         .Account => button("btn", if is_connected(s) { "sign out" } else { "connect" }, Cap.Main, lk, mut v)
         .Version => v.row("version", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
             v.text("now", s.update.version, lk.muted)
@@ -635,14 +573,14 @@ fn item_control(s: State, i: u64, item: Item, lk: Look, mut v: ui.View<Msg>) {
         .Usage | .Programs | .News | .Start | .Import => button("btn", "open", Cap.Main, lk, mut v)
         .ApiKey => button("btn", if s.chat.keyed { "delete" } else { "connect" }, Cap.Main, lk, mut v)
         .Folder => v.row("folder", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
-            let path = folder_text(s, lk)
+            let path = folder_text(s, lk.em)
             if path.len() > 0 { v.text("path", path, lk.muted) }
             v.row("target", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                 v.on_click(.PickItem(i, .Activate))
                 button("btn", "choose", Cap.Main, lk, mut v)
             }
         }
-        .Access => button("btn", "allow", Cap.Main, lk, mut v)
+        .Access => access_control(s, i, lk, mut v)
     }
 }
 
@@ -703,7 +641,8 @@ fn page_icon(page: Page) -> Icon {
 }
 
 test "the line about macOS moves the cards under it, and the choice stays" {
-    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords(), view: View.Settings }
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    open_view(mut s, View.Settings)
     s.settings.page = 1
     assert open_page(s) == .Some(Page.Look)
     let at = taste_row(s, BACKGROUND)
@@ -722,35 +661,30 @@ test "the line about macOS moves the cards under it, and the choice stays" {
 test "Translate settings switch and language menus respond to clicks" {
     provide { ui.WindowHost } {
         let s = test_state([])
-        s.shown = true
         open_view(mut s, View.Settings)
         read_translation_languages(mut s.translate, "vi\tVietnamese\nen\tEnglish\nja\tJapanese")
         show_folder(mut s, Page.Of(Feature.Translate), Item.UseSelected)
         let sh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-        w.prefer(.Instant)
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        let l = item_lay(s)
-        let top = 19.0 + head_h(s) + TITLE_H + ITEM_H / 2.0
-        let x = win_w(s) - PAD - 28.0
+        let w = settings_scene(s, mut sh)
+        let x = control_x(s) - 12.0
         let i = s.settings.sel
         assert translation_setting_name(s, true) == "Auto-detect" && translation_setting_name(s, false) == "Vietnamese"
-        click_setting(mut sh, mut w, mut s, x, top + l.seats[i].y)
+        click_setting(mut sh, mut w, mut s, x, setting_y(s, i))
         assert !s.translate_prefs.selected && s.prefs_changed
-        click_setting(mut sh, mut w, mut s, x, top + l.seats[i + 1].y)
+        click_setting(mut sh, mut w, mut s, x, setting_y(s, i + 1))
         assert s.menu.language == 3
-        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 13 }, mut w, mut s, draw_panel, sent_on)
-        assert !s.menu.open && s.settings.sel == i + 1 && s.translate_prefs.source == ""
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        click_setting(mut sh, mut w, mut s, x, top + l.seats[i + 2].y)
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 13 }, mut w, mut s, draw_settings, sent_on)
+        assert !s.menu.open && in_settings(s) && s.settings.sel == i + 1 && s.translate_prefs.source == ""
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+        click_setting(mut sh, mut w, mut s, x, setting_y(s, i + 2))
         assert s.settings.sel == i + 2
         assert s.menu.language == 4
-        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 106, t_ns: 14 }, mut w, mut s, draw_panel, sent_on)
-        assert s.menu.typed == "j" && s.query == ""
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        let edge = top + l.seats[i + 2].y - ITEM_H / 2.0 - s.settings.items.at
-        assert setting_picker_edge(s) == edge
-        click_setting(mut sh, mut w, mut s, win_w(s) - 80.0, edge - 6.0 - row_h(s) / 2.0)
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 106, t_ns: 14 }, mut w, mut s, draw_settings, sent_on)
+        assert s.menu.typed == "j" && s.settings.query == ""
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+        let (below, at) = picker_place(s)
+        let first = if below { at + 10.0 + find_row_h(s) + 7.0 + row_h(s) / 2.0 } else { at - 6.0 - row_h(s) / 2.0 }
+        click_setting(mut sh, mut w, mut s, s.settings.w - 80.0, first)
         assert !s.menu.open && s.translate_prefs.target == "ja"
     }
 }

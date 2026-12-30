@@ -20,9 +20,9 @@ cd muoi
 make check
 ```
 
-`make check` runs the type checker, the folder rules, the update proof and the tests. It also runs `python3 tools/test-translate-cancel.py` to check that closing Translate cancels a pending read of selected text. This test uses a simulated text field and needs no Accessibility permission. The first run takes longer because it fetches the packages.
+`make check` runs the type checker, the folder rules, the update proof and the tests. It also runs `python3 tools/test-translate-cancel.py` to check that Translate follows the macOS sheet that downloads a language, with a simulated window. One of the tests is a proof that [a screen you leave keeps nothing in memory](docs/architecture.md#memory). It uses `verify`, a package from Blood that only the tests use and `make app` leaves out. The first run takes longer because it fetches the packages.
 
-With Blood 0.0.22, `make app` builds a temporary copy of the locked packages with [a panel fix](tools/blood-0.0.22.patch) for [Blood #3631](https://github.com/anomalyco/blood/issues/3631). It leaves the package cache untouched. The next compiler version skips this step. When upgrading, repeat the rapid close and reopen test with Glass and Solid, then remove the patch and build helper.
+With Blood 0.0.22, `make app` builds a temporary copy of the locked packages with [a panel fix](tools/blood-0.0.22.patch) for [Blood #3631](https://github.com/anomalyco/blood/issues/3631). The patch also makes Blood look for new work every 100 ms instead of every 16 ms while two or more windows are open, which is what an open Settings window cost. It also keeps the launcher open when you change to another desktop or a full-screen app, where macOS hands the keyboard to the app that was last used there. It leaves the package cache untouched. A package that only the tests use is left out. The next compiler version skips this step. When upgrading, repeat the rapid close and reopen test with Glass and Solid, then remove the patch and build helper.
 
 Run `MUOI_PERF_GATE=1 MUOI_SAMPLE_PROCESSES=1 BLOOD_NO_VERDICT_CACHE=1 blood test . -k performance --release --show-output` on an idle Mac. The launcher handlers, scroll handlers and batched Monitor sampler must each finish 95% of turns in under 5 ms. CI also checks that scrolling follows the first frame and direction changes at 16 ms intervals. These headless checks do not measure the time to display a frame on a physical screen.
 
@@ -30,9 +30,17 @@ For a new scrollable view, add a fixture that moves in both directions, measure 
 
 CI requires timing samples from the launcher, every scroll case and the sliced Monitor scan. It checks rendered row positions in both floating and panel Notes, then compiles the patched app with `python3 tools/panel-trial.py --build-only`. It does not measure native frames, memory or CPU.
 
+The headless tests also check that empty extension and function folders stop polling and that 64 Store or extension rows settle within 40 picture loads, even after a jump to the last row. The emoji page is timed with the full catalogue: no turn of its main-loop work may take 5 ms at p95, and the grid must open and search with every row in sight already drawn. They measure bytes allocated per refresh of eight unchanged notes and per layout of a growing Ask answer. These are allocation totals, not the app’s memory footprint. The performance gate also checks that Ask layout stays under 5 ms at p95.
+
 Only run trusted builds on your own Mac. The native trial times each synthetic message through the next loop turn, including waits. It reports AppKit hide time (`orderOut`), Metal drawable acquisition (`drawable`) and time from acquisition to display (`present`) separately. A missing presentation timestamp counts as unavailable. None of these numbers measures keystroke-to-screen latency.
 
 Run `python3 tools/panel-trial.py` on a Mac with a display. Leave it alone during the test. It opens real windows with synthetic input and private profiles for Glass and Solid in Full and Compact. It checks the view, AppKit visibility and key window on every step. Warm opens and closes must stay below 250 ms and their p95 below 100 ms. Hidden CPU must stay below 2% of one core, hidden physical footprint at or below 64 MiB and median RSS growth below 8 MiB between cycles 16–30 and 76–90. These regression limits do not guarantee the 50 MB target on a normal profile.
+
+Run `make rest` on a Mac with a display. It starts a copy with its own bundle ID, home and settings, gives it twelve pictures of 6016 × 3384 to list, then opens and closes a floating note with ⌃⌥⇧⌘9. The terminal needs Accessibility to press the shortcut. While hidden, Muỗi must use at most 1% of one core and 64 MiB. Peak footprint must stay at or below 64 MiB before the first window draws and 300 MiB afterwards.
+
+The same trial sends SIGUSR1 to that copy to show the launcher. With empty function and extension folders, it waits three seconds for opening work to finish and measures the next five seconds. The idle launcher must use at most 0.5% of one core and average at most 15 interrupt wake-ups per second.
+
+`make rest` then runs `python3 tools/rest-trial.py --screens`. It opens and leaves the screens, a floating note and Settings for 25 rounds, measures the hidden app, and does 20 more rounds, which takes about 11 minutes. Memory may grow by at most 8 MiB between the two measurements and must stay under 140 MiB. The first rounds are left out because macOS keeps freed blocks for the next use, and what it keeps levels off after about 25 rounds. To see what the app itself still holds, run `heap -s` on the copy.
 
 Add `--monitor` to send Carbon events inside the trial process, not system keystrokes. The launcher runs alone. Each cycle reopens Monitor after a shortcut and two Escapes, switches views and sends two shortcuts in one turn. Clipboard history and file indexing stay off.
 

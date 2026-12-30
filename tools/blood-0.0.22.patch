@@ -52,6 +52,13 @@
  #import <Carbon/Carbon.h>
  #import <QuartzCore/CAMetalLayer.h>
  #import <QuartzCore/CADisplayLink.h>
+@@ -828,5 +829,5 @@
+     if (!s->frost_view && want_frost) {
+         NSVisualEffectView *fv = [[NSVisualEffectView alloc] initWithFrame:full];
+-        fv.material = NSVisualEffectMaterialHUDWindow;
++        fv.material = NSVisualEffectMaterialFullScreenUI;
+         fv.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+         fv.state = NSVisualEffectStateActive;
 @@ -940,4 +940,23 @@
 +#include "SplitGlow.inc"
 +
@@ -76,6 +83,33 @@
  - (instancetype)initWithContentRect:(NSRect)contentRect
                            styleMask:(NSWindowStyleMask)style
                              backing:(NSBackingStoreType)backingStoreType
+@@ -1948,5 +1967,6 @@
+ - (void)windowDidResignKey:(NSNotification *)n {
+     (void)n;
+     NSWindow *win = nil;
++    NSView *view = nil;
+     bool resync = false;
+     {
+@@ -1956,11 +1976,17 @@
+             s->left_drag_sibling = nil;
+             s->pointer_on_sibling = false;
+             win = s->window;
++            view = s->metal_view;
+             resync = s->tabbed || g_close_menu_tabbed || g_close_menu_desired;
+-            inbox_push(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = shell_now_ns(s) });
+-            post_wakeup_event();
+         }
+     }
++    uint64_t handle = self.shellHandle;
++    MuoiPanelResigned(win, view, ^{
++        BORROW_SHELL(s, handle);
++        if (!s) return;
++        inbox_push(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = shell_now_ns(s) });
++        post_wakeup_event();
++    });
+     if (resync) sync_close_menu_for_key_window(win);
+ }
+ - (void)windowDidBecomeKey:(NSNotification *)n {
 @@ -2357,6 +2357,7 @@
              if (s->activating) mask &= ~NSWindowStyleMaskNonactivatingPanel;
              UiPanel *panel = [[UiPanel alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
@@ -136,6 +170,22 @@
              [s->window makeKeyAndOrderFront:nil];
              [NSApp activateIgnoringOtherApps:YES];
          }
+@@ -3352,6 +3378,7 @@
+ static _Thread_local uint32_t tl_test_present_seq = 0u;
+ #endif
+ 
++#include "RowGlass.inc"
+ // Every slice is lent for this call only: ui_metal_render_frame copies them, and keeps no pointer.
+ uint64_t blood_ui_present_frame(
+     uint64_t host,
+@@ -3396,6 +3423,7 @@
+                 bool want_ov = has_sib && (shell_overlay_has_hits(s)
+                     || frame_has_overlay(quads, qn, tris, tn, icons, ic_n, runs, rn, strokes, sn, images, img_n));
+                 ov_toggled = sync_overlay_metal_view(s, want_ov);
++                if (MuoiPlaceRows(s, quads, qn, clips, clip_n)) s->sync_next_present = true;
+                 if (ov_toggled && want_ov && s->window && s->overlay_metal_view
+                     && atomic_load_explicit(&s->cursor_kind, memory_order_acquire) != UI_CURSOR_DEFAULT) {
+                     [s->window invalidateCursorRectsForView:s->overlay_metal_view];
 @@ -3504,7 +3513,7 @@
  static uint64_t unregister_hotkey_shell(MacShell *s, uint32_t id) {
      int i = hotkey_slot(s, id);
@@ -183,6 +233,20 @@
      }
      s->hotkeys[free_i] = (HotkeySlot){ .used = true, .id = (uint32_t)id, .ref = ref };
      return 1;
+@@ -4812,8 +4871,13 @@
+     if (!s->headless) {
+         @autoreleasepool {
+             detach_appkit(s);
+         }
++        // What a closed window held goes back to macOS, as after a hide, unless a window shows by then.
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++            for (NSWindow *window in NSApp.windows) if (window.visible) return;
++            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ malloc_zone_pressure_relief(NULL, 0); });
++        });
+     }
+     pthread_mutex_lock(&s->a11y_mu);
+     ui_mac_a11y_destroy(s->a11y);
+     s->a11y = NULL;
 --- a/pkg/ui/mac/ui_abi.h
 +++ b/pkg/ui/mac/ui_abi.h
 @@ -76,6 +76,8 @@
@@ -237,7 +301,18 @@
      if r.live[ix].session.quit() { r.quit_flag = true }
      r.cur_slot += 1u64
      r.phase = .Stepping
-@@ -1242,12 +1247,13 @@
+@@ -1236,18 +1241,22 @@
+         r.idle_wait_ms
+     }
+     // Cap multi-window wait so secondary windows without a shared wake queue do not stall indefinitely.
+-    if r.live.len() > 1u64 && cap > ui.app.ACTIVE_WAIT_MS {
+-        cap = ui.app.ACTIVE_WAIT_MS
++    // On macOS every window wakes the same NSApp queue, so a second open window needs no 60 turns a second.
++    let shared = std.os.target_os() == OS_MACOS && !r.headless
++    let most = if shared { 100u64 } else { ui.app.ACTIVE_WAIT_MS }
++    if r.live.len() > 1u64 && cap > most {
++        cap = most
+     }
      let best = ui.Wakeup.wait_ms(r.sh.wakeup(), r.now_ns(), cap)
      let i: u64 = 0u64
      while i < r.live.len() {

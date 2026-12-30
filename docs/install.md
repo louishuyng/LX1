@@ -34,15 +34,18 @@ The first time you open Muỗi from Applications or with its shortcut, press <kb
 
    Preview *graphite* (the default), *espresso* or *carbon* with <kbd>←</kbd> and <kbd>→</kbd>. The mascot stays the same.
 
-   ![The colour style step in Look.](media/steps/look-step-5.webp "Press ↵ to continue to the background.")
+   ![The colour style step in Look.](media/steps/look-step-5.webp "Press ↵ to continue to the selection colour.")
+
+   Keep the selected row *simple*, or choose *mascot* to give it your mascot’s colour.
 
    Choose *glass* or *solid*. Glow applies only to glass.
 
    Set the icon colour, icon size and mascot motion.
 5. **Where Muỗi may look for files.** Choose your home folder without Desktop, Documents and Downloads, all of it, only folders you choose, or nowhere. Muỗi reads names and dates, not what is inside.
 6. **Suggestions.** Choose whether to show suggestions before you type.
-7. **AI connection.** Connect an account or continue without one.
-8. **Raycast.** If you have it, you can bring over quick links, snippets and scripts. See [Import from Raycast](import.md).
+7. **Launch at login.** Keep it on to have Muỗi ready as soon as you log in, or turn it off. Muỗi starts hidden.
+8. **AI connection.** Connect an account or continue without one.
+9. **Raycast.** If you have it, you can bring over quick links, snippets and scripts. See [Import from Raycast](import.md).
 
 Press <kbd>⌘S</kbd> to skip the rest at any point. Unanswered questions wait at the top of the list. To see the intro again, search for *onboarding*, or choose *general* → *show the intro again* in settings. Muỗi keeps your answers unless you change them.
 
@@ -51,8 +54,8 @@ Press <kbd>⌘S</kbd> to skip the rest at any point. Unanswered questions wait a
 If you skipped that step, or want different keys:
 
 1. In Muỗi, press <kbd>⌘,</kbd> for settings.
-2. Choose *general*, then *open Muỗi*. Record the keys you want to use.
-3. Close the panel, press the new shortcut, then type the name of an app and press <kbd>↵</kbd>.
+2. On the *general* tab, click the keys beside *open Muỗi* and press the ones you want to use.
+3. Close the window with <kbd>⌘W</kbd>, press the new shortcut, then type the name of an app and press <kbd>↵</kbd>.
 
 The *leader key* is a separate setting: it is the modifier used by shortcuts such as <kbd>⌥M</kbd> for Monitor. It starts as <kbd>⌥</kbd>.
 

@@ -8,15 +8,23 @@ private let files = FileManager.default
 private let home = files.currentDirectoryPath
 private let roots = [home + "/Applications"]
 private let simulation = ProcessInfo.processInfo.environment["SIMULATE"]
+private let guarded = UInt32(simulation == "system" ? UF_HIDDEN : SF_RESTRICTED)
+private var asked = false
 #else
 private let home = files.homeDirectoryForCurrentUser.path
 private let roots = [home + "/Applications", "/Applications"]
+private let guarded = UInt32(SF_RESTRICTED)
 #endif
 
 private struct MissingPath: Error {}
 
 private enum Stop: String, Error {
-    case denied, running, changed, failed, recovery
+    // `denied` is a check of ours, `blocked` is macOS refusing and `protected` is a part of macOS.
+    case denied, blocked, protected, running, changed, cancelled, failed, recovery
+}
+
+private func refusal(_ rest: Stop = .denied) -> Stop {
+    errno == EPERM || errno == EACCES ? .blocked : rest
 }
 
 // Reject aliases from case folding, path normalization and symlinks in any component.
@@ -24,7 +32,7 @@ private func inspect<T>(_ path: String, read: Bool = false,
                         _ body: (Int32, stat) throws -> T) throws -> T {
     let fd = open(path, (read ? O_RDONLY : O_EVTONLY) | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
     if fd < 0 && errno == ENOENT { throw MissingPath() }
-    guard fd >= 0 else { throw Stop.denied }
+    guard fd >= 0 else { throw refusal() }
     defer { close(fd) }
     var s = stat()
     var actual = [CChar](repeating: 0, count: Int(MAXPATHLEN))
@@ -58,29 +66,39 @@ private func metadata(_ app: String) throws -> [String: Any] {
     }
 }
 
-private func validate(_ app: String) throws -> String {
+// Stops only for Muỗi itself, a part of macOS or a path that is not an app the panel lists.
+// An app that is not `sound` may go to the Trash, but its identifier cannot name related files.
+private func validate(_ app: String) throws -> (id: String, sound: Bool) {
     let name = (app as NSString).lastPathComponent
-    guard getuid() != 0, getuid() == geteuid(),
-          roots.contains(where: { ($0 + "/" + name).utf8.elementsEqual(app.utf8) }),
-          name.hasSuffix(".app"), !name.hasPrefix("."),
+    let listed = roots.contains { root in
+        guard app.hasPrefix(root + "/") else { return false }
+        let parts = app.dropFirst(root.count + 1).split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count <= 2 && !parts.contains { $0.isEmpty || $0.hasPrefix(".") } &&
+            !parts.dropLast().contains { $0.lowercased().hasSuffix(".app") }
+    }
+    guard getuid() != 0, getuid() == geteuid(), listed, name.hasSuffix(".app"),
           !["muoi.app", "muỗi.app"].contains(name.lowercased()),
           !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
     else { throw Stop.denied }
-    _ = try directory(app)
-    _ = try directory(app + "/Contents")
-    let info = try metadata(app)
-    guard info["CFBundlePackageType"] as? String == "APPL",
-          let id = info["CFBundleIdentifier"] as? String, id.utf8.count <= 249,
-          id.wholeMatch(of: #/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/#) != nil,
-          !["com.apple.", "group.", "dev.louishuyng.muoi."].contains(where: (id.lowercased() + ".").hasPrefix),
-          let executable = info["CFBundleExecutable"] as? String, !executable.isEmpty,
-          !executable.contains("/"), !executable.contains("\0"),
-          executable.lowercased() != "muoi" else { throw Stop.denied }
-    try inspect(app + "/Contents/MacOS/" + executable) { _, s in
-        guard s.st_mode & S_IFMT == S_IFREG, s.st_mode & 0o100 != 0,
-              s.st_size > 0 else { throw Stop.denied }
+    var entry = stat()
+    if lstat(app, &entry) == 0 && entry.st_flags & guarded != 0 { throw Stop.protected }
+    try inspect(app) { _, s in
+        guard s.st_mode & S_IFMT == S_IFDIR else { throw Stop.denied }
     }
-    return id
+    guard let info = try? metadata(app) else { return ("", false) }
+    let id = info["CFBundleIdentifier"] as? String ?? ""
+    let executable = info["CFBundleExecutable"] as? String ?? ""
+    guard !(id.lowercased() + ".").hasPrefix("dev.louishuyng.muoi."), executable.lowercased() != "muoi"
+    else { throw Stop.denied }
+    let runs = try? inspect(app + "/Contents/MacOS/" + executable) { _, s in
+        s.st_mode & S_IFMT == S_IFREG && s.st_mode & 0o100 != 0 && s.st_size > 0
+    }
+    let sound = info["CFBundlePackageType"] as? String == "APPL" && id.utf8.count <= 249 &&
+        id.wholeMatch(of: #/[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/#) != nil &&
+        !["com.apple.", "group."].contains(where: (id.lowercased() + ".").hasPrefix) &&
+        !executable.contains("/") && !executable.contains("\0") && runs == true &&
+        (try? directory(app, allowRoot: true)) != nil && (try? directory(app + "/Contents", allowRoot: true)) != nil
+    return (id, sound)
 }
 
 // A valid Developer ID or Mac App Store signature is not proof of historical data ownership.
@@ -120,15 +138,37 @@ private func signer(_ app: String, _ id: String, rechecking: Bool = false) -> St
     return team + ":" + hash.base64EncodedString()
 }
 
+// An unknown path may be this app, which macOS can run from a random folder. A twin in Applications is not.
+private func uses(_ owner: String?, _ path: String, _ app: String, _ id: String, _ twins: [String]) -> Bool {
+    !twins.contains(path) && (owner?.lowercased() == id.lowercased() || path == app || path.hasPrefix(app + "/"))
+}
+
+// Asks as the Dock does, so an app can still offer to save. `checkUse` then says whether it has gone.
+private func quit(_ app: String, _ id: String) throws {
+    #if UNINSTALL_TEST
+    asked = true
+    #else
+    let twins = try checkDuplicates(app, id).twins
+    let open = NSWorkspace.shared.runningApplications.filter { uses($0.bundleIdentifier, $0.bundleURL?.path ?? "", app, id, twins) }
+    for process in open { process.terminate() }
+    let end = Date(timeIntervalSinceNow: 10)
+    while open.contains(where: { !$0.isTerminated }) && Date() < end {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    }
+    #endif
+}
+
 private func checkUse(_ app: String, _ id: String, moved: Bool = false, original: String? = nil) throws -> Bool {
-    let complete = try checkDuplicates(original ?? app, id)
+    var (complete, twins) = try checkDuplicates(original ?? app, id)
     if moved {
         var entry = stat()
         guard lstat(app, &entry) == -1, errno == ENOENT else { throw Stop.changed }
     }
     #if UNINSTALL_TEST
-    if simulation == "running" { throw Stop.running }
-    if original == home + "/sink0" && simulation == "lateLaunch" { throw Stop.running }
+    var processes: [(id: String?, path: String)] = []
+    if simulation == "running" || (simulation == "open" && !asked) || (original == home + "/sink0" && simulation == "lateLaunch") { processes = [(id, app)] }
+    if simulation == "translocated" { processes = [(id, home + "/translocated/Example.app")] }
+    if simulation == "twinRunning" { processes = twins.map { (id, $0) } }
     var matches = [app]
     if let original { matches.append(original) }
     if simulation == "registered" || (simulation == "stagedRegistered" && moved) ||
@@ -138,23 +178,23 @@ private func checkUse(_ app: String, _ id: String, moved: Bool = false, original
     }
     #else
     let workspace = NSWorkspace.shared
-    for process in workspace.runningApplications {
-        let path = process.bundleURL?.path ?? ""
-        if process.bundleIdentifier?.lowercased() == id.lowercased() ||
-            path == app || path.hasPrefix(app + "/") { throw Stop.running }
-    }
+    let processes = workspace.runningApplications.map { (id: $0.bundleIdentifier, path: $0.bundleURL?.path ?? "") }
     guard !CommandLine.arguments[0].hasPrefix(app + "/") else { throw Stop.denied }
     let matches = workspace.urlsForApplications(withBundleIdentifier: id).map(\.path)
     #endif
+    if processes.contains(where: { uses($0.id, $0.path, app, id, twins) }) { throw Stop.running }
     // Launch Services can retain the absent source or follow the original into the Trash.
     for match in matches where !match.utf8.elementsEqual(app.utf8) {
-        guard let original, match.utf8.elementsEqual(original.utf8) else { throw Stop.denied }
+        if let original, match.utf8.elementsEqual(original.utf8) { continue }
+        complete = false
     }
     return complete
 }
 
-private func checkDuplicates(_ app: String, _ id: String) throws -> Bool {
+// Data may be shared with a twin or with an app that cannot be read, so neither is `complete`.
+private func checkDuplicates(_ app: String, _ id: String) throws -> (complete: Bool, twins: [String]) {
     var complete = true
+    var twins: [String] = []
     func visit(_ folder: String, depth: Int) throws {
         guard depth < 128 else { throw Stop.denied }
         try inspect(folder, read: true) { fd, _ in
@@ -179,18 +219,18 @@ private func checkDuplicates(_ app: String, _ id: String) throws -> Bool {
                 guard fstatat(fd, name, &s, AT_SYMLINK_NOFOLLOW) == 0 else { throw Stop.denied }
                 if s.st_mode & S_IFMT != S_IFDIR { continue }
                 if name.lowercased().hasSuffix(".app") {
-                    let info: [String: Any]
-                    do {
-                        info = try metadata(path)
-                    } catch is MissingPath {
-                        // Keep looking for known duplicates, but never offer shared data.
+                    guard let candidate = (try? metadata(path))?["CFBundleIdentifier"] as? String,
+                          !candidate.isEmpty else {
+                        // Keep looking for twins, but never offer shared data.
                         complete = false
                         continue
                     }
-                    guard let candidate = info["CFBundleIdentifier"] as? String,
-                          !candidate.isEmpty, candidate.lowercased() != id.lowercased() else { throw Stop.denied }
+                    if candidate.lowercased() == id.lowercased() {
+                        complete = false
+                        twins.append(path)
+                    }
                 } else {
-                    try visit(path, depth: depth + 1)
+                    do { try visit(path, depth: depth + 1) } catch { complete = false }
                 }
             }
         }
@@ -202,7 +242,7 @@ private func checkDuplicates(_ app: String, _ id: String) throws -> Bool {
         _ = try directory(root, allowRoot: true)
         try visit(root, depth: 0)
     }
-    return complete
+    return (complete, twins)
 }
 
 private struct Item: Equatable {
@@ -225,12 +265,12 @@ private struct Item: Equatable {
             guard depth < 128 else { throw Stop.denied }
             func record(_ s: stat) throws -> Bool {
                 let folder = s.st_mode & S_IFMT == S_IFDIR
-                let link = application && depth > 0 && s.st_mode & S_IFMT == S_IFLNK
-                guard s.st_dev == parent.st_dev, s.st_uid == getuid(),
-                      link || s.st_mode & 0o002 == 0,
-                      folder || ((link || s.st_mode & S_IFMT == S_IFREG) && s.st_nlink == 1),
-                      depth != 0 || folder != regular else { throw Stop.denied }
-                if !folder && !link {
+                // An app holds what its maker put there. Data must be plain files of this user.
+                guard s.st_dev == parent.st_dev, depth != 0 || folder != regular,
+                      application || (s.st_uid == getuid() && s.st_mode & 0o002 == 0 &&
+                                      (folder || (s.st_mode & S_IFMT == S_IFREG && s.st_nlink == 1)))
+                else { throw Stop.denied }
+                if s.st_mode & S_IFMT == S_IFREG {
                     guard s.st_size >= 0, total <= Int64.max - s.st_size else { throw Stop.denied }
                     total += s.st_size
                 }
@@ -247,7 +287,9 @@ private struct Item: Equatable {
                 return folder
             }
             var entry = stat()
-            if application && depth > 0 && lstat(child, &entry) == 0 && entry.st_mode & S_IFMT == S_IFLNK {
+            // The user may not be allowed to look into every folder of an app.
+            if application && depth > 0 && lstat(child, &entry) == 0 &&
+                (entry.st_mode & S_IFMT != S_IFDIR || access(child, R_OK | X_OK) != 0) {
                 _ = try record(entry)
                 return
             }
@@ -289,6 +331,68 @@ private func sendToTrash(_ path: String, _ index: Int) throws -> String? {
     #endif
 }
 
+private func movable(_ path: String) -> Bool {
+    access(path, W_OK) == 0 && access((path as NSString).deletingLastPathComponent, W_OK) == 0
+}
+
+private let finderScript = """
+    on run argv
+      try
+        set target to (POSIX file (item 1 of argv)) as alias
+        with timeout of 540 seconds
+          tell application id "com.apple.finder" to set moved to (delete target) as alias
+        end timeout
+        return POSIX path of moved
+      on error number n
+        return n as text
+      end try
+    end run
+    """
+
+// Only Finder can ask for the password that moving this app takes, so the app cannot be staged.
+// The caller has just checked it. What arrived in the Trash is checked against the review.
+private func trashWithFinder(_ item: Item) throws -> String? {
+    let answer: String
+    #if UNINSTALL_TEST
+    if simulation == "cancel" { answer = "-128" }
+    else if simulation == "noFinder" { answer = "-1743" }
+    else {
+        chmod(item.path, 0o700)
+        if simulation == "swapFinder" {
+            try files.moveItem(atPath: item.path, toPath: home + "/original0")
+            try files.createDirectory(atPath: item.path, withIntermediateDirectories: false)
+        }
+        try files.moveItem(atPath: item.path, toPath: home + "/sink0")
+        answer = home + "/sink0/"
+    }
+    #else
+    let task = Process()
+    let output = Pipe()
+    task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+    task.arguments = ["-e", finderScript, item.path]
+    task.environment = [:]
+    task.standardInput = FileHandle.nullDevice
+    task.standardOutput = output
+    task.standardError = FileHandle.nullDevice
+    try task.run()
+    answer = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        .trimmingCharacters(in: .newlines)
+    task.waitUntilExit()
+    #endif
+    var s = stat()
+    if lstat(item.path, &s) == 0 {
+        switch answer {
+        case "-128": throw Stop.cancelled
+        case "-1743": throw Stop.blocked
+        default: throw Stop.failed
+        }
+    }
+    guard answer.hasPrefix("/") else { return nil }
+    let destination = answer.hasSuffix("/") ? String(answer.dropLast()) : answer
+    if lstat(destination, &s) == 0 && identity(s) != item.objectID { throw Stop.changed }
+    return destination
+}
+
 private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> Void) throws -> String? {
     let parent = (item.path as NSString).deletingLastPathComponent
     let name = (item.path as NSString).lastPathComponent
@@ -300,7 +404,7 @@ private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> V
         guard identity(original) == item.parentID else { throw Stop.changed }
         return try inspect(item.path) { _, entry in
             guard identity(entry) == item.objectID else { throw Stop.changed }
-            guard mkdirat(source, folder, 0o700) == 0 else { throw Stop.denied }
+            guard mkdirat(source, folder, 0o700) == 0 else { throw refusal() }
             // Never recursively remove a staging folder. If interrupted, the original
             // name and its containing directory remain visible beside the old path.
             defer { _ = unlinkat(source, folder, AT_REMOVEDIR) }
@@ -313,7 +417,7 @@ private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> V
                     try Data().write(to: URL(fileURLWithPath: item.path + "/replacement"))
                 }
                 #endif
-                guard renameatx_np(source, name, target, name, flags) == 0 else { throw Stop.changed }
+                guard renameatx_np(source, name, target, name, flags) == 0 else { throw refusal(.changed) }
                 do {
                     #if UNINSTALL_TEST
                     if simulation == "interrupt\(index)" { _exit(70) }
@@ -348,7 +452,7 @@ private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> V
 
 private func run(_ args: [String]) throws -> String {
     let moving = args.first == "move"
-    guard moving ? args.count == 5 : args.count == 2 && args.first == "scan"
+    guard moving ? args.count == 5 : args.count == 2 && ["scan", "quit"].contains(args.first)
     else { throw Stop.denied }
     let app = args[1]
     var mask = 0
@@ -358,28 +462,31 @@ private func run(_ args: [String]) throws -> String {
               value & ~reviewed == 0 else { throw Stop.denied }
         mask = value
     }
-    let id = try validate(app)
+    let target = try validate(app)
+    let id = target.id
+    if args.first == "quit" { try quit(app, id) }
     let complete = try checkUse(app, id)
     let bundle = try Item(app, application: true)
-    let identity = signer(app, id)
+    let identity = target.sound ? signer(app, id) : nil
     let items = folders.indices.map { !complete || identity == nil ? nil : try? related(id, $0) }
-    let review = [id, identity ?? "-", bundle.digest] + items.map { $0?.digest ?? "-" }
+    let review = [id, String(target.sound), identity ?? "-", bundle.digest] + items.map { $0?.digest ?? "-" }
     let token = SHA256.hash(data: Data(review.joined(separator: ":").utf8))
         .map { String(format: "%02x", $0) }.joined()
     if !moving {
-        return (["ok", token, String(bundle.bytes)] + items.map { String($0?.bytes ?? -1) } + [id])
+        return (["ok", token, String(bundle.bytes)] + items.map { String($0?.bytes ?? -1) } + [target.sound ? id : ""])
             .joined(separator: "\t")
     }
 
     let selected = folders.indices.filter { mask & (1 << $0) != 0 }
     guard token == args[2], selected.allSatisfy({ items[$0] != nil }),
-          try validate(app) == id, try Item(app, application: true) == bundle
+          try validate(app) == target, try Item(app, application: true) == bundle
     else { throw Stop.changed }
     guard try checkUse(app, id) || selected.isEmpty else { throw Stop.changed }
-    guard try validate(app) == id, signer(app, id, rechecking: true) == identity else { throw Stop.changed }
+    guard try validate(app) == target, !target.sound || signer(app, id, rechecking: true) == identity
+    else { throw Stop.changed }
     let destination: String?
     do {
-        destination = try trash(bundle, 0) { staged in
+        destination = try !movable(app) ? trashWithFinder(bundle) : trash(bundle, 0) { staged in
             guard try checkUse(app, id, moved: true, original: staged) || selected.isEmpty else { throw Stop.changed }
         }
         #if UNINSTALL_TEST
@@ -421,7 +528,7 @@ struct MuoiUninstall {
         } catch let status as Stop {
             print(status.rawValue)
         } catch let error as CocoaError where [.fileWriteNoPermission, .fileReadNoPermission].contains(error.code) {
-            print("denied")
+            print(Stop.blocked.rawValue)
         } catch {
             print("failed")
         }
