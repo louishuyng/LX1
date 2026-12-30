@@ -2,6 +2,52 @@
 
 New features, improvements and fixes for Muỗi on Mac and the web.
 
+## 1.4.1
+
+- **Monitor:** Uses far less of your processor and memory while it is open. The bars under the apps no longer slide after each reading, which made Muỗi redraw at the full rate of your display. It now updates every 5 seconds, as Activity Monitor does. Choose 1 or 2 seconds in Settings → Features → Monitor.
+
+  ![Monitor lists apps with a sticker for the page and a bar for the CPU of each app.](docs/media/steps/monitor-list.webp "Monitor now rests between two readings.")
+
+- **New icons:** Every feature and settings page has a colourful sticker of its own: a spray can for Improve Text, scissors for Snippets, an amp knob for General. The Features tab in Settings has one too.
+
+  ![The Settings window with a sticker on each of its six tabs.](docs/media/steps/settings-index.webp "Each tab and feature has its own sticker.")
+
+- **Functions:** The icon of a function goes down like a key when it starts and three lights run on it. It comes back up with a green tick when the function is done, or a red cross when it failed. The mascot beside the search wears the same sign on every page, and the strip shows it when Muỗi is closed.
+
+  ![Three functions: one with running lights, one with a tick and one with a cross.](docs/media/steps/release-1-4-1-functions.webp "The word at the end of the row says the same as the icon.")
+
+- **File icons:** Files and folders show the icons they have in Finder.
+
+  ![Search results for lisbon tr with the macOS icons of a PDF, a table, a picture and a film.](docs/media/steps/release-1-4-1-files.webp "A PDF, a table, a picture and a film, each with its icon.")
+
+- **Sizes:** One choice sets the window, icons and text together. Small is 600 × 480 pt with 24 pt icons and 13 pt text, medium 720 × 560 pt with 32 and 14 (the default), and large 860 × 680 pt with 40 and 16. Text size and icon size can still be changed on their own, and *Custom* still lets you drag the window. A window that was huge keeps its size as a custom one. If you chose a size, text size or icon size before, that choice stays, with the new measures for its name.
+
+  ![The Size row in Look with Medium chosen.](docs/media/steps/look-size.webp "Choose once, or change text and icons on their own.")
+
+- **Mosquito:** It no longer takes a row under your results. It comes up when a list is empty, with what is missing and what to do next. The *Mosquito* setting is gone, since nothing is in the way any more.
+
+  ![A search without results. The mascot looks over the footer beside Nothing called zxqv.](docs/media/steps/release-1-4-1-empty.webp "Press Tab to send the same words to Google or Ask.")
+
+- **A new version:** When one is ready, a row above the footer says so. Press ⌘U to install it.
+
+  ![The main list with a row above the footer that offers version 1.4.2.](docs/media/steps/release-1-4-1-update.webp "The row goes away as soon as you type.")
+
+- **Settings:** The search field is in the middle at the top, and the title of the window is gone. The row you are on is a flat colour in Settings, also when the launcher is glass.
+
+  ![The Shortcuts page of Settings with the search field in the middle of the top bar.](docs/media/steps/settings-shortcuts.webp "Click the field or press ⌘F to search.")
+
+- **Words:** Names, labels and buttons start with a capital. Titles, the page you are in and the selected row are bold. Descriptions and folders are italic.
+
+- **Found letters:** Letters that stand next to each other share one mark instead of a box each. If you skip letters, the marks form as few pieces as they can. Words typed in another order than in the name are all marked, and accents in file names stay on their letters.
+
+- **AI account:** ChatGPT and Claude have their own marks beside their names.
+
+- **App icons:** They are in full colour unless you choose otherwise in Settings → Look.
+
+- **Blurry pictures:** The mascots and icons are drawn at the exact size they have on screen, and a list no longer rests between two pixels. Safari’s icon no longer has the arrow of an alias.
+
+- **Web and docs:** The guides, their films and the README show the new icons, sizes and words. This page shows a picture of what changed.
+
 ## 1.4.0
 
 - **Settings:** Settings open in a window of their own, with tabs for general, look, features, shortcuts, extensions and your AI account. Features and extensions are tables with their switches and shortcuts. All shortcuts are on one page over a keyboard that shows which letters are taken. Press ⌘F to find a setting.

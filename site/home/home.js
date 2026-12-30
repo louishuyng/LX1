@@ -128,16 +128,11 @@
       'Setlist found. The intro is ready on your Mac. Type “mus” and open Music.',
       'mus',
       'Find an app',
-      ['Mail', 'Music', 'Maps'],
+      ['Mail', 'Music', 'Photos'],
       1,
       'That’s my cue.',
       'Choose Music.',
     ],
-  ];
-  const glyphs = [
-    'M8 4H5v17h14V4h-3M9 2h6v5H9zM8 11h8m-8 5h6',
-    'M4 3h16v13l-5 5H4zM15 21v-5h5M8 8h8M8 12h6',
-    'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   ];
   let lastStep = -100,
     walk = 0;
@@ -245,17 +240,18 @@
     filtered.forEach((s, n) => {
       const el = document.createElement('button'),
         label = document.createElement('span'),
-        icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
-        p = document.createElementNS(icon.namespaceURI, 'path');
+        icon = at === 2 ? appArt[s] : stickers[['Clipboard', 'Notes'][at]],
+        art = icon ? new Image() : glyph('Apps');
       el.className = 'result';
       el.setAttribute('aria-current', n === choice);
       el.onclick = () => pick(n);
-      icon.setAttribute('viewBox', '0 0 24 24');
-      p.setAttribute('d', glyphs[at]);
-      icon.append(p);
+      if (icon) {
+        art.src = icon;
+        art.alt = '';
+      }
       label.textContent = s;
-      icon.classList.toggle('pulse', n === choice);
-      el.append(icon, label);
+      art.classList.toggle('pulse', n === choice);
+      el.append(art, label);
       if (n === choice) {
         const arrow = document.createElement('b');
         arrow.textContent = '↵';
@@ -777,7 +773,7 @@
       'Cue the intro',
       'The lights go down. Type “mus” and open Music to bring up the intro.',
       'mus',
-      ['Music', 'Mail', 'Maps'],
+      ['Music', 'Mail', 'Photos'],
       'The intro is playing. The crowd starts clapping.',
       0,
     ],
@@ -975,7 +971,7 @@
       'Bring Music back',
       'The stage manager opens Music every night. Pin Music with ⌘P or choose Pin from Actions.',
       'mus',
-      ['Music', 'Mail', 'Maps'],
+      ['Music', 'Mail', 'Photos'],
       'Music now comes first in your demo launcher.',
       0,
     ],
@@ -1041,6 +1037,27 @@
       Ask: 'M3 4H21V16H11L5 21V16H3ZM8 9H16',
       Improve: 'M12 2L15 9L22 12L15 15L12 22L9 15L2 12L9 9Z',
     },
+    stickers = {
+      Monitor: local('media/live/sticker-monitor.svg'),
+      Clipboard: local('media/live/sticker-clipboard.svg'),
+      Notes: local('media/live/sticker-notes.svg'),
+      Translate: local('media/live/sticker-translate.svg'),
+      Settings: local('media/live/sticker-settings.svg'),
+      Extensions: local('media/live/sticker-extensions.svg'),
+      Functions: local('media/live/sticker-functions.svg'),
+      Links: local('media/live/sticker-links.svg'),
+      Files: local('media/live/sticker-files.svg'),
+      Trash: local('media/live/sticker-trash.svg'),
+      Close: local('media/live/sticker-close.svg'),
+      Keyboard: local('media/live/sticker-keyboard.svg'),
+      Window: local('media/live/sticker-window.svg'),
+      History: local('media/live/sticker-history.svg'),
+      Calculator: local('media/live/sticker-calculator.svg'),
+      Snippets: local('media/live/sticker-snippets.svg'),
+      Ask: local('media/live/sticker-ask.svg'),
+      Improve: local('media/live/sticker-improve.svg'),
+      Focus: local('media/live/sticker-focus.svg'),
+    },
     appArt = {
       Calendar: local('media/live/6337be76e7c9.png'),
       Mail: local('media/live/9db0e8fee4be.png'),
@@ -1071,6 +1088,13 @@
     return e;
   };
   function glyph(name) {
+    if (stickers[name]) {
+      const art = new Image();
+      art.src = stickers[name];
+      art.alt = '';
+      art.className = 'sticker';
+      return art;
+    }
     let v = document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
       p = document.createElementNS(v.namespaceURI, 'path');
     v.setAttribute('viewBox', '0 0 24 24');
@@ -1133,34 +1157,34 @@
     query.placeholder = menu
       ? 'Filter actions'
       : active < 0
-        ? 'find anything, or / for features'
+        ? 'Find anything, or / for features'
         : task[0] + ' · search';
     $('command').textContent = menu
-      ? 'run'
+      ? 'Run'
       : active < 0
-        ? 'open'
+        ? 'Open'
         : [
-            'open',
-            'paste',
-            'float',
-            'open',
-            'open',
-            'copy',
-            'inspect',
-            'translate',
-            'improve',
-            'ask',
-            'expand',
-            'copy',
-            'preview',
-            'run',
-            'search',
-            'run',
-            'show',
-            'apply',
-            'pin',
-            'review',
-            'review',
+            'Open',
+            'Paste',
+            'Float',
+            'Open',
+            'Open',
+            'Copy',
+            'Inspect',
+            'Translate',
+            'Improve',
+            'Ask',
+            'Expand',
+            'Copy',
+            'Preview',
+            'Run',
+            'Search',
+            'Run',
+            'Show',
+            'Apply',
+            'Pin',
+            'Review',
+            'Review',
           ][scene];
     $('commands').hidden = menu || active >= 0;
     $('rail').classList.toggle('busy', active >= 0 || menu);
@@ -1182,7 +1206,7 @@
       if (!q) items.sort((x, y) => Number(pinned.has(y[0])) - Number(pinned.has(x[0])));
       if (res !== null) items.unshift([query.value + ' = ' + res, 'Calculator', 5]);
       if (q && !q.startsWith('/'))
-        items.push(['google  ' + query.value, 'Search', 14], ['ask  ' + query.value, 'Ask', 9]);
+        items.push(['Google  ' + query.value, 'Search', 14], ['Ask  ' + query.value, 'Ask', 9]);
     } else {
       items = task[6].map((s, j) => [s, task[1], j]);
       if (scene === 5 && res !== null)
@@ -1231,7 +1255,7 @@
     }
     const count = items.length - (active < 0 && !menu && q && !q.startsWith('/') ? 2 : 0);
     $('count').textContent = count + ' ' + (count === 1 ? 'match' : 'matches');
-    $('mini').hidden = items.length > 5;
+    $('mini').hidden = count > 0;
   }
   function say(t) {
     if (!t.includes('inned:')) click(5);
@@ -1317,7 +1341,7 @@
       let copy = el('button', 'Copy ↵', 'doit');
       copy.onclick = finish;
       list.append(copy);
-      $('command').textContent = 'copy';
+      $('command').textContent = 'Copy';
       copy.focus({ preventScroll: true });
       openResult = true;
       return;
@@ -1388,7 +1412,7 @@
     }
     box.append(confirm, cancel);
     list.append(box);
-    $('command').textContent = scene === 19 ? 'confirm' : 'review';
+    $('command').textContent = scene === 19 ? 'Confirm' : 'Review';
     cancel.focus({ preventScroll: true });
   }
   function finish() {
@@ -1452,7 +1476,7 @@
     box.append(more);
     list.append(box);
     $('count').textContent = '✓ done';
-    $('command').textContent = 'next';
+    $('command').textContent = 'Next';
     $('next').hidden = false;
     $('mini').hidden = true;
     openResult = true;

@@ -60,7 +60,7 @@ flowchart TD
 | `access.blood` | Asking for the Accessibility permission when something needs it, and going back after |
 | `caps.blood` | Making Caps Lock a second ⌥ |
 | `sound.blood` | Which action sounds, and playing it |
-| `veins.blood` | The mascot under the launcher list and its brief hover in animated mode |
+| `stage.blood` | The mascot and the words of an empty list, and the row that offers a new version |
 | `compact.blood` | When the compact bar expands to show results |
 
 ### `start/`: the intro
@@ -84,7 +84,7 @@ flowchart TD
 | `drop.blood` | The Rails mark and the drop before a message |
 | `keycaps.blood`, `controls.blood` | The one look of a key and of a button, and the switches and choices of settings |
 | `prose.blood` | Drawing Markdown: the lines of an answer and the boxes around code |
-| `icons.blood`, `icon_art.blood` | Razor feature icons, drawn in the theme’s accent |
+| `icons.blood`, `icon_art.blood` | The sticker of each feature in its own colours, and the signs of keys |
 | `art.blood`, `mascot.blood`, `dock_brand.blood` | Pixel art, the panel’s mascot texture and the mapping from saved theme to Dock icon |
 | `mesh.blood`, `pictures.blood` | Smooth shapes as triangles, and pictures on their way to the screen |
 
@@ -126,6 +126,7 @@ flowchart TD
 | `files/all_files.blood`, `sift.blood` | The page with every file that fits and its filters, and what each filter stands for |
 | `files/index.blood`, `find.blood` | The names of the files on this Mac, packed in memory, and finding and ranking them on several cores |
 | `files/watch.blood` | The two threads behind it: one owns the index and answers, one hears from macOS what changed in home. Folders outside home are compared with the disk when the panel opens |
+| `files/file_icons.blood` | The icons of macOS for the files on screen, drawn by a thread of their own and let go with the screen |
 | `links/links.blood` | Quick links: what one holds, finding and opening it |
 | `links/links_page.blood`, `link_files.blood` | The links view and its form, and links from and to a file that Raycast reads too |
 | `snippets/snippets.blood`, `snippet_words.blood` | Snippets: what one holds, finding, saving and pasting it, and why a name, a keyword or a text cannot stay |
@@ -151,6 +152,7 @@ flowchart TD
 | `extensions/owned.blood`, `ext_settings.blood`, `ext_pics.blood` | What the user chose for each extension, their pages in settings, and their pictures |
 | `extensions/store_tool.blood`, `store_files.blood`, `store_rules.blood`, `store_pack.blood` | The tool of the store, which is a program of its own: checks an extension against the rules, packs them all and signs the list |
 | `functions/functions.blood`, `fn_page.blood` | The open function: its question, form and result, what each key does, its shortcuts, and how it looks |
+| `functions/fn_face.blood` | The icon of a function while it runs and after, and the small sign on the mascot beside the search |
 | `functions/fn_files.blood`, `fn_run.blood`, `fn_text.blood` | The folder of scripts and their headers, the thread that runs them and reads what they print, and that text as rows |
 | `settings/settings.blood`, `settings_page.blood`, `keyboard.blood` | What the settings hold, how a row looks, and the keyboard shown under the shortcuts |
 | `settings/settings_window.blood`, `settings_moves.blood` | The settings window: its tabs, search, tables and footer, and what its keys and clicks do |

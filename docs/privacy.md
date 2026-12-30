@@ -1,45 +1,45 @@
 # Privacy
 
-Muỗi has no server and collects nothing. Two features send what you select or type, *improve* and *ask*, and only after you connect an AI account: your ChatGPT account, or Claude with an API key of your own.
+Muỗi has no server and collects nothing. Two features send what you select or type, *Improve* and *Ask*, and only after you connect an AI account: your ChatGPT account, or Claude with an API key of your own.
 
-Muỗi also asks GitHub every 15 minutes while running whether there is a newer version, and downloads it. After a failure it asks again in an hour, and it asks when you press *check*. GitHub sees your IP address, as it does for any download. It never asks before you have read the line that says so, and *update on its own* in settings, under *general*, turns it off.
+Muỗi also asks GitHub every 15 minutes while running whether there is a newer version, and downloads it. After a failure it asks again in an hour, and it asks when you press *Check*. GitHub sees your IP address, as it does for any download. It never asks before you have read the line that says so, and *Update on its own* in settings, under *General*, turns it off.
 
 ![General settings show the installed version and the button for checking for updates.](media/steps/version-now.webp)
 
-The extension store is one file on GitHub. Muỗi asks for it when you open the store, and once a day while an extension from the store is on this Mac, again in an hour after a failure, and when you press *check*. An install or an update downloads one zip from GitHub. GitHub sees your IP address, not what you type in the store. An extension you installed is updated on its own until you turn that off on its page in settings. It never is when the new version starts another program or says that it uses more: then Muỗi waits for you.
+The extension store is one file on GitHub. Muỗi asks for it when you open the store, and once a day while an extension from the store is on this Mac, again in an hour after a failure, and when you press *Check*. An install or an update downloads one zip from GitHub. GitHub sees your IP address, not what you type in the store. An extension you installed is updated on its own until you turn that off on its page in settings. It never is when the new version starts another program or says that it uses more: then Muỗi waits for you.
 
 | It sends | To | When |
 |---|---|---|
 | The text you selected, and how you want it changed | OpenAI, under your own ChatGPT plan | When you press <kbd>⌥I</kbd> while connected, or ask for another version |
-| The question you typed, and up to 40,000 bytes of the questions and answers before it | The one you picked: OpenAI, under your own ChatGPT plan, or Anthropic, billed to your own API key | When you press <kbd>↵</kbd> in *ask*, or <kbd>⌘J</kbd> on what you typed |
+| The question you typed, and up to 40,000 bytes of the questions and answers before it | The one you picked: OpenAI, under your own ChatGPT plan, or Anthropic, billed to your own API key | When you press <kbd>↵</kbd> in *Ask*, or <kbd>⌘J</kbd> on what you typed |
 | Your Claude API key, and the question which models it can use | Anthropic | The key goes along with each question to Claude. The question about models goes when you connect the key, and when the model Muỗi asks for is gone |
 | What signing in to ChatGPT needs | OpenAI | When you connect, stay connected or sign out |
-| The question which models your plan offers | OpenAI | Once each time Muỗi starts, while *improve* or *ask* is on and ChatGPT is connected |
+| The question which models your plan offers | OpenAI | Once each time Muỗi starts, while *Improve* or *Ask* is on and ChatGPT is connected |
 
 Muỗi asks OpenAI not to store the request. What OpenAI does with it follows your ChatGPT settings, and what Anthropic does with it follows the terms of your API account. The AI sees only what the table says: no files, no screen, no other app. A Google search opens in your browser, which sends your words to Google. A quick link opens in the app you chose for it and hands over what you filled in. Muỗi itself never loads a link, so it has no website icons.
 
 | It reads | Why |
 |---|---|
-| The files of quick links and snippets, and the folder of scripts, that you choose under *import from Raycast* | To show what can come over, before anything is taken. Muỗi reads no other file or folder of Raycast, and changes none |
+| The files of quick links and snippets, and the folder of scripts, that you choose under *Import from Raycast* | To show what can come over, before anything is taken. Muỗi reads no other file or folder of Raycast, and changes none |
 | The apps in your Applications folders, and which ones run | To list, open and quit them |
 | The names of the fonts on your Mac | To list them on the appearance page |
-| The names of files and folders where you let it look, and when the ones that fit your search were changed | For *files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library` unless you choose a folder inside it, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
+| The names of files and folders where you let it look, and when the ones that fit your search were changed | For *Files*. The names stay in memory and are never saved. Muỗi does not read what is in a file. It skips `Library` unless you choose a folder inside it, the libraries of Photos, Music and TV, hidden files, code packages and build folders |
 | CPU, memory and disk use of running processes | For the monitor while it is open. Never saved |
-| The text you selected, and the field it is in | For *improve*, only when you press its key. Password fields are refused |
+| The text you selected, and the field it is in | For *Improve*, only when you press its key. Password fields are refused |
 | Your [translation](translate.md), source text and language pair | Apple Translation processes the text on this Mac. Muỗi asks macOS to download missing language packs only when you choose **Download**. Muỗi never sends your text to an AI account. Apple may collect usage and performance data, including the app ID and language pair, [not the text](https://developer.apple.com/documentation/translation/translationsession). |
-| The selected text and the field it is in, or the text you copied last | For *translate*, only when you open it and only while *Use selected or copied text* is on. The shortcut (⌥T if available, unless changed or removed) reads the selection first. With nothing selected, and when you open `/translate`, Muỗi reads the clipboard. It skips password fields and copies that an app marks as secret or temporary. It cannot recognise a password that you copied from anywhere else. The text stays on this Mac. Translate never writes to the source app, and it copies the result only when you ask |
+| The selected text and the field it is in, or the text you copied last | For *Translate*, only when you open it and only while *Use selected or copied text* is on. The shortcut (⌥T if available, unless changed or removed) reads the selection first. With nothing selected, and when you open `/translate`, Muỗi reads the clipboard. It skips password fields and copies that an app marks as secret or temporary. It cannot recognise a password that you copied from anywhere else. The text stays on this Mac. Translate never writes to the source app, and it copies the result only when you ask |
 | Whether Muỗi opens at login | To show the switch in settings. macOS keeps the answer, not Muỗi |
 | Translate preferences | Muỗi saves your source and target choices and the selection switch in local settings. It remembers the last source language for reverse translation only until you quit. |
-| What you open from the panel, and what you typed for it, when that is 12 letters or fewer | For *suggestions*. Shortcuts, the Dock and Google searches are not counted |
-| When macOS last saw each app open | To have *suggestions* before it has learned any. Read once an hour and never saved |
-| The Markdown files in your notes folder, `~/Notes` until you choose another one | For *notes*: when Muỗi starts, each time the panel closes, and while a note or the list of notes is on screen. The text stays in memory for the search. The main list finds a note by its title only |
-| The files in `~/.config/muoi/extensions` | For *extensions*: the name of each one when the panel opens, and all its files right before it runs, to see whether they changed |
-| The files in `~/.config/muoi/functions`, up to 1 MB each, and the files that links there lead to | For *functions*: when Muỗi starts, each time the panel opens, when you make, import or remove one, and when a script turns out to have changed, to list them, and again right before one runs, to see whether it changed |
+| What you open from the panel, and what you typed for it, when that is 12 letters or fewer | For *Suggestions*. Shortcuts, the Dock and Google searches are not counted |
+| When macOS last saw each app open | To have *Suggestions* before it has learned any. Read once an hour and never saved |
+| The Markdown files in your notes folder, `~/Notes` until you choose another one | For *Notes*: when Muỗi starts, each time the panel closes, and while a note or the list of notes is on screen. The text stays in memory for the search. The main list finds a note by its title only |
+| The files in `~/.config/muoi/extensions` | For *Extensions*: the name of each one when the panel opens, and all its files right before it runs, to see whether they changed |
+| The files in `~/.config/muoi/functions`, up to 1 MB each, and the files that links there lead to | For *Functions*: when Muỗi starts, each time the panel opens, when you make, import or remove one, and when a script turns out to have changed, to list them, and again right before one runs, to see whether it changed |
 | The clipboard, or the text you selected | For a quick link or a snippet that asks for `{clipboard}` or `{selection}`, and for a quick link that you run by its own shortcut. Only at that moment |
 | The keys you press, in every app | Only after you turn on "fill in while you type" for snippets. It is off until then. Muỗi compares the last letters, 32 at most, with your keywords. They stay in memory until the next space, click or change of app, and are never saved or sent. Muỗi hears nothing in password fields, and stops listening in 1Password, Passwords, Keychain Access, Bitwarden and the apps you add |
 | The letters right before the caret, as many as the keyword has | Only when a keyword fits, to erase exactly what stands there |
 | Where the caret stands, as a number | Only when a keyword fits, until its text stands there |
-| What you copy, and the app you copied it from. For an image file, the image and its name | For the clipboard history, only after you choose *start saving* |
+| What you copy, and the app you copied it from. For an image file, the image and its name | For the clipboard history, only after you choose *Start saving* |
 
 | It stores | Where |
 |---|---|
@@ -60,8 +60,8 @@ Muỗi asks OpenAI not to store the request. What OpenAI does with it follows yo
 | The last text you replaced, before and after, and the app it was in, until Muỗi sees that the new one arrived | `improve/last.json` in the same folder |
 | Your ChatGPT sign-in | macOS Keychain, `dev.louishuyng.muoi.chatgpt` |
 | Your Claude API key | macOS Keychain, `dev.louishuyng.muoi.claude` |
-| How often you used the shortcuts of *google* and *ask*, up to 5 each, so that their tabs can drop the words you know. Not what you typed | macOS defaults, `dev.louishuyng.muoi` |
-| Which AI *ask* uses, and whether a Claude key is saved | macOS defaults, `dev.louishuyng.muoi` |
+| How often you used the shortcuts of *Google* and *Ask*, up to 5 each, so that their tabs can drop the words you know. Not what you typed | macOS defaults, `dev.louishuyng.muoi` |
+| Which AI *Ask* uses, and whether a Claude key is saved | macOS defaults, `dev.louishuyng.muoi` |
 | The email and ID of the ChatGPT accounts you connected, also after you disconnect, and a random ID for this Mac, which OpenAI gets when you sign in | macOS defaults, `dev.louishuyng.muoi` |
 
 A note is saved 0.7 s after the last key. If another app changed the file in the meantime, your text goes to a file of its own beside it, and both stay. A note you delete goes to the Trash.
@@ -70,9 +70,9 @@ An extension is a program of its own. It can read your files and go online, and 
 
 A function is a script of your own, and it runs as you. It can read your files and go online, and this page does not cover what it does. Muỗi asks before the first run of a script that it did not write itself, and again when any script changed. A function gets what you filled in and none of Muỗi's own permissions, and never your clipboard, the text you selected or a token. What you filled in and what the script printed stay in memory, at most until you quit Muỗi, and are never saved. A password is dropped when the run starts, but while the script runs, every account on this Mac can read it.
 
-What you ask and what the AI answers are never saved. Closing the panel forgets them. Leaving *translate* also discards its text and selection. It does not use the recovery file for *improve*. Copy and paste in the editor use the system clipboard only when requested.
+What you ask and what the AI answers are never saved. Closing the panel forgets them. Leaving *Translate* also discards its text and selection. It does not use the recovery file for *Improve*. Copy and paste in the editor use the system clipboard only when requested.
 
-The clipboard history is not encrypted. Muỗi skips what an app marks as secret or temporary, as password managers do. It cannot recognise a password that you copied from anywhere else. To delete one item, press <kbd>⌘⌫</kbd>. To delete all of them, press <kbd>⌘K</kbd> and choose *delete everything*.
+The clipboard history is not encrypted. Muỗi skips what an app marks as secret or temporary, as password managers do. It cannot recognise a password that you copied from anywhere else. To delete one item, press <kbd>⌘⌫</kbd>. To delete all of them, press <kbd>⌘K</kbd> and choose *Delete everything*.
 
 When you choose *Uninstall Application*, Muỗi checks whether the app is running or installed twice. It checks the app’s signature and reads file names, sizes, ownership and change times in the app and matching locations under your Library: Application Support, Caches, Preferences, Logs and Containers. A matching identifier does not prove which app created a file. Related items start unchecked. Muỗi does not send this list anywhere.
 
@@ -84,17 +84,17 @@ Some apps, such as those from the App Store, take an administrator’s password 
 
 To empty the Trash, Muỗi asks Finder to count what is in it and to empty it. macOS asks you first. Muỗi does not see the names.
 
-Muỗi needs the Accessibility permission to read the text you selected, to press <kbd>⌘V</kbd> for you, and to press <kbd>⌃⌘Q</kbd> when you lock the screen. With "fill in while you type" on, Muỗi also uses it to hear the keys and to write the snippet. An app that does not mark a field as a password gives Muỗi no way to know. Add that app to the ones where Muỗi does not listen. It pastes the snippet through your clipboard, and puts back what was there. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. *Improve* and *translate* both do this. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip, a snippet or an emoji, improve a text, or lock the screen. *Not now* is remembered for clips, and *improve* asks again. Translate also shows a permission prompt on opening if *Use selected or copied text* is on and access is missing. You can continue without a selection. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work. While its card waits for your yes, Muỗi asks macOS where the window of System Settings is, so that the card can hang under it. It keeps the position of that window only, in memory, until the card closes.
+Muỗi needs the Accessibility permission to read the text you selected, to press <kbd>⌘V</kbd> for you, and to press <kbd>⌃⌘Q</kbd> when you lock the screen. With "fill in while you type" on, Muỗi also uses it to hear the keys and to write the snippet. An app that does not mark a field as a password gives Muỗi no way to know. Add that app to the ones where Muỗi does not listen. It pastes the snippet through your clipboard, and puts back what was there. Some apps do not say what is selected. There Muỗi presses <kbd>⌘C</kbd>, reads the text, and puts your clipboard back. *Improve* and *Translate* both do this. Without the permission, <kbd>↵</kbd> copies and you paste. Muỗi asks for it the first time you paste a clip, a snippet or an emoji, improve a text, or lock the screen. *Not now* is remembered for clips, and *Improve* asks again. Translate also shows a permission prompt on opening if *Use selected or copied text* is on and access is missing. You can continue without a selection. Before it asks macOS, it clears its own old entry in that list, because an entry from another build looks on and does not work. While its card waits for your yes, Muỗi asks macOS where the window of System Settings is, so that the card can hang under it. It keeps the position of that window only, in memory, until the card closes.
 
-When the languages of *translate* are installed, Muỗi has macOS translate the word “OK” once, so that your first translation is quick. Nothing leaves this Mac.
+When the languages of *Translate* are installed, Muỗi has macOS translate the word “OK” once, so that your first translation is quick. Nothing leaves this Mac.
 
-*Files* asks once where it may look: in your home folder without Desktop, Documents and Downloads, in all of it, only in folders you choose, or nowhere. A new Muỗi reads no names before you answer. If you had 1.0.0, it goes on as before until you do. For Desktop, Documents and Downloads, macOS asks you too. Muỗi reads the names and when files changed, keeps them in memory, and sends them nowhere. A folder you chose is named in macOS defaults, `dev.louishuyng.muoi`. You can change the answer in settings. Muỗi never needs Full Disk Access. Turning *files* off drops every name from memory.
+*Files* asks once where it may look: in your home folder without Desktop, Documents and Downloads, in all of it, only in folders you choose, or nowhere. A new Muỗi reads no names before you answer. If you had 1.0.0, it goes on as before until you do. For Desktop, Documents and Downloads, macOS asks you too. Muỗi reads the names and when files changed, keeps them in memory, and sends them nowhere. A folder you chose is named in macOS defaults, `dev.louishuyng.muoi`. You can change the answer in settings. Muỗi never needs Full Disk Access. Turning *Files* off drops every name from memory.
 
-Turning *use Caps Lock as ⌥* on in settings changes one key for the whole Mac until Muỗi quits. If another app already changes keys, Muỗi leaves them alone.
+Turning *Use Caps Lock as ⌥* on in settings changes one key for the whole Mac until Muỗi quits. If another app already changes keys, Muỗi leaves them alone.
 
-To make Muỗi forget what it learned, press <kbd>⌘K</kbd> and choose *reset all rankings*. Turning *suggestions* off stops the learning and keeps the file.
+To make Muỗi forget what it learned, press <kbd>⌘K</kbd> and choose *Reset all rankings*. Turning *Suggestions* off stops the learning and keeps the file.
 
-To disconnect an AI, press <kbd>⌘,</kbd> and open *AI account*. Press <kbd>↵</kbd> on *account* for ChatGPT, or on *API key* for Claude. This deletes the sign-in or the key from the Keychain. Do this before you delete Muỗi, because the commands below do not touch the Keychain.
+To disconnect an AI, press <kbd>⌘,</kbd> and open *AI account*. Press <kbd>↵</kbd> on *Account* for ChatGPT, or on *API key* for Claude. This deletes the sign-in or the key from the Keychain. Do this before you delete Muỗi, because the commands below do not touch the Keychain.
 
 To delete everything else it stored except your notes, quit Muỗi and run:
 

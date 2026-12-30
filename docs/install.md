@@ -24,7 +24,7 @@ The first time you open Muỗi from Applications or with its shortcut, press <kb
 3. **Leader key.** Pick the modifier for your shortcuts.
 4. **Look.** Use <kbd>←</kbd> and <kbd>→</kbd> to preview each setting. Press <kbd>↵</kbd> to move to the next one or <kbd>esc</kbd> to go back.
 
-   Choose Compact or Full, then set the window size and text size.
+   Choose Compact or Full, then a size. It sets the window, icons and text together. Text size changes only the text.
 
    ![The layout preview in Look.](media/steps/look-step-1.webp "Choose how the launcher opens.")
 
@@ -32,35 +32,35 @@ The first time you open Muỗi from Applications or with its shortcut, press <kb
 
    ![Five mascot faces in the theme picker.](media/steps/look-step-4.webp "Select a face to change the theme.")
 
-   Preview *graphite* (the default), *espresso* or *carbon* with <kbd>←</kbd> and <kbd>→</kbd>. The mascot stays the same.
+   Preview *Graphite* (the default), *Espresso* or *Carbon* with <kbd>←</kbd> and <kbd>→</kbd>. The mascot stays the same.
 
    ![The colour style step in Look.](media/steps/look-step-5.webp "Press ↵ to continue to the selection colour.")
 
-   Keep the selected row *simple*, or choose *mascot* to give it your mascot’s colour.
+   Keep the selected row *Simple*, or choose *Mascot* to give it your mascot’s colour.
 
-   Choose *glass* or *solid*. Glow applies only to glass.
+   Choose *Glass* or *Solid*. Glow applies only to glass.
 
-   Set the icon colour, icon size and mascot motion.
+   Set the icon colour and icon size.
 5. **Where Muỗi may look for files.** Choose your home folder without Desktop, Documents and Downloads, all of it, only folders you choose, or nowhere. Muỗi reads names and dates, not what is inside.
 6. **Suggestions.** Choose whether to show suggestions before you type.
 7. **Launch at login.** Keep it on to have Muỗi ready as soon as you log in, or turn it off. Muỗi starts hidden.
 8. **AI connection.** Connect an account or continue without one.
 9. **Raycast.** If you have it, you can bring over quick links, snippets and scripts. See [Import from Raycast](import.md).
 
-Press <kbd>⌘S</kbd> to skip the rest at any point. Unanswered questions wait at the top of the list. To see the intro again, search for *onboarding*, or choose *general* → *show the intro again* in settings. Muỗi keeps your answers unless you change them.
+Press <kbd>⌘S</kbd> to skip the rest at any point. Unanswered questions wait at the top of the list. To see the intro again, search for *Onboarding*, or choose *General* → *Show the intro again* in settings. Muỗi keeps your answers unless you change them.
 
 ## Give Muỗi a shortcut
 
 If you skipped that step, or want different keys:
 
 1. In Muỗi, press <kbd>⌘,</kbd> for settings.
-2. On the *general* tab, click the keys beside *open Muỗi* and press the ones you want to use.
+2. On the *General* tab, click the keys beside *Open Muỗi* and press the ones you want to use.
 3. Close the window with <kbd>⌘W</kbd>, press the new shortcut, then type the name of an app and press <kbd>↵</kbd>.
 
-The *leader key* is a separate setting: it is the modifier used by shortcuts such as <kbd>⌥M</kbd> for Monitor. It starts as <kbd>⌥</kbd>.
+The *Leader key* is a separate setting: it is the modifier used by shortcuts such as <kbd>⌥M</kbd> for Monitor. It starts as <kbd>⌥</kbd>.
 
 ## If the shortcut does not work
 
-Launch Muỗi from Applications and check the *open Muỗi* row. Pick a different shortcut if the one you chose already belongs to a launcher or another action. A feature shortcut cannot work while that feature is off.
+Launch Muỗi from Applications and check the *Open Muỗi* row. Pick a different shortcut if the one you chose already belongs to a launcher or another action. A feature shortcut cannot work while that feature is off.
 
 Muỗi does not need Accessibility just to open apps. See [Privacy](privacy.md) for when it needs the permission. Next, learn [The list and its keys](list.md).

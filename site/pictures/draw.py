@@ -40,6 +40,7 @@ FEATURES = {
     "first-function": ((), "first-function-demo", "first-function"),
     "ask-still": (("ask-answer",), None, None),
     "notes-float": (("notes-float",), None, None),
+    "release": (tuple("release-1-4-1-" + part for part in ("files", "functions", "empty", "update")), None, None),
     "snippets-still": (("snippets-form", "snippets-find"), None, None),
 }
 
@@ -84,13 +85,13 @@ def render(raw, name, out, *, video=False):
     frames = (raw / (name + ".txt")).read_text().splitlines()
     if not frames:
         raise ValueError("No frames for " + name)
-    size = "660x520" if name in ("notes-float", "notes-float-s") else "960x880" if name.endswith("-s") else "1120x1040"
+    size = "660x520" if name in ("notes-float", "notes-float-s") else "960x880" if name.endswith("-s") else "1200x960"
     get = lambda n: (raw / (name + "-" + n + ".bgra")).read_bytes()
     png = raw / (name + ".png")
     source = ["-f", "rawvideo", "-pix_fmt", "bgra", "-s", size]
     still_filter = "unpremultiply=inplace=1"
     if name == "ask-answer":
-        still_filter += ",crop=1120:200:0:102"
+        still_filter += ",crop=1200:200:0:110"
     elif name == "ask-answer-s":
         still_filter += ",crop=960:245:0:108"
     run(["ffmpeg", "-v", "error", "-y", *source, "-i", "-", "-vf", still_filter, "-pix_fmt", "rgba", "-frames:v", "1", png], input=get(frames[-1]))
@@ -138,10 +139,10 @@ def main():
         repo = raw / "repo"
         # The release pins the examples. Render with the same sources and artwork as the app.
         (repo / "src").mkdir(parents=True)
-        (repo / "art/icons").mkdir(parents=True)
+        (repo / "art/punk").mkdir(parents=True)
         run(["cp", "-R", ROOT / "src", ROOT / "package.blood", ROOT / "package.lock", repo])
-        layers = [ROOT / f"art/icons/M{n}-{part}.png" for n in range(66, 71) for part in ("head", "body")]
-        run(["cp", *layers, repo / "art/icons"])
+        layers = [ROOT / f"art/punk/M{n}-{part}.svg" for n in range(66, 71) for part in ("head", "body")]
+        run(["cp", *layers, repo / "art/punk"])
         if feature == "extensions-demo":
             shots = repo / "extensions/blood-rush/shots"
             shots.mkdir(parents=True)

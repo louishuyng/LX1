@@ -10,7 +10,7 @@ A script that prints the next train time is a function. A list of departures you
 
    ![Muỗi’s new function form with the empty name field selected.](media/steps/make-your-own-choose.webp "Enter the name you’ll search for later.")
 
-2. Enter `Say Hello` under *name* and `name` under *asks for*. Press <kbd>↵</kbd> to move between fields. Leave *shows* set to *all of it*.
+2. Enter `Say Hello` under *Name* and `name` under *Asks for*. Press <kbd>↵</kbd> to move between fields. Leave *Shows* set to *All of it*.
 3. Press <kbd>⌘↵</kbd> to create the script. On the next page, press <kbd>⌘↵</kbd> to open the input or <kbd>↵</kbd> to edit the script.
 4. Enter `Fern` and press <kbd>↵</kbd>. The result reads `name: Fern`. Muỗi runs a script it created without asking for approval until the file changes.
 
@@ -18,7 +18,7 @@ See [Write a function](functions.md) for script headers, inputs and results.
 
 ## Build a screen
 
-1. Open settings with <kbd>⌘,</kbd>, open the *extensions* tab and press the button beside *folder*.
+1. Open settings with <kbd>⌘,</kbd>, open the *Extensions* tab and press the button beside *Folder*.
 2. Follow [Start with one file](extensions.md#start-with-one-file) to make an extension that displays a page.
 3. Type `hello`, select *Hello* and press <kbd>↵</kbd>. Check that Muỗi shows `/usr/bin/python3 hello.py`, then press <kbd>↵</kbd> to run the example you wrote. The page says *Hello* and *From Python.* If the example cannot start, check that Apple’s Command Line Tools are installed.
 

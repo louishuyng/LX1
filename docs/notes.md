@@ -6,7 +6,7 @@ Type `/notes` and press <kbd>↵</kbd>, then press <kbd>⌘N</kbd> to write a no
 
 ## Write and find notes
 
-Use Markdown for headings, lists, code and Mermaid flowcharts. Write `- [ ] Buy tea` to make a task, then click its checkbox to mark it done. Below each checklist title, Muỗi shows how many tasks are left, or *done* when all are checked. Search from `/notes` to match titles or body text. The main list finds notes by title only.
+Use Markdown for headings, lists, code and Mermaid flowcharts. Write `- [ ] Buy tea` to make a task, then click its checkbox to mark it done. Below each checklist title, Muỗi shows how many tasks are left, or *Done* when all are checked. Search from `/notes` to match titles or body text. The main list finds notes by title only.
 
 On a new installation, <kbd>↵</kbd> opens a note in a floating window. Upgrading keeps your current setting. Press <kbd>⌘↵</kbd> to open a floating note as a page, or a page as a floating note. When notes float, <kbd>⌥N</kbd> shows or hides the last floating note. In page mode, it opens Notes.
 
@@ -47,10 +47,10 @@ Press <kbd>/</kbd>, type a word and press <kbd>Return</kbd> to find it in the cu
 
 ## Settings and saving
 
-Under *notes* in settings, choose the folder, shortcuts and whether notes open as *page* or *floating*. Drag any edge or corner to resize a floating note. Muỗi remembers the window size and position. A note longer than its window shows a scrollbar. Double-click the bottom-right grip to fit the note to its text again.
+Under *Notes* in settings, choose the folder, shortcuts and whether notes open as *Page* or *Floating*. Drag any edge or corner to resize a floating note. Muỗi remembers the window size and position. A note longer than its window shows a scrollbar. Double-click the bottom-right grip to fit the note to its text again.
 
 ![A floating Tea time note with Buy tea unchecked.](media/steps/notes-float.webp "An example of a floating note.")
 
-Muỗi reads up to 2,000 Markdown files directly in the notes folder. If you edit the same file in another app while Muỗi is editing it, *kept both, yours is …* means Muỗi saved its copy under a new name. If it says *could not write to the folder*, or *unsaved* in red in a small window, check whether the folder is still present and writable. Muỗi keeps the unsaved text in memory and retries.
+Muỗi reads up to 2,000 Markdown files directly in the notes folder. If you edit the same file in another app while Muỗi is editing it, *Kept both, yours is …* means Muỗi saved its copy under a new name. If it says *Could not write to the folder*, or *Unsaved* in red in a small window, check whether the folder is still present and writable. Muỗi keeps the unsaved text in memory and retries.
 
 See [Privacy](privacy.md) for what Muỗi reads from the notes folder.

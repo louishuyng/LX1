@@ -4,7 +4,7 @@ Lists the formulae and casks you installed with [Homebrew](https://brew.sh). Tho
 
 - <kbd>↵</kbd> shows the installed version and the latest one.
 - <kbd>⌘↵</kbd> opens its website.
-- *copy the update command* copies `brew upgrade` for that one, to paste in a terminal.
+- *Copy the update command* copies `brew upgrade` for that one, to paste in a terminal.
 
 ## What it uses
 

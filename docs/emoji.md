@@ -26,16 +26,16 @@ Press <kbd>Tab</kbd> to see one group at a time: smileys, people, animals, food,
 
 The first time you paste, Muỗi asks for the Accessibility permission. You can copy without it. A pasted emoji also stays on the clipboard, but does not go into Muỗi’s clipboard history.
 
-Before you search, *last used* shows the last 16 emoji you pasted. Emoji that you only copied do not count.
+Before you search, *Last used* shows the last 16 emoji you pasted. Emoji that you only copied do not count.
 
 ## Choose a skin tone
 
-In settings, under *emoji*, set *skin tone* to *yellow*, *light*, *medium light*, *medium*, *medium dark* or *dark*. It applies to every emoji that comes in skin tones. An emoji with two people gets the same tone for both.
+In settings, under *Emoji*, set *Skin tone* to *Yellow*, *Light*, *Medium light*, *Medium*, *Medium dark* or *Dark*. It applies to every emoji that comes in skin tones. An emoji with two people gets the same tone for both.
 
 ## Limits and problems
 
 - **An emoji is missing:** Muỗi leaves out emoji that your version of macOS cannot draw. The newest ones it knows, Emoji 17, need macOS 26.4.
-- ***no match*:** try a shorter word, or press <kbd>Tab</kbd> until the header says *all*. A search looks only in the group that is open.
-- **The main list shows no single emoji.** Open `/emoji` first. To open it from any app, record a shortcut for *emoji* in settings.
+- ***No match*:** try a shorter word, or press <kbd>Tab</kbd> until the header says *All*. A search looks only in the group that is open.
+- **The main list shows no single emoji.** Open `/emoji` first. To open it from any app, record a shortcut for *Emoji* in settings.
 
 Everything comes with the app, so a search sends nothing. Muỗi keeps the last 16 emoji you pasted and your skin tone on this Mac. You can change the shortcuts in settings. See [Privacy](privacy.md) for what Muỗi reads and stores.
