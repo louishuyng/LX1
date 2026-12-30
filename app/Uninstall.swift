@@ -486,8 +486,12 @@ private func run(_ args: [String]) throws -> String {
     else { throw Stop.changed }
     let destination: String?
     do {
-        destination = try !movable(app) ? trashWithFinder(bundle) : trash(bundle, 0) { staged in
-            guard try checkUse(app, id, moved: true, original: staged) || selected.isEmpty else { throw Stop.changed }
+        if movable(app) {
+            destination = try trash(bundle, 0) { staged in
+                guard try checkUse(app, id, moved: true, original: staged) || selected.isEmpty else { throw Stop.changed }
+            }
+        } else {
+            destination = try trashWithFinder(bundle)
         }
         #if UNINSTALL_TEST
         if simulation == "reinstall" || simulation == "reinstallElsewhere" || simulation == "nested" {
