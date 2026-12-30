@@ -4,8 +4,8 @@ Lists the programs you started that listen on a TCP port of this Mac, by port nu
 
 - <kbd>↵</kbd> shows its command, its process and when it started.
 - <kbd>⌘↵</kbd> opens `http://localhost:<port>` in your browser.
-- *Copy address* copies `localhost:<port>`.
-- *Stop…* asks how: ask the program to quit, or end it now.
+- *copy address* copies `localhost:<port>`.
+- *stop…* asks how: ask the program to quit, or end it now.
 
 ## What it uses
 
