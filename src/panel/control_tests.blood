@@ -1,0 +1,534 @@
+namespace muoi
+
+test "system controls keep destructive shortcuts behind a fresh confirmation" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    for row in [SystemRow.Restart, SystemRow.ShutDown, SystemRow.LogOut] {
+        launch_system_shortcut(mut s, row)
+        land_system_shortcut(mut s)
+        assert s.controls.page.owner == .Some(row)
+        assert s.controls.next.is_none()
+        control_pick(mut s, 0)
+        assert s.controls.next.is_none() && s.controls.page.owner.is_none()
+        begin_control(mut s, row)
+        control_pick(mut s, 1)
+        assert s.controls.next.is_some()
+        set_system_enabled(mut s, row, false)
+        assert s.controls.next.is_none() && !system_enabled(s, row)
+        launch_system_shortcut(mut s, row)
+        assert s.controls.landing.is_none()
+    }
+}
+
+test "system controls discard device results after leaving and release awake on disable" {
+    let s = test_state([])
+    s.shown = true
+    s.features = [Feature.System]
+    begin_control(mut s, .AudioInput)
+    let round = s.controls.round
+    open_view(mut s, .Monitor)
+    accept_control(mut s, ControlNews { id: "audio-input", round, op: "open", items: [ControlItem { title: "Studio" }] }, 1)
+    assert s.controls.page.items.len() == 0 && s.controls.page.owner.is_none()
+    s.controls.awake = AwakeSession { until: 100, said: "Until 10:00", began: 1 }
+    assert awake_chores(s).len() == 1
+    assert holds_update(awake_chores(s)[0], 2) && !refuses_update(awake_chores(s)[0])
+    set_system_enabled(mut s, .KeepAwake, false)
+    assert s.controls.awake.stop
+}
+
+test "system controls have unique stable ids and individual switch gates" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    assert system_rows().len() == 22
+    for row in system_rows() {
+        assert system_rows().count(|r| system_row_id(r) == system_row_id(row)) == 1
+        assert system_enabled(s, row)
+        set_system_enabled(mut s, row, false)
+        assert !system_enabled(s, row)
+        set_system_enabled(mut s, row, true)
+    }
+}
+
+test "system controls list every enabled command for system but never suggest them" {
+    let s = test_state([])
+    s.features = [Feature.System, Feature.Suggestions]
+    assert !list_rows(s).any(|r| r.target is .Deed(_))
+    let rows = search_all(s, "System")
+    for row in system_rows() {
+        assert rows.any(|r| r.target is .Deed(i) && system_deed(DEEDS, i) == .Some(row))
+    }
+    set_system_enabled(mut s, .WifiNetworks, false)
+    assert !search_all(s, "system").any(|r| r.target is .Deed(i) && system_deed(DEEDS, i) == .Some(SystemRow.WifiNetworks))
+}
+
+test "system controls recheck Wi-Fi power before confirmation and isolate background stops" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    begin_control(mut s, .WifiPower)
+    let .Some(order) = next_control(s) else { assert false; return }
+    s.controls.next = .None
+    assert order.op == "check"
+    accept_control(mut s, ControlNews { id: order.id, op: order.op, round: order.round, value: "On" }, 1)
+    assert s.controls.page.items.len() == 2 && s.controls.page.sel == 0
+    assert s.controls.round != order.round
+    s.controls.awake = AwakeSession { began: 1, stop: true }
+    accept_control(mut s, ControlNews { id: "keep-awake", op: "apply", round: s.controls.round, value: "Off" }, 2)
+    assert s.controls.page.owner == .Some(SystemRow.WifiPower) && s.controls.awake.began == 0
+    control_pick(mut s, 1)
+    assert s.controls.next is .Some(next) && next.token == "On" && next.op == "apply"
+}
+
+test "system controls reject stale pointer events and pass exact audio tokens" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    s.shown = true
+    begin_control(mut s, .Volume)
+    let cmds = ui.Cmds.new<Msg>()
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { id: "volume", op: "open", round: s.controls.round, items: [
+        ControlItem { title: "50%", action: "Current" },
+        ControlItem { title: "90%", action: "Use", token: "studio:50:90", confirm: "Raise volume to 90%?" }
+    ] }, 1)
+    let picker = s.controls.round
+    on(mut s, .ControlPick(picker, 1), mut cmds)
+    assert s.controls.page.sel == 0 && s.controls.page.items[0].action == "Cancel"
+    on(mut s, .ControlPick(picker, 1), mut cmds)
+    assert s.controls.next.is_none()
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert next_control(s) is .Some(order) && order.token == "studio:50:90"
+    on(mut s, .Escape, mut cmds)
+    assert s.controls.next.is_none()
+}
+
+test "system controls headless Return opens the network picker only on request" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.features = [Feature.System]
+        s.shown = true
+        open_view(mut s, .Open)
+        on(mut s, .Query("Wi-Fi networks"), mut ui.Cmds.new<Msg>())
+        assert system_selected(s) == .Some(SystemRow.WifiNetworks)
+        assert next_control(s).is_none()
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 13, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, sent_on)
+        let .Some(order) = next_control(s) else { assert false; return }
+        assert order.id == "wifi-networks" && order.op == "open"
+        s.controls.next = .None
+        accept_control(mut s, ControlNews { id: order.id, op: order.op, round: order.round, error: "Allow Location access", settings: "location" }, 1)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        assert s.controls.page.deeds[0].token == "location"
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 27, b: 0, t_ns: 8 }, mut w, mut s, draw_panel, sent_on)
+        assert s.controls.page.owner.is_none() && s.controls.next.is_none()
+        on(mut s, .Query("Wi-Fi power"), mut ui.Cmds.new<Msg>())
+        assert next_control(s) is .Some(request) && request.id == "wifi-power" && request.op == "read"
+        s.shown = false
+        assert next_control(s).is_none()
+    }
+}
+
+test "system controls never offer a session action for part of an app name" {
+    let s = test_state(["Restream", "Shutter", "Logbook"])
+    s.features = [Feature.System, Feature.Suggestions]
+    for (word, row) in [("res", SystemRow.Restart), ("shu", SystemRow.ShutDown), ("log", SystemRow.LogOut)] {
+        let rows = search_all(s, word)
+        assert rows.len() > 0 && rows[0].target is .App(_)
+        assert !rows.any(|r| r.target is .Deed(i) && system_deed(DEEDS, i) == .Some(row))
+        assert search_all(s, system_row_name(row)).any(|r| r.target is .Deed(i) && system_deed(DEEDS, i) == .Some(row))
+    }
+}
+
+/// The place of `id` in the main list for `query`.
+fn found_place(s: State, query: str, id: str) -> Option<u64> {
+    search_all(s, query).find_index(|r| (if r.target is .Deed(i) { "action:${DEEDS[i].id}" } else { target_id(s, r.target) ?? "" }) == id)
+}
+
+test "dark mode, mute and wifi give the command first, and what was first before without it" {
+    let ways: Vec<(str, Vec<SystemRow>, str)> = [
+        ("dark mode", [SystemRow.DarkMode], "setting:theme")
+        ("mute", [SystemRow.MuteOutput, SystemRow.MuteInput], "setting:sound")
+        ("wifi", [SystemRow.WifiPower, SystemRow.WifiNetworks], "note:wifi-at-home")
+    ]
+    for (query, commands, before) in ways {
+        let s = test_state([])
+        s.notes.shelf.list = [Note { id: 1, file: "wifi-at-home", text: "", title: "Wifi at home", flat: "", stamp: 0, size: 0 }]
+        assert found_place(s, query, "action:${system_row_id(commands[0])}") == .Some(0)
+        assert found_place(s, query, before) is .Some(at) && at <= 2
+        for row in commands { set_system_enabled(mut s, row, false) }
+        assert found_place(s, query, before) == .Some(0)
+        for row in commands { set_system_enabled(mut s, row, true) }
+        assert found_place(s, query, before) is .Some(back) && back > 0
+        s.features.retain(|f| f != Feature.System)
+        assert found_place(s, query, before) == .Some(0)
+    }
+}
+
+test "↵ on a first row that ends work or a connection still asks" {
+    for (query, row) in [("wifi", SystemRow.WifiPower), ("restart", SystemRow.Restart), ("shut down", SystemRow.ShutDown), ("log out", SystemRow.LogOut)] {
+        for known in [true, false] {
+            let s = test_state([])
+            s.shown = true
+            on(mut s, .Query(query.clone()), mut ui.Cmds.new<Msg>())
+            // What the row shows is read after the list is there.
+            if known { s.controls.values = [ControlValue { row: SystemRow.WifiPower, label: "On" }] }
+            assert s.sel == 0 && s.rows[0].target is .Deed(i) && system_deed(DEEDS, i) == .Some(row)
+            on(mut s, .Open, mut ui.Cmds.new<Msg>())
+            if row == SystemRow.WifiPower && !known {
+                // It only reads whether Wi-Fi is on, and then asks.
+                let .Some(ask) = s.controls.next else { assert false; return }
+                assert ask.op == "check"
+                let round = ask.round
+                s.controls.next = .None
+                accept_control(mut s, ControlNews { id: "wifi-power", op: "check", round, value: "On" }, 1)
+            }
+            assert s.controls.page.owner == .Some(row) && s.controls.page.items.len() == 2 && s.controls.page.items[s.controls.page.sel].action == "Cancel"
+            assert s.controls.next is .None || s.controls.next is .Some(left) && left.op != "apply"
+            on(mut s, .Open, mut ui.Cmds.new<Msg>())
+            assert s.controls.page.owner is .None
+        }
+    }
+}
+
+/// Presses ↵ on the panel as macOS sends it, and does what the main loop does for system commands after it.
+fn press_return(mut s: State, mut r: ui.app.Runner<Win, Msg>, held: bool, send: std.sync.Sink<ControlRequest>, news: std.sync.Channel<ControlNews>) needs { ui.WindowHost } {
+    assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_KEY.to_u64(), if held { ui.engine.MOD_REPEAT.to_u64() } else { 0 }, 13, 0) != 0
+    assert r.next(mut s, shell, draw, on)
+    give_keys(mut s, mut r)
+    let _ = run_controls(mut s, mut r, send, news, 1)
+}
+
+test "a held ↵ opens a page and chooses nothing on it, and the search has the keys again after it" {
+    provide { ui.WindowHost } {
+        let choices: Vec<ControlItem> = [ControlItem { title: "0%", action: "Set", token: "0" }, ControlItem { title: "50%", action: "Set", token: "50" }]
+        for row in [SystemRow.KeepAwake, SystemRow.Restart, SystemRow.Volume, SystemRow.AudioOutput] {
+            let s = test_state([])
+            s.shown = true
+            let (orders, news) = (std.sync.Channel.new<ControlRequest>(1), std.sync.Channel.new<ControlNews>(1))
+            let (send, reply) = (orders.sink(), news.sink())
+            let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+            on(mut s, .Query(system_row_name(row)), mut ui.Cmds.new<Msg>())
+            assert r.next(mut s, shell, draw, on)
+            assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_FOCUS.to_u64(), 0, 0, 0) != 0
+            assert r.send(mut s, Win.Panel, .Boot, on)
+            assert r.next(mut s, shell, draw, on)
+            press_return(mut s, mut r, false, send, news)
+            if row == SystemRow.Volume || row == SystemRow.AudioOutput {
+                assert s.controls.page.owner.is_none() && control_pending(s)
+                press_return(mut s, mut r, true, send, news)
+                let .Ok(order) = orders.try_recv() else { assert false; return }
+                assert order.op == "open"
+                let _ = reply.try_send(ControlNews { id: order.id, op: order.op, round: order.round, items: choices.clone() })
+            } else { assert s.controls.page.owner == .Some(row) }
+            for _ in 0..4u64 { press_return(mut s, mut r, true, send, news) }
+            assert s.controls.page.owner == .Some(row) && s.controls.page.items.len() > 1
+            assert orders.try_recv() is .Err(_) && s.controls.next is .None
+
+            // A new press does choose.
+            press_return(mut s, mut r, false, send, news)
+            if row == SystemRow.Restart { assert s.controls.page.owner is .None } else {
+                press_return(mut s, mut r, true, send, news)
+                let .Ok(chosen) = orders.try_recv() else { assert false; return }
+                assert chosen.op == "apply"
+                let _ = reply.try_send(ControlNews { id: chosen.id, op: chosen.op, round: chosen.round, value: "50%", token: "50" })
+                let _ = run_controls(mut s, mut r, send, news, 1)
+                assert s.controls.page.owner is .None
+            }
+            assert r.next(mut s, shell, draw, on)
+            give_keys(mut s, mut r)
+            assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_TEXT.to_u64(), 0, 0, 120) != 0
+            assert r.next(mut s, shell, draw, on)
+            assert s.query.len() == system_row_name(row).len() + 1 && s.query.contains("x")
+            r.close()
+            send.release(); reply.release(); orders.release(); news.release()
+        }
+    }
+}
+
+/// The main loop shows the launcher, then its turns come with a held ↵ in each. `late`: how many turns the answer takes.
+fn landed_page(row: SystemRow, late: u64) -> (State, Option<ControlRequest>) needs { ui.WindowHost } {
+    let choices: Vec<ControlItem> = [ControlItem { title: "0%", action: "Set", token: "0" }, ControlItem { title: "50%", action: "Set", token: "50" }]
+    let s = test_state([])
+    let (orders, news) = (std.sync.Channel.new<ControlRequest>(1), std.sync.Channel.new<ControlNews>(1))
+    let (send, reply) = (orders.sink(), news.sink())
+    let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+    assert r.next(mut s, shell, draw, on)
+    launch_system_shortcut(mut s, row)
+    s.wanted = false
+    s.shown = true
+    assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_FOCUS.to_u64(), 0, 0, 0) != 0
+    land_system_shortcut(mut s)
+    assert r.send(mut s, Win.Panel, .Boot, on)
+    r.invalidate(Win.Panel)
+    for turn in 0..late + 4 {
+        press_return(mut s, mut r, true, send, news)
+        if turn == late && orders.try_recv() is .Ok(order) { let _ = reply.try_send(ControlNews { id: order.id, op: order.op, round: order.round, items: choices.clone() }) }
+    }
+    let left: Option<ControlRequest> = if orders.try_recv() is .Ok(order) { .Some(order.clone()) } else { s.controls.next.clone() }
+    r.close()
+    send.release(); reply.release(); orders.release(); news.release()
+    (s.clone(), left)
+}
+
+test "a held shortcut with ↵ that opens the launcher on a page chooses nothing there" {
+    provide { ui.WindowHost } {
+        for (row, late) in [(SystemRow.KeepAwake, 0u64), (SystemRow.Restart, 0), (SystemRow.Volume, 0), (SystemRow.Volume, 1), (SystemRow.AudioOutput, 3)] {
+            let (s, left) = landed_page(row, late)
+            assert s.controls.page.owner == .Some(row) && s.controls.page.items.len() > 1 && left is .None
+        }
+    }
+}
+
+test "a held ↵ on a slow switch turns it once and never takes the keys from search" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        let (orders, news) = (std.sync.Channel.new<ControlRequest>(1), std.sync.Channel.new<ControlNews>(1))
+        let (send, reply) = (orders.sink(), news.sink())
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        on(mut s, .Query("mute"), mut ui.Cmds.new<Msg>())
+        s.controls.values = [ControlValue { row: SystemRow.MuteOutput, label: "Off", token: "Off" }]
+        assert system_selected(s) == .Some(SystemRow.MuteOutput)
+        assert r.next(mut s, shell, draw, on)
+        assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_FOCUS.to_u64(), 0, 0, 0) != 0
+        assert r.send(mut s, Win.Panel, .Boot, on)
+        assert r.next(mut s, shell, draw, on)
+        press_return(mut s, mut r, false, send, news)
+        for _ in 0..3u64 { press_return(mut s, mut r, true, send, news) }
+        let .Ok(order) = orders.try_recv() else { assert false; return }
+        assert order.op == "apply" && s.controls.page.owner.is_none() && control_pending(s)
+        let _ = reply.try_send(ControlNews { id: order.id, op: order.op, round: order.round, value: "On", token: "On" })
+        press_return(mut s, mut r, true, send, news)
+        assert s.controls.page.owner is .None && !s.refocus && !control_pending(s)
+        // The key is still down, and a letter comes at once.
+        assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_KEY.to_u64(), ui.engine.MOD_REPEAT.to_u64(), 13, 0) != 0
+        assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_TEXT.to_u64(), 0, 0, 120) != 0
+        press_return(mut s, mut r, true, send, news)
+        assert s.query == "mutex" && !s.refocus
+        assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_TEXT.to_u64(), 0, 0, 121) != 0
+        press_return(mut s, mut r, true, send, news)
+        assert s.query == "mutexy" && s.controls.page.owner is .None && s.controls.next is .None
+        // Only what the rows show is read again.
+        if orders.try_recv() is .Ok(more) { assert more.op == "read" }
+
+        // A new press is not held back, not even in the turn between.
+        on(mut s, .Query("mute"), mut ui.Cmds.new<Msg>())
+        assert r.next(mut s, shell, draw, on)
+        hold_keys(mut s, mut r)
+        assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_KEY.to_u64(), 0, 13, 0) != 0
+        assert r.next(mut s, shell, draw, on)
+        assert s.controls.page.owner.is_none() && control_pending(s) && s.controls.next is .Some(_)
+        r.close()
+        send.release(); reply.release(); orders.release(); news.release()
+    }
+}
+
+test "the question about the Trash takes a new press of its shortcut and no held one" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        on(mut s, .Query("empty trash"), mut ui.Cmds.new<Msg>())
+        assert r.next(mut s, shell, draw, on)
+        s.trash.request_count = true
+        assert r.send(mut s, Win.Panel, .TrashCount(3, false), on)
+        assert r.next(mut s, shell, draw, on)
+        give_keys(mut s, mut r)
+        s.trash.ready = true
+        for (mods, sent) in [(3u32 | ui.engine.MOD_REPEAT, false), (3u32, true)] {
+            assert ui.WindowHost.post_event(r.window_handle(Win.Panel), ui.engine.EV_KEY.to_u64(), mods.to_u64(), 127, 0) != 0
+            assert r.next(mut s, shell, draw, on)
+            assert s.trash.request_empty == sent
+        }
+    }
+}
+
+test "a page of a command lets through what is not meant for it" {
+    let s = test_state([])
+    s.shown = true
+    s.trash.request_count = true
+    begin_control(mut s, .KeepAwake)
+    on(mut s, .TrashCount(4, false), mut ui.Cmds.new<Msg>())
+    assert !s.trash.request_count && s.trash.count is .None && s.controls.page.owner == .Some(SystemRow.KeepAwake)
+    // The words and the rows under it stay as they are.
+    for msg in [Msg.Query("mail"), Msg.OpenNth(1), Msg.Select(2), Msg.Erase, Msg.Go(View.Notes)] {
+        on(mut s, msg.clone(), mut ui.Cmds.new<Msg>())
+        assert s.query == "" && !s.menu.open && s.view == View.Open && s.controls.page.owner == .Some(SystemRow.KeepAwake)
+    }
+}
+
+test "system controls load just the visible stickers once even when the window is full" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    assert panel_stickers(s).len() == 0
+    assert base_icons().len() * 2 - sign_icons().len() == 77
+    assert command_icons().len() == 17
+    s.shown = true
+    open_view(mut s, .Open)
+    on(mut s, .Query("system"), mut ui.Cmds.new<Msg>())
+    for preset in 0..3u64 {
+        s.worn.window = preset
+        for size in 0..3u64 {
+            s.taste.icon_size = size
+            let lay = list_lay(s)
+            let peak = 0u64
+            for seat in lay.seats {
+                s.slide.at = lay.nearest_stop(seat.y - lay.h + 0.5)
+                let wanted = panel_stickers(s)
+                let count = wanted.count(|icon| command_icons().contains(icon))
+                assert count <= rows_in(lay.row, lay.h) + 2
+                peak = std.num.max<u64>(peak, count)
+            }
+            let limits: Vec<u64> = [12, 10, 9, 14, 12, 10, 16, 14, 13]
+            assert peak > 0 && peak <= limits[3 * preset + size]
+        }
+    }
+    begin_control(mut s, .AudioOutput)
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { id: "audio-output", op: "open", round: s.controls.round }, 1)
+    let wanted = panel_stickers(s)
+    assert wanted == [Icon.AudioOutput]
+    assert missing_sticker(s.icons, wanted) == .Some(Icon.AudioOutput)
+    s.icons.visible.push((Icon.AudioOutput, ui.ImageId.none()))
+    assert missing_sticker(s.icons, wanted).is_none()
+    open_view(mut s, .Monitor)
+    assert s.icons.visible.len() == 0 && s.loose.len() == 0 && panel_stickers(s).len() == 0
+}
+
+test "Keep awake stands in the shared row with its own sticker, opens its page and never notifies" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.view = View.Open
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        assert r.next(mut s, shell, draw, on)
+        run_icons(mut s, mut r, 0)
+        accept_control(mut s, ControlNews { id: "keep-awake", round: 0, op: "apply", value: "until 18:00", token: "60" }, 5)
+        assert !load_control_sticker(mut s, mut r, 0) || icon_image(s, .KeepAwake, true) != icon_image(s, .System, true)
+        assert row_chores(s).len() == 1 && row_chores(s)[0].id == ChoreId.Awake && row_chores(s)[0].state == ChoreState.On
+        assert panel_stickers(s) == [Icon.KeepAwake] && icon_image(s, .KeepAwake, true) != icon_image(s, .System, true)
+        assert needs_muoi_up(s, 9) && s.fns.faces.badge is .None && badge_of(s, 9) is .None
+
+        // While something is typed there is no row, so its picture goes.
+        s.query = "mail"
+        assert panel_stickers(s).len() == 0
+        let _ = load_control_sticker(mut s, mut r, 0)
+        assert s.icons.visible.len() == 0
+        s.query = ""
+
+        show_chores(mut s)
+        assert s.controls.page.owner == .Some(SystemRow.KeepAwake) && row_chores(s).len() == 0 && chores_key(s) is .None
+        control_pick(mut s, 0)
+        assert s.controls.awake.stop && control_pending(s) && s.controls.page.owner == .Some(SystemRow.KeepAwake) && chores(s).len() == 1
+
+        // It ends by itself or on request, closed or not, and nobody hears of it.
+        s.shown = false
+        accept_control(mut s, ControlNews { id: "keep-awake", round: 0, op: "apply", value: "Off", token: "stop" }, 9)
+        assert chores(s).len() == 0 && s.background.strip is .None && s.background.notices.news.len() == 0 && !needs_muoi_up(s, 9)
+    }
+}
+
+test "system controls refresh wireless lists without another request for access" {
+    let s = test_state([])
+    s.shown = true
+    for row in [SystemRow.WifiNetworks, SystemRow.BluetoothDevices] {
+        begin_control(mut s, row)
+        s.controls.next = .None
+        accept_control(mut s, ControlNews { id: system_row_id(row), op: "open", round: s.controls.round }, 1)
+        control_pick(mut s, 0)
+        assert next_control(s) is .Some(order) && order.op == "refresh" && order.token == ""
+        forget_controls(mut s)
+    }
+}
+
+test "system controls read once after a wireless permission answer, then show devices or settings" {
+    provide { ui.WindowHost } {
+        for row in [SystemRow.WifiNetworks, SystemRow.BluetoothDevices] {
+            let s = test_state([])
+            s.shown = true
+            let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+            let (orders, news) = (std.sync.Channel.new<ControlRequest>(1), std.sync.Channel.new<ControlNews>(1))
+            let (send, reply) = (orders.sink(), news.sink())
+            assert r.next(mut s, shell, draw, on)
+            let id = system_row_id(row)
+            for allowed in [true, false] {
+                begin_control(mut s, row)
+                let _ = run_controls(mut s, mut r, send, news, 1)
+                let .Ok(open) = orders.try_recv() else { assert false; return }
+                assert open.id == id && open.op == "open"
+                let _ = reply.try_send(ControlNews { id: id.clone(), round: open.round, op: "open", pending: true })
+                let _ = run_controls(mut s, mut r, send, news, 2)
+                assert orders.try_recv() is .Ok(ask) && ask.op == "ask" && ask.id == id
+                let _ = reply.try_send(ControlNews { id: id.clone(), round: open.round, op: "ask", pending: true })
+                let wait = run_controls(mut s, mut r, send, news, 3)
+                assert wait > 0 && wait <= 501 && !s.controls.busy && s.controls.page.items.len() == 0
+                assert s.controls.page.access_until == 300_000_000_002 && orders.try_recv() is .Err(_)
+                assert r.next(mut s, shell, draw, on)
+                let _ = run_controls(mut s, mut r, send, news, 120_000_000_000)
+                assert orders.try_recv() is .Ok(check) && check.op == "waiting" && check.id == id
+                let _ = reply.try_send(ControlNews { id: id.clone(), round: open.round, op: "waiting" })
+                let _ = run_controls(mut s, mut r, send, news, 120_000_000_001)
+                assert orders.try_recv() is .Ok(cancel) && cancel.op == "cancel" && cancel.id == id
+                let _ = reply.try_send(ControlNews { id: id.clone(), round: s.controls.round, op: "cancel" })
+                let _ = run_controls(mut s, mut r, send, news, 120_000_000_002)
+                let .Ok(read) = orders.try_recv() else { assert false; return }
+                assert read.id == id && read.op == "refresh" && read.token == "" && read.round != open.round
+                assert s.controls.asking.is_none() && s.controls.page.access_until == 0
+                let settings = if row == SystemRow.WifiNetworks { "location" } else { "bluetooth-privacy" }
+                let result = ControlNews { id: id.clone(), op: read.op, round: read.round }
+                if allowed { result.items = [ControlItem { title: "Studio", token: "studio" }] }
+                else { result.error = "Access denied"; result.settings = settings.clone() }
+                let _ = reply.try_send(move result)
+                let _ = run_controls(mut s, mut r, send, news, 120_000_000_003)
+                assert s.controls.page.owner == .Some(row) && s.controls.page.deeds[if allowed { 0u64 } else { 1u64 }].action == "Refresh"
+                if allowed { assert s.controls.page.items[0].title == "Studio" }
+                else { assert s.controls.page.explanation == "Access denied" && s.controls.page.deeds[0].token == settings }
+                assert r.next(mut s, shell, draw, on)
+                assert run_controls(mut s, mut r, send, news, 301_000_000_000) == ui.app.DEFAULT_IDLE_WAIT_MS
+                assert orders.try_recv() is .Err(_) && !s.controls.busy
+                forget_controls(mut s)
+            }
+            r.close()
+            send.release(); reply.release(); orders.release(); news.release()
+        }
+    }
+}
+
+test "system controls forget a wireless prompt on escape, hide, disable or a new command" {
+    provide { ui.WindowHost } {
+    let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+    let (orders, news) = (std.sync.Channel.new<ControlRequest>(1), std.sync.Channel.new<ControlNews>(1))
+    let send = orders.sink()
+    for leave in ["escape", "hide", "disable", "replace", "timeout"] {
+        let s = test_state([])
+        s.shown = true
+        begin_control(mut s, .WifiNetworks)
+        let round = s.controls.round
+        s.controls.next = .None
+        accept_control(mut s, ControlNews { id: "bluetooth-devices", op: "open", round, pending: true }, 1)
+        assert s.controls.page.access_until == 0
+        accept_control(mut s, ControlNews { id: "wifi-networks", op: "open", round, pending: true }, 1)
+        s.controls.asking = .Some(SystemRow.WifiNetworks)
+        s.controls.next = .None
+        if leave == "escape" { on(mut s, .Escape, mut ui.Cmds.new<Msg>()) }
+        if leave == "hide" { s.shown = false }
+        if leave == "disable" { set_system_enabled(mut s, .WifiNetworks, false) }
+        if leave == "replace" { forget_controls(mut s); begin_control(mut s, .BluetoothDevices) }
+        let _ = run_controls(mut s, mut r, send, news, if leave == "timeout" { 300_000_000_001 } else { 10 })
+        assert orders.try_recv() is .Ok(cancel) && cancel.op == "cancel" && cancel.id == "wifi-networks"
+        assert s.controls.page.access_until == 0 && s.controls.asking.is_none()
+        accept_control(mut s, ControlNews { id: "wifi-networks", op: "open", round, pending: true }, 301_000_000_000)
+        assert s.controls.page.access_until == 0
+        if leave == "replace" { assert next_control(s) is .Some(order) && order.id == "bluetooth-devices" && order.op == "open" }
+        else if leave == "timeout" { assert next_control(s) is .Some(order) && order.op == "refresh" && order.token == "" }
+        else { assert s.controls.next.is_none() && s.controls.page.owner.is_none() }
+    }
+    r.close()
+    send.release(); orders.release(); news.release()
+    }
+}

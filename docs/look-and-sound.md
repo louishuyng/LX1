@@ -2,7 +2,7 @@
 
 Press <kbd>⌘,</kbd> and open the *Look* tab to change Muỗi’s theme, background, text or window.
 
-The preview of the launcher stays at the bottom as you scroll. Change the size, icon colour or icon size to see the result there. In *Compact*, the layout control shows the search bar alone. The icon controls show the results you see after typing.
+The preview of the launcher stays at the bottom as you scroll. Change the size, the mascot, the icon colour or the icon size to see the result there. In *Compact*, the layout control shows the search bar alone. The icon controls show the results you see after typing.
 
 Under *Colour* → *Theme*, select a mascot’s face. *Blood* uses red, *Bone* keeps a light background, *Amber* uses gold, *Swamp* uses green and *Vein* uses violet. The ring marks the current theme.
 
@@ -33,6 +33,22 @@ Press <kbd>←</kbd> or <kbd>→</kbd> to change the width and <kbd>↓</kbd> or
 Outside the editor, dragging an edge or corner switches to custom and saves on release. On the collapsed compact bar, drag either end to change only the width. A smaller display can temporarily limit the window without changing your saved size.
 
 In *Look*, select *Size* and press <kbd>⌫</kbd> to restore medium and forget the custom size.
+
+## Choose where the mascot sits
+
+In *Look* → *Window*, *Mascot* sets its place at the search. The launcher follows at once:
+
+- *Corner*, the default, puts it over the top left corner, a little outside the launcher. At the edge of a screen it moves in and gets smaller.
+- *In bar* puts it whole inside the search bar, before the words.
+- *Hidden* takes it away from the search, and the words start further left. While a function, a scan or a clean-up runs, is done or has failed, a small sign shows before the words. Click it to open the result.
+
+![Mascot is set to In bar and Mascot size to Medium in Look. In the preview the mascot sits inside the search bar.](media/steps/look-mascot.webp "The preview shows the mascot at its real size.")
+
+*Mascot size* is *Small*, *Medium* (the default) or *Large*. The line below the row gives its size in points. *In bar* has sizes of its own, so that the mascot fits. Only *Large* needs more room there, and makes the search bar 9 pt higher. With *Hidden*, Muỗi keeps the size for when the mascot is back.
+
+The size of the window, the text and the icons does not change the size of the mascot.
+
+Ask, Uninstall Application and [floating notes](notes.md) follow both settings too. A narrow note makes the mascot smaller so that the title stays readable. The box of Improve Text has no corner to spare: its mascot sits in the row where you type, or is away with *Hidden*. The drawing in an empty list stays as it is. Select *Mascot* or *Mascot size* and press <kbd>⌫</kbd> to go back to the default.
 
 ## Colour the selected row
 
@@ -84,7 +100,7 @@ Each feature has its own sticker before its name, in the same colours in every t
 
 ![Icon colour is set to full colour and icon size to large. All preview rows show coloured icons.](media/steps/look-large-icons.webp "Compare the selected row with the rows below it. Full colour keeps every app icon in colour.")
 
-*Icon colour* applies to apps in the launcher and Monitor. *Icon size* also sets the size of Muỗi’s own icons in the launcher and of the face beside the search.
+*Icon colour* applies to apps in the launcher and Monitor. *Icon size* also sets the size of Muỗi’s own icons in the launcher. The mascot has a [size of its own](#choose-where-the-mascot-sits).
 
 ## Mute action sounds
 

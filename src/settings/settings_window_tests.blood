@@ -86,6 +86,44 @@ test "the settings window exists only while it is open, and stays when it loses 
     }
 }
 
+test "the preview of the look follows the place of the mascot, and holds one picture of it at most" {
+    provide { Mac, Board, std.sys.Host, ui.WindowHost } {
+        let s = test_state([])
+        s.mask.there = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        assert r.next(mut s, shell, draw, on)
+        open_view(mut s, View.Settings)
+        show_folder(mut s, Page.Look, Item.Taste(MASCOT_PLACE))
+        let _ = run_settings(mut s, mut r)
+        assert r.next(mut s, shell, draw, on) && r.is_open(Win.Settings)
+        s.art = SettingsArt { live: true }
+        // A window has room for some 240 pictures, so one that stayed each time would leave none.
+        for turn in 0..300u64 {
+            let place = turn % 3
+            set_taste(mut s.taste, MASCOT_PLACE, place)
+            set_taste(mut s.taste, MASCOT_SIZE, turn / 3 % 3)
+            for _ in 0..200 { if !load_settings_art(mut s, mut r, 0) { break } }
+            assert !load_settings_art(mut s, mut r, 0)
+            assert s.art.faced == .Some(mark_cut(worn_taste(s))) && s.art.face.is_none() == (place == AWAY)
+        }
+    }
+}
+
+test "the row of the size says how big the mascot is, and that the choice is kept while it is hidden" {
+    let t = Taste {}
+    assert size_line(t) == "70 × 50 pt"
+    for (place, size, line) in [(AT_CORNER, 2u64, "79 × 56.5 pt"), (IN_BAR, 0, "47.5 × 34 pt"), (IN_BAR, 1, "60.5 × 43 pt"), (IN_BAR, 2, "73 × 52 pt, and the bar is 9 pt higher"), (AWAY, 2, "kept for when the mascot is back")] {
+        t.mascot_place = place
+        t.mascot_size = size
+        assert size_line(t) == line
+    }
+    let s = test_state([])
+    s.taste.mascot_place = AWAY
+    step_taste(mut s, MASCOT_SIZE, true, false)
+    assert s.taste == Taste { mascot_place: AWAY, mascot_size: 2 }
+}
+
 test "every tab has room at each text size, in the smallest window and on a small display" {
     let s = test_state([])
     open_view(mut s, View.Settings)
@@ -136,7 +174,7 @@ test "the preview of the look shines when Glow is on, and only on glass" {
         open_view(mut s, View.Settings)
         show_folder(mut s, Page.Look, Item.Taste(GLASS_GLOW))
         // Beside the frame of the preview, in the room that Glow has.
-        let x = std.f32.floor((s.settings.w - page_w(s)) / 2.0) + HALO - 2.0
+        let x = std.f32.floor((s.settings.w - page_w(s)) / 2.0) + WING - 2.0
         let y = s.settings.h - settings_foot_h(s) - 80.0
         s.taste.solid = false
         let off = settings_pixel(s, x, y)
@@ -175,4 +213,150 @@ test "with extensions off, the arrows go past their tab" {
     assert s.settings.tabs && open_page(s) == .Some(Page.Account)
     sideways(mut s, false)
     assert s.settings.tabs && tab_at(s) == TAB_KEYS
+}
+
+test "system table opens and closes by click and key, with one shortcut and switch per row" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        open_view(mut s, View.Settings)
+        let page = Page.Of(Feature.System)
+        show_folder(mut s, page, Item.Leader)
+        let at = table_pages(s).find_index(|i| i == s.settings.page) ?? 0
+        let count = page_lay(s).seats.len()
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Right, mut cmds)
+        assert page_lay(s).seats.len() == count + system_rows().len()
+        on(mut s, .Down, mut cmds)
+        assert open_item(s) == .Some(Item.SystemKey(.LockScreen))
+        on(mut s, .Up, mut cmds)
+        on(mut s, .Left, mut cmds)
+        assert page_lay(s).seats.len() == count && page_items(s, page) == [Item.Key(SYSTEM)]
+        s.settings.pages.at = page_lay(s).last_stop()
+        let y = table_y(s, at) - s.settings.pages.at
+        let key = table_w(s) - (SWITCH_COL + KEY_COL / 2.0) * zoom(s)
+        let flip = table_w(s) - SWITCH_COL * zoom(s) / 2.0
+        let sh = ui.Window.headless(.Dark)
+        let w = settings_scene(s, mut sh)
+        click_setting(mut sh, mut w, mut s, 80.0, y)
+        assert page_lay(s).seats.len() == count
+        for open in [true, false, true] {
+            click_setting(mut sh, mut w, mut s, key, y)
+            assert (page_lay(s).seats.len() > count) == open
+            assert table_y(s, at) - s.settings.pages.at == y
+        }
+        let child = y + 2.0 * page_lay(s).row
+        click_setting(mut sh, mut w, mut s, 100.0, child)
+        assert open_item(s) == .Some(Item.SystemKey(.Sleep)) && !s.settings.recording && s.shortcuts.system_edit.is_none()
+        click_setting(mut sh, mut w, mut s, key, child)
+        assert shows_keyboard(s)
+        on(mut s, .Record(Chord { key: char_key(109u32), mods: LEADER }), mut cmds)
+        assert shows_keyboard(s) && system_chord(s, .Sleep).is_none() && s.note.len() > 0
+        let .Some(chord) = read_chord("ctrl+opt+b") else { assert false; return }
+        on(mut s, .Record(chord), mut cmds)
+        assert !s.settings.recording && system_chord(s, .Sleep) == .Some(chord)
+        assert system_edit_lines(s, []) == .Some(["schema=1", "key.sleep=ctrl+opt+b"])
+        finish_system_edit(mut s, true)
+        s.settings.pages.at = page_lay(s).stop(at)
+        w = settings_scene(s, mut sh)
+        let top = table_y(s, 0)
+        let target = table_y(s, 2)
+        click_setting(mut sh, mut w, mut s, flip, target)
+        assert s.shortcuts.system_edit is .Some(.Switch(.Sleep, false))
+        finish_system_edit(mut s, true)
+        assert !system_enabled(s, .Sleep) && !shortcut_requests(s).any(|p| p.1 == chord)
+        click_setting(mut sh, mut w, mut s, key, target)
+        on(mut s, .Erase, mut cmds)
+        assert !s.settings.recording && system_chord(s, .Sleep) == .Some(chord)
+        click_setting(mut sh, mut w, mut s, flip, target)
+        finish_system_edit(mut s, true)
+        assert system_enabled(s, .Sleep)
+        on(mut s, .Erase, mut cmds)
+        assert system_chord(s, .Sleep).is_none()
+        finish_system_edit(mut s, true)
+        click_setting(mut sh, mut w, mut s, flip, top)
+        finish_system_edit(mut s, true)
+        assert !s.features.contains(Feature.System) && page_lay(s).seats.len() == count + system_rows().len()
+        for x in [key, flip, 100.0] { click_setting(mut sh, mut w, mut s, x, target) }
+        assert open_item(s).is_none() && !s.settings.recording && s.shortcuts.system_edit.is_none()
+        close_settings(mut s)
+        open_settings(mut s)
+        show_folder(mut s, page, Item.Leader)
+        assert page_lay(s).seats.len() == count && settings_stickers(s).len() == 0
+    }
+}
+
+test "system table search opens the command and keeps the recorder visible at every text size" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        let cmds = ui.Cmds.new<Msg>()
+        for pt in SIZES {
+            for width in [1440.0f32, 800.0] {
+                open_settings(mut s)
+                s.taste.size = pt
+                let least = settings_min(ui.Rect { x: 0.0, y: 0.0, w: width, h: 700.0 }, zoom(s))
+                s.settings.w = least.w
+                s.settings.h = least.h
+                on(mut s, .Query("wifi networks"), mut cmds)
+                on(mut s, .Open, mut cmds)
+                assert s.settings.command == .Some(SystemRow.WifiNetworks) && s.settings.expanded && !s.settings.recording
+                assert command_fold_label(s) == "System commands expanded"
+                on(mut s, .Open, mut cmds)
+                assert shows_keyboard(s)
+                let at = table_index(s, table_places(s)) ?? 0
+                let l = page_lay(s)
+                assert l.stop(at) >= s.settings.pages.at && l.row_end(at) <= s.settings.pages.at + l.h
+                let sh = ui.Window.headless(.Dark)
+                let _ = settings_scene(s, mut sh)
+                assert settings_stickers(s).contains(system_row_icon(.WifiNetworks))
+                close_settings(mut s)
+                assert !s.settings.expanded && s.settings.command.is_none() && settings_stickers(s).len() == 0
+            }
+        }
+    }
+}
+
+test "system table with all commands expanded keeps turns short" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = test_state([])
+        open_settings(mut s)
+        show_folder(mut s, Page.Of(.System), Item.SystemKey(.WifiNetworks))
+        assert s.settings.expanded
+        measure_handlers(mut s, "system table", [.Down, .Up, .Wheel(20.0, 43.0, false), .Wheel(20.0, -43.0, false)])
+        let sh = ui.Window.headless(.Dark)
+        let w = settings_scene(s, mut sh)
+        let cmds = ui.Cmds.new<Msg>()
+        let times: Vec<u64> = []
+        for down in [true, false] {
+            for _ in 0..22 {
+                let start = std.sys.Clock.now()
+                on(mut s, if down { Msg.Down } else { Msg.Up }, mut cmds)
+                w.invalidate()
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+                times.push(std.sys.Clock.now() - start)
+            }
+        }
+        times.sort()
+        std.sys.Stdio.eprintln("system table: 44 headless turns with layout, ns p95 ${times[41]} max ${times[43]}")
+        if std.sys.Env.var("MUOI_PERF_GATE") == .Some("1") { assert times[41] < 5_000_000 }
+    }
+}
+
+test "system commands shortcut records from Features and appears in Shortcuts" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_settings(mut s)
+    fold_commands(mut s, true)
+    on(mut s, .Right, mut cmds)
+    assert open_item(s) == .Some(Item.Key(SYSTEM))
+    on(mut s, .Open, mut cmds)
+    assert shows_keyboard(s)
+    let .Some(chord) = read_chord("ctrl+opt+b") else { assert false; return }
+    on(mut s, .Record(chord), mut cmds)
+    assert !shows_keyboard(s) && key_prefs(s).contains("system=ctrl+opt+b")
+    on(mut s, .Left, mut cmds)
+    assert s.settings.expanded && open_item(s).is_none()
+    assert page_groups(s, Page.Keys)[0].items.contains(Item.Key(SYSTEM))
+    toggle_feature(mut s, Feature.System)
+    assert !page_items(s, Page.Keys).contains(Item.Key(SYSTEM))
+    assert page_items(s, Page.Of(.System)).len() == 0
 }

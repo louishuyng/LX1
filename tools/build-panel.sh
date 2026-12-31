@@ -31,7 +31,14 @@ if [ "${digest%% *}" != 63197ca88d4e5ffda1bdcd7e0dfbed517bd7d1d28fc73827939815d7
     exit 1
 fi
 git apply "$root/tools/blood-0.0.22.patch"
+cp "$root/app/MaskWindow.m" pkg/ui/mac/
+cp "$root/app/PermissionFocus.m" pkg/ui/mac/
 # Compile the app's own parts of a window in the verified scratch copy only.
 cp "$root/app/SplitGlow.m" pkg/ui/mac/SplitGlow.inc
 cp "$root/app/RowGlass.m" pkg/ui/mac/RowGlass.inc
+cp "$root/app/MuoiQuit.h" "$root/app/MuoiLocation.h" pkg/ui/mac/
+for module in MuoiNotify MuoiAwake MuoiWireless MuoiSound MuoiDesktop MuoiEject; do
+    cp "$root/app/$module.m" "pkg/ui/mac/$module.inc"
+    printf '\n#include "%s.inc"\n' "$module" >> pkg/ui/mac/RowGlass.inc
+done
 "$blood" build muoi.main -o "$out"

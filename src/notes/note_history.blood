@@ -1,0 +1,264 @@
+/// Undo across visits to a note.
+namespace muoi
+
+const NOTE_HISTORIES: u64 = 12
+const NOTE_HISTORY_BYTES: u64 = 4 * 1024 * 1024
+
+struct NoteHistory { id: u64, bytes: u64, pad: Pad }
+
+fn NoteHistory.matches(item: NoteHistory, changed: Vec<Note>) -> bool {
+    for note in changed { if item.id == note.id { return item.pad.text == note.text } }
+    false
+}
+
+/// Blood 0.0.22 uses 64 bytes per step and 56 per edit. Allow room for vector
+/// growth and string buffers. A single Vim step can contain many edits.
+fn history_bytes(steps: Vec<PadStep>) -> u64 {
+    let size = steps.len() * 256
+    for step in steps {
+        for edit in step.edits {
+            size += 128 + 2 * (edit.removed.len() + edit.inserted.len())
+            if size > NOTE_HISTORY_BYTES { return size }
+        }
+    }
+    size
+}
+
+fn Shelf.remember(mut n: Shelf, id: u64, move pad: Pad) {
+    if pad.past.len() == 0 && pad.future.len() == 0 { return }
+    n.history.retain(|item| item.id != id)
+    if pad.text.len() > NOTE_LIMIT { return }
+    let bytes = 512 + pad.text.len() + history_bytes(pad.past) + history_bytes(pad.future)
+    if bytes > NOTE_HISTORY_BYTES { return }
+    let total = bytes
+    for item in n.history { total += item.bytes }
+    while n.history.len() >= NOTE_HISTORIES || total > NOTE_HISTORY_BYTES {
+        total -= n.history[0].bytes
+        let _ = n.history.remove(0) catch { std.NotFound { .. } => return }
+    }
+    n.history.push(NoteHistory { id, bytes, pad })
+}
+
+/// A handler opens from the search list. Check the actual bytes on the first
+/// turn, before giving the editor the keyboard, even if size and stamp match.
+fn Shelf.resume(mut n: Shelf, mut sheet: Sheet) -> bool needs { std.sys.Fs } {
+    for i in 0..n.history.len() {
+        if n.history[i].id != sheet.id { continue }
+        let item = n.history.remove(i) catch { std.NotFound { .. } => return false }
+        if sheet.due != 0 { return false }
+        let path = n.path(sheet.file)
+        let .Some(text) = read_note(path) else { return false }
+        let insert = sheet.vim.mode == VimMode.Insert
+        if text != sheet.base {
+            let .Some(k) = n.at(sheet.id) else { return false }
+            sheet.seen = note_stamp(path)
+            let (stamp, size) = sheet.seen ?? (0, 0)
+            n.list[k] = made_note(sheet.id, sheet.file, text, stamp, size)
+            sheet.base = text.clone()
+            sheet.pad.reload(text)
+        } else if text == item.pad.text {
+            sheet.pad = item.pad
+        }
+        if insert { vim_open(mut sheet) }
+        return true
+    }
+    false
+}
+
+/// End input at the window boundary. Pending writes keep the text, not the
+/// layout, Vim register or input method of the window that just closed.
+fn Shelf.queue(mut n: Shelf, move sheet: Sheet) {
+    sheet.pad.settle()
+    sheet.pad.group = UndoGroup.Off
+    sheet.pad.hand = Hand.None
+    sheet.pad.broke = false
+    sheet.pad.exact = false
+    sheet.vim = NoteVim {}
+    sheet.view = SheetView {}
+    n.closed.push(move sheet)
+}
+
+fn stop_notes(mut s: State) {
+    close_page(mut s)
+    close_float(mut s)
+    s.notes.shelf.history = []
+    for i in 0..s.notes.shelf.closed.len() {
+        s.notes.shelf.closed[i].pad.past = []
+        s.notes.shelf.closed[i].pad.future = []
+    }
+}
+
+test "note history follows a saved page and floating window across closes" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        let cmds = ui.Cmds.new<Msg>()
+        s.notes.shelf = test_shelf("history")
+        let sheet = sheet_with(mut s.notes.shelf, "Plan\nship it")
+        assert s.notes.shelf.save(mut sheet) == Saved.Fine
+        relist_notes(mut s)
+        let undo = Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } }
+        let redo = Chord { key: undo.key, mods: ui.Mods { cmd: true, shift: true } }
+        open_note(mut s, sheet.id, false)
+        s.notes.page.pad.go(5, false)
+        on(mut s, .Note(.Write(false, "Go ")), mut cmds)
+        on(mut s, .Escape, mut cmds)
+        assert s.notes.shelf.put_away()
+        assert read_note(s.notes.shelf.path(sheet.file)) == .Some("Plan\nGo ship it")
+        open_note(mut s, sheet.id, false)
+        assert tend(mut s.notes.shelf, mut s.notes.page, 1)
+        assert s.notes.page.pad.caret == 8
+        on(mut s, .Note(.Key(false, undo)), mut cmds)
+        assert s.notes.page.pad.text == "Plan\nship it" && s.notes.page.pad.caret == 5
+        assert s.notes.page.due == 1
+        on(mut s, .Note(.Swap(false)), mut cmds)
+        assert floats(s) && !holds_note(s)
+        close_float(mut s)
+        assert s.notes.shelf.put_away()
+        assert read_note(s.notes.shelf.path(sheet.file)) == .Some("Plan\nship it")
+        open_note(mut s, sheet.id, true)
+        assert tend(mut s.notes.shelf, mut s.notes.float, 2)
+        assert s.notes.float.pad.caret == 5
+        on(mut s, .Note(.Key(true, redo)), mut cmds)
+        assert s.notes.float.pad.text == "Plan\nGo ship it" && s.notes.float.pad.caret == 8
+        open_note(mut s, sheet.id, false)
+        assert !floats(s) && s.notes.page.pad.caret == 8
+        toggle_float(mut s)
+        assert !holds_note(s) && s.notes.float.pad.caret == 8
+    }
+}
+
+test "note history checks the file before undo even before the next folder scan" {
+    provide { std.sys.Host } {
+        let n = test_shelf("history-file")
+        let sheet = sheet_with(mut n, "Tea")
+        assert n.save(mut sheet) == Saved.Fine
+        sheet.pad.write(" time")
+        n.queue(sheet)
+        assert n.put_away() && n.list[0].file == "tea-time.md"
+        let path = n.path("tea-time.md")
+        let .Some(back) = n.sheet(1) else { assert false; return }
+        assert n.resume(mut back) && back.pad.past.len() > 0
+        n.queue(back)
+        assert n.put_away()
+        std.sys.Fs.write(path, std.bytes.of_str("New time"))?
+        let .Some(now) = n.sheet(1) else { assert false; return }
+        assert n.resume(mut now) && now.pad.past.len() == 0 && n.history.len() == 0
+        now.pad.undo()
+        assert now.pad.text == "New time" && n.list[0].text == "New time"
+        n.queue(now)
+        assert n.put_away() && read_note(path) == .Some("New time")
+    }
+}
+
+test "note history ends on deletion, folder change and turning Notes off" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        s.notes.shelf = test_shelf("history-end")
+        for i in 0..2u64 {
+            let sheet = sheet_with(mut s.notes.shelf, "Tea $i")
+            s.notes.shelf.queue(sheet)
+        }
+        assert s.notes.shelf.put_away() && s.notes.shelf.history.len() == 2
+        std.sys.Fs.remove(s.notes.shelf.path("tea-0.md"))?
+        assert s.notes.shelf.read() && s.notes.shelf.history.len() == 1 && s.notes.shelf.history[0].id == 2
+        change_notes_folder(mut s, test_shelf("history-next").dir)
+        assert s.notes.shelf.history.len() == 0 && s.notes.shelf.list.len() == 0
+        let first = sheet_with(mut s.notes.shelf, "Keep")
+        s.notes.shelf.queue(first)
+        assert s.notes.shelf.put_away() && s.notes.shelf.history.len() == 1
+        s.notes.float = sheet_with(mut s.notes.shelf, "Also")
+        stop_notes(mut s)
+        assert s.notes.shelf.put_away() && s.notes.shelf.history.len() == 0
+        assert read_note(s.notes.shelf.path("also.md")) == .Some("Also")
+    }
+}
+
+test "note history clears but failed writes follow a folder change without replacing matching files" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        let tmp = std.test.TempDir.with_prefix("muoi-note-retry")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let existing = "${tmp.path()}/plan.md"
+        std.sys.Fs.write(existing, std.bytes.of_str("Plan"))?
+        s.notes.shelf.dir = "/dev/null/notes"
+        s.notes.page = Sheet { id: 1, file: "plan.md", base: "Plan", pad: new_pad("Plan", 4), due: 1 }
+        s.notes.page.pad.write("\nRetry")
+        s.notes.float = sheet_with(mut s.notes.shelf, "Draft")
+        keep_notes(mut s)
+        assert s.notes.shelf.closed.len() == 2 && s.notes.shelf.closed[0].due != 0
+        s.notes.retry = 100
+        change_notes_folder(mut s, tmp.path())
+        assert s.notes.shelf.dir == tmp.path() && s.notes.retry == 0
+        assert s.notes.shelf.put_away() && s.notes.shelf.closed.len() == 0
+        assert read_note(existing) == .Some("Plan")
+        assert read_note(s.notes.shelf.path("plan-2.md")) == .Some("Plan\nRetry")
+        assert read_note(s.notes.shelf.path("draft.md")) == .Some("Draft")
+        assert s.notes.shelf.history.len() == 0
+    }
+}
+
+test "note history does not resurrect an empty draft or remove an outside replacement" {
+    provide { std.sys.Host } {
+        let n = test_shelf("history-blank")
+        for i in 0..2u64 {
+            let sheet = sheet_with(mut n, "Draft $i")
+            assert n.save(mut sheet) == Saved.Fine
+            sheet.pad.undo()
+            n.queue(sheet)
+        }
+        std.sys.Fs.write(n.path("draft-1.md"), std.bytes.of_str("External"))?
+        assert n.put_away() && n.history.len() == 0
+        assert read_note(n.path("draft-0.md")).is_none()
+        assert read_note(n.path("draft-1.md")) == .Some("External")
+    }
+}
+
+test "note history ends a Vim insert and Telex composition on launcher close" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        s.notes.shelf = test_shelf("history-vim")
+        s.choices[NOTE_VIM] = 1
+        let cmds = ui.Cmds.new<Msg>()
+        let sheet = sheet_with(mut s.notes.shelf, "Plan\n")
+        assert s.notes.shelf.save(mut sheet) == Saved.Fine
+        open_note(mut s, sheet.id, false)
+        on(mut s, .Note(.Write(false, "Mua ")), mut cmds)
+        on(mut s, .Note(.Compose(false, "trà", 4)), mut cmds)
+        rest_panel(mut s)
+        assert s.notes.shelf.put_away() && s.notes.page.id == 0
+        toggle_float(mut s)
+        assert tend(mut s.notes.shelf, mut s.notes.float, 1)
+        assert s.notes.float.pad.text == "Plan\nMua trà" && s.notes.float.pad.mark.is_none()
+        assert s.notes.float.pad.group == UndoGroup.Start
+        on(mut s, .Note(.Leave), mut cmds)
+        on(mut s, .Note(.Write(true, "u")), mut cmds)
+        assert s.notes.float.pad.text == "Plan\n" && s.notes.float.due == 1
+        on(mut s, .Note(.Key(true, Chord { key: char_key(114u32), mods: ui.Mods { ctrl: true } })), mut cmds)
+        assert s.notes.float.pad.text == "Plan\nMua trà"
+    }
+}
+
+test "note history evicts oldest first and charges pasted and removed bytes in redo" {
+    let n = Shelf {}
+    for i in 1..NOTE_HISTORIES + 2 {
+        let p = new_pad("", 0)
+        p.write("a")
+        n.remember(i, p)
+    }
+    assert n.history.len() == NOTE_HISTORIES && n.history[0].id == 2
+    let large = std.text.repeat("x", NOTE_LIMIT)
+    let p = new_pad("", 0)
+    p.paste(large)
+    p.undo()
+    n.remember(40, p)
+    let next = new_pad(large, 0)
+    next.select_all()
+    next.write("a")
+    n.remember(41, next)
+    assert n.history.len() == 1 && n.history[0].id == 41
+    let huge = new_pad("", 0)
+    for _ in 0..3 { huge.paste(large) }
+    for _ in 0..3 { huge.undo() }
+    n.remember(42, huge)
+    assert n.history.len() == 1 && n.history[0].id == 41
+}

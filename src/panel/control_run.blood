@@ -1,0 +1,116 @@
+namespace muoi
+
+fn visible_system_rows(s: State) -> Vec<SystemRow> {
+    let rows: Vec<SystemRow> = []
+    if !s.shown || s.done || s.rolled || !control_list(s) || !s.features.contains(Feature.System) || s.controls.page.owner.is_some() || s.view == View.Open && s.query.len() == 0 { return rows }
+    if !s.rows.any(|r| r.target is .Deed(_)) { return rows }
+    for seat in window_at(list_lay(s), on_pixel(s.slide.at), 0.0).seats {
+        let .Deed(k) = s.rows[seat.i].target else { continue }
+        if system_deed(DEEDS, k) is .Some(row) && system_enabled(s, row) { rows.push(row) }
+    }
+    rows
+}
+
+fn panel_stickers(s: State) -> Vec<Icon> {
+    let wanted: Vec<Icon> = []
+    if !s.shown || s.done || s.rolled || !control_list(s) { return wanted }
+    let listed = row_chores(s)
+    if listed.find_index(|c| c.id == ChoreId.Awake) is .Some(i) && (i < MOST_STICKERS || shows_chores(s)) { wanted.push(Icon.KeepAwake) }
+    if !s.features.contains(Feature.System) { return wanted }
+    if s.controls.page.owner is .Some(row) {
+        wanted.push(system_row_icon(row))
+    } else {
+        for row in visible_system_rows(s) { wanted.push(system_row_icon(row)) }
+    }
+    wanted
+}
+
+fn load_control_sticker(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> bool needs { ui.WindowHost } {
+    let wanted = panel_stickers(s)
+    if wanted.len() == 0 && s.icons.visible.len() == 0 { return false }
+    let (p, k) = (paint(s), zoom(s))
+    load_sticker(mut r, Win.Panel, mut s.icons, wanted, p, k, now)
+}
+
+/// Only one request can be in flight. Give explicit work priority over reading the visible rows.
+fn next_control(s: State) -> Option<ControlRequest> {
+    if s.controls.asking is .Some(row) && s.controls.page.access_until == 0 {
+        return .Some(ControlRequest { id: system_row_id(row), op: "cancel", round: s.controls.round })
+    }
+    if s.access.clear_return { return .Some(ControlRequest { id: "permission", op: "clear", round: s.access.serial }) }
+    if s.access.trip.next is .Some(request) { return .Some(request.clone()) }
+    if s.controls.awake.stop { return .Some(ControlRequest { id: "keep-awake", op: "apply", token: "stop", round: s.controls.round }) }
+    if !s.shown || s.done || !control_list(s) || !s.features.contains(Feature.System) || control_moved(s) { return .None }
+    if s.controls.next is .Some(order) { return .Some(order.clone()) }
+    if control_pending(s) || s.controls.page.owner.is_some() || s.menu.open || s.rolled || s.settings.front { return .None }
+    for row in visible_system_rows(s) {
+        if !control_readable(row) || fresh_control(s, row).is_some() { continue }
+        return .Some(ControlRequest { id: system_row_id(row), round: s.controls.round, op: "read" })
+    }
+    .None
+}
+
+/// Check permission, not the radio. Only the open picker can start a prompt or a scan.
+fn run_wireless_access(mut s: State, now: u64) -> u64 {
+    let idle = ui.app.DEFAULT_IDLE_WAIT_MS
+    let until = s.controls.page.access_until
+    if until == 0 { return idle }
+    let .Some(row) = s.controls.page.owner else { return idle }
+    if !s.shown || s.done || !control_list(s) || !system_enabled(s, row) {
+        forget_controls(mut s)
+        return idle
+    }
+    if now >= until { ask_control(mut s, row, "refresh", ""); return idle }
+    if s.controls.busy || s.controls.next.is_some() { return idle }
+    let due = std.num.min<u64>(until, s.controls.page.check_access)
+    if now < due { return (due - now) / 1_000_000 + 1 }
+    let op = if s.controls.asking.is_none() { "ask" } else { "waiting" }
+    s.controls.next = .Some(ControlRequest { id: system_row_id(row), op, round: s.controls.round })
+    idle
+}
+
+fn run_controls(mut s: State, mut r: ui.app.Runner<Win, Msg>, send: std.sync.Sink<ControlRequest>, replies: std.sync.Channel<ControlNews>, now: u64) -> u64 needs { ui.WindowHost } {
+    let had_page = s.controls.page.owner.is_some()
+    if control_moved(s) { dismiss_control(mut s); r.invalidate(Win.Panel) }
+    if s.controls.landing.is_some() && s.shown && !s.done { land_system_shortcut(mut s); r.invalidate(Win.Panel) }
+    if s.controls.busy && replies.try_recv() is .Ok(news) {
+        s.controls.busy = false
+        if news.id == "permission" { hear_permission(mut s, news, now); r.invalidate(Win.Access) }
+        else { accept_control(mut s, news, now) }
+        if s.shown { r.invalidate(Win.Panel) }
+    }
+    if !s.features.contains(Feature.System) && (s.controls.page.owner.is_some() || s.controls.values.len() > 0) { forget_controls(mut s) }
+    let wait = run_wireless_access(mut s, now)
+    if control_pending(s) && !control_slow(s) && s.controls.page.access_until == 0 {
+        if s.controls.pending.show_at == 0 { s.controls.pending.show_at = now + 180_000_000 }
+        if now >= s.controls.pending.show_at {
+            s.controls.pending.slow = true
+            r.invalidate(Win.Panel)
+        } else { wait = std.num.min<u64>(wait, (s.controls.pending.show_at - now) / 1_000_000 + 1) }
+    }
+    // The keys go to the page, and back to the search after it.
+    if s.controls.page.owner.is_some() != had_page { hold_keys(mut s, mut r) }
+    if s.controls.awake.began > 0 {
+        if !system_enabled(s, .KeepAwake) || s.controls.awake.until > 0 && now >= s.controls.awake.until {
+            if now >= s.controls.awake.retry_at { stop_awake(mut s) }
+            else { wait = std.num.min<u64>(wait, (s.controls.awake.retry_at - now) / 1_000_000 + 1) }
+        }
+        if s.controls.awake.until > now { wait = std.num.min<u64>(wait, (s.controls.awake.until - now) / 1_000_000 + 1) }
+    }
+    if !s.controls.busy && next_control(s) is .Some(order) {
+        let guiding = order.id == "permission"
+        let clearing = guiding && order.op == "clear"
+        let stopping = order.id == "keep-awake" && order.token == "stop"
+        let asking = order.op == "ask"
+        let cancel = order.op == "cancel"
+        if send.try_send(move order) is .Ok(_) {
+            if asking { s.controls.asking = s.controls.page.owner }
+            if cancel { s.controls.asking = .None }
+            if clearing { s.access.clear_return = false }
+            else if guiding { s.access.trip.next = .None }
+            else if !stopping && !cancel { s.controls.next = .None }
+            s.controls.busy = true
+        }
+    }
+    if s.controls.busy { std.num.min<u64>(24, wait) } else { wait }
+}

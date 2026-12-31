@@ -38,4 +38,4 @@ All 206 searches of that version have the right first row.
  "first": ["link:github-code"], "top3": [], "never": [], "state": {}, "set": "tune"}
 ```
 
-`first` lists every row that is right on top. `never` lists rows that must not show, and `found:*` stands for everything but the two rows under the search. `state` changes the Mac for one case: `learned` (what was chosen before), `off` (features that are off), `gone` (deleted apps).
+`first` lists every row that is right on top, and `top3` what has to stay among the first three. `never` lists rows that must not show, and `found:*` stands for everything but the two rows under the search. `state` changes the Mac for one case: `learned` (what was chosen before), `off` (features that are off), `gone` (deleted apps).

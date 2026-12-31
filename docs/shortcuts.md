@@ -12,6 +12,8 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 
 ## From any app
 
+[System commands](system-commands.md) start without shortcuts. Assign one under *Features* → *System commands* → *From any app*. A shortcut opens the same picker or confirmation as the command in the list.
+
 | Default | What it does |
 |---|---|
 | The keys you chose in the [intro](install.md#the-first-start) | Open Muỗi. If you skipped that step, [record a shortcut](install.md#give-muỗi-a-shortcut). |
@@ -38,6 +40,7 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 | <kbd>⇧⌘⌫</kbd> | With [*Trash*](system-commands.md) selected, count what is in it and ask before emptying it |
 | <kbd>⌘R</kbd>, <kbd>⇧⌘R</kbd> | Reset the selected ranking, reset all rankings |
 | <kbd>⌘F</kbd> | Open all file results, then enter their filters |
+| <kbd>⌘B</kbd> | With the search empty, open what goes on [in the background](functions.md#leave-it-in-the-background). In its list, <kbd>⌘.</kbd> stops the selected one |
 | <kbd>⌘G</kbd>, <kbd>⌘J</kbd> | Search Google, ask what you typed |
 
 ## In a feature
@@ -46,6 +49,10 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 |---|---|---|
 | [Monitor](monitor.md) | <kbd>Tab</kbd>, <kbd>⌃S</kbd> | Next filter, next sort |
 | Monitor | <kbd>⌃Q</kbd>, <kbd>⌃⇧Q</kbd> | Quit, force quit the selected app |
+| [Storage](storage.md) | <kbd>Tab</kbd>, <kbd>Space</kbd>, <kbd>⌘F</kbd> | Map or list, tick, filters |
+| Storage | <kbd>⌘⌫</kbd>, <kbd>⌥⌘⌫</kbd> | Review what is ticked and move it to the Trash, delete it for good after a second yes |
+| Storage | <kbd>⇧⌘A</kbd>, <kbd>⌘R</kbd>, <kbd>⌘.</kbd> | Untick all, scan again, stop |
+| Storage | <kbd>⇧⌘⌫</kbd> | With *Trash* selected, empty it after confirmation |
 | [Clipboard](clipboard.md) | <kbd>Tab</kbd>, <kbd>⌘P</kbd> | Next type, pin or unpin |
 | Clipboard | <kbd>⇧⌘C</kbd>, <kbd>⌘⌫</kbd> | Copy, delete one clip |
 | Clipboard | <kbd>⇧⌘⌫</kbd> | Delete everything after confirmation |

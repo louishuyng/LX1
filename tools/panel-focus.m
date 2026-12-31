@@ -90,6 +90,58 @@ static int lose(UiPanel *p, How how) {
     return blurs;
 }
 
+#ifndef REAL_KEY
+// Simulate the owner of an alert changing off the main thread, never a real permission.
+static MuoiFront alertThenReturn(pid_t previous) {
+    assert(!NSThread.isMainThread);
+    static int sample;
+    return sample++ % 6 == 4 ? MuoiQuestion : MuoiNoQuestion;
+}
+static MuoiFront alertStillUp(pid_t previous) {
+    assert(!NSThread.isMainThread);
+    return MuoiQuestion;
+}
+
+static void checkQuestions(void) {
+    for (NSString *identifier in MuoiAgents()) {
+        assert(MuoiQuestionAgent(identifier, @"/System/Library/CoreServices/Test.app"));
+        assert(!MuoiQuestionAgent(identifier, @"/Applications/Test.app"));
+    }
+    assert(!MuoiQuestionAgent(@"com.apple.finder", @"/System/Library/CoreServices/Finder.app"));
+    assert(!MuoiQuestionAgent(nil, nil));
+    UiPanel *p = panel(@"Muỗi", 0);
+    __block int blurs = 0;
+    void (^blur)(void) = ^{ ++blurs; };
+    for (int answer = 0; answer < 2; ++answer) {
+        MuoiRevealPanel(p, p.contentView);
+        p.simulatedKey = NO;
+        MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertThenReturn);
+        drain();
+        assert(!muoiLoss && !blurs && p.keyWindow && p.firstResponder == p.contentView);
+    }
+    p.simulatedKey = NO;
+    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    drain();
+    assert(muoiLoss.sawQuestion && !blurs && !p.keyWindow);
+    [muoiLoss received:MuoiSwitched];
+    drain();
+    assert(!muoiLoss && blurs == 1 && !p.keyWindow);
+    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    muoiLoss.deadline = 0;
+    drain();
+    assert(!muoiLoss && blurs == 2 && !p.keyWindow);
+    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    MuoiRevealPanel(p, p.contentView);
+    drain();
+    assert(!muoiLoss && blurs == 2 && p.keyWindow);
+    p.simulatedKey = NO;
+    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    [p orderOut:nil];
+    drain();
+    assert(!muoiLoss && blurs == 2 && !p.visible);
+}
+#endif
+
 int main(void) {
     @autoreleasepool {
         [App sharedApplication];
@@ -151,6 +203,7 @@ int main(void) {
         launcher.simulatedKey = NO;
         __block int blurs = 0;
         MuoiPanelResigned(launcher, launcher.contentView, ^{ ++blurs; });
+        drain();
         assert(blurs == 1 && !launcher.keyWindow);
         assert(lose(launcher, Nothing) == 1 && !launcher.keyWindow);
         assert(lose(launcher, SpaceLongAgo) == 1 && !launcher.keyWindow);
@@ -165,7 +218,8 @@ int main(void) {
         peer = panel(@"Muỗi note", 0);
         assert(lose(peer, Space) == 1);
         [peer orderOut:nil];
+        checkQuestions();
 #endif
-        puts("PASS: recovery, bounded failure, peer takeover, supersession, hide, resignation, app switch, Space change");
+        puts("PASS: recovery, bounded failure, peer takeover, supersession, hide, resignation, app switch, Space change, permission alerts");
     }
 }

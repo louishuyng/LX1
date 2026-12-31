@@ -112,13 +112,18 @@ test "VoiceOver hears a timed-out trial once only after focus returns" {
 /// Animate until the first focus event, then only while the intro has focus.
 fn start_high(s: State) -> bool { s.start.front || !s.start.seen }
 
+fn start_list_keys(s: State) -> Vec<(Chord, u64)> {
+    match s.start.step {
+        .Lost | .Leader | .Look | .Files | .Suggestions | .Login | .Ai | .Raycast => list_keys(s)
+        .Off | .Intro | .Key | .Dark | .Works => []
+    }
+}
+
 /// Only list navigation repeats.
-fn start_press(step: StartStep, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> Option<StartMsg> {
+fn start_press(keys: Vec<(Chord, u64)>, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> Option<StartMsg> {
     let bare = mods == NO_KEYS
-    if step == StartStep.Lost || step == StartStep.Leader || step == StartStep.Look || step == StartStep.Files || step == StartStep.Suggestions || step == StartStep.Login || step == StartStep.Ai || step == StartStep.Raycast {
-        let ctrl = mods == ui.Mods { ctrl: true }
-        if bare && key == ui.KeyIn.Up || ctrl && key == char_key(107u32) { return .Some(.Up) }
-        if bare && key == ui.KeyIn.Down || ctrl && key == char_key(106u32) { return .Some(.Down) }
+    for (k, action) in keys {
+        if k.key == key && k.mods == mods { return if action == DOWN { .Some(.Down) } else { .Some(.Up) } }
     }
     if repeat { return .None }
     if key == ui.KeyIn.Escape { return .Some(.Back) }
@@ -169,6 +174,8 @@ fn stage_look(s: State, l: StartLay, mut v: ui.View<Msg>) -> Look {
 
 fn draw_start(s: State, mut v: ui.View<Msg>) {
     // They work too when a row has the keyboard.
+    let keys = start_list_keys(s)
+    bind_list_keys(keys, .Start(.Down), .Start(.Up), mut v)
     for (key, mods, m) in [(ui.KeyIn.Escape, NO_KEYS, StartMsg.Back), (ui.KeyIn.Enter, NO_KEYS, StartMsg.Next), (char_key(115u32), CMD, StartMsg.Skip), (char_key(113u32), CMD, StartMsg.Quit)] { v.key(key, mods, .Start(m)) }
     let step = s.start.step
     let l = start_lay(s.start.frame)
@@ -205,12 +212,12 @@ fn draw_start(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    let setup_row = s.start.setup.row
+    let item = setup_item(s)
     v.on_input { move ev =>
         match ev.kind {
             .Key { key, repeat } => if step == StartStep.Look && ev.mods == NO_KEYS && (key == ui.KeyIn.Left || key == ui.KeyIn.Right) {
-                .Send(Msg.Start(.Adjust(setup_row, key == ui.KeyIn.Right)))
-            } else if start_press(step, key, ev.mods, repeat) is .Some(m) { .Send(Msg.Start(m)) } else { .Take }
+                .Send(Msg.Start(.Adjust(item, key == ui.KeyIn.Right)))
+            } else if start_press(keys, key, ev.mods, repeat) is .Some(m) { .Send(Msg.Start(m)) } else { .Take }
             .Text { text } => if text.len() == 1 { .Send(Msg.Start(.Press(Chord { key: char_key(std.text.byte(text, 0).to_u32()), mods: ev.mods }))) } else { .Take }
             .Mods => .Send(Msg.Start(.Hold(ev.mods)))
             _ => .Pass
@@ -379,22 +386,36 @@ fn spoken(s: State, id: ui.Id) -> str needs { ui.WindowHost } {
 }
 
 test "the arrows choose an answer, and on the other screens they are keys" {
-    assert start_press(StartStep.Files, ui.KeyIn.Down, NO_KEYS, true) == .Some(StartMsg.Down)
-    assert start_press(StartStep.Key, ui.KeyIn.Down, NO_KEYS, false) is .Some(.Press(_)) && start_press(StartStep.Key, ui.KeyIn.Down, NO_KEYS, true) is .None
+    let s = new_start([])
+    s.start.step = StartStep.Files
+    assert start_press(start_list_keys(s), ui.KeyIn.Down, NO_KEYS, true) == .Some(StartMsg.Down)
+    s.start.step = StartStep.Key
+    let keys = start_list_keys(s)
+    assert start_press(keys, ui.KeyIn.Down, NO_KEYS, false) is .Some(.Press(_)) && start_press(keys, ui.KeyIn.Down, NO_KEYS, true) is .None
 }
 
-test "only Control-J and Control-K navigate lists and both remain recordable shortcuts" {
+test "the intro follows the configured list keys and leaves them recordable" {
+    let s = new_start([])
     let ctrl = ui.Mods { ctrl: true }
     for (key, action) in [(char_key(106u32), StartMsg.Down), (char_key(107u32), StartMsg.Up)] {
         for step in [StartStep.Look, StartStep.Files, StartStep.Lost, StartStep.Raycast, StartStep.Leader, StartStep.Suggestions, StartStep.Login, StartStep.Ai] {
-            for repeat in [false, true] { assert start_press(step, key, ctrl, repeat) == .Some(action) }
+            s.start.step = step
+            let keys = start_list_keys(s)
+            for repeat in [false, true] { assert start_press(keys, key, ctrl, repeat) == .Some(action) }
             for mods in [NO_KEYS, CMD, ui.Mods { ctrl: true, shift: true }, ui.Mods { ctrl: true, opt: true }, ui.Mods { ctrl: true, cmd: true }] {
-                assert start_press(step, key, mods, false) is .Some(.Press(_))
+                assert start_press(keys, key, mods, false) is .Some(.Press(_))
             }
         }
-        assert start_press(StartStep.Key, key, ctrl, false) == .Some(StartMsg.Press(Chord { key, mods: ctrl }))
-        assert start_press(StartStep.Key, key, ctrl, true) is .None
+        s.start.step = StartStep.Key
+        let keys = start_list_keys(s)
+        assert start_press(keys, key, ctrl, false) == .Some(StartMsg.Press(Chord { key, mods: ctrl }))
+        assert start_press(keys, key, ctrl, true) is .None
     }
+    s.keys[DOWN] = read_chord("ctrl+n")
+    s.start.step = StartStep.Files
+    let keys = start_list_keys(s)
+    assert start_press(keys, char_key(106u32), ctrl, false) is .Some(.Press(_))
+    assert start_press(keys, char_key(110u32), ctrl, true) == .Some(StartMsg.Down)
 }
 
 test "a click picks an answer and a click beside it leaves it selected" {

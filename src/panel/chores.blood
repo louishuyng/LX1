@@ -1,0 +1,123 @@
+/// A chore is what goes on after the user left its page. Each feature keeps its own, and this file only asks them, so
+/// nothing is held twice.
+namespace muoi
+
+/// The feature that owns a chore, and the number it has there. A new owner is a new case, and the compiler then lists
+/// every place that has to know it.
+@derive(Copy, Eq) pub enum ChoreId {
+    Function(u64)
+    Disk(u64)
+    Awake
+}
+
+/// In the order they are listed. `Running` comes to an end and has a result. `On` has neither: it lasts until it is
+/// turned off or its time is up. What the user stopped is no chore any more, so it has no case.
+@derive(Copy, Eq) pub enum ChoreState { Failed, Done, Running, On }
+
+/// `holds`: an update does not come by itself meanwhile. `said`: one line about it now, such as the last thing it printed or when it ends.
+/// `part`: how much is over, to 1, when its owner knows. `began` and `ended`: clock times, 0 until then.
+pub struct Chore { id: ChoreId, title: str, icon: Icon, state: ChoreState, holds: bool, said: str = "", part: Option<f32> = .None, began: u64 = 0, ended: u64 = 0 }
+
+/// All that go on, and each that ended and nobody has looked at. The newest first among those in one state.
+fn chores(s: State) -> Vec<Chore> {
+    let all = fn_chores(s)
+    for c in disk_chores(s) { all.push(c.clone()) }
+    for c in awake_chores(s) { all.push(c.clone()) }
+    let out: Vec<Chore> = []
+    for state in [ChoreState.Failed, ChoreState.Done, ChoreState.Running, ChoreState.On] {
+        let some: Vec<Chore> = []
+        for c in all { if c.state == state { some.push(c.clone()) } }
+        some.sort_by { a, b => if since(a) > since(b) { .Less } else if since(a) < since(b) { .Greater } else { .Equal } }
+        for c in some { out.push(c.clone()) }
+    }
+    out
+}
+
+fn since(c: Chore) -> u64 { if c.ended > 0 { c.ended } else { c.began } }
+
+/// Whether no update may come by itself at clock time `now`: it would stop this one, or lose a result that nobody has
+/// seen.
+fn holds_update(c: Chore, now: u64) -> bool { c.holds && (c.ended == 0 || now < c.ended + UNSEEN_NS) }
+
+/// Whether it also refuses an update that the user asks for. What is only on, or over, gives way to them.
+fn refuses_update(c: Chore) -> bool { c.holds && c.state == ChoreState.Running }
+
+/// Shows where a chore lives while the panel is open. One that ended has then been looked at, and is no chore after.
+fn open_chore(mut s: State, id: ChoreId) {
+    match id {
+        .Function(serial) => open_run(mut s, serial)
+        // Storage begins a new scan when it has nothing to show.
+        .Disk(_) => if disk_chores(s).any(|c| c.id == id) { open_disk_chore(mut s) }
+        .Awake => open_awake(mut s)
+    }
+}
+
+/// Asks its owner to end it or to turn it off. The chore goes once the owner says that it did.
+fn stop_chore(mut s: State, id: ChoreId) {
+    match id {
+        .Function(serial) => end_early(mut s, serial)
+        .Disk(_) => stop_disk_chore(mut s, id)
+        .Awake => stop_awake(mut s)
+    }
+}
+
+test "chores stay in the list until they are looked at, failed ones first and then the newest" {
+    let s = fn_state()
+    s.fns.serial = 4
+    s.fns.runs = [
+        FnRun { serial: 1, id: "a.sh", title: "Approve PRs", mode: FnMode.Page, began: 5 }
+        FnRun { serial: 2, id: "d.sh", title: "Toggle Dock", mode: FnMode.Page, began: 6, over: .Some(.Code(0u8)), ended: 9, fresh: true }
+        FnRun { serial: 3, id: "s.sh", title: "Send to Pi", mode: FnMode.Page, began: 7 }
+        FnRun { serial: 4, id: "gone.sh", title: "Old Sync", mode: FnMode.Page, began: 1, over: .Some(.Code(1u8)), ended: 8, fresh: true }
+    ]
+    s.fns.runs[3].page.add("one\nno network\n")
+    let ids: Vec<ChoreId> = []
+    for c in chores(s) { ids.push(c.id) }
+    assert ids == [ChoreId.Function(4), ChoreId.Function(2), ChoreId.Function(3), ChoreId.Function(1)]
+    let first = chores(s)[0].clone()
+    assert first.state == ChoreState.Failed && first.said == "no network" && first.title == "Old Sync"
+
+    // Its script is not in the folder any more, and what it said can still be read.
+    open_chore(mut s, first.id)
+    assert shown_run(s) == .Some(3) && fn_word(s) == "Old Sync" && chores(s).len() == 3 && s.fns.asks.len() == 0
+    leave_fn(mut s)
+    assert s.view == View.Open && s.note == ""
+
+    // Looking at one that runs changes nothing about it.
+    open_chore(mut s, .Function(1))
+    leave_fn(mut s)
+    assert chores(s).len() == 3
+}
+
+test "a chore that is stopped goes without a word, and only one that runs can be stopped" {
+    let s = fn_state()
+    s.shown = false
+    s.fns.runs = [FnRun { serial: 1, id: "a.sh", title: "Approve PRs", mode: FnMode.Page, began: 5 }, FnRun { serial: 2, id: "d.sh", title: "Toggle Dock", mode: FnMode.Page, over: .Some(.Code(0u8)), ended: 9, fresh: true }]
+    for serial in [2u64, 7] { stop_chore(mut s, .Function(serial)) }
+    assert s.fns.asks.len() == 0
+    stop_chore(mut s, .Function(1))
+    assert s.fns.asks.len() == 1 && s.fns.asks[0] is .Stop(n) && n == 1 && chores(s).len() == 2
+    end_run(mut s, 0, .Stopped, 12)
+    assert chores(s).len() == 1 && s.background.strip is .None
+}
+
+test "an update waits for a result that nobody has seen, but no longer than half a day" {
+    let c = Chore { id: .Function(1), title: "Backup", icon: Icon.Functions, state: ChoreState.Running, holds: true, began: 5 }
+    assert holds_update(c, 9 + UNSEEN_NS) && refuses_update(c)
+    c.state = ChoreState.Done
+    c.ended = 9
+    assert holds_update(c, 8 + UNSEEN_NS) && !holds_update(c, 9 + UNSEEN_NS) && !refuses_update(c)
+    // Work that can start over, such as a look at the disk, may say that it holds nothing.
+    let scan = Chore { id: .Function(1), title: "Look", icon: Icon.System, state: ChoreState.Running, holds: false, began: 5 }
+    assert !holds_update(scan, 9) && !refuses_update(scan)
+}
+
+test "no update comes by itself while something is on" {
+    let awake = Chore { id: .Function(1), title: "Keep Awake", icon: Icon.Sleep, state: ChoreState.On, holds: true, said: "until 18:00", began: 5 }
+    assert holds_update(awake, 9) && holds_update(awake, 9 + UNSEEN_NS)
+}
+
+test "an update that the user asks for goes on while something is on" {
+    let awake = Chore { id: .Function(1), title: "Keep Awake", icon: Icon.Sleep, state: ChoreState.On, holds: true, began: 5 }
+    assert !refuses_update(awake)
+}

@@ -1,4 +1,6 @@
 #import <QuartzCore/QuartzCore.h>
+#include "MaskWindow.m"
+#include "PermissionFocus.m"
 
 // Each explicit launcher reveal owns at most one more main-queue turn.
 static NSUInteger muoiFocusEpoch;
@@ -28,6 +30,8 @@ static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
     NSUInteger epoch = ++muoiFocusEpoch;
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     NSRunningApplication *front = workspace.frontmostApplication;
+    muoiLoss = nil;
+    muoiPrevious = front.processIdentifier;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     id resigned = [center addObserverForName:NSWindowDidResignKeyNotification object:panel
         queue:nil usingBlock:^(NSNotification *note) { ++muoiFocusEpoch; }];
@@ -59,21 +63,18 @@ static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
     });
 }
 
-// Takes the key back once after a change of Space. `blur` tells the app about every loss that stays.
 static void MuoiPanelResigned(NSWindow *panel, NSView *view, void (^blur)(void)) {
-    BOOL space = muoiSpaceChanged >= 0 && CACurrentMediaTime() - muoiSpaceChanged < MuoiSpaceSettles;
-    if (!space || !panel.visible || ![panel.title isEqualToString:@"Muỗi"]) {
+    if (!panel.visible || !view || ![panel.title isEqualToString:@"Muỗi"] || panel.attachedSheet) {
         blur();
         return;
     }
+    BOOL space = muoiSpaceChanged >= 0 && CACurrentMediaTime() - muoiSpaceChanged < MuoiSpaceSettles;
     muoiSpaceChanged = -1;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (panel.visible && !NSApp.keyWindow) {
-            [panel makeKeyWindow];
-            [panel makeFirstResponder:view];
-        }
-        if (!panel.keyWindow) blur();
-    });
+    if (!space && NSEvent.pressedMouseButtons) {
+        blur();
+        return;
+    }
+    MuoiWatchKeyLoss(panel, view, blur, space, MuoiReadFront);
 }
 
 static const CGFloat MuoiGlowMargin = 16;
@@ -104,6 +105,7 @@ static CGImageRef MuoiGlowMask(void) {
 }
 
 static void MuoiSyncGlow(NSWindow *panel) {
+    MuoiSyncMask(panel);
     if (!muoiGlow || muoiGlowOwner != panel) return;
     if (!panel.visible) {
         if (muoiGlow.visible) [muoiGlow orderOut:nil];

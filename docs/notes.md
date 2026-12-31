@@ -29,6 +29,14 @@ In the floating window, click **+** or press <kbd>⌘N</kbd> to start a new note
 
 Use <kbd>⌘K</kbd> on a note in the list to see its actions. Confirm before moving a note to Trash. If you have typed search words, use the menu rather than relying on the delete shortcut.
 
+## Undo after closing a note
+
+If you close a note by mistake, open it again and press <kbd>⌘Z</kbd> to undo or <kbd>⇧⌘Z</kbd> to redo. The caret returns to where you left it. You can switch between the page and the floating window. In Vim Normal mode, use <kbd>u</kbd> and <kbd>⌃R</kbd>. Muỗi saves an undo or redo just like typing.
+
+Muỗi keeps up to 400 steps per note for the last 12 edited notes, with a shared 4 MiB limit. Large edits can push older notes out. A history that exceeds the limit by itself does not stay. If the file changes elsewhere or you delete the note, its history goes too. To recover a deleted file, use **Put Back** in the Trash.
+
+History stays in memory only. Changing the notes folder, turning off Notes, quitting or updating Muỗi clears it.
+
 ## Vim mode
 
 Press <kbd>⌘/</kbd> in an open note, or click *Vim off* under it, to turn Vim on. The words then name the mode, such as *Vim NORMAL*. Press or click again to turn it off. You can also use *Settings → Notes → Vim mode*. The switch applies to both floating notes and notes in the launcher. It starts off.

@@ -28,13 +28,17 @@ The first time you open Muỗi from Applications or with its shortcut, press <kb
 
    ![The layout preview in Look.](media/steps/look-step-1.webp "Choose how the launcher opens.")
 
-   Pick a mascot. Press <kbd>↵</kbd> to choose its colour style.
+   Pick a mascot. Press <kbd>↵</kbd> to choose its place and size.
 
    ![Five mascot faces in the theme picker.](media/steps/look-step-4.webp "Select a face to change the theme.")
 
+   Keep it on the *Corner* of the launcher, put it *In bar*, or choose *Hidden* to have the search bar to yourself. Press <kbd>↓</kbd> for its size. The preview shows it as large as it will be.
+
+   ![The mascot step in Look, with a row for the place and a row for the size. The mascot looks over the corner of the launcher in the preview.](media/steps/look-step-5.webp "Press ↵ to continue to the colour style.")
+
    Preview *Graphite* (the default), *Espresso* or *Carbon* with <kbd>←</kbd> and <kbd>→</kbd>. The mascot stays the same.
 
-   ![The colour style step in Look.](media/steps/look-step-5.webp "Press ↵ to continue to the selection colour.")
+   ![The colour style step in Look.](media/steps/look-step-6.webp "Press ↵ to continue to the selection colour.")
 
    Keep the selected row *Simple*, or choose *Mascot* to give it your mascot’s colour.
 

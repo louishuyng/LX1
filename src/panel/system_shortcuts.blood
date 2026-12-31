@@ -1,0 +1,242 @@
+/// Saved system switches and their shortcuts.
+namespace muoi
+
+const SYSTEM_PREFS: str = "systemCommands"
+/// Between built-in actions and the first function. Only the saved id goes to disk.
+const SYSTEM_HOTKEY: u32 = 200u32
+
+pub enum SystemEdit { Master(Vec<Feature>), Switch(SystemRow, bool), Key(SystemRow, Option<Chord>) }
+
+fn system_chord(s: State, row: SystemRow) -> Option<Chord> {
+    for (r, chord) in s.shortcuts.system_keys { if r == row { return .Some(chord) } }
+    .None
+}
+
+fn system_with(s: State, chord: Chord) -> Option<SystemRow> {
+    for (row, held) in s.shortcuts.system_keys { if held == chord { return .Some(row) } }
+    .None
+}
+
+fn system_key_refusal(s: State, chord: Chord) -> Option<str> {
+    if s.keys[OPEN] == .Some(chord) { return .Some("used by ${action_label(OPEN)}") }
+    if refusal(s.keys, OPEN, chord) is .Some(why) { return .Some(why) }
+    if link_with(s, chord, 0) is .Some(name) { return .Some("used by ${cut(name, 24)}") }
+    if saved_shortcut_taken(s, chord) { return .Some("shortcut already in use") }
+    .None
+}
+
+fn load_system_settings(mut s: State, lines: Vec<str>) {
+    s.controls.hidden = []
+    s.shortcuts.system_keys = []
+    if !known_schema(lines) { return }
+    for row in system_rows() {
+        let id = system_row_id(row)
+        if lines.contains("hidden.$id=1") { s.controls.hidden.push(id.clone()) }
+        let head = "key.$id="
+        for line in lines {
+            if !line.starts_with(head) { continue }
+            if read_chord(line[head.len()..line.len()].clone()) is .Some(chord) && system_key_refusal(s, chord).is_none() {
+                s.shortcuts.system_keys.push((row, chord))
+            }
+            break
+        }
+    }
+}
+
+/// Replace only the value that changed. Keep unfamiliar ids and unavailable shortcuts intact.
+fn system_edit_lines(s: State, old: Vec<str>) -> Option<Vec<str>> {
+    if old.len() > 0 && !known_schema(old) { return .None }
+    let .Some(edit) = s.shortcuts.system_edit else { return .None }
+    let (id, value) = match edit {
+        .Master(_) => return .None
+        .Switch(row, on) => ("hidden.${system_row_id(row)}", if on { "" } else { "1" })
+        .Key(row, _) => ("key.${system_row_id(row)}", if system_chord(s, row) is .Some(chord) { write_chord(chord) } else { "" })
+    }
+    let lines = old.clone()
+    if lines.len() == 0 { lines.push(PREF_SCHEMA.clone()) }
+    lines.retain(|line| pref_id(line) != id)
+    if value.len() > 0 { lines.push("$id=$value") }
+    .Some(lines)
+}
+
+/// Stage the switch until registration and saving succeed. Cancelling work cannot be undone.
+fn change_system_switch(mut s: State, row: SystemRow) {
+    if s.shortcuts.system_edit.is_some() { return }
+    s.shortcuts.system_edit = .Some(.Switch(row, !system_configured(s, row)))
+}
+
+fn requests_system_key(s: State, row: SystemRow) -> bool {
+    if s.shortcuts.system_edit is .Some(.Switch(changed, on)) && changed == row { return on && s.features.contains(Feature.System) }
+    system_enabled(s, row)
+}
+
+fn put_system_chord(mut s: State, row: SystemRow, key: Option<Chord>) {
+    s.shortcuts.system_keys.retain(|p| p.0 != row)
+    if key is .Some(chord) { s.shortcuts.system_keys.push((row, chord)) }
+}
+
+fn change_system_key(mut s: State, row: SystemRow, key: Option<Chord>) {
+    let before = system_chord(s, row)
+    if before == key || s.shortcuts.system_edit.is_some() { return }
+    s.shortcuts.system_edit = .Some(.Key(row, before))
+    put_system_chord(mut s, row, key)
+}
+
+fn finish_system_edit(mut s: State, commit: bool) {
+    let .Some(edit) = s.shortcuts.system_edit else { return }
+    match edit {
+        .Master(old) => if !commit { s.features = old.clone() }
+        .Key(row, before) => if !commit { put_system_chord(mut s, row, before) }
+        .Switch(row, on) => if commit { set_system_enabled(mut s, row, on) }
+    }
+    s.shortcuts.system_edit = .None
+    if commit && s.shown && control_list(s) {
+        if s.view == View.System && !s.features.contains(Feature.System) { open_view(mut s, .Open) }
+        else { relist(mut s) }
+    }
+}
+
+fn bind_system_shortcuts(s: State, mut v: ui.View<Msg>) {
+    if starts(s) || s.shortcuts.system_keys.len() == 0 { return }
+    let rows = system_rows()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if system_enabled(s, row) && system_chord(s, row).is_some() {
+            bind_registered(s, mut v, SYSTEM_HOTKEY + i.to_u32(), .SystemShortcut(row))
+        }
+    }
+}
+
+/// Settings can be open with the launcher hidden. Leave room for ⌥ letters even then,
+/// including contextual actions that bind only after a row has been selected.
+fn shortcut_limit_exceeded(s: State) -> bool {
+    if starts(s) || !s.shortcuts.system_keys.any(|p| requests_system_key(s, p.0)) { return false }
+    if s.shortcuts.system_edit is .Some(edit) {
+        match edit {
+            .Master(_) => {}
+            .Switch(row, on) => if !on || system_chord(s, row).is_none() { return false }
+            .Key(row, _) => if !system_enabled(s, row) || system_chord(s, row).is_none() { return false }
+        }
+    }
+    let wanted = shortcut_requests(s)
+    let extra: Vec<Chord> = []
+    let keys = live_keys(s.keys, s.features)
+    for (i, _) in bindings(s) { keys[i] = s.keys[i] }
+    for i in 0..ACTION_COUNT {
+        if keys[i] is .Some(chord) && types_text(chord) && !wanted.any(|p| p.1 == chord) && !extra.contains(chord) {
+            extra.push(chord)
+        }
+    }
+    wanted.len() + extra.len() > 32
+}
+
+test "system shortcuts default to none and preserve switches and keys by stable id" {
+    let s = test_state([])
+    for row in system_rows() {
+        assert system_configured(s, row) && system_chord(s, row).is_none()
+    }
+    let old: Vec<str> = ["schema=1", "key.future=cmd+x", "hidden.sleep=1", "key.sleep=ctrl+opt+b", "key.trash=a"]
+    load_system_settings(mut s, old)
+    let .Some(chord) = read_chord("ctrl+opt+b") else { assert false; return }
+    assert system_chord(s, .Sleep) == .Some(chord) && system_chord(s, .Trash).is_none()
+    assert !system_configured(s, .Sleep) && !shortcut_requests(s).any(|p| p.1 == chord)
+    change_system_switch(mut s, .Sleep)
+    assert shortcut_requests(s).any(|p| p.1 == chord)
+    assert system_edit_lines(s, ["schema=2"]).is_none()
+    let .Some(lines) = system_edit_lines(s, old) else { assert false; return }
+    assert lines == ["schema=1", "key.future=cmd+x", "key.sleep=ctrl+opt+b", "key.trash=a"]
+    finish_system_edit(mut s, false)
+    assert !system_configured(s, .Sleep)
+    change_system_switch(mut s, .Sleep)
+    finish_system_edit(mut s, true)
+    assert system_enabled(s, .Sleep)
+    toggle_feature(mut s, .System)
+    assert !shortcut_requests(s).any(|p| p.1 == chord) && system_chord(s, .Sleep) == .Some(chord)
+    finish_system_edit(mut s, false)
+    assert shortcut_requests(s).any(|p| p.1 == chord)
+    change_system_key(mut s, .Sleep, .None)
+    assert system_edit_lines(s, lines) == .Some(["schema=1", "key.future=cmd+x", "key.trash=a"])
+    finish_system_edit(mut s, false)
+    assert system_chord(s, .Sleep) == .Some(chord)
+}
+
+test "system shortcuts conflict both ways before programs load and before Translate takes its default" {
+    let s = test_state([])
+    let .Some(chord) = read_chord("opt+t") else { assert false; return }
+    s.fns.keys = [("example", "opt+t")]
+    assert system_key_refusal(s, chord).is_some()
+    s.fns.keys = []
+    s.ext.owned = [Owned { id: "example", on: false, chord: "opt+t" }]
+    assert system_key_refusal(s, chord).is_some()
+    s.ext.owned = []
+    s.links.chords = [(2, chord)]
+    assert system_key_refusal(s, chord).is_some()
+    s.links.chords = []
+    assert system_key_refusal(s, Chord { key: char_key(109u32), mods: LEADER }).is_some()
+    load_system_settings(mut s, ["schema=1", "key.sleep=opt+t", "key.trash=opt+t"])
+    assert system_chord(s, .Sleep) == .Some(chord) && system_chord(s, .Trash).is_none()
+    apply_translate_fallback(mut s, [])
+    assert s.keys[TRANSLATE].is_none() && translation_key_taken(s, chord)
+    assert link_chord_refusal(s, chord, 0).is_some() && start_refusal(s, chord).is_some()
+    give_key(mut s, OPEN, chord)
+    assert s.keys[OPEN].is_none()
+}
+
+test "system shortcuts reserve the visible panel's typing keys before the 32nd registration" {
+    let s = test_state([])
+    s.features = [Feature.System, Feature.Google, Feature.Links]
+    s.keys[GOOGLE] = .Some(Chord { key: char_key(103u32), mods: LEADER })
+    s.shown = false
+    for i in 0..30u64 {
+        s.links.chords.push((i + 1, Chord { key: char_key(65u32 + i.to_u32()), mods: ui.Mods { ctrl: true, cmd: true } }))
+    }
+    let .Some(chord) = read_chord("ctrl+opt+b") else { assert false; return }
+    change_system_key(mut s, .Sleep, .Some(chord))
+    assert shortcut_requests(s).len() == 31 && !shortcut_limit_exceeded(s)
+    finish_system_edit(mut s, true)
+    let .Some(next) = read_chord("ctrl+opt+d") else { assert false; return }
+    change_system_key(mut s, .Trash, .Some(next))
+    assert shortcut_requests(s).len() == 32 && shortcut_limit_exceeded(s)
+    finish_system_edit(mut s, false)
+    s.shown = true
+    let all = shortcut_requests(s)
+    assert all.len() == 32 && !all.any(|p| p.1 == next)
+    for i in 0..all.len() {
+        for j in 0..i { assert all[i].0 != all[j].0 }
+    }
+    change_system_switch(mut s, .Sleep)
+    assert !shortcut_limit_exceeded(s)
+}
+
+test "system shortcuts ignore retired preview ids without moving saved keys" {
+    let s = test_state([])
+    s.features = [Feature.System]
+    let lines: Vec<str> = ["schema=1", "hidden.sleep=1", "key.hide-menu-bar=ctrl+opt+b"]
+    for id in ["brightness", "hidden-files", "bluetooth-power", "focus", "low-power", "night-shift"] {
+        lines.push("hidden.$id=1")
+        lines.push("key.$id=ctrl+opt+b")
+        assert control_by_id(id).is_none()
+    }
+    load_system_settings(mut s, lines)
+    assert s.controls.hidden == ["sleep"]
+    assert s.shortcuts.system_keys.len() == 1 && system_chord(s, .HideMenuBar).is_some()
+}
+
+test "system shortcuts bind the registered number, not the command index, on a hidden panel" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.features = [Feature.System]
+        load_system_settings(mut s, ["schema=1", "key.wifi-networks=ctrl+opt+b"])
+        let requests = shortcut_requests(s)
+        assert requests.len() == 1
+        let (owner, chord) = requests[0]
+        s.shortcuts.active = [Registration { number: 100001u32, owner, chord }]
+        s.shortcuts.next = 100002u32
+        let sh = ui.Window.headless(.Dark)
+        let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_HOTKEY, mods: 0, a: 100001, b: 0, t_ns: 5 }, mut scene, mut s, draw_panel, sent_on)
+        assert s.wanted && s.controls.landing == .Some(SystemRow.WifiNetworks)
+        assert s.controls.next.is_none()
+    }
+}

@@ -1,0 +1,100 @@
+/// A page to show once after quitting for a permission. Never a command to run.
+namespace muoi
+
+const PERMISSION_RETURN_SECONDS: u64 = 300
+
+fn permission_return_page(page: str) -> bool {
+    if page == "storage" { return true }
+    let pair = std.text.split_once(page, ":") catch { std.NotFound => return false }
+    if pair.before != "system" && pair.before != "open" { return false }
+    match pair.after {
+        "bluetooth-devices" | "wifi-networks" | "hide-menu-bar" | "hide-dock" => true
+        "dark-mode" | "screen-saver" | "restart" | "shut-down" | "log-out" => true
+        _ => false
+    }
+}
+
+fn permission_return_now() -> u64 needs { std.sys.Clock } {
+    (std.time.wall_ns() / 1_000_000_000).to_u64()
+}
+
+fn save_permission_return_in(dir: str, page: str, now: u64) -> bool needs { std.sys.Fs } {
+    if !permission_return_page(page) || !make_private_dir(dir) { return false }
+    let deadline = now + PERMISSION_RETURN_SECONDS
+    std.sys.Fs.write_atomic("$dir/return", std.bytes.of_str("$page\n$deadline")) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+fn clear_permission_return_in(dir: str) needs { std.sys.Fs } {
+    if !private_dir(dir) { return }
+    std.sys.Fs.remove("$dir/return") catch { std.sys.IoError { .. } => {} }
+}
+
+fn take_permission_return() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    take_permission_return_in(own_dir("permissions"), permission_return_now())
+}
+
+fn take_permission_return_in(dir: str, now: u64) -> str needs { std.sys.Fs } {
+    if !private_dir(dir) { return "" }
+    let path = "$dir/return"
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 64) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return "" }
+            std.bytes.Bytes.new()
+        }
+    }
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => return "" }
+    let text = std.bytes.to_str(raw.view_of()) catch { std.Malformed => return "" }
+    let pair = std.text.split_once(text, "\n") catch { std.NotFound => return "" }
+    let deadline = std.num.parse_u64(pair.after) ?? 0
+    if deadline <= now || deadline - now > PERMISSION_RETURN_SECONDS { return "" }
+    if pair.after != "$deadline" || !permission_return_page(pair.before) { return "" }
+    pair.before.clone()
+}
+
+test "permission return keeps only the page and deadline and opens once" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-return")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/permissions"
+        assert take_permission_return_in(dir, 1000) == ""
+        assert !std.sys.Fs.exists(dir)?
+        assert save_permission_return_in(dir, "storage", 1000)
+        assert private_dir(dir)
+        assert std.sys.Fs.read_text("$dir/return")? == "storage\n1300"
+        assert take_permission_return_in(dir, 1000) == "storage"
+        assert !std.sys.Fs.exists("$dir/return")?
+        assert take_permission_return_in(dir, 1001) == ""
+        assert save_permission_return_in(dir, "system:hide-dock", 1000)
+        assert take_permission_return_in(dir, 1299) == "system:hide-dock"
+        assert save_permission_return_in(dir, "open:wifi-networks", 1000)
+        clear_permission_return_in(dir)
+        assert !std.sys.Fs.exists("$dir/return")?
+    }
+}
+
+test "permission return rejects unknown pages and deletes bad or stale records" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("muoi-return")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/permissions"
+        for page in ["", "open:volume", "run:restart", "restart", "storage\n1200", "open:wifi-networks?query", "system:hide-dock/path"] {
+            assert !save_permission_return_in(dir, page, 1000)
+        }
+        assert !std.sys.Fs.exists(dir)?
+        assert make_private_dir(dir)
+        let path = "$dir/return"
+        for bad in ["", "storage", "open:volume\n1200", "storage\n999", "storage\n1000", "storage\n1301",
+                    "storage\n01200", "storage\n1200\nextra", "storage\ninvalid", "storage\n18446744073709551616"] {
+            std.sys.Fs.write_atomic(path, std.bytes.of_str(bad))?
+            assert take_permission_return_in(dir, 1000) == ""
+            assert !std.sys.Fs.exists(path)?
+        }
+        let target = "$dir/fixture"
+        std.sys.Fs.write_atomic(target, std.bytes.of_str("storage\n1200"))?
+        std.sys.Fs.symlink(target, path)?
+        assert take_permission_return_in(dir, 1000) == ""
+        assert !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.read_text(target)? == "storage\n1200"
+    }
+}

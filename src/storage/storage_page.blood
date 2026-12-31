@@ -1,0 +1,490 @@
+/// How Storage looks: how full the disk is, the map, the list under it, and the questions before anything goes.
+namespace muoi
+
+fn disk_sum_h(s: State) -> f32 { std.f32.round(40.0 * zoom(s)) + 9.0 }
+fn crumbs_h(s: State) -> f32 { std.f32.round(30.0 * zoom(s)) }
+fn caption_h(s: State) -> f32 { std.f32.round(26.0 * zoom(s)) }
+
+/// Lower than in the main list, so that more than two fit under the map in the smallest window.
+fn disk_row_h(s: State) -> f32 { std.f32.round(32.0 * zoom(s)) }
+
+fn disk_list_h(s: State) -> f32 { std.num.max<f32>(disk_row_h(s), room(s) - disk_sum_h(s) - crumbs_h(s) - map_h(s) - caption_h(s)) }
+
+/// The title and the line over the list of a review and of what came of it, and the buttons under it.
+fn disk_head_h(s: State) -> f32 { std.f32.round(text_pt(s) * 1.45) + 2.0 * line_h(s) + 14.0 }
+fn disk_buttons_h(s: State) -> f32 { std.f32.round(26.0 * zoom(s)) + 14.0 }
+
+fn disk_heads(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    match s.disk.step {
+        .Map => for x in s.disk.rows { out.push(row_head(s, x.spot)) }
+        .Going => for _ in going_groups(s) { out.push("what is going") }
+        .Review => for p in s.disk.picks { out.push(pick_group(p).0.clone()) }
+        .Ended => { for _ in s.disk.run.left { out.push("stayed where it was") }; if ends_in_bin(s) { out.push("last step") } }
+        .Allow | .Sure => {}
+    }
+    first_titles(out)
+}
+
+/// The list on screen, in every step that has one.
+fn disk_lay(s: State) -> Lay {
+    let h = match s.disk.step {
+        .Map | .Going => disk_list_h(s)
+        .Review | .Ended => room(s) - disk_head_h(s) - disk_buttons_h(s)
+        _ => room(s)
+    }
+    lay_out(disk_heads(s), disk_row_h(s), SECTION_H * zoom(s), 0.0, h)
+}
+
+fn disk_box_lay(s: State) -> Lay {
+    let heads: Vec<str> = []
+    for b in s.disk.boxes { heads.push(b.head.clone()) }
+    lay_out(first_titles(heads), row_h(s), SECTION_H * zoom(s), 0.0, room(s))
+}
+
+/// The row that the keys are on, or none while they are on the map of the first screen.
+fn disk_row(s: State) -> Option<u64> { if s.disk.step == DiskStep.Map && at_disk(s) && !s.disk.list { .None } else { .Some(s.disk.sel) } }
+
+/// Under which title of the review something stands, and whether it comes back by itself.
+fn pick_group(p: DiskPick) -> (str, bool) {
+    match p.kind {
+        .Cache => ("caches", true), .Build => ("build output", true), .Package => ("package caches", true), .Log => ("logs", true)
+        .Dist => ("dist folders", false), .Device => ("old Xcode files", false), .Installer => ("installers", false)
+        _ => ("your own files", false)
+    }
+}
+
+/// What a clean-up works through: a title, how many there are, and how many it is past.
+fn going_groups(s: State) -> Vec<(str, DiskKind, u64, u64)> {
+    let out: Vec<(str, DiskKind, u64, u64)> = []
+    for i in 0..s.disk.picks.len() {
+        let (name, _) = pick_group(s.disk.picks[i])
+        let past: u64 = if i < s.disk.run.at { 1 } else { 0 }
+        let at = out.find_index(|g| g.0 == name)
+        if at is .Some(k) { out[k].2 += 1; out[k].3 += past } else { out.push((name, s.disk.picks[i].kind, 1, past)) }
+    }
+    out
+}
+
+fn kind_icon(kind: DiskKind) -> Icon {
+    match kind { .Picture | .Film => Icon.DiskMedia, .App => Icon.DiskApps, .Installer => Icon.DiskDown, .Cache | .Package => Icon.DiskCache, .Log => Icon.DiskLog, .Build | .Dist | .Device | .Code => Icon.Functions, .Archive | .Paper | .Plain => Icon.Files }
+}
+
+fn ends_in_bin(s: State) -> bool { !s.disk.run.wipe && s.disk.run.gone > 0 && !s.disk.run.emptied }
+
+fn draw_storage(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.col("storage", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        match s.disk.step {
+            .Allow => disk_says(s, Icon.LockScreen, "Muỗi cannot read this part", ["macOS keeps iPhone backups, Mail, Messages and the data of apps closed. With Full Disk Access Muỗi can show how large they are. Everything else works without it.", "Turn Muỗi on in the list that opens. macOS then asks to open Muỗi again."], [("open", "Open System Settings ↵", Cap.Lit, DiskMsg.Grant), ("rest", "Go on without it esc", Cap.Plain, DiskMsg.Back)], lk, mut v)
+            .Map | .Going => draw_disk_page(s, lk, mut v)
+            .Review => draw_review(s, lk, mut v)
+            .Sure => draw_sure(s, lk, mut v)
+            .Ended => draw_disk_end(s, lk, mut v)
+        }
+    }
+}
+
+fn draw_disk_page(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.row("page", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        if !s.disk.filtering || is_split(s) {
+            v.col("left", ui.Box { w: .Fixed(disk_left_w(s)), h: .Fill }) { mut v =>
+                disk_sums(s, lk, mut v)
+                disk_bar(s, lk, mut v)
+                disk_crumbs(s, lk, mut v)
+                draw_map(s, lk, mut v)
+                disk_caption(s, lk, mut v)
+                disk_list(s, disk_left_w(s), lk, mut v)
+            }
+        }
+        if s.disk.filtering {
+            if is_split(s) { split_line(lk, mut v) }
+            draw_boxes(s, lk, mut v)
+        }
+    }
+}
+
+fn disk_sums(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let (used, total) = (disk_used(s), s.disk.total)
+    let part = if total > 0 { used.to_f32() / total.to_f32() } else { 0.0 }
+    let side = std.f32.round(34.0 * lk.k)
+    v.row("sum", ui.Box { w: .Fill, h: .Fixed(disk_sum_h(s) - 9.0), align: .Center, gap: 10.0 }) { mut v =>
+        disk_ring(side, part, lk, mut v)
+        v.text("part", if total > 0 { "${std.f32.round(part * 100.0).to_u64()}%" } else { "" }, v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(std.f32.round(20.0 * lk.k), HEADING_FACE) }))
+        v.text("of", if total > 0 { "${disk_text(used)} / ${total / DISK_GB} GB" } else { "" }, lk.text)
+        // Next to the filters there is room for one of the two.
+        if s.disk.filtering { return }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        v.text("free", if s.disk.scanning { "${if inner_w(s) < 430.0 * zoom(s) { "" } else { "Scanning, " }}${disk_text(disk_counted(s))} found" } else if total > 0 { "${disk_text(s.disk.free)} free" } else { "" }, lk.muted)
+    }
+}
+
+fn disk_ring(side: f32, part: f32, lk: Look, mut v: ui.View<Msg>) {
+    v.canvas_static("ring", ui.Size { w: side, h: side }) { mut cx =>
+        let (mid, r, w) = (ui.canvas.Pt.new(side / 2.0, side / 2.0), side * 0.40, side * 0.15)
+        cx.arc(mid, r, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: w, ink: lk.tint(lk.p.ink, 0.13) })
+        if part > 0.0 { cx.arc(mid, r, -1.5707963, 6.2831853 * part - 1.5707963, ui.canvas.StrokeStyle { width: w, ink: c(lk.p.ink) }) }
+    }
+}
+
+/// Copies that share their blocks count in every folder, so the folders can add up to more than the disk holds.
+fn disk_fits(s: State) -> f32 {
+    let sum: u64 = 0
+    for item in s.disk.first { if item.spot != DiskSpot.Closed { sum += item.bytes } }
+    if sum > disk_used(s) { disk_used(s).to_f32() / sum.to_f32() } else { 1.0 }
+}
+
+/// The whole disk in one line, in the tiles of the first map, and how full it is after the clean-up.
+fn disk_bar(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let w = disk_left_w(s)
+    let total = std.num.max<u64>(1, s.disk.total).to_f32()
+    let on: Option<DiskSpot> = if s.disk.back.len() > 1 { .Some(s.disk.back[1].spot) } else if s.disk.spot != DiskSpot.Disk { .Some(s.disk.spot) } else if disk_chosen(s) is .Some(x) && at_disk(s) && !s.disk.list { .Some(x.spot) } else { .None }
+    let hot_id = if on is .Some(spot) { spot_id(s, spot) } else { 0 }
+    v.stack("bar", ui.Box { w: .Fixed(w), h: .Fixed(9.0) }) { mut v =>
+        v.decorative()
+        block("all", box_of(0.0, 0.0, w, 9.0), lk.tint(lk.p.ink, 0.10), 2.0, mut v)
+        let x: f32 = 0.0
+        let fits = disk_fits(s)
+        for k in 0..s.disk.first.len() {
+            let item = s.disk.first[k]
+            let part = item.bytes.to_f32() * fits / total * w
+            if item.spot == DiskSpot.Closed { continue }
+            if part > 0.6 {
+                let (hot, ink) = (item.id == hot_id, map_ink(spot_ink(s, item.spot), lk))
+                block("p$k", box_of(x, if hot { 0.0 } else { 1.0 }, std.num.max<f32>(1.0, part - 1.5), if hot { 9.0 } else { 7.0 }), c(if hot { ink } else { lk.mix(ink, 0.78) }), 1.5, mut v)
+            }
+            x += part
+        }
+        let rest = disk_used(s).to_f32() / total * w - x
+        if rest > 1.0 { placed("rest", x, 0.0, mut v) { mut v => dots_line(rest - 1.5, lk, mut v) } }
+        if s.disk.ticked.1 > 0 && !s.disk.scanning && s.disk.step == DiskStep.Map {
+            let after = (disk_used(s) - std.num.min<u64>(disk_used(s), s.disk.ticked.1)).to_f32() / total * w
+            block("after", box_of(after, 0.0, 2.0, 9.0), c(lk.p.ink), 0.0, mut v)
+        }
+    }
+}
+
+fn dots_line(w: f32, lk: Look, mut v: ui.View<Msg>) {
+    v.stack("rest", ui.Box { w: .Fixed(std.num.max<f32>(w, 1.0)), h: .Fixed(9.0) }) { mut v => dot_rows("d", box_of(2.0, 2.4, w, 8.0), 4.5, 1.6, c(lk.p.muted), mut v) }
+}
+
+/// A canvas draws 256 things at most, so the rows share as many canvases as they need. `at`: the first dot, and the end.
+const CANVAS_DOTS: u64 = 240
+
+fn dot_rows(id: str, at: ui.Rect, step: f32, size: f32, ink: ui.Color, mut v: ui.View<Msg>) {
+    if at.w <= at.x || at.h <= at.y { return }
+    let (across, down) = (((at.w - at.x) / step).to_u64() + 1, ((at.h - at.y) / step).to_u64() + 1)
+    let all = across * down
+    for part in 0..(all + CANVAS_DOTS - 1) / CANVAS_DOTS {
+        v.canvas_static("$id$part", ui.Size { w: at.w, h: at.h }) { mut cx =>
+            for k in part * CANVAS_DOTS..std.num.min<u64>(all, (part + 1) * CANVAS_DOTS) {
+                let (x, y) = (at.x + (k % across).to_f32() * step, at.y + (k / across).to_f32() * step)
+                cx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.1, y), ui.canvas.StrokeStyle { width: size, ink, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+}
+
+/// Where the user is, from the disk down.
+fn disk_path(s: State) -> Vec<DiskSpot> {
+    let out: Vec<DiskSpot> = []
+    for b in s.disk.back { out.push(b.spot) }
+    out.push(s.disk.spot)
+    out
+}
+
+fn disk_crumbs(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let path = disk_path(s)
+    v.row("crumbs", ui.Box { w: .Fill, h: .Fixed(crumbs_h(s)), align: .Center, gap: 7.0 }) { mut v =>
+        if s.disk.step == DiskStep.Going { v.text("what", if s.disk.run.wipe { "Deleting for good" } else { "Moving to the Trash" }, lk.heading); return }
+        // The nearest ones fit. The rest is one step back at a time.
+        let most = std.num.max<u64>(2, (disk_left_w(s) / (15.0 * lk.em)).to_u64())
+        let from = path.len() - std.num.min<u64>(path.len(), most)
+        if from > 0 { v.text("more", "…", lk.muted); v.text("m", "›", lk.muted) }
+        for i in from..path.len() {
+            if i > from { v.text("s$i", "›", lk.muted) }
+            let last = i + 1 == path.len()
+            let name = spot_title(s, path[i])
+            v.row("c$i", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                if !last || disk_sifts(s) { v.on_click(.Disk(.Crumb(i))) }
+                v.text("t", cut(if is_own_word(path[i]) { cased(name) } else { name }, if last { 30 } else { 14 }), if last { lk.heading } else { lk.muted })
+            }
+        }
+        if disk_sifts(s) {
+            v.text("s", "›", lk.muted)
+            v.text("found", if s.disk.rows.len() == DISK_ROWS { "The largest $DISK_ROWS" } else { disk_n(s.disk.rows.len(), "result") }, lk.heading)
+        }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if !at_disk(s) || !is_split(s) { return }
+        if s.disk.scanning { v.text("near", cut("Reading ${s.disk.near}", 34), lk.muted) } else if s.disk.ticked.1 > 0 {
+            v.rect("sign", ui.Box { w: .Fixed(2.0), h: .Fixed(12.0 * lk.k), style: v.style(ui.Style { bg: .Some(c(lk.p.ink)) }) })
+            v.text("after", "After clean-up ${disk_text(disk_used(s) - std.num.min<u64>(disk_used(s), s.disk.ticked.1))}", lk.muted)
+        }
+    }
+}
+
+/// The name in full and what is known about what the keys are on.
+fn disk_caption(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.row("cap", ui.Box { w: .Fill, h: .Fixed(caption_h(s)), align: .Center, gap: 10.0 }) { mut v =>
+        if s.disk.step == DiskStep.Going { return }
+        let .Some(x) = disk_chosen(s) else { return }
+        let name = spot_title(s, x.spot)
+        let size = if x.bytes > 0 { disk_text(x.bytes) } else { "" }
+        let whole = disk_left_w(s)
+        let title = fitted(if is_own_word(x.spot) { cased(name) } else { name }, whole * 0.45, HEADING_FACE, lk, mut v)
+        let used = v.measure_text(title, ui.Font.sized(13.0 * lk.k, HEADING_FACE)) + v.measure_text(size, ui.Font.sized(13.0 * lk.k, FONT)) + 30.0
+        v.text("name", title, lk.heading)
+        // Where it is, as Finder says it, and what is known about it.
+        let about = if x.spot is .Node(r, i) { "${spot_path(s, r, i)}, ${spot_about(s, x.spot)}" } else { cased(spot_about(s, x.spot)) }
+        v.text("about", fitted(about, whole - used, SLANTED_FACE, lk, mut v), lk.about)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        v.text("size", size, lk.text)
+    }
+}
+
+fn disk_list(s: State, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let l = disk_lay(s)
+    let tall = lk
+    tall.row = l.row
+    if l.seats.len() == 0 {
+        if s.disk.scanning && !disk_sifts(s) { return }
+        v.col("none", ui.Box { w: .Fill, h: .Fixed(l.h), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            v.text("a", if disk_sifts(s) { "No file passes" } else { "There is nothing in here" }, lk.heading)
+            v.text("b", if disk_sifts(s) { "Clear a filter, or type less" } else { "Go back with esc" }, lk.about)
+        }
+        return
+    }
+    let shown = window("disk", l, s.disk.slide, mut v)
+    let at = disk_row(s)
+    v.stack("list", ui.Box { w: .Fixed(w), h: .Fixed(l.h) }) { mut v =>
+        v.list("over", strip(l.h), slid(shown)) { mut v =>
+            v.stack("in", strip(l.h + shown.shift)) { mut v =>
+                if at is .Some(k) && s.disk.step != DiskStep.Going { selection("disk_sel", shown, k, ui.Size { w, h: l.h + shown.shift }, s.disk.filtering, tall, mut v) }
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        if seat.head.len() > 0 { disk_section(s, seat.i, seat.head, lk, mut v) }
+                        disk_line(s, seat.i, w, tall.on_row(at == .Some(seat.i) && s.disk.step != DiskStep.Going), mut v)
+                    }
+                }
+            }
+        }
+        soft_edges(shown, l.h, lk, mut v)
+    }
+}
+
+/// A title over rows. The safe part and each part of a review also say how much it is.
+fn disk_section(s: State, i: u64, head: str, lk: Look, mut v: ui.View<Msg>) {
+    let side = ""
+    if s.disk.step == DiskStep.Map && at_disk(s) && s.disk.rows[i].spot is .Group(g) && DISK_GROUPS[g].safe && !s.disk.scanning {
+        let n: u64 = 0
+        for x in s.disk.rows { if x.spot is .Group(k) && DISK_GROUPS[k].safe { n += x.bytes } }
+        side = disk_text(n)
+    } else if s.disk.step == DiskStep.Review {
+        let n: u64 = 0
+        for p in s.disk.picks { if pick_group(p).0 == head && p.on && p.why.len() == 0 { n += p.bytes } }
+        side = "${if pick_group(s.disk.picks[i]).1 { "Safe" } else { "Look first" }}, ${disk_text(n)}"
+    } else if s.disk.step == DiskStep.Going { side = "Checked again right before" }
+    v.row("s_$head", ui.Box { w: .Fill, h: .Fixed(SECTION_H * lk.k), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
+        v.text("t", cased(head), lk.heading)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        v.text("side", side, lk.muted)
+    }
+}
+
+/// `state`: its tick, or none when the row has no box.
+struct DiskLine { icon: Icon, name: str, about: str, edge: str, state: Option<Ticked> = .None, own: bool = false }
+
+fn line_at(s: State, i: u64) -> DiskLine {
+    match s.disk.step {
+        .Going => {
+            let (name, kind, all, past) = going_groups(s)[i].clone()
+            DiskLine { icon: kind_icon(kind), name, about: disk_n(all, "item"), edge: if past == all { "Done" } else if past > 0 || i == 0 { if s.disk.run.wipe { "Deleting" } else { "Moving" } } else { "Waiting" }, own: true }
+        }
+        .Review => {
+            let p = s.disk.picks[i].clone()
+            let name = p.name.clone()
+            DiskLine { icon: kind_icon(p.kind), name, about: if p.why.len() > 0 { p.why.clone() } else { spot_name(folder_of(p.path), s.home) }, edge: disk_text(p.bytes), state: .Some(if p.why.len() > 0 { Ticked.Never } else if p.on { Ticked.Yes } else { Ticked.No }) }
+        }
+        .Ended => if i < s.disk.run.left.len() { DiskLine { icon: Icon.Files, name: s.disk.run.left[i].name.clone(), about: s.disk.run.left[i].why.clone(), edge: "" } } else { DiskLine { icon: Icon.Trash, name: "empty the Trash…", about: "also deletes what was in it before", edge: disk_text(s.disk.run.bytes), own: true } }
+        _ => {
+            let x = s.disk.rows[i]
+            let found = disk_sifts(s)
+            let about = if found && x.spot is .Node(r, k) && why_held(s, r, k).len() == 0 { "${spot_name(folder_of(node_path(s.disk.trees[r.to_u64()], k.to_u64())), s.home)}, ${ago(s.disk.trees[r.to_u64()].day[k.to_u64()], s.disk.today)}" } else { spot_about(s, x.spot) }
+            let boxed = match x.spot { .Node(_, _) | .Few(_) | .Group(_) => spot_ready(s, x.spot), _ => false }
+            DiskLine { icon: spot_icon(s, x.spot), name: spot_title(s, x.spot), about, edge: if x.spot == DiskSpot.Access { "Not known" } else if x.spot == DiskSpot.Bin { "" } else { disk_text(x.bytes) }, state: if boxed { .Some(spot_state(s, x.spot)) } else { .None }, own: is_own_word(x.spot) }
+        }
+    }
+}
+
+fn folder_of(path: str) -> str {
+    let at = std.text.rfind(path, "/") catch { std.NotFound { .. } => 0 }
+    if at > 0 { path[0..at].clone() } else { path.clone() }
+}
+
+fn disk_line(s: State, i: u64, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let x = line_at(s, i)
+    let side = icon_side(Icon.Storage, lk.k)
+    v.row("r$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
+        if s.disk.step != DiskStep.Going { v.on_click(.Disk(.Pick(i, true))) }
+        v.row("tick", ui.Box { w: .Fixed(MARK + 10.0), h: .Fill, align: .Center }) { mut v =>
+            if x.state is .Some(state) && state != Ticked.Never { v.on_click(.Disk(.Tick(i, true))); disk_mark(state, lk, mut v) }
+        }
+        draw_icon(s, x.icon, false, x.state == .Some(Ticked.Never), lk, mut v)
+        v.spacer("gap", .Fixed(9.0), .Fixed(1.0))
+        let edge = v.measure_text(x.edge, ui.Font.sized(13.0 * lk.k, FONT))
+        let space = w - ROW_LEFT - 10.0 - MARK - 10.0 - side - 9.0 - edge - 20.0
+        let font = ui.Font.sized(13.0 * lk.k, HEADING_FACE)
+        // Where the two do not both fit, the name is what counts.
+        let name = if x.own { cased(x.name) } else { x.name }
+        let shares = x.about.len() > 0 && space * 0.38 > 9.0 * lk.em
+        name = fitted(name, std.num.max<f32>(40.0, space * (if shares { 0.62 } else { 1.0 })), HEADING_FACE, lk, mut v)
+        v.text("name", name, lk.name)
+        v.spacer("g2", .Fixed(10.0), .Fixed(1.0))
+        let left = space - v.measure_text(name, font) - 10.0
+        if left > 7.0 * lk.em { v.text("about", fitted(cased(x.about), left, SLANTED_FACE, lk, mut v), lk.about) }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        v.text("edge", x.edge, lk.muted)
+    }
+}
+
+fn draw_boxes(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let (h, w) = (room(s), disk_side_w(s))
+    let shown = window("boxes", disk_box_lay(s), s.disk.box_slide, mut v)
+    v.stack("boxes", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        v.list("over", strip(h), slid(shown)) { mut v =>
+            v.stack("in", strip(h + shown.shift)) { mut v =>
+                selection("box", shown, s.disk.box, ui.Size { w, h: h + shown.shift }, false, lk, mut v)
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        if seat.head.len() > 0 { section("s_${seat.head}", seat.head, lk, mut v, ROW_LEFT) }
+                        let b = s.disk.boxes[seat.i].clone()
+                        let on = lk.on_row(seat.i == s.disk.box)
+                        v.row("b${seat.i}", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
+                            v.on_click(.Disk(.Box(seat.i)))
+                            if b.tick == DiskTick.Clear { v.text("name", cased(b.name), on.name); return }
+                            tick_mark("t", b.on, false, b.tick is .Size(_) || b.tick is .Age(_), on, mut v)
+                            v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
+                            v.text("name", fitted(if b.tick is .Root(_) { b.name } else { cased(b.name) }, w - 72.0 * lk.k, HEADING_FACE, lk, mut v), if b.count == 0 && !b.on { on.muted } else { on.name })
+                            v.spacer("fill", .Fill, .Fixed(1.0))
+                            v.text("n", grouped_n(b.count), on.muted)
+                        }
+                    }
+                }
+            }
+        }
+        soft_edges(shown, h, lk, mut v)
+    }
+}
+
+fn disk_title(s: State, title: str, line: str, lk: Look, mut v: ui.View<Msg>) {
+    v.col("head", ui.Box { w: .Fill, h: .Fixed(disk_head_h(s)), pad: ui.Insets { left: ROW_LEFT, right: 10.0, top: 6.0 }, gap: 2.0 }) { mut v =>
+        v.text("title", title, v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(std.f32.round(text_pt(s) * 1.35), HEADING_FACE) }))
+        v.text_box("line", line, .Fill, .Hug, lk.muted)
+    }
+}
+
+/// `id`, words with their keys, looks and what each does.
+fn disk_buttons(s: State, all: Vec<(str, str, Cap, DiskMsg)>, lk: Look, mut v: ui.View<Msg>) {
+    v.row("buttons", ui.Box { w: .Fill, h: .Fixed(disk_buttons_h(s)), align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+        for (id, words, cap, msg) in all {
+            v.row("b_$id", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.on_click(.Disk(msg))
+                button(id, words, cap, lk, mut v)
+            }
+        }
+    }
+}
+
+/// A picture, a title, lines and buttons in the middle of the page.
+fn disk_says(s: State, icon: Icon, title: str, lines: Vec<str>, all: Vec<(str, str, Cap, DiskMsg)>, lk: Look, mut v: ui.View<Msg>) {
+    let line = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.aligned(text_pt(s), FONT, ui.TextAlign.Center) })
+    v.col("says", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        draw_icon(s, icon, true, false, lk, mut v)
+        v.text_box("title", title, .Fill, .Hug, v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.aligned(std.f32.round(text_pt(s) * 1.5), HEADING_FACE, ui.TextAlign.Center) }))
+        for i in 0..lines.len() { v.text_box("l$i", lines[i], .Fixed(std.num.min<f32>(inner_w(s), 58.0 * lk.em)), .Hug, line) }
+        disk_buttons(s, all, lk, mut v)
+    }
+}
+
+fn draw_review(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let (n, bytes, free) = going_sums(s)
+    let after = if free + 50_000_000 < bytes { " and then ${disk_text(free)}, because some files share space with a copy" } else { "" }
+    disk_title(s, "Move ${disk_n(n, "item")} to the Trash?", if s.disk.looking { "Muỗi is looking at each of them once more." } else { "${disk_text(bytes)} goes to the Trash. No space is free until you empty it$after." }, lk, mut v)
+    disk_list(s, inner_w(s), lk, mut v)
+    let wait = s.disk.looking || n == 0
+    let all: Vec<(str, str, Cap, DiskMsg)> = [("move", "⌘ ⌫ Move to Trash", if wait { Cap.Plain } else { Cap.Lit }, DiskMsg.Move), ("wipe", if is_split(s) { "⌥⌘⌫ Delete for good…" } else { "⌥⌘⌫ Delete…" }, Cap.Plain, DiskMsg.Wipe), ("keep", if is_split(s) { "Keep them esc" } else { "Keep esc" }, Cap.Plain, DiskMsg.Back)]
+    disk_buttons(s, all, lk, mut v)
+}
+
+fn draw_sure(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let (n, _, free) = going_sums(s)
+    let own: Vec<str> = []
+    for p in going(s) { if !comes_back(p.kind) { own.push(p.name.clone()) } }
+    let lines: Vec<str> = ["${disk_text(free)} is free right away. ${if n == 1 { "It skips" } else { "They skip" }} the Trash, and there is no undo."]
+    if own.len() > 0 {
+        let first: Vec<str> = []
+        for i in 0..std.num.min<u64>(3, own.len()) { first.push(cut(own[i], 28)) }
+        lines.push("${disk_n(own.len(), "item")} may be yours: ${std.text.join(first, ", ")}${if own.len() > 3 { " and ${own.len() - 3} more" } else { "" }}")
+    }
+    disk_says(s, Icon.Trash, "Delete ${disk_n(n, "item")} for good?", lines, [("wipe", "⌥⌘⌫ Delete ${disk_n(n, "item")}", Cap.Danger, DiskMsg.Wipe), ("move", "⌘ ⌫ Move to Trash", Cap.Plain, DiskMsg.Move), ("back", "Back esc", Cap.Plain, DiskMsg.Back)], lk, mut v)
+}
+
+/// What came of a clean-up, in the words of what happened and not of what was asked for.
+fn end_words(s: State) -> (str, str) {
+    let r = s.disk.run
+    let (deed, done) = if r.wipe { ("deleted", "deleted for good") } else { ("moved", "moved to the Trash") }
+    let stayed = r.left.len()
+    // The free space is measured, and what other apps write meanwhile can use it up.
+    let seen = r.freed >= 1_000_000
+    if r.cut { return ("The last clean-up was cut short", "Muỗi quit during it. The item it was at may be left in part where it was, or in a folder called Muoi Recovery next to its place.") }
+    if r.lost { return ("A drive was removed", "The clean-up stopped there. ${disk_n(r.gone, "item")} $deed before that. ${disk_n(r.unreached, "item")} not reached, and Muỗi counts none of them as $deed.") }
+    if r.emptied { return (if seen { "${disk_text(r.freed)} more space" } else { "The Trash is empty" }, "Measured again after the Trash was emptied. macOS may take a minute to show the same number, and snapshots can hold some space a little longer.") }
+    let title = if r.fault { "The clean-up stopped halfway" } else if r.stopped { "You stopped the clean-up" } else if stayed > 0 { "${disk_n(r.gone, "item")} $deed, $stayed stayed" } else { "${disk_n(r.gone, "item")} $done" }
+    let head = if r.fault || r.stopped { "${disk_n(r.gone, "item")} $deed, ${stayed + r.unreached} stayed. " } else { "" }
+    if r.wipe { return (title, "$head${if seen { "${disk_text(r.freed)} is free now." } else { "macOS may take a minute to show the free space." }} What was deleted is not in the Trash. Snapshots can hold some space a little longer.") }
+    (title, if r.gone > 0 { "$head${disk_text(r.bytes)} is in the Trash and no space is free so far. Until you empty it, you can drag items back out." } else { "${head}Nothing was moved." })
+}
+
+fn draw_disk_end(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let (title, line) = end_words(s)
+    let bin = ends_in_bin(s)
+    let all: Vec<(str, str, Cap, DiskMsg)> = if bin { [("bin", "Empty the Trash… ↵", Cap.Lit, DiskMsg.Bin), ("back", "Not now esc", Cap.Plain, DiskMsg.Back)] } else { [("back", "Back to the map ↵", Cap.Lit, DiskMsg.Back)] }
+    if s.disk.run.left.len() == 0 && !bin { disk_says(s, Icon.Storage, title, [line], all, lk, mut v); return }
+    disk_title(s, title, line, lk, mut v)
+    disk_list(s, inner_w(s), lk, mut v)
+    disk_buttons(s, all, lk, mut v)
+}
+
+/// The words at the left of the footer, and the hints at its right.
+fn disk_label(s: State) -> str {
+    match s.disk.step {
+        .Map => if s.disk.ticked.0 == 0 { if s.disk.scanning { " places measured" } else { " ticked" } } else { " ticked, ${disk_text(s.disk.ticked.1)}" }
+        .Going => " of ${s.disk.run.all} ${if s.disk.run.wipe { "deleted" } else { "moved" }}"
+        _ => ""
+    }
+}
+
+/// The number before those words.
+fn disk_count(s: State) -> Option<u64> {
+    match s.disk.step {
+        .Map => .Some(if s.disk.ticked.0 == 0 && s.disk.scanning { s.disk.done.count(|d| d) } else { s.disk.ticked.0 })
+        .Going => .Some(s.disk.run.gone)
+        _ => .None
+    }
+}
+
+fn disk_hints(s: State) -> str {
+    match s.disk.step {
+        .Allow | .Sure | .Ended => ""
+        .Going => "⌘. stop · esc close"
+        .Review => "⇧⌘A untick all · space tick"
+        .Map => {
+            if s.disk.filtering { return "↵ tick · esc list" }
+            let x = disk_chosen(s)
+            let out = "${hint(s, ACTIONS, "actions")}"
+            if s.disk.scanning { out = "$out⌘. stop · " }
+            if s.disk.ticked.0 > 0 { out = "$out⌘⌫ review · " }
+            if x is .Some(i) && spot_state(s, i.spot) != Ticked.Never && s.query.len() == 0 { out = "${out}space tick · " }
+            "$out${if x is .Some(i) && i.spot == DiskSpot.Bin { "↵ empty…" } else if x is .Some(i) && i.spot == DiskSpot.Access { "↵ allow…" } else { "↵ open" }}"
+        }
+    }
+}

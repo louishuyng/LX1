@@ -17,11 +17,11 @@ from check import Look, check
 
 # Keep identities rather than totals: adding a demo cannot hide a lost one.
 UI = set("""install list files monitor clipboard notes improve ask google quick-links snippets
-import calculator system-commands emoji look-and-sound settings updates shortcuts functions/first
+import calculator system-commands emoji look-and-sound settings updates shortcuts storage functions/first
 extensions extensions/first examples/blood-rush examples/homebrew examples/ports translate""".split())
 ART = set("""monitor open search clipboard notes calculator emoji improve ask snippets whats-new
 extensions google quick-links import functions system-commands settings look-and-sound
-translate resize shortcuts""".split())
+translate resize shortcuts background storage system-controls notes-undo""".split())
 
 
 class Players(HTMLParser):

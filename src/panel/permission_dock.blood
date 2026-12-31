@@ -1,0 +1,219 @@
+/// A visit to System Settings keeps only the route back. Never replay a write.
+namespace muoi
+
+const PERMISSION_NS: u64 = 300_000_000_000
+const PERMISSION_CHECK_NS: u64 = 500_000_000
+
+pub struct PermissionTrip {
+    page: str = ""
+    query: str = ""
+    sel: u64 = 0
+    offset: f32 = 0.0
+    returning: bool = false
+    failed: bool = false
+    next: Option<ControlRequest> = .None
+    pane: Option<SysPane> = .None
+    pixels: Vec<u8> = []
+    follow: u64 = 0
+}
+
+fn card_picks(s: State) -> bool {
+    if s.access.permission.len() == 0 { return s.picks_apps }
+    s.access.permission != "full-disk"
+}
+
+fn card_title(s: State, picks: bool) -> str {
+    match s.access.permission {
+        "full-disk" => if s.access.fallback { "Privacy & Security" } else { "↑ Drag Muỗi into the list or use +" }
+        "bluetooth-privacy" => if s.access.fallback { "Privacy & Security › Bluetooth" } else { "Bluetooth" }
+        "location" => if s.access.fallback { "Privacy & Security" } else { "Location Services" }
+        "automation" => if s.access.fallback { "Privacy & Security › Automation" } else { "Automation" }
+        _ => if picks { "Press +, pick Muỗi, then Add" } else { "↑ Drag Muỗi into the list" }
+    }
+}
+
+fn card_step(s: State) -> str {
+    match s.access.permission {
+        "automation" => if s.access.dock.at.w >= 24.0 + 30.0 * text_pt(s) { "Open Muỗi in this list and turn on System Events." } else { "Expand Muỗi and turn on System Events." }
+        "location" => "Turn on Muỗi in Location Services"
+        "bluetooth-privacy" => "Turn on Muỗi in this list"
+        _ => "Then Override System Protections"
+    }
+}
+
+fn permission_escape(s: State) -> bool {
+    s.access.permission.len() > 0 && s.access.dock.shown && s.access.dock.seen && !s.settings.recording
+}
+
+fn start_permission(mut s: State, token: str, command: Option<SystemRow>) {
+    if s.access.step != AccessStep.Idle || !s.shown || s.done { return }
+    let page = "storage"
+    if command is .Some(row) {
+        if !control_list(s) || !system_enabled(s, row) { return }
+        let origin = if s.view == View.System { "system" } else { "open" }
+        page = "$origin:${system_row_id(row)}"
+    } else if s.view != View.Storage { return }
+    if !permission_return_page(page) { return }
+    s.access.serial += 1
+    s.access.trip = PermissionTrip { page, query: s.query.clone(), sel: if s.view == View.Storage { s.disk.sel } else { s.sel }, offset: s.slide.at }
+    s.access.permission = token.clone()
+    s.access.fallback = false
+    s.access.step = AccessStep.Leaving
+    s.access.pull = false
+    s.access.app = ""
+    s.access.clip = .None
+    s.access.translation = TranslationOrigin.None
+    s.done = true
+}
+
+fn end_permission(mut s: State, back: bool) {
+    let trip = s.access.trip.clone()
+    s.access.serial += 1
+    s.access.clear_return = true
+    s.access.permission = ""
+    s.access.step = AccessStep.Idle
+    s.access.pull = false
+    s.access.fallback = false
+    s.access.due = 0
+    s.access.trip = PermissionTrip {}
+    if back {
+        s.access.trip = PermissionTrip { page: trip.page.clone(), query: trip.query.clone(), sel: trip.sel, offset: trip.offset, failed: trip.failed, returning: true }
+        s.next = permission_view(trip.page)
+        s.wanted = true
+    }
+}
+
+/// A window that is off the screen for a moment, or on a different Space, only hides the card.
+fn permission_closed(s: State, p: SysPane) -> bool { s.access.dock.seen && !p.running }
+
+fn permission_view(page: str) -> View {
+    if page == "storage" { return View.Storage }
+    if page.starts_with("system:") { View.System } else { View.Open }
+}
+
+fn permission_command(page: str) -> Option<SystemRow> {
+    let pair = std.text.split_once(page, ":") catch { std.NotFound => return .None }
+    control_by_id(pair.after)
+}
+
+fn resume_permission(mut s: State, page: str) {
+    if !permission_return_page(page) { return }
+    if page == "storage" {
+        if !s.features.contains(Feature.Storage) { return }
+    } else {
+        let .Some(row) = permission_command(page) else { return }
+        if !system_enabled(s, row) { return }
+    }
+    let query = ""
+    if permission_view(page) == View.Open && permission_command(page) is .Some(row) { query = system_row_name(row) }
+    s.access.trip = PermissionTrip { page: page.clone(), query, returning: true }
+    s.next = permission_view(page)
+    s.wanted = true
+}
+
+fn land_permission(mut s: State) {
+    if !s.access.trip.returning { return }
+    let trip = s.access.trip.clone()
+    s.access.trip = PermissionTrip {}
+    if s.view != permission_view(trip.page) { return }
+    if trip.failed { s.note = "Could not open System Settings. Choose Privacy & Security." }
+    if trip.page == "storage" {
+        s.query = trip.query.clone()
+        fill_disk(mut s)
+        if trip.sel < s.disk.rows.len() { s.disk.sel = trip.sel; show_disk_sel(mut s) }
+        return
+    }
+    let .Some(row) = permission_command(trip.page) else { return }
+    if !system_enabled(s, row) { return }
+    s.query = trip.query.clone()
+    s.rows = list_rows(s)
+    s.sel = first_sel(s)
+    for i in 0..s.rows.len() {
+        if s.rows[i].target is .Deed(k) && system_deed(DEEDS, k) == .Some(row) { s.sel = i; break }
+    }
+    count_to(mut s, counted(s), true)
+    s.unrolled = true
+    roll(mut s)
+    s.slide.at = trip.offset
+    let lay = list_lay(s)
+    reveal_row(mut s.slide, lay, s.sel)
+    if !trip.failed && wireless_picker(row) {
+        control_page(mut s, row, cased(system_row_name(row)), "Checking access…", [])
+        ask_control(mut s, row, "refresh", "")
+        s.refocus = true
+    }
+}
+
+fn schedule_permission(mut s: State, now: u64, top: f32) {
+    if s.access.step != AccessStep.Waiting || s.access.permission.len() == 0 || s.controls.busy || s.access.trip.next.is_some() { return }
+    if now < s.access.trip.follow || now >= s.access.began + PERMISSION_NS { return }
+    let op = if s.access.dock.shown && now >= s.access.due { "allowed" } else { "follow" }
+    s.access.trip.next = .Some(ControlRequest { id: "permission", op, token: s.access.permission.clone(), round: s.access.serial, top })
+}
+
+fn hear_permission(mut s: State, news: ControlNews, now: u64) {
+    if news.round != s.access.serial || s.access.step != AccessStep.Waiting || s.access.permission.len() == 0 { return }
+    if news.op == "guide" {
+        if news.error.len() > 0 { s.access.trip.failed = true; end_permission(mut s, true); return }
+        s.access.fallback = news.value != "direct"
+        if s.access.bundle.len() > 0 {
+            s.access.trip.next = .Some(ControlRequest { id: "permission", op: "tile", token: s.access.bundle.clone(), round: s.access.serial })
+        }
+    } else if news.op == "tile" {
+        s.access.trip.pixels = news.pixels.clone()
+    } else if news.pane is .Some(p) {
+        s.access.trip.pane = .Some(p)
+        s.access.trip.follow = now + FOLLOW_NS
+        if news.op == "allowed" {
+            s.access.due = now + PERMISSION_CHECK_NS
+            if news.value == "yes" && p.front && p.window.is_some() && now < s.access.began + PERMISSION_NS {
+                s.access.step = AccessStep.Granted
+                s.access.began = now
+            }
+        }
+    }
+}
+
+fn run_permission(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, Drag, std.sys.Clock, ui.WindowHost } {
+    if s.access.step == AccessStep.Leaving {
+        if s.shown { s.done = true; return 1 }
+        s.access.dock = Dock {}
+        s.access.bundle = ""
+        if !card_picks(s) && Mac.utf8(Drag.bundle_path(Drag.main_bundle(Drag.bundle_class()))) is .Some(path) { s.access.bundle = path }
+        s.access.began = now
+        s.access.due = now
+        s.access.step = AccessStep.Waiting
+        s.access.trip.next = .Some(ControlRequest { id: "permission", op: "guide", token: s.access.permission.clone(), round: s.access.serial, page: s.access.trip.page.clone() })
+        return 1
+    }
+    if s.shown || s.wanted || s.done || now >= s.access.began + PERMISSION_NS {
+        end_permission(mut s, false)
+        return 1
+    }
+    if s.access.step == AccessStep.Granted {
+        if now < s.access.began + SHOW_NS { return until(s.access.began + SHOW_NS) }
+        end_permission(mut s, true)
+        return 1
+    }
+    if s.access.trip.pane is .Some(p) {
+        s.access.trip.pane = .None
+        if permission_closed(s, p) {
+            end_permission(mut s, false)
+            return 1
+        }
+        if !s.access.dock.seen && p.window.is_none() && now >= s.access.began + ALONE_NS { s.access.fallback = true }
+        let _ = place_card(mut s, p, now)
+    }
+    if s.access.trip.pixels.len() > 0 && r.is_open(Win.Access) {
+        s.access.icon = upload_to(mut r, Win.Access, s.access.trip.pixels, TILE_PX, TILE_PX)
+        s.access.trip.pixels = []
+        r.invalidate(Win.Access)
+    }
+    if s.access.pull {
+        s.access.pull = false
+        if !card_picks(s) && s.access.bundle.len() > 0 && Drag.event(Mac.shared_app(Mac.app_class())) is .Some(event) { let _ = drag_out(s.access.bundle, event) }
+    }
+    if !s.controls.busy && s.access.trip.next.is_none() && now >= s.access.trip.follow { schedule_permission(mut s, now, screen_top()) }
+    if s.controls.busy || s.access.trip.next.is_some() { return 24 }
+    until(std.num.min<u64>(s.access.trip.follow, s.access.began + PERMISSION_NS))
+}

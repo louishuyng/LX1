@@ -1,0 +1,402 @@
+/// What a part of the disk holds, packed in memory: each folder and file above a size, after the folder it is in.
+/// It knows sizes, names and what is ticked, and never what is in a file.
+namespace muoi
+
+/// The order is the one of the kinds in the filters. `Build` to `Log` come back by themselves when they are gone.
+@derive(Copy, Eq) pub enum DiskKind { Picture, Film, Archive, Paper, Code, Build, Package, Cache, Log, Installer, Device, App, Plain, Dist }
+
+/// What hangs below node `i` are the nodes from `i + 1` up to `end[i]`.
+pub struct DiskTree {
+    names: std.bytes.Bytes
+    /// Where a name starts; one more than there are nodes. The name of the root is its whole path.
+    at: Vec<u32>
+    up: Vec<u32>
+    end: Vec<u32>
+    /// On the disk, with all that hangs below.
+    bytes: Vec<u64>
+    files: Vec<u32>
+    /// The newest change in it, in days since 1970.
+    day: Vec<u16>
+    kind: Vec<DiskKind>
+    mark: Vec<u16>
+    /// What is smaller has no node of its own. It counts in its folder.
+    floor: u64 = DISK_FLOOR
+    unread: DiskUnread = DiskUnread {}
+    /// Somebody works on projects in it.
+    projects: bool = false
+}
+
+/// Why a folder was not read. `Access`: macOS asks first, or only Full Disk Access shows it, so Muỗi did not try.
+@derive(Copy, Eq) pub enum Unread { Denied, Failed, Deep, Access }
+
+/// How many folders were not read, by reason.
+@derive(Copy, Eq) pub struct DiskUnread { denied: u64 = 0, failed: u64 = 0, deep: u64 = 0, access: u64 = 0 }
+
+fn DiskUnread.add(mut u: DiskUnread, why: Unread) { match why { .Denied => u.denied += 1, .Failed => u.failed += 1, .Deep => u.deep += 1, .Access => u.access += 1 } }
+
+fn DiskUnread.all(u: DiskUnread) -> u64 { u.denied + u.failed + u.deep + u.access }
+
+const DISK_FLOOR: u64 = 1_048_576
+/// All trees together stay below this. When they do not, `floor` doubles.
+const DISK_MOST: u64 = 8_388_608
+/// What the columns take for each node, without its name.
+const NODE_BYTES: u64 = 30
+
+const IS_FOLDER: u16 = 1u16
+/// It cannot be ticked, and nothing in it can.
+const IS_LOCKED: u16 = 2u16
+/// It cannot go as a whole: something in it is locked, or macOS and apps expect the folder itself to be there.
+const IS_HELD: u16 = 4u16
+/// It goes, with all that is in it.
+const IS_TICKED: u16 = 8u16
+const IS_GONE: u16 = 16u16
+/// macOS did not let Muỗi look inside.
+const IS_CLOSED: u16 = 32u16
+/// An app has something in it open now.
+const IS_BUSY: u16 = 64u16
+/// The scan is still in it.
+const IS_OPEN: u16 = 128u16
+
+const NO_NODE: u32 = 0xffff_ffffu32
+
+fn new_disk_tree(root: str, mark: u16, floor: u64) -> DiskTree {
+    let t = DiskTree { names: std.bytes.Bytes.new(), at: [0u32], up: [], end: [], bytes: [], files: [], day: [], kind: [], mark: [], floor }
+    let _ = add_node(mut t, 0u32, std.bytes.of_str(root), DiskKind.Plain, mark | IS_FOLDER | IS_HELD | IS_OPEN)
+    t
+}
+
+fn nodes(t: DiskTree) -> u64 { t.mark.len() }
+
+fn tree_bytes(t: DiskTree) -> u64 { t.names.len() + nodes(t) * NODE_BYTES }
+
+fn has(t: DiskTree, i: u64, mark: u16) -> bool { t.mark[i] & mark != 0u16 }
+
+fn node_name(t: DiskTree, i: u64) -> str { std.text.from_utf8_lossy(t.names.view_range(t.at[i].to_u64(), t.at[i + 1].to_u64())) }
+
+fn node_path(t: DiskTree, i: u64) -> str {
+    let out = node_name(t, i)
+    let k = i
+    while k > 0 { k = t.up[k].to_u64(); out = "${node_name(t, k)}/$out" }
+    out
+}
+
+fn add_node(mut t: DiskTree, up: u32, name: [u8], kind: DiskKind, mark: u16) -> u32 {
+    let i = nodes(t).to_u32()
+    t.names.push_bytes(name)
+    t.at.push(t.names.len().to_u32())
+    t.up.push(up)
+    t.end.push(i + 1u32)
+    t.bytes.push(0)
+    t.files.push(0u32)
+    t.day.push(0u16)
+    t.kind.push(kind)
+    t.mark.push(mark)
+    i
+}
+
+/// Takes in what a folder holds beside its nodes.
+fn count_in(mut t: DiskTree, i: u32, bytes: u64, files: u32, day: u16) {
+    let k = i.to_u64()
+    t.bytes[k] = t.bytes[k] + bytes
+    t.files[k] = t.files[k] + files
+    if day > t.day[k] { t.day[k] = day }
+}
+
+/// Everything in folder `i` was read. Its folder counts it, and a small one gives up its node.
+fn close_node(mut t: DiskTree, i: u32) {
+    let k = i.to_u64()
+    t.mark[k] = t.mark[k] & ~IS_OPEN
+    t.end[k] = nodes(t).to_u32()
+    if k == 0 { return }
+    let up = t.up[k]
+    count_in(mut t, up, t.bytes[k], t.files[k], t.day[k])
+    // A folder with something locked is remembered by the ones around it, also when it is too small to be listed.
+    if has(t, k, IS_LOCKED | IS_HELD) { t.mark[up.to_u64()] = t.mark[up.to_u64()] | IS_HELD }
+    if t.bytes[k] < t.floor { cut_nodes(mut t, k) }
+}
+
+fn cut_nodes(mut t: DiskTree, n: u64) {
+    t.names.truncate(t.at[n].to_u64())
+    t.at.truncate(n + 1)
+    t.up.truncate(n)
+    t.end.truncate(n)
+    t.bytes.truncate(n)
+    t.files.truncate(n)
+    t.day.truncate(n)
+    t.kind.truncate(n)
+    t.mark.truncate(n)
+}
+
+/// A tree with memory for that many nodes, and no more.
+fn roomy_tree(n: u64, letters: u64, floor: u64) -> DiskTree {
+    let out = DiskTree { names: std.bytes.Bytes.new(), at: [], up: [], end: [], bytes: [], files: [], day: [], kind: [], mark: [], floor }
+    out.names.grow(letters)
+    out.at.reserve(n + 1); out.up.reserve(n); out.end.reserve(n); out.bytes.reserve(n); out.files.reserve(n)
+    out.day.reserve(n); out.kind.reserve(n); out.mark.reserve(n)
+    out.at.push(0u32)
+    out
+}
+
+/// The tree without what is smaller than `floor`, and where each node went. What is ticked, and what the scan is in, stays.
+fn sifted_tree(t: DiskTree, floor: u64) -> (DiskTree, Vec<u32>) {
+    let n = nodes(t)
+    let keeps: Vec<bool> = []
+    for i in 0..n { keeps.push(i == 0 || t.bytes[i] >= floor || has(t, i, IS_TICKED | IS_OPEN)) }
+    for i in 0..n { let k = n - 1 - i; if keeps[k] { keeps[t.up[k].to_u64()] = true } }
+    let (left, letters): (u64, u64) = (0, 0)
+    for i in 0..n { if keeps[i] { left += 1; letters += (t.at[i + 1] - t.at[i]).to_u64() } }
+    let out = roomy_tree(left, letters, floor)
+    out.unread = t.unread
+    out.projects = t.projects
+    let went: Vec<u32> = []
+    went.reserve(n)
+    for i in 0..n {
+        if !keeps[i] { went.push(NO_NODE); continue }
+        let up = if i == 0 { 0u32 } else { went[t.up[i].to_u64()] }
+        let k = add_node(mut out, up, t.names.view_range(t.at[i].to_u64(), t.at[i + 1].to_u64()), t.kind[i], t.mark[i])
+        count_in(mut out, k, t.bytes[i], t.files[i], t.day[i])
+        went.push(k)
+    }
+    // Each folder ends where the next node that is not below it starts.
+    for i in 0..n { if keeps[i] {
+        let e = t.end[i].to_u64()
+        while e < n && !keeps[e] { e += 1 }
+        out.end[went[i].to_u64()] = if e < n { went[e] } else { left.to_u32() }
+    } }
+    (out, went)
+}
+
+/// The tree with `part` in the place of node `i`, and where each node went. The ones around it count what changed.
+fn grafted_tree(t: DiskTree, i: u64, part: DiskTree) -> (DiskTree, Vec<u32>) {
+    let (n, m, end) = (nodes(t), nodes(part), t.end[i].to_u64())
+    let gone = has(t, i, IS_GONE)
+    let (was_bytes, was_files) = if gone { (0u64, 0u32) } else { (t.bytes[i], t.files[i]) }
+    let out = roomy_tree(n - (end - i) + m, t.names.len() + part.names.len(), t.floor)
+    out.unread = t.unread
+    out.projects = t.projects
+    let went: Vec<u32> = []
+    went.reserve(n)
+    for k in 0..n {
+        if k == i {
+            for j in 0..m {
+                let up = if j == 0 { t.up[i] } else { part.up[j] + i.to_u32() }
+                let name = if j == 0 { t.names.view_range(t.at[i].to_u64(), t.at[i + 1].to_u64()) } else { part.names.view_range(part.at[j].to_u64(), part.at[j + 1].to_u64()) }
+                // What the folder itself is comes from where it stands. Whether it may go as a whole comes from what is in it.
+                let mark = if j == 0 { t.mark[i] & (IS_FOLDER | IS_LOCKED) | part.mark[0] & IS_CLOSED | if i == 0 || holds_locked(part) { IS_HELD } else { 0u16 } } else { part.mark[j] }
+                let x = add_node(mut out, up, name, if j == 0 { t.kind[i] } else { part.kind[j] }, mark)
+                count_in(mut out, x, part.bytes[j], part.files[j], part.day[j])
+                out.end[x.to_u64()] = part.end[j] + i.to_u32()
+            }
+        }
+        if k >= i && k < end { went.push(if k == i { i.to_u32() } else { NO_NODE }); continue }
+        let x = add_node(mut out, if k == 0 { 0u32 } else { shifted(t.up[k], i, end, m) }, t.names.view_range(t.at[k].to_u64(), t.at[k + 1].to_u64()), t.kind[k], t.mark[k])
+        count_in(mut out, x, t.bytes[k], t.files[k], t.day[k])
+        out.end[x.to_u64()] = shifted(t.end[k], i, end, m)
+        went.push(x)
+    }
+    let k = i
+    while k > 0 {
+        k = out.up[k].to_u64()
+        out.bytes[k] = out.bytes[k] - std.num.min<u64>(was_bytes, out.bytes[k]) + part.bytes[0]
+        out.files[k] = out.files[k] - std.num.min<u32>(was_files, out.files[k]) + part.files[0]
+        if has(out, i, IS_LOCKED | IS_HELD) { out.mark[k] = out.mark[k] | IS_HELD }
+    }
+    (out, went)
+}
+
+/// Where node `x` is when `m` nodes stand in the place of those from `i` up to `end`.
+fn shifted(x: u32, i: u64, end: u64, m: u64) -> u32 { if x.to_u64() >= end { (x.to_u64() + m - (end - i)).to_u32() } else { x } }
+
+/// Whether something in a tree has to stay. Its root says so by itself, so it is not asked.
+fn holds_locked(t: DiskTree) -> bool {
+    for k in 1..nodes(t) { if has(t, k, IS_LOCKED | IS_HELD | IS_CLOSED) { return true } }
+    false
+}
+
+/// The nodes right in folder `i`.
+fn node_children(t: DiskTree, i: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k = i + 1
+    while k < t.end[i].to_u64() { if !has(t, k, IS_GONE) { out.push(k.to_u32()) }; k = t.end[k].to_u64() }
+    out
+}
+
+/// What folder `i` holds in files too small to be listed: bytes and how many.
+fn grouped_in(t: DiskTree, i: u64) -> (u64, u64) {
+    let (bytes, files) = (t.bytes[i], t.files[i].to_u64())
+    for k in node_children(t, i) { bytes -= std.num.min<u64>(bytes, t.bytes[k.to_u64()]); files -= std.num.min<u64>(files, t.files[k.to_u64()].to_u64()) }
+    (bytes, files)
+}
+
+/// The nearest folder around `i`, or `i` itself, with one of the marks.
+fn marked_above(t: DiskTree, i: u64, mark: u16) -> Option<u64> {
+    let k = i
+    while true {
+        if has(t, k, mark) { return .Some(k) }
+        if k == 0 { return .None }
+        k = t.up[k].to_u64()
+    }
+    .None
+}
+
+@derive(Copy, Eq) pub enum Ticked { Never, No, Part, Yes }
+
+fn tick_state(t: DiskTree, i: u64) -> Ticked {
+    if marked_above(t, i, IS_LOCKED | IS_BUSY | IS_CLOSED) is .Some(_) { return Ticked.Never }
+    let (some, left) = (false, false)
+    let k = i
+    while k < t.end[i].to_u64() {
+        if has(t, k, IS_LOCKED | IS_BUSY | IS_CLOSED | IS_GONE) { k = t.end[k].to_u64(); continue }
+        if has(t, k, IS_TICKED) { some = true; k = t.end[k].to_u64() } else { if !has(t, k, IS_HELD) { left = true }; k += 1 }
+        if some && left { return Ticked.Part }
+    }
+    if some { Ticked.Yes } else if left { Ticked.No } else { Ticked.Never }
+}
+
+/// Ticks all that may go in node `i`. A folder that holds something locked stays, and only what is in it goes.
+fn tick_node(mut t: DiskTree, i: u64) {
+    if marked_above(t, i, IS_LOCKED | IS_BUSY | IS_CLOSED) is .Some(_) { return }
+    let k = i
+    while k < t.end[i].to_u64() {
+        if has(t, k, IS_LOCKED | IS_BUSY | IS_CLOSED | IS_GONE) { k = t.end[k].to_u64(); continue }
+        if has(t, k, IS_HELD) { k += 1; continue }
+        for j in k..t.end[k].to_u64() { if !has(t, j, IS_GONE) { t.mark[j] = t.mark[j] | IS_TICKED } }
+        k = t.end[k].to_u64()
+    }
+}
+
+/// Unticks all in node `i`. What is around it cannot go as a whole any more, and what is beside it stays ticked.
+fn untick_node(mut t: DiskTree, i: u64) {
+    for k in i..t.end[i].to_u64() { t.mark[k] = t.mark[k] & ~IS_TICKED }
+    let k = i
+    while k > 0 { k = t.up[k].to_u64(); t.mark[k] = t.mark[k] & ~IS_TICKED }
+}
+
+/// The nodes that go as a whole: ticked, in a folder that is not.
+fn ticked_nodes(t: DiskTree) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k: u64 = 0
+    while k < nodes(t) { if has(t, k, IS_TICKED) && !has(t, k, IS_GONE) { out.push(k.to_u32()); k = t.end[k].to_u64() } else { k += 1 } }
+    out
+}
+
+/// It is not on the disk any more, so nothing around it counts it.
+fn drop_node(mut t: DiskTree, i: u64) {
+    if has(t, i, IS_GONE) { return }
+    let (bytes, files) = (t.bytes[i], t.files[i])
+    let k = i
+    while k > 0 {
+        k = t.up[k].to_u64()
+        t.bytes[k] = t.bytes[k] - std.num.min<u64>(bytes, t.bytes[k])
+        t.files[k] = t.files[k] - std.num.min<u32>(files, t.files[k])
+    }
+    for j in i..t.end[i].to_u64() { t.mark[j] = t.mark[j] & ~IS_TICKED | IS_GONE }
+}
+
+/// Marks what an app uses now, and takes its tick back.
+fn hold_busy(mut t: DiskTree, i: u64) {
+    untick_node(mut t, i)
+    t.mark[i] = t.mark[i] | IS_BUSY
+    let k = i
+    while k > 0 { k = t.up[k].to_u64(); t.mark[k] = t.mark[k] | IS_HELD }
+}
+
+/// home: a (4 MB file, b (node_modules 9 MB in two, .git 2 MB), small files)
+fn test_tree() -> DiskTree {
+    let t = new_disk_tree("/Users/a/code", 0u16, DISK_FLOOR)
+    let film = add_node(mut t, 0u32, std.bytes.of_str("take.mov"), DiskKind.Film, 0u16)
+    count_in(mut t, film, 4 * DISK_FLOOR, 1u32, 900u16)
+    close_node(mut t, film)
+    let shop = add_node(mut t, 0u32, std.bytes.of_str("shop"), DiskKind.Plain, IS_FOLDER | IS_OPEN)
+    let parts = add_node(mut t, shop, std.bytes.of_str("node_modules"), DiskKind.Build, IS_FOLDER | IS_OPEN)
+    for (name, size) in [("next", 6 * DISK_FLOOR), ("swc", 3 * DISK_FLOOR)] {
+        let k = add_node(mut t, parts, std.bytes.of_str(name), DiskKind.Build, IS_FOLDER | IS_OPEN)
+        count_in(mut t, k, size, 40u32, 1000u16)
+        close_node(mut t, k)
+    }
+    close_node(mut t, parts)
+    let git = add_node(mut t, shop, std.bytes.of_str(".git"), DiskKind.Code, IS_FOLDER | IS_OPEN | IS_LOCKED)
+    count_in(mut t, git, 2 * DISK_FLOOR, 90u32, 1100u16)
+    close_node(mut t, git)
+    count_in(mut t, shop, 5000, 7u32, 1050u16)
+    close_node(mut t, shop)
+    close_node(mut t, 0u32)
+    t
+}
+
+fn node_called(t: DiskTree, name: str) -> u64 { for i in 0..nodes(t) { if node_name(t, i) == name { return i } }; 9999 }
+
+fn node_names(t: DiskTree, list: Vec<u32>) -> str {
+    let out: Vec<str> = []
+    for k in list { out.push(node_name(t, k.to_u64())) }
+    std.text.join(out, " ")
+}
+
+test "a folder counts what is in it, and its small files as one" {
+    let t = test_tree()
+    assert t.bytes[0] == 15 * DISK_FLOOR + 5000 && t.files[0] == 178u32 && t.day[0] == 1100u16
+    assert node_names(t, node_children(t, 0)) == "take.mov shop"
+    assert grouped_in(t, node_called(t, "shop")) == (5000, 7) && grouped_in(t, 0) == (0, 0)
+    assert node_path(t, node_called(t, "swc")) == "/Users/a/code/shop/node_modules/swc"
+}
+
+test "a small folder gives up its node, and what is locked in it still holds the ones around it" {
+    let t = new_disk_tree("/a", 0u16, DISK_FLOOR)
+    let app = add_node(mut t, 0u32, std.bytes.of_str("app"), DiskKind.Plain, IS_FOLDER | IS_OPEN)
+    count_in(mut t, app, 2 * DISK_FLOOR, 2u32, 5u16)
+    let git = add_node(mut t, app, std.bytes.of_str(".git"), DiskKind.Code, IS_FOLDER | IS_OPEN | IS_LOCKED)
+    count_in(mut t, git, 300, 3u32, 6u16)
+    close_node(mut t, git)
+    close_node(mut t, app)
+    close_node(mut t, 0u32)
+    assert nodes(t) == 2 && t.names.len() == 5 && t.files[0] == 5u32
+    // Moving it would take the history of the project along, so there is nothing to tick.
+    assert has(t, 1, IS_HELD) && tick_state(t, 1) == Ticked.Never
+    tick_node(mut t, 1)
+    assert ticked_nodes(t).len() == 0
+}
+
+test "a tick on a folder takes all but what is locked, and goes as few things as it can" {
+    let t = test_tree()
+    let (shop, parts) = (node_called(t, "shop"), node_called(t, "node_modules"))
+    tick_node(mut t, shop)
+    assert node_names(t, ticked_nodes(t)) == "node_modules"
+    assert tick_state(t, shop) == Ticked.Yes && tick_state(t, node_called(t, ".git")) == Ticked.Never && tick_state(t, 0) == Ticked.Part
+    untick_node(mut t, node_called(t, "next"))
+    assert node_names(t, ticked_nodes(t)) == "swc" && tick_state(t, parts) == Ticked.Part
+    tick_node(mut t, node_called(t, ".git"))
+    assert node_names(t, ticked_nodes(t)) == "swc"
+    // The folder of a place stays also when all of it is ticked.
+    tick_node(mut t, 0)
+    assert node_names(t, ticked_nodes(t)) == "take.mov node_modules" && tick_state(t, 0) == Ticked.Yes
+}
+
+test "what is gone counts nowhere, and a second look at it changes nothing" {
+    let t = test_tree()
+    tick_node(mut t, 0)
+    for _ in 0..2 { drop_node(mut t, node_called(t, "node_modules")) }
+    assert t.bytes[0] == 6 * DISK_FLOOR + 5000 && t.files[node_called(t, "shop")] == 97u32
+    assert node_names(t, ticked_nodes(t)) == "take.mov" && node_names(t, node_children(t, node_called(t, "shop"))) == ".git"
+}
+
+test "what an app has open loses its tick and cannot get it back" {
+    let t = test_tree()
+    let parts = node_called(t, "node_modules")
+    tick_node(mut t, 0)
+    hold_busy(mut t, node_called(t, "swc"))
+    assert node_names(t, ticked_nodes(t)) == "take.mov next"
+    tick_node(mut t, parts)
+    assert node_names(t, ticked_nodes(t)) == "take.mov next" && tick_state(t, node_called(t, "swc")) == Ticked.Never
+}
+
+test "a higher floor groups the small ones, keeps every size and keeps what is ticked" {
+    let t = test_tree()
+    tick_node(mut t, node_called(t, "swc"))
+    let (small, went) = sifted_tree(t, 5 * DISK_FLOOR)
+    assert node_names(small, node_children(small, 0)) == "shop" && small.bytes[0] == t.bytes[0] && small.files[0] == t.files[0]
+    assert grouped_in(small, 0) == (4 * DISK_FLOOR, 1)
+    assert node_names(small, ticked_nodes(small)) == "swc" && went[node_called(t, "take.mov")] == NO_NODE
+    assert node_path(small, went[node_called(t, "swc")].to_u64()) == node_path(t, node_called(t, "swc"))
+    for i in 0..nodes(small) { assert small.end[i].to_u64() > i && small.end[i].to_u64() <= nodes(small) }
+    assert small.end[node_called(small, "shop")].to_u64() == nodes(small)
+}

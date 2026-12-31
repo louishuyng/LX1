@@ -1,0 +1,108 @@
+/// The pictures of the apps in the list. A window holds 256 in all, so apps far from the rows in sight let theirs go.
+namespace muoi
+
+/// Pictures of apps kept at once. The rest of Muỗi needs up to about 150 beside them.
+const APP_PICTURES: u64 = 88
+/// The first list has its pictures at once.
+const ICONS_PER_TURN: u64 = 12
+/// A hidden panel can reopen on the next turn. One icon takes about 1.2 ms.
+const ICON_BATCH: u64 = 3
+/// Rows drawn ahead of a scroll, on each side.
+const APPS_AHEAD: u64 = 10
+
+/// `held`: the apps with a picture, the one drawn longest ago first. `look` goes up when all of them must be drawn again.
+pub struct AppPictures { held: Vec<u64> = [], look: u64 = 1 }
+
+/// Whether the icon `next` of `all` may load now. The first list has its icons at once. The others wait while the first
+/// page of the first start shows, because macOS keeps what it reads for each.
+fn wants_icons(s: State, next: u64, all: u64) -> bool { next < all && (next < ICONS_PER_TURN || s.shown && s.start.step != StartStep.Intro) }
+
+/// Milliseconds until the pictures that the launcher had no room for are tried again. A closed one waits for its next opening.
+fn picture_wait(s: State, now: u64) -> u64 {
+    let wait = ui.app.DEFAULT_IDLE_WAIT_MS
+    if !s.shown { return wait }
+    for at in [s.picture_retry, s.icons.retry] { if at > now { wait = std.num.min<u64>(wait, (at - now) / MS + 1) } }
+    wait
+}
+
+/// The apps on the rows in sight, then those just past either end. The list goes round, so its last rows are near the first.
+fn apps_near(s: State, ahead: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = s.rows.len()
+    if n == 0 || s.view != View.Open && !shows_monitor(s) || !s.rows.any(|r| app_of(r) is .Some(_)) { return out }
+    let seats = window_at(list_lay(s), s.slide.at, 1.0).seats
+    if seats.len() == 0 { return out }
+    for seat in seats { if app_of(s.rows[seat.i]) is .Some(a) { out.push(a) } }
+    let (first, last) = (seats[0].i, seats[seats.len() - 1].i)
+    for d in 1..std.num.min<u64>(ahead, n - 1) + 1 {
+        for i in [(last + d) % n, (first + n - d) % n] {
+            if app_of(s.rows[i]) is .Some(a) && !out.contains(a) { out.push(a) }
+        }
+    }
+    out
+}
+
+/// Lets go of the oldest picture that is neither near nor in the list a closed Muỗi opens with. False when there is none.
+fn make_app_room(mut s: State, near: Vec<u64>, icons: Vec<u64>) -> bool {
+    if s.app_pictures.held.len() < APP_PICTURES { return true }
+    let kept = icons[0..std.num.min<u64>(icons.len(), ICONS_PER_TURN)].to_vec()
+    let .Some(at) = s.app_pictures.held.find_index(|a| !near.contains(a) && !kept.contains(a)) else { return false }
+    let old = s.app_pictures.held.remove(at) catch { std.NotFound => return false }
+    drop_app_picture(mut s, old)
+    true
+}
+
+fn drop_app_picture(mut s: State, a: u64) {
+    loosen(mut s, s.apps[a].dither)
+    s.apps[a].dither = ui.ImageId.none()
+    s.apps[a].drawn = 0
+}
+
+fn let_go_gone_apps(mut s: State) {
+    for a in s.app_pictures.held { if s.apps[a].gone { drop_app_picture(mut s, a) } }
+    let kept: Vec<u64> = []
+    for a in s.app_pictures.held { if !s.apps[a].gone { kept.push(a) } }
+    s.app_pictures.held = move kept
+}
+
+/// The app to draw next: one near the rows in sight, else the next of `icons`.
+fn next_app_picture(s: State, near: Vec<u64>, icons: Vec<u64>, mut next: u64) -> Option<u64> {
+    for a in near { if s.apps[a].drawn != s.app_pictures.look { return .Some(a) } }
+    let all = std.num.min<u64>(icons.len(), APP_PICTURES)
+    while wants_icons(s, next, all) {
+        let a = icons[next]
+        if s.apps[a].drawn != s.app_pictures.look && !s.apps[a].gone { return .Some(a) }
+        next += 1
+    }
+    .None
+}
+
+/// Draws a few pictures. Returns the milliseconds until it should run again.
+fn run_app_pictures(mut s: State, mut r: ui.app.Runner<Win, Msg>, icons: Vec<u64>, mut next: u64, px: u64, now: u64) -> u64 needs { Mac, ui.WindowHost } {
+    if now < s.picture_retry { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let free = wants_icons(s, ICONS_PER_TURN, ICONS_PER_TURN + 1)
+    let near = apps_near(s, if free { APPS_AHEAD } else { 0 })
+    if !free { near.truncate(ICONS_PER_TURN) }
+    for _ in 0..ICON_BATCH {
+        let .Some(a) = next_app_picture(s, near, icons, mut next) else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+        let rgba = icon_rgba(s.apps[a].path, px)
+        if !hang_app_picture(mut s, mut r, a, near, icons, if rgba.len() == 0 { [] } else { list_icon_pixels(move rgba, px, paint(s), s.taste.icon_colour) }, px) {
+            s.picture_retry = now + PICTURE_RETRY
+            return ui.app.DEFAULT_IDLE_WAIT_MS
+        }
+        r.invalidate(Win.Panel)
+    }
+    4
+}
+
+/// False when the window took no picture. An app that macOS has no icon for counts as drawn.
+fn hang_app_picture(mut s: State, mut r: ui.app.Runner<Win, Msg>, a: u64, near: Vec<u64>, icons: Vec<u64>, rgba: Vec<u8>, px: u64) -> bool needs { ui.WindowHost } {
+    if rgba.len() == 0 { s.apps[a].drawn = s.app_pictures.look; return true }
+    if s.app_pictures.held.find_index(|h| h == a) is .Some(at) { let _ = s.app_pictures.held.remove(at) catch { std.NotFound => 0 } } else if !make_app_room(mut s, near, icons) { return false }
+    release(mut r, s.apps[a].dither)
+    s.apps[a].dither = upload(mut r, rgba, px)
+    if s.apps[a].dither.is_none() { s.apps[a].drawn = 0; return false }
+    s.apps[a].drawn = s.app_pictures.look
+    s.app_pictures.held.push(a)
+    true
+}

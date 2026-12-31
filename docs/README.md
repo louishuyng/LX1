@@ -6,6 +6,7 @@
 | Select a row or run an action | [The list and its keys](list.md) |
 | Find a file by name | [Find a file](files.md) |
 | Check which app is busy | [Monitor and force quit](monitor.md) |
+| See what fills the disk and clear it | [Storage](storage.md) |
 | Paste a saved clip | [Paste an earlier copy](clipboard.md) |
 | Float a note | [Notes](notes.md) |
 | Review a rewrite | [Improve text](improve.md) |
@@ -15,7 +16,7 @@
 | Open a site or a file by a name I choose | [Quick links](quick-links.md) |
 | Paste a text I use often | [Snippets](snippets.md) |
 | Work out a sum or convert a unit | [Calculator](calculator.md) |
-| Lock the screen, sleep or empty the Trash | [System commands](system-commands.md) |
+| Choose a network or audio device, keep the Mac awake or eject a disk | [System commands](system-commands.md) |
 | Paste an emoji or a symbol | [Emoji and symbols](emoji.md) |
 | Change the background, theme or sound | [Look and sound](look-and-sound.md) |
 | Change a shortcut or turn off a feature | [Settings](settings.md) |

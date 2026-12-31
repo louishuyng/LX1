@@ -1,0 +1,480 @@
+/// Measures a folder on the disk: sizes, dates and names, never what is in a file. It follows no link, stays on one
+/// disk and opens nothing that iCloud would have to fetch first.
+namespace muoi
+
+/// The parts of the disk that the first screen shows, in the order they are measured.
+@derive(Copy, Eq) pub enum DiskPlace { Logs, Caches, Developer, Downloads, Papers, Media, Apps, Kept, Drives }
+
+shareable extern service DiskSys {
+    /// Name, kind, date and size of everything in one folder, a chunk at a time.
+    fn list(fd: i32, @ptr wants: [u32], @ptr mut out: [u8], size: u64, options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
+    /// How large a disk is and what is free on it. `path` ends in 0.
+    fn room(@ptr path: [u8], @ptr mut out: [u8]) -> i32 = "statvfs"
+    /// Whether this thread may fetch what is only in iCloud.
+    fn policy(kind: i32, scope: i32, value: i32) -> i32 = "setiopolicy_np"
+}
+
+/// `struct attrlist` of `sys/attr.h`: error, name, disk, kind, date, flags and number of each; whether a folder is the
+/// start of another disk; links and size on the disk of each file.
+const DISK_WANTS: [u32; 6] = [5u32, 0x8000_0000u32 | 0x2000_0000u32 | 0x0204_040bu32, 0u32, 4u32, 5u32, 0u32]
+const KIND_FILE: u32 = 1u32
+const KIND_FOLDER: u32 = 2u32
+/// The file or folder is only in iCloud.
+const FAR_AWAY: u32 = 0x4000_0000u32
+/// When the panel hears first of what was found, and how often after that.
+const DISK_FIRST_NS: u64 = 50_000_000
+const DISK_SAYS_NS: u64 = 200_000_000
+/// Between two looks at what the panel asks, and at what is done.
+const DISK_STEP_NS: u64 = 5_000_000
+
+/// What is known about a part of the disk before it is read.
+@derive(Copy, Eq) pub enum DiskRule { Own, Hidden, Caches, Logs, Developer, Apps, Kept }
+
+/// A folder to measure. `loose`: only the files right in it, as each folder there is measured by itself. `guarded`: macOS
+/// asks the user before anyone looks in. `shut`: without Full Disk Access it is left alone.
+pub struct DiskRoot { path: str, rule: DiskRule = DiskRule.Own, skip: Vec<str> = [], loose: bool = false, dots: bool = false, place: DiskPlace = DiskPlace.Papers, guarded: bool = false, shut: bool = false, kind: DiskKind = DiskKind.Plain }
+
+pub enum DiskAsk {
+    /// Everything that Muỗi may look at, Home first.
+    Scan { serial: u64, home: str }
+    /// Only this once more, each part of a root of the scan with that number.
+    Again { serial: u64, parts: Vec<(u64, DiskRoot)>, full: bool }
+    /// The clean-up needs the disk. The scan goes on where it was after it.
+    Pause
+    Resume
+    Stop
+    /// How full the disk is.
+    Space { home: str }
+}
+
+/// `root`: its place in the list of `Planned`.
+pub enum DiskNews {
+    /// `today`: days since 1970. `full`: macOS gave Full Disk Access.
+    Space { total: u64, free: u64, today: u16, full: bool }
+    Planned { serial: u64, roots: Vec<DiskRoot> }
+    /// The top of each root that is still read, as it is now.
+    Reading { serial: u64, trees: Vec<(u64, DiskTree)>, near: str }
+    /// `lost`: the folder is not there any more, such as on a drive that was removed. `shut`: macOS or its owner said no.
+    Read { serial: u64, root: u64, tree: DiskTree, lost: bool, shut: bool }
+    /// What is at `path` in that root now, or nothing.
+    Again { serial: u64, root: u64, path: str, tree: Option<DiskTree> }
+    Over { serial: u64, stopped: bool }
+}
+
+/// Endings and what they are.
+const DISK_ENDINGS: Vec<(DiskKind, Vec<str>)> = [
+    (DiskKind.Picture, [".jpg", ".jpeg", ".png", ".heic", ".gif", ".psd", ".tif", ".tiff", ".raw", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".webp", ".svg", ".ai", ".photoslibrary", ".aplibrary"]),
+    (DiskKind.Film, [".mov", ".mp4", ".m4v", ".mkv", ".avi", ".webm", ".mp3", ".m4a", ".wav", ".aif", ".aiff", ".flac", ".band", ".logicx", ".fcpbundle", ".imovielibrary", ".musiclibrary", ".tvlibrary"]),
+    (DiskKind.Installer, [".dmg", ".pkg", ".xip", ".iso"]),
+    (DiskKind.Archive, [".zip", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".7z", ".rar", ".zst"]),
+    (DiskKind.Paper, [".pdf", ".doc", ".docx", ".pages", ".xls", ".xlsx", ".numbers", ".ppt", ".pptx", ".key", ".txt", ".md", ".rtf", ".rtfd", ".csv", ".epub"]),
+    (DiskKind.App, [".app"]),
+    (DiskKind.Code, [".js", ".ts", ".rs", ".swift", ".py", ".go", ".c", ".h", ".java", ".rb", ".xcodeproj", ".xcworkspace"]),
+]
+
+fn lower_ending(name: [u8]) -> str {
+    let dot = name.len
+    for i in 1..name.len { if name[i] == 46u8 { dot = i } }
+    if dot == name.len || name.len - dot > 16 { return "" }
+    let out: Vec<u8> = []
+    for b in name[dot..name.len] { out.push(if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }) }
+    std.text.from_utf8_lossy(out)
+}
+
+fn kind_by_ending(name: [u8]) -> DiskKind {
+    let end = lower_ending(name)
+    if end.len() == 0 { return DiskKind.Plain }
+    for (kind, ends) in DISK_ENDINGS { if ends.contains(end) { return kind } }
+    DiskKind.Plain
+}
+
+/// Whether what is in a folder of this kind comes back by itself, so nothing in it is the user's own work.
+fn comes_back(kind: DiskKind) -> bool { kind == DiskKind.Build || kind == DiskKind.Package || kind == DiskKind.Cache || kind == DiskKind.Log }
+
+/// The history of a project. Losing it cannot be undone from anywhere on this Mac.
+const HISTORIES: Vec<str> = [".git", ".hg", ".svn", ".jj"]
+/// Libraries that an app keeps, whose items are deleted in that app. macOS asks before anyone looks in.
+const LIBRARIES: Vec<str> = [".photoslibrary", ".aplibrary", ".musiclibrary", ".tvlibrary"]
+/// The folders in which Music and TV keep what the user bought or copied from a disc, here or where they were moved to.
+fn keeps_media(path: str, name: str) -> bool {
+    name == "Media.localized" || name == "iTunes Media" || name == "iTunes Music" || path.ends_with("/Music") && (name == "Music" || name == "iTunes") || path.ends_with("/Movies") && name == "TV"
+}
+
+/// What Music and TV put into the folder of their files, also into one that the user gave a name of its own.
+const MEDIA_SIGNS: Vec<str> = ["Automatically Add to Music.localized", "Automatically Add to TV.localized", "Automatically Add to iTunes.localized", "Automatically Add to iTunes"]
+
+/// The files that pnpm shares between projects.
+const PNPM_STORES: Vec<str> = ["/Library/pnpm", "/.pnpm-store", "/.local/share/pnpm"]
+
+/// What the folder `name` in the folder at `path` is, and what may happen to it. `beside`: the files that stand next to it.
+fn folder_rule(rule: DiskRule, up: DiskKind, path: str, name: str, beside: (bool, bool)) -> (DiskKind, u16) {
+    if up == DiskKind.Device || comes_back(up) { return (up, 0u16) }
+    if HISTORIES.contains(name) { return (DiskKind.Code, IS_LOCKED) }
+    let own = kind_by_ending(std.bytes.of_str(name))
+    let lib = LIBRARIES.any(|l| name.ends_with(l))
+    match rule {
+        .Apps => (DiskKind.App, IS_LOCKED)
+        .Kept => (DiskKind.Plain, IS_LOCKED)
+        .Logs => (DiskKind.Log, 0u16)
+        .Caches => (if name == "Homebrew" { DiskKind.Package } else { DiskKind.Cache }, 0u16)
+        .Hidden => if name == "_cacache" && path.ends_with("/.npm") || name == "registry" && path.ends_with("/.cargo") { (DiskKind.Package, 0u16) } else if name == ".npm" || name == ".cargo" { (DiskKind.Code, IS_HELD) } else { (DiskKind.Code, IS_LOCKED) }
+        .Developer => {
+            if name == "DerivedData" || name == "Xcode" || name == "CoreSimulator" || name.ends_with(" DeviceSupport") { return (DiskKind.Code, IS_HELD) }
+            if path.ends_with("/Xcode/DerivedData") { (DiskKind.Build, 0u16) } else if path.ends_with(" DeviceSupport") || path.ends_with("/CoreSimulator") { (DiskKind.Device, 0u16) } else { (DiskKind.Code, 0u16) }
+        }
+        .Own => {
+            if lib { return (own, IS_LOCKED) }
+            if keeps_media(path, name) { return (DiskKind.Film, IS_LOCKED) }
+            let (node, rust) = beside
+            if node && name == "node_modules" || rust && name == "target" { (DiskKind.Build, 0u16) } else if node && name == "dist" { (DiskKind.Dist, 0u16) } else { (own, 0u16) }
+        }
+    }
+}
+
+/// What in the Library of a user belongs to apps that did not ask to share it, or to iCloud.
+const ASKS_IN_LIBRARY: Vec<str> = ["Containers", "Group Containers", "Daemon Containers", "Mobile Documents", "CloudStorage", "Calendars", "Reminders", "Mail", "Messages", "Photos"]
+const ASKS_IN_SUPPORT: Vec<str> = ["AddressBook", "MobileSync"]
+
+/// macOS asks about these before anyone looks in, so without Full Disk Access Muỗi leaves them alone.
+fn asks_first(rule: DiskRule, path: str, name: str) -> bool {
+    LIBRARIES.any(|l| name.ends_with(l)) || is_library(std.bytes.of_str(path), std.bytes.of_str(name)) || rule == DiskRule.Kept && (path != "/Library" && path.ends_with("/Library") && ASKS_IN_LIBRARY.contains(name) || path.ends_with("/Library/Application Support") && ASKS_IN_SUPPORT.contains(name))
+}
+
+fn disk_file_kind(rule: DiskRule, up: DiskKind, name: [u8]) -> DiskKind {
+    if comes_back(up) || up == DiskKind.Device { return up }
+    match rule { .Caches => DiskKind.Cache, .Logs => DiskKind.Log, _ => kind_by_ending(name) }
+}
+
+fn is_off(path: [u8], disk: u32) -> bool needs { std.os.Libc } {
+    let st = std.os.lstat_bytes(path) catch { std.os.Errno { .. } => return true }
+    std.sys.stat_dev(st).to_u32() != disk
+}
+
+/// Asks macOS for each guarded folder, one after the other, so that no thread of a scan waits for the user. `true`: it
+/// may be read.
+fn ask_doors(asks: std.sync.Channel<str>, said: std.sync.Sink<(str, bool)>) needs { DiskSys, DiskDoor, std.os.Libc } {
+    let few = Vec.filled<u8>(DISK_CHUNK, 0u8)
+    loop {
+        let path = asks.recv() catch { std.sync.ChannelClosed => break }
+        let open = try {
+            let dir = std.os.DirFd.from_raw(DiskDoor.open(path, path)?)
+            let n = try { DiskSys.list(dir.raw_fd(), DISK_WANTS, mut few, DISK_CHUNK, 32)? } catch { std.os.Errno { .. } => -1i32 }
+            dir.close_quiet()
+            n >= 0i32
+        } catch { std.os.Errno { .. } => false }
+        let _ = said.send((path, open))
+    }
+}
+
+/// The first folder of root `r`, and whether it can be read now.
+fn start_root(mut t: DiskTable, r: u64, root: DiskRoot, full: bool) -> bool needs { std.os.Libc } {
+    let bytes: [u8] = std.bytes.of_str(root.path)
+    let slot = add_slot(mut t, DiskSlot { id: path_id(root.path), root: r.to_u16(), mark: IS_FOLDER | IS_HELD, kind: root.kind, whole: root.kind != DiskKind.Plain && BUNDLES.any(|x| root.path.ends_with(x)) }, bytes)
+    t.roots[r].slot = slot
+    if root.shut && !full { shut_slot(mut t, slot, .Access); close_slot(mut t, slot); return false }
+    let st = std.os.lstat_bytes(bytes) catch { std.os.Errno { .. } => { close_slot(mut t, slot); return false } }
+    t.roots[r].disk = std.sys.stat_dev(st).to_u32()
+    if root.guarded && !full { t.roots[r].waits = true; return false }
+    t.roots[r].jobs.push(DiskJob { slot, path: root.path.clone() })
+    true
+}
+
+/// Measures the roots with that many threads of the crew. Each root is told as soon as it is done, so its place can be
+/// used at once. Returns what was asked meanwhile and is for later. It waits for no thread that is kept in a folder.
+fn scan_disk(serial: u64, roots: Vec<DiskRoot>, full: bool, crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>, workers: u64, far: u32, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, door: std.sync.Sink<str>, opened: std.sync.Channel<(str, bool)>) -> Vec<DiskAsk> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock } {
+    let t = new_disk_table(roots.len())
+    let jobs: u64 = 0
+    for r in 0..roots.len() { if start_root(mut t, r, roots[r], full) { jobs += 1 } else if t.roots[r].waits { let _ = door.send(roots[r].path.clone()) } }
+    let gate = DiskGate { roots: roots.clone(), full, far, jobs: std.sync.Semaphore.new(jobs), hands: std.sync.Atomic.new<u64>(0), paused: std.sync.Atomic.new(false), stopped: std.sync.Atomic.new(false) }
+    let pool = DiskPool { table: std.sync.Shared.new_mutex(move t), gate: std.sync.Shared.new(move gate) }
+    busy.with { b => { let _ = b.fetch_add(workers, .AcqRel) } }
+    for _ in 0..workers {
+        match crew.send(pool.share()) {
+            .Ok(_) => {},
+            .Err(.Closed { item }) => DiskPool.release(move item),
+            .Err(.Full { item }) => DiskPool.release(move item),
+        }
+    }
+    let later = pool.gate.with { g => lead_scan(serial, pool, g, roots, asks, news, opened) }
+    pool.finish(workers)
+    later
+}
+
+/// Goes between the panel and the threads that read, until all is told or the panel says stop.
+fn lead_scan(serial: u64, pool: DiskPool, g: DiskGate, roots: Vec<DiskRoot>, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, opened: std.sync.Channel<(str, bool)>) -> Vec<DiskAsk> needs { DiskSys, std.os.Libc, std.sys.Clock } {
+    let (later, waiting): (Vec<DiskAsk>, Vec<DiskNews>) = ([], [])
+    let says = std.sys.Clock.now() + DISK_FIRST_NS
+    loop {
+        match asks.recv_timeout(DISK_STEP_NS) {
+            .Ok(ask) => match move ask {
+                .Pause => g.paused.store(true, .Release)
+                .Resume => g.paused.store(false, .Release)
+                .Stop => { let _ = news.send(.Over { serial, stopped: true }); return later }
+                // While a part is measured again nobody hears these words but the one who asked for the part.
+                .Space { home } => if serial == 0 { later.push(.Space { home }) } else { tell_space(home, news) }
+                .Again { serial: n, parts, full } => later.push(.Again { serial: n, parts, full })
+                // The panel stops a scan before it asks for the next, so this is while a part is measured again. It goes first.
+                .Scan { serial: n, home } => { later.push(.Scan { serial: n, home }); let _ = news.send(.Over { serial, stopped: true }); return later }
+            }
+            .Err(_) => if asks.is_closed() { return later }
+        }
+        while opened.try_recv() is .Ok(said) {
+            let (path, may) = said
+            for r in 0..roots.len() {
+                if roots[r].path != path { continue }
+                let job = pool.table.with_mutex { mut t => {
+                    if !t.roots[r].waits { return false }
+                    t.roots[r].waits = false
+                    let slot = t.roots[r].slot
+                    if may { t.roots[r].jobs.push(DiskJob { slot, path: path.clone() }) } else { shut_slot(mut t, slot, .Denied); close_slot(mut t, slot) }
+                    may
+                } }
+                if job { g.jobs.release(1) }
+            }
+        }
+        let (ready, left) = pool.table.with_mutex { mut t => (ready_roots(t), t.left) }
+        for r in ready {
+            let (part, floor, unread, projects, disk, slot) = pool.table.with_mutex { mut t => { let slot = t.slots[t.roots[r].slot.to_u64()]; let x = (take_root(mut t, r), t.floor, t.roots[r].unread, t.roots[r].projects, t.roots[r].disk, slot); x } }
+            let tree = part_tree(part, floor, unread, projects)
+            // A drive that was pulled out ends the reading early, and half of a folder looks like all of it.
+            waiting.push(.Read { serial, root: r, tree: move tree, lost: is_off(std.bytes.of_str(roots[r].path), disk) && !(roots[r].shut && slot.mark & IS_CLOSED != 0u16), shut: slot.mark & IS_CLOSED != 0u16 })
+        }
+        while waiting.len() > 0 {
+            let first = waiting.remove(0) catch { std.NotFound { .. } => break }
+            if news.try_send(move first) is .Err(e) { match move e { .Full { item } => waiting.insert(0, move item) catch { std.NotFound { .. } => return later }, .Closed { .. } => return later }; break }
+        }
+        if left == 0 && ready.len() == 0 && waiting.len() == 0 { let _ = news.send(.Over { serial, stopped: false }); return later }
+        let now = std.sys.Clock.now()
+        if now < says || waiting.len() > 0 { continue }
+        says = now + DISK_SAYS_NS
+        let (parts, floor, near) = pool.table.with_mutex { mut t => (peek_roots(t), t.floor, near_in(t)) }
+        let trees: Vec<(u64, DiskTree)> = []
+        for (r, part) in move parts { let (unread, projects) = pool.table.with_mutex { mut t => (t.roots[r].unread, t.roots[r].projects) }; trees.push((r, part_tree(part, floor, unread, projects))) }
+        let _ = news.try_send(.Reading { serial, trees: move trees, near })
+    }
+    later
+}
+
+/// One of the folders that are read about now.
+fn near_in(t: DiskTable) -> str { for x in t.roots { if x.jobs.len() > 0 { return x.jobs[x.jobs.len() - 1].path.clone() } }; "" }
+
+/// Measures one part of a root again, by itself. Nothing when it is gone. `later`: what was asked meanwhile. `whole`:
+/// whether it came to its end.
+fn scan_again(root: DiskRoot, full: bool, crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>, asks: std.sync.Channel<DiskAsk>, mut later: Vec<DiskAsk>) -> (Option<DiskTree>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock } {
+    if !is_plain_folder(root.path) { return (.None, true) }
+    let news = std.sync.Channel.unbounded<DiskNews>()
+    let doors = std.sync.Channel.unbounded<str>()
+    let opened = std.sync.Channel.unbounded<(str, bool)>()
+    let (tell, door) = (news.sink(), doors.sink())
+    for a in scan_disk(0, [DiskRoot { path: root.path.clone(), rule: root.rule, kind: root.kind }], full, crew, busy, 2, FAR_AWAY, asks, tell, door, opened) { later.push(a.clone()) }
+    let (found, whole): (Option<DiskTree>, bool) = (.None, false)
+    while news.try_recv() is .Ok(n) { match move n { .Read { tree, lost, .. } => { whole = true; if !lost { found = .Some(move tree) } }, _ => {} } }
+    tell.release(); door.release(); news.release(); doors.release(); opened.release()
+    (move found, whole)
+}
+
+/// Makes files with invented content: a path below `root`, and after `=` its size in KB.
+fn put_disk(root: str, list: Vec<str>) needs { std.sys.Fs } {
+    std.sys.Fs.create_dir(root) catch { std.sys.IoError { .. } => {} }
+    for e in list {
+        let parts = std.text.split(e, "=")
+        let steps = std.text.split(parts[0], "/")
+        let dir = root.clone()
+        for k in 1..steps.len() { dir = "$dir/${steps[k - 1]}"; std.sys.Fs.create_dir(dir) catch { std.sys.IoError { .. } => {} } }
+        // Bytes that no disk can leave out.
+        let body: Vec<u8> = []
+        for i in 0..(std.num.parse_i64(parts[1]) ?? 0).to_u64() * 1024 { body.push((i * 7 % 251).to_u8()) }
+        std.sys.Fs.write_atomic("$root/${parts[0]}", body) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+fn test_place(name: str) -> str needs { std.sys.Env, std.sys.Clock } { "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-$name-${std.sys.Clock.now()}" }
+
+/// A scan with a crew of its own, which is let go after it.
+fn scan_alone(serial: u64, roots: Vec<DiskRoot>, full: bool, workers: u64, far: u32, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, door: std.sync.Sink<str>, opened: std.sync.Channel<(str, bool)>) -> Vec<DiskAsk> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    let (crew, busy) = (std.sync.Channel.unbounded<DiskPool>(), std.sync.Shared.new(std.sync.Atomic.new<u64>(0)))
+    let later = std.tasks.run_workers(workers + 1, |k| -> Vec<DiskAsk> {
+        if k > 0 { read_on(crew, busy); return [] }
+        let rest = scan_disk(serial, roots, full, crew, busy, workers, far, asks, news, door, opened)
+        crew.close()
+        rest
+    })
+    crew.close_drain { move p => p.release() }; busy.release()
+    later.remove(0) catch { std.NotFound { .. } => [] }
+}
+
+/// What a scan of `roots` with that many threads tells, with the trees in the order of the roots.
+fn test_scan_with(roots: Vec<DiskRoot>, workers: u64, far: u32, move first: Vec<DiskAsk>) -> (Vec<DiskTree>, Vec<bool>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    let asks = std.sync.Channel.new<DiskAsk>(8)
+    let news = std.sync.Channel.unbounded<DiskNews>()
+    let (doors, opened) = (std.sync.Channel.new<str>(8), std.sync.Channel.new<(str, bool)>(8))
+    let (ask, tell, door) = (asks.sink(), news.sink(), doors.sink())
+    for a in move first { let _ = ask.send(move a) }
+    let _ = scan_alone(1, roots, false, workers, far, asks, tell, door, opened)
+    let (trees, lost, stopped): (Vec<DiskTree>, Vec<bool>, bool) = ([], [], false)
+    for _ in roots { trees.push(new_disk_tree("", 0u16, DISK_FLOOR)); lost.push(false) }
+    let told: u64 = 0
+    while news.try_recv() is .Ok(n) { match move n { .Read { root, tree, lost: off, .. } => { trees[root] = move tree; lost[root] = off; told += 1 }, .Over { stopped: s, .. } => stopped = s, _ => {} } }
+    if told == 0 { trees = []; lost = [] }
+    ask.release(); tell.release(); door.release(); asks.release(); news.release(); doors.release(); opened.release()
+    (move trees, move lost, stopped)
+}
+
+fn test_scan(roots: Vec<DiskRoot>, move first: Vec<DiskAsk>) -> (Vec<DiskTree>, Vec<bool>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks } { test_scan_with(roots, 4, FAR_AWAY, move first) }
+
+test "a scan counts what a folder takes on the disk, each file once, and follows no link" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("scan")
+        put_disk(made, ["in/film.mov=2048", "in/shop/package.json=1", "in/shop/node_modules/next/a.js=1500", "in/shop/.git/objects/pack=1200", "in/plain/node_modules/a=1300", "in/small.txt=3", "far/big.zip=4096"])
+        std.sys.Fs.symlink("$made/far", "$made/in/link") catch { std.sys.IoError { .. } => {} }
+        let _ = std.sys.FsSys.link("$made/in/film.mov", "$made/in/shop/same.mov") catch { std.os.Errno { .. } => 0i32 }
+        let (trees, lost, stopped) = test_scan([DiskRoot { path: "$made/in" }], [])
+        let t = trees[0].clone()
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        assert !stopped && lost == [false] && t.unread.all() == 0
+        let kb = t.bytes[0] / 1024
+        assert kb >= 2048 + 1 + 1500 + 1200 + 1300 + 3 && kb < 6052 + 80
+        assert t.files[0] == 8u32
+        // The same file has two names here and is counted under one of them.
+        assert t.kind[node_called(t, "film.mov")] == DiskKind.Film && node_called(t, "same.mov") == 9999 && node_called(t, "far") == 9999
+        let parts = node_called(t, "node_modules")
+        let projects: Vec<bool> = []
+        for i in 0..nodes(t) { if node_name(t, i) == "node_modules" { projects.push(t.kind[i] == DiskKind.Build) } }
+        assert projects.len() == 2 && projects.contains(true) && projects.contains(false) && parts < 9999
+        assert has(t, node_called(t, ".git"), IS_LOCKED) && has(t, node_called(t, "shop"), IS_HELD) && !has(t, node_called(t, "plain"), IS_HELD)
+        assert t.day[0] > 20000u16
+    }
+}
+
+test "a scan leaves out what it is told to, stops when asked and goes on after a pause" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("ask")
+        put_disk(made, ["Downloads/a.zip=1100", "code/b.zip=1200", "c.zip=1300"])
+        let (all, _, _) = test_scan([DiskRoot { path: made.clone(), skip: ["Downloads"] }, DiskRoot { path: made.clone(), loose: true }], [DiskAsk.Pause, DiskAsk.Resume])
+        assert node_names(all[0], node_children(all[0], 0)) == "c.zip code" && node_names(all[1], node_children(all[1], 0)) == "c.zip"
+        let (none, _, stopped) = test_scan([DiskRoot { path: made.clone() }], [DiskAsk.Stop])
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        assert none.len() == 0 && stopped
+        let (gone, lost, _) = test_scan([DiskRoot { path: made }], [])
+        assert lost == [true] && gone[0].bytes[0] == 0
+    }
+}
+
+test "what macOS keeps closed is counted as closed, and holds the folder around it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("shut")
+        put_disk(made, ["open/a.zip=1100", "open/kept/b.zip=1100", "Photos Library.photoslibrary/c=1100"])
+        let kept = std.os.DirFd.open_dir_nofollow("$made/open/kept")?
+        std.os.fchmod(kept.raw_fd(), 0u32) catch { std.os.Errno { .. } => {} }
+        let (trees, _, _) = test_scan([DiskRoot { path: made.clone() }], [])
+        let t = trees[0].clone()
+        std.os.fchmod(kept.raw_fd(), 0o700) catch { std.os.Errno { .. } => {} }
+        kept.close_quiet()
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        assert t.unread.access + t.unread.denied == 2 && t.bytes[0] / 1024 < 1200
+        let open = node_called(t, "open")
+        assert has(t, open, IS_HELD)
+        tick_node(mut t, open)
+        assert node_names(t, ticked_nodes(t)) == "a.zip"
+    }
+}
+
+test "the libraries of Music and TV stay, wherever they were moved to" {
+    let none = (false, false)
+    for (path, name) in [("/Users/a/Music", "Music"), ("/Users/a/Music", "iTunes"), ("/Users/a/Movies", "TV"), ("/Volumes/Films/Mine", "Media.localized"), ("/Volumes/Films", "iTunes Media"), ("/Volumes/Films", "iTunes Music")] {
+        let (_, mark) = folder_rule(DiskRule.Own, DiskKind.Plain, path, name, none)
+        assert mark == IS_LOCKED
+    }
+    for (path, name) in [("/Users/a/Music", "Demos"), ("/Users/a/Movies", "Music"), ("/Users/a/Code/TV", "Music")] {
+        assert folder_rule(DiskRule.Own, DiskKind.Plain, path, name, none) == (DiskKind.Plain, 0u16)
+    }
+    assert root_at("/Users/a/Music", "/Users/a").rule == DiskRule.Own && root_at("/Volumes/Films/Media.localized", "/Users/a").rule == DiskRule.Kept
+}
+
+test "a media folder with a name of its own stays, with what is in it and what is around it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("media")
+        let list: Vec<str> = []
+        for sign in MEDIA_SIGNS { list.push("box/$sign songs/$sign/x=1"); list.push("box/$sign songs/Band/song.m4a=1500") }
+        list.push("plain/Automatically Add to Nothing/x=1"); list.push("plain/film.mov=1500")
+        put_disk(made, list)
+        let (trees, _, _) = test_scan([DiskRoot { path: made.clone() }], [])
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        let t = trees[0].clone()
+        for sign in MEDIA_SIGNS { assert has(t, node_called(t, "$sign songs"), IS_LOCKED) }
+        assert has(t, node_called(t, "box"), IS_HELD)
+        tick_node(mut t, 0)
+        assert node_names(t, ticked_nodes(t)) == "plain"
+    }
+}
+
+test "a build with a history in it can go, and what is around the build cannot" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("inner")
+        put_disk(made, ["old/shop/package.json=1", "old/shop/node_modules/kit/.git/pack=1500", "old/plan.pdf=1500", "tree/shop/package.json=1", "tree/shop/node_modules/kit/.git=1", "tree/shop/node_modules/a.js=1500", "clean/shop/package.json=1", "clean/shop/node_modules/a.js=1500"])
+        let (trees, _, _) = test_scan([DiskRoot { path: made.clone() }], [])
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        let t = trees[0].clone()
+        assert has(t, node_called(t, "old"), IS_HELD) && has(t, node_called(t, "tree"), IS_HELD) && !has(t, node_called(t, "clean"), IS_HELD)
+        for i in 0..nodes(t) { if node_name(t, i) == "node_modules" { assert !has(t, i, IS_HELD | IS_LOCKED) } }
+        tick_node(mut t, 0)
+        let gone = node_names(t, ticked_nodes(t))
+        assert std.text.contains(gone, "clean") && std.text.contains(gone, "plan.pdf") && std.text.split(gone, "node_modules").len() == 3
+    }
+}
+
+test "a folder that holds something only in iCloud does not go as a whole" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("far")
+        put_disk(made, ["trip/film.mov=1500", "trip/away/page=1", "work/deep/film.mov=1500", "work/deep/far.txt=1", "near/film.mov=1500"])
+        // Only iCloud can set its own mark, so another one stands for it here.
+        assert run_tool(["/usr/bin/chflags", "hidden", "$made/trip/away", "$made/work/deep/far.txt"]) is .Some(_)
+        let (trees, _, _) = test_scan_with([DiskRoot { path: made.clone() }], 4, 0x8000u32, [])
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        let t = trees[0].clone()
+        for name in ["trip", "work", "deep"] { assert has(t, node_called(t, name), IS_HELD) }
+        assert !has(t, node_called(t, "near"), IS_HELD) && node_called(t, "away") == 9999
+        tick_node(mut t, 0)
+        assert ticked_nodes(t).len() == 3 && std.text.contains(node_names(t, ticked_nodes(t)), "near")
+    }
+}
+
+test "known folders get their kind, and the folders that must stay are held" {
+    let none = (false, false)
+    assert folder_rule(DiskRule.Caches, DiskKind.Plain, "/Users/a/Library/Caches", "com.example.App", none) == (DiskKind.Cache, 0u16)
+    assert folder_rule(DiskRule.Caches, DiskKind.Plain, "/Users/a/Library/Caches", "Homebrew", none) == (DiskKind.Package, 0u16)
+    assert folder_rule(DiskRule.Hidden, DiskKind.Plain, "/Users/a/.npm", "_cacache", none) == (DiskKind.Package, 0u16)
+    assert folder_rule(DiskRule.Hidden, DiskKind.Plain, "/Users/a", ".npm", none) == (DiskKind.Code, IS_HELD)
+    assert folder_rule(DiskRule.Hidden, DiskKind.Plain, "/Users/a", ".ssh", none) == (DiskKind.Code, IS_LOCKED)
+    assert folder_rule(DiskRule.Developer, DiskKind.Code, "/Users/a/Library/Developer/Xcode", "DerivedData", none) == (DiskKind.Code, IS_HELD)
+    assert folder_rule(DiskRule.Developer, DiskKind.Code, "/Users/a/Library/Developer/Xcode/DerivedData", "Shop-x", none) == (DiskKind.Build, 0u16)
+    assert folder_rule(DiskRule.Developer, DiskKind.Code, "/Users/a/Library/Developer/Xcode/iOS DeviceSupport", "iPhone", none) == (DiskKind.Device, 0u16)
+    assert folder_rule(DiskRule.Own, DiskKind.Plain, "/Users/a/shop", "target", (true, false)) == (DiskKind.Plain, 0u16)
+    // A folder called dist may be written by hand, so it is a suggestion and its history stays.
+    let (dist, _) = folder_rule(DiskRule.Own, DiskKind.Plain, "/Users/a/shop", "dist", (true, false))
+    assert dist != DiskKind.Plain && !comes_back(dist) && folder_rule(DiskRule.Own, dist, "/Users/a/shop/dist", ".git", none) == (DiskKind.Code, IS_LOCKED)
+    assert folder_rule(DiskRule.Own, DiskKind.Plain, "/Users/a/shop", "target", (false, true)) == (DiskKind.Build, 0u16)
+    // A package inside a build folder may carry a history of its own, which the build makes again.
+    assert folder_rule(DiskRule.Own, DiskKind.Build, "/Users/a/shop/node_modules/x", ".git", none) == (DiskKind.Build, 0u16)
+    assert folder_rule(DiskRule.Own, DiskKind.Plain, "/Users/a/shop", ".git", none) == (DiskKind.Code, IS_LOCKED)
+    // Only what is in the folder of logs comes back. A log beside the user's own work may be the only one.
+    assert disk_file_kind(DiskRule.Own, DiskKind.Plain, std.bytes.of_str("results.log")) == DiskKind.Plain
+    assert disk_file_kind(DiskRule.Logs, DiskKind.Plain, std.bytes.of_str("app.log")) == DiskKind.Log
+    assert folder_rule(DiskRule.Apps, DiskKind.Plain, "/Applications", "Example.app", none) == (DiskKind.App, IS_LOCKED)
+}
+
+/// Opt in on a Mac, with a folder in `MUOI_SCAN_ROOT`. Only totals leave it.
+test "disk scan memory" {
+    provide { std.sys.Host, std.os.Libc, DiskSys, DiskDoor.Live, Proc, Ax, std.tasks.PoolTasks } {
+        if std.sys.Env.var("MUOI_SCAN_ROOT") is .Some(path) {
+            let (before, after) = (zeros64(40), zeros64(40))
+            let _ = Proc.usage(Ax.own_pid(), 4i32, mut before)
+            let began = std.sys.Clock.now()
+            let (trees, _, _) = test_scan([DiskRoot { path }], [])
+            let _ = Proc.usage(Ax.own_pid(), 4i32, mut after)
+            let t = trees[0].clone()
+            std.sys.Stdio.eprintln("files ${t.files[0]}, nodes ${nodes(t)}, names ${t.names.len()} bytes, tree ${tree_bytes(t)} bytes, floor ${t.floor}, not read ${t.unread.all()}, on disk ${t.bytes[0] / 1048576} MB, process +${(after[R_FOOTPRINT] - std.num.min<u64>(before[R_FOOTPRINT], after[R_FOOTPRINT])) / 1024} KB, ${(std.sys.Clock.now() - began) / 1_000_000_000} s")
+            assert tree_bytes(t) < DISK_MOST
+        }
+    }
+}

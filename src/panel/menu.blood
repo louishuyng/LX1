@@ -15,7 +15,7 @@ pub struct Menu { language: u64 = 0, open: bool = false, apps: Vec<u64> = [], se
 pub enum Job { None, Run { app: u64, action: Action }, Reveal(str), CopyPath(str), CopyResult(str) }
 
 @derive(Copy, Eq)
-pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult, EmptyTrash, EmojiPaste, EmojiCopy, Bring(BringAction), QuietApp(u64), Translate(u64), Language(u64) }
+pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult, EmptyTrash, EmojiPaste, EmojiCopy, Bring(BringAction), QuietApp(u64), Translate(u64), Language(u64), Disk(DiskMsg), Control(u64, u64) }
 
 /// `live`: the app has a process. Menu bar apps have one without being marked as running.
 fn actions_for(app: App, live: bool, on: Vec<Feature>) -> Vec<Action> {
@@ -32,7 +32,8 @@ fn needs_confirm(a: Action) -> bool { a == Action.ForceQuit || a == Action.Forge
 
 fn action_text(s: State, a: Action, armed: bool) -> str {
     match a {
-        .OpenIt => if selected_snippet(s) is .Some(_) { if s.clip.trusted { "paste" } else { "copy" } } else if holds_fn(s) { "run again" } else if s.rows[s.sel].target is .Function(k) { if s.fns.list[k].fields.len() > 0 { "open" } else { "run" } } else if s.rows[s.sel].target == Target.Ask { "ask" } else if s.rows[s.sel].target is .Offer(_) { offer_deed(s) } else if selected_link(s) is .Some(id) && id >= READY_ID { "add" } else { "open" }
+        .Control(_, i) => control_action_name(s, i)
+        .OpenIt => if system_selected(s) is .Some(row) { control_hint(s, row) } else if selected_snippet(s) is .Some(_) { if s.clip.trusted { "paste" } else { "copy" } } else if holds_fn(s) { "run again" } else if s.rows[s.sel].target is .Function(k) { if s.fns.list[k].fields.len() > 0 { "open" } else { "run" } } else if s.rows[s.sel].target == Target.Ask { "ask" } else if s.rows[s.sel].target is .Offer(_) { offer_deed(s) } else if selected_link(s) is .Some(id) && id >= READY_ID { "add" } else { "open" }
         .Finder => "show in Finder"
         .EmptyTrash => "empty…"
         .CopyPath => "copy path"
@@ -69,6 +70,7 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .UnlearnAll => if armed { "again to reset all" } else { "reset all rankings…" }
         .Language(i) => if i == 0 { if in_settings(s) { "Auto-detect" } else { "Detect language" } } else { s.translate.languages[i - 1].name.clone() }
         .Translate(i) => translation_label(i)
+        .Disk(m) => disk_deed(m)
         .QuietApp(a) => s.apps[a].name.clone()
     }
 }
@@ -114,12 +116,12 @@ fn action_key(a: Action) -> Option<u64> {
         .NewNote => .Some(NEW_NOTE)
         .DropNote => .Some(DELETE_NOTE)
         // ↵ does the first one.
-        .OpenIt | .Paste | .AllowPaste | .Deed(_) | .EmptyTrash | .Bring(_) | .QuietApp(_) | .Translate(_) | .Language(_) => .None
+        .OpenIt | .Paste | .AllowPaste | .Deed(_) | .EmptyTrash | .Bring(_) | .QuietApp(_) | .Translate(_) | .Language(_) | .Disk(_) | .Control(_, _) => .None
     }
 }
 
 /// The keys that do `a`; none for the first action, which is ↵.
-fn chord_of(s: State, a: Action) -> Option<Chord> { if a is .Translate(i) { translate_key(i) } else if a is .Bring(b) { bring_chord(b) } else if a == Action.EmptyTrash { .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true, shift: true } }) } else if a is .Deed(i) { deed_chord(i) } else if action_key(a) is .Some(k) { s.keys[k] } else { .None } }
+fn chord_of(s: State, a: Action) -> Option<Chord> { if a is .Control(_, j) { control_chord(s, j) } else if a is .Translate(i) { translate_key(i) } else if a is .Disk(m) { disk_key(m) } else if a is .Bring(b) { bring_chord(b) } else if a == Action.EmptyTrash { .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true, shift: true } }) } else if a is .Deed(i) { deed_chord(i) } else if action_key(a) is .Some(k) { s.keys[k] } else { .None } }
 
 fn is_live(s: State, a: u64) -> bool { s.apps[a].running || s.view == View.Monitor }
 
@@ -128,12 +130,14 @@ fn can_act(s: State) -> bool { !in_settings(s) && !holds_note(s) && !is_box(s) &
 
 /// What ⌘K offers for the selected row; empty when it offers nothing.
 fn selected_actions(s: State) -> Vec<Action> {
+    if s.controls.page.owner.is_some() { return control_actions(s) }
     if s.menu.apps.len() > 0 {
         let all: Vec<Action> = []
         for a in s.menu.apps { if a < s.apps.len() { all.push(Action.QuietApp(a)) } }
         return all
     }
     if translating(s) { return translation_actions(s.translate) }
+    if shows_disk(s) { let all: Vec<Action> = []; for m in disk_deeds(s) { all.push(Action.Disk(m)) }; return all }
     if uninstall_filter(s) is .Some(_) { return [] }
     if s.view == View.Import { return bring_actions(s) }
     if shows_emoji(s) {
@@ -305,6 +309,11 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
             return
         }
         .Bring(a) => { bring_action(mut s, a); return }
+        .Disk(m) => { let _ = in_disk(mut s, .Disk(m), mut cmds); return }
+        .Control(round, i) => {
+            if round == s.controls.round && control_actions(s).contains(action) { control_pick(mut s, i) }
+            return
+        }
         .CopyResult => { copy_result(mut s, s.sel); return }
         .Deed(i) => { do_action(mut s, i); return }
         .Unlearn | .UnlearnAll => { unlearn(mut s, action == Action.UnlearnAll); return }
@@ -363,18 +372,19 @@ fn loses(msg: Msg) -> bool {
     }
 }
 
-/// Whether a held key counts once here: its repeats could say yes to a question, delete, force quit or run a
-/// function. ↵ always does, because after it another row or page may be there.
+/// A repeat must not confirm, delete, force quit or run a function. A remapped
+/// list shortcut (even ⌃↵) moves instead of performing the action.
 fn needs_press(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
     let counts_once = match key {
-        .Enter => true
+        .Enter => mods == NO_KEYS || s.settings.recording || !list_keys(s).any(|k| k.0 == Chord { key, mods })
         .Char { ch } => if mods.cmd && ch >= 49u32 && ch <= 57u32 {
             let row = (ch - 49u32).to_u64()
             if mods.opt && holds_ext(s) { deed_chord(row) == .Some(Chord { key, mods }) } else {
-                s.links.armed is .Some(_) || s.store.sure.len() > 0 || row < s.rows.len() && (s.rows[row].target is .Function(_) || s.rows[row].target is .Snippet(_))
+                s.links.armed is .Some(_) || s.store.sure.len() > 0 || row < s.rows.len() && (s.rows[row].target is .Function(_) || s.rows[row].target is .Snippet(_) || s.rows[row].target is .Deed(k) && system_deed(DEEDS, k).is_some())
             }
         } else { false }
-        .Backspace => s.settings.armed
+        // A held key must not go from the review on to the clean-up.
+        .Backspace => s.settings.armed || shows_disk(s) && mods.cmd
         .Escape => s.fns.sure || s.snips.form is .Some(f) && f.sure || s.links.form is .Some(form) && form.sure || ext_form(s) is .Some(pane) && pane.sure
         _ => false
     }
@@ -437,6 +447,10 @@ fn review_uninstall(mut s: State, app: u64) {
 fn find_id() -> ui.Id { ui.key("root").child("menuw").child("menu").child("find").child("qwrap").child("q") }
 
 fn menu_title(s: State) -> str {
+    if s.controls.page.owner.is_some() {
+        let page = s.controls.page
+        return if page.sel < page.items.len() { page.items[page.sel].title.clone() } else { page.title.clone() }
+    }
     if translating(s) { return "Translate" }
     if s.menu.apps.len() > 0 { return "Add an app…" }
     if s.view == View.Import { return if s.sel < s.bring.batch.items.len() { s.bring.batch.items[bring_index(s, s.sel)].name.clone() } else { cased(view_word(View.Import)) } }
@@ -513,7 +527,7 @@ fn menu_h(s: State) -> f32 {
     std.num.max<u64>(1, std.num.min<u64>(menu_rows(s).len(), most)).to_f32() * row
 }
 
-fn menu_tools_h(s: State) -> f32 { if s.menu.apps.len() > 0 || s.menu.language != 0 { 0.0 } else { find_row_h(s) } }
+fn menu_tools_h(s: State) -> f32 { if s.controls.page.owner.is_some() || s.menu.apps.len() > 0 || s.menu.language != 0 { 0.0 } else { find_row_h(s) } }
 
 /// The feature that the selected row, or the view without rows, belongs to.
 fn row_feature(s: State) -> Option<Feature> {
@@ -613,7 +627,7 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
     let w = std.num.min<f32>(MENU_W * lk.k, wide - 2.0 * PAD)
     let held = held_keys(s.menu.held)
     let picking = s.menu.language != 0
-    if picking {
+    if picking || s.controls.page.owner.is_some() {
         v.col("dismiss", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(.Escape) }
     }
     let anchor = if picking && in_settings(s) {

@@ -14,6 +14,7 @@ pub struct Settings {
     open: bool = false, front: bool = false, raise: bool = false, w: f32 = 940.0, h: f32 = 690.0
     room: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     tabs: bool = true, finding: bool = false, query: str = "", found: Vec<SettingHit> = [], hit: u64 = 0, hits: Slide = Slide {}
+    expanded: bool = false, command: Option<SystemRow> = .None, announce_fold: bool = false
     then: Option<Item> = .None
 }
 
@@ -30,6 +31,9 @@ fn close_settings(mut s: State) {
     s.settings.recording = false
     s.settings.query = ""
     s.settings.found = []
+    s.settings.command = .None
+    s.settings.expanded = false
+    s.settings.announce_fold = false
     s.settings.open = false
     s.settings.front = false
 }
@@ -59,7 +63,7 @@ pub enum Page { General, Look, Keys, Account, Of(Feature), Store, Ext(u64) }
 pub struct Group { name: str, items: Vec<Item> }
 
 @derive(Copy, Eq)
-pub enum Item { Leader, Caps, Key(u64), Choice(u64), UseSelected, TranslateLanguage(bool), Where(u64), Root(u64), AddRoot, Level, Taste(u64), Account, Usage, ApiKey, Access, Folder, Programs, Version, News, Start, Import, StoreOpen, StoreLook, ExtKey, ExtVersion, ExtAuto, ExtFolder, ExtRemove, FnFolder, FnNew, FnKey(u64), FillIn, Quiet(u64), AddQuiet, Login }
+pub enum Item { Leader, Caps, Key(u64), SystemKey(SystemRow), Choice(u64), UseSelected, TranslateLanguage(bool), Where(u64), Root(u64), AddRoot, Level, Taste(u64), Account, Usage, ApiKey, Access, Folder, Programs, Version, News, Start, Import, StoreOpen, StoreLook, ExtKey, ExtVersion, ExtAuto, ExtFolder, ExtRemove, FnFolder, FnNew, FnKey(u64), FillIn, Quiet(u64), AddQuiet, Login, Notices }
 
 fn settings_id() -> ui.Id { ui.key("root") }
 
@@ -96,8 +100,8 @@ fn key_items(keys: Vec<u64>) -> Vec<Item> {
 fn page_groups(s: State, page: Page) -> Vec<Group> {
     let on = s.features
     match page {
-        .General => [Group { name: "call", items: [Item.Key(OPEN), Item.Leader, Item.Caps] }, Group { name: "sound", items: [Item.Choice(SOUND)] }, Group { name: "macOS", items: [Item.Login, Item.Access] }, Group { name: "Raycast", items: [Item.Import] }, Group { name: "version", items: [Item.Version, Item.Choice(UPDATES), Item.News, Item.Start] }]
-        .Look => [Group { name: "colour", items: [Item.Taste(THEME), Item.Taste(COLOUR_STYLE), Item.Taste(ROW_COLOUR), Item.Taste(BACKGROUND), Item.Taste(GLASS_GLOW)] }, Group { name: "text", items: [Item.Taste(TYPEFACE), Item.Taste(TEXT)] }, Group { name: "window", items: [Item.Taste(STYLE), Item.Taste(WINDOW)] }, Group { name: "icons", items: [Item.Taste(ICON_COLOUR), Item.Taste(ICON_SIZE)] }]
+        .General => [Group { name: "call", items: [Item.Key(OPEN), Item.Leader, Item.Caps] }, Group { name: "sound", items: [Item.Choice(SOUND)] }, Group { name: "macOS", items: [Item.Login, Item.Access, Item.Notices] }, Group { name: "Raycast", items: [Item.Import] }, Group { name: "version", items: [Item.Version, Item.Choice(UPDATES), Item.News, Item.Start] }]
+        .Look => [Group { name: "colour", items: [Item.Taste(THEME), Item.Taste(COLOUR_STYLE), Item.Taste(ROW_COLOUR), Item.Taste(BACKGROUND), Item.Taste(GLASS_GLOW)] }, Group { name: "text", items: [Item.Taste(TYPEFACE), Item.Taste(TEXT)] }, Group { name: "window", items: [Item.Taste(STYLE), Item.Taste(WINDOW), Item.Taste(MASCOT_PLACE), Item.Taste(MASCOT_SIZE)] }, Group { name: "icons", items: [Item.Taste(ICON_COLOUR), Item.Taste(ICON_SIZE)] }]
         .Keys => {
             let far: Vec<u64> = []
             let near: Vec<u64> = [DOWN, UP, COMPLETE, ACTIONS, SETTINGS]
@@ -147,6 +151,7 @@ fn item_label(s: State, page: Page, item: Item) -> str {
         .Leader => "leader key"
         .Caps => "use Caps Lock as ⌥"
         .Key(i) => if key_feature(i) is .Some(f) && feature_keys(f)[0] == i { if page == Page.Keys { feature_name(f) } else { "shortcut" } } else { action_label(i) }
+        .SystemKey(row) => system_row_name(row)
         .Choice(i) => choice_label(i)
         .UseSelected => "Use selected or copied text"
         .TranslateLanguage(source) => if source { "Source" } else { "Target" }
@@ -160,6 +165,7 @@ fn item_label(s: State, page: Page, item: Item) -> str {
         .ApiKey => "API key"
         .Login => "launch at login"
         .Access => "Accessibility"
+        .Notices => "notifications"
         .Folder | .Programs => "folder"
         .Version => "this version"
         .Import => view_word(View.Import)
@@ -184,6 +190,7 @@ fn item_about(s: State, page: Page, item: Item) -> str {
     match item {
         .Leader => "${mods_text(s.leader)}, held with a letter"
         .Caps => "easier to reach, until Muỗi quits"
+        .SystemKey(_) => ""
         .Key(i) => {
             if i == OPEN { return "from any app" }
             let .Some(f) = key_feature(i) else { return "" }
@@ -206,6 +213,7 @@ fn item_about(s: State, page: Page, item: Item) -> str {
         .ApiKey => "for ask, billed by use"
         .Login => "ready as soon as you log in"
         .Access => access_about(s)
+        .Notices => "when work in the background ends"
         .Folder => "Markdown files, yours to keep"
         .Programs => "asks you before one runs, and when it changes"
         .Version => update_about(s)
@@ -258,9 +266,12 @@ fn option_contains(s: State, item: Item, typed: str) -> bool {
             10 => setting_contains("glass glow", typed)
             11 => COLOUR_STYLES.any(|name| setting_contains(name, typed))
             ROW_COLOUR => ROW_COLOURS.any(|name| setting_contains(name, typed))
+            MASCOT_PLACE => MASCOT_PLACES.any(|name| setting_contains(name, typed))
+            MASCOT_SIZE => MASCOT_SIZES.any(|name| setting_contains(name, typed))
             _ => BACKGROUNDS.any(|name| setting_contains(name, typed)) || setting_contains(solid_reason(s.solid_for), typed)
         }
         .Key(i) => if s.keys[i] is .Some(chord) { setting_contains(chord_text(chord, s.leader), typed) } else { setting_contains("none", typed) }
+        .SystemKey(row) => setting_contains("shortcut", typed) || setting_contains(std.text.replace(system_row_name(row), "-", ""), typed) || setting_contains(if system_chord(s, row) is .Some(chord) { chord_text(chord, s.leader) } else { "none" }, typed)
         .Root(k) => setting_contains(spot_name(s.files.roots[k], s.home), typed)
         .Version => setting_contains(s.update.version, typed)
         .Level => setting_contains(level_text(s), typed)
@@ -268,10 +279,20 @@ fn option_contains(s: State, item: Item, typed: str) -> bool {
     }
 }
 
+/// Commands are searchable table rows, not controls in the details pane.
+fn searchable_groups(s: State, page: Page) -> Vec<Group> {
+    let groups = page_groups(s, page)
+    if page != Page.Of(Feature.System) { return groups }
+    let items: Vec<Item> = []
+    for row in system_rows() { items.push(Item.SystemKey(row)) }
+    groups.push(Group { name: "commands", items })
+    groups
+}
+
 fn matching_setting(s: State, page: Page, typed: str) -> Option<u64> {
     let at = 0u64
     let detail: Option<u64> = .None
-    for group in page_groups(s, page) {
+    for group in searchable_groups(s, page) {
         if group.items.len() > 0 && setting_contains(group.name, typed) { return .Some(at) }
         for item in group.items {
             if item == Item.Taste(STYLE) && typed == "compact" { return .Some(at) }
@@ -302,10 +323,12 @@ fn find_settings(s: State, typed: str) -> Vec<SettingHit> {
     let aliases = matching_knobs(s, words)
     for by_label in [true, false] {
         for p in all {
-            for g in page_groups(s, p) {
+            for g in searchable_groups(s, p) {
                 for item in g.items {
                     let labelled = setting_contains(item_label(s, p, item), words) || setting_contains(g.name, words) || item == Item.Taste(STYLE) && words == "compact"
                     let known = labelled || option_contains(s, item, words) || setting_contains(item_about(s, p, item), words) || aliases.any(|k| k.page == p && k.item == .Some(item))
+                    // A command name such as Volume must not displace the existing sound setting.
+                    if item is .SystemKey(_) && aliases.len() > 0 { labelled = false }
                     if labelled == by_label && known { out.push(SettingHit { page: p, item: .Some(item) }) }
                     if out.len() == MOST_HITS { return out }
                 }
@@ -378,7 +401,7 @@ test "settings search finds section titles, explanations and option values witho
         assert s.settings.query == "" && open_page(s) == .Some(Page.General)
         assert open_item(s) == .Some(Item.Choice(SOUND))
     }
-    for (query, i) in [("compact", STYLE), ("solid", BACKGROUND), ("large", WINDOW), ("swamp", THEME), ("espresso", COLOUR_STYLE), ("grayscale", ICON_COLOUR), ("icon size", ICON_SIZE), ("selection colour", ROW_COLOUR)] {
+    for (query, i) in [("compact", STYLE), ("solid", BACKGROUND), ("large", WINDOW), ("swamp", THEME), ("espresso", COLOUR_STYLE), ("grayscale", ICON_COLOUR), ("icon size", ICON_SIZE), ("selection colour", ROW_COLOUR), ("mascot", MASCOT_PLACE), ("in bar", MASCOT_PLACE), ("mascot size", MASCOT_SIZE)] {
         on(mut s, .Query(query.clone()), mut cmds)
         on(mut s, .Open, mut cmds)
         assert open_page(s) == .Some(Page.Look)
@@ -412,6 +435,7 @@ fn translation_settings_open(s: State) -> bool {
 fn open_items(s: State) -> Vec<Item> { if open_page(s) is .Some(page) { page_items(s, page) } else { [] } }
 
 fn open_item(s: State) -> Option<Item> {
+    if s.settings.command is .Some(row) { return .Some(Item.SystemKey(row)) }
     let items = open_items(s)
     if s.settings.pane && s.settings.sel < items.len() { .Some(items[s.settings.sel]) } else { .None }
 }
@@ -447,18 +471,32 @@ fn move_setting(mut s: State, down: bool) {
         } else if tab != TAB_FEATURES && tab != TAB_EXTENSIONS || open_page(s) == .Some(Page.Store) { s.settings.pane = false; s.settings.tabs = true }
         return
     }
-    let rows = table_pages(s)
-    let at = rows.find_index(|i| i == s.settings.page) ?? 0
+    let rows = table_places(s)
+    let at = table_index(s, rows) ?? 0
     s.store.sure = ""
     if down && at + 1 >= rows.len() {
         if tab == TAB_EXTENSIONS { show_store(mut s) }
-    } else if !down && at == 0 { s.settings.tabs = true } else { s.settings.page = rows[if down { at + 1 } else { at - 1 }] }
+    } else if !down && at == 0 { s.settings.tabs = true }
+    else {
+        let next = step(at, down, rows.len())
+        if !s.features.contains(Feature.System) {
+            while rows[next].command.is_some() {
+                let to = step(next, down, rows.len())
+                if next == to { return }
+                next = to
+            }
+        }
+        go_page(mut s, rows[next].page)
+        s.settings.command = rows[next].command
+        reveal_row(mut s.settings.pages, page_lay(s), next)
+    }
 }
 
 /// Opens page `i` with its row of the table selected.
 fn go_page(mut s: State, i: u64) {
     if s.settings.page != i { s.store.sure = "" }
     s.settings.page = i
+    s.settings.command = .None
     s.settings.pane = false
     s.settings.sel = 0
     s.settings.tabs = false
@@ -494,6 +532,7 @@ fn change_setting(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if s.settings.tabs { leave_tabs(mut s); return }
     if open_item(s) is .Some(item) { change_item(mut s, item, mut cmds); return }
     match open_page(s) {
+        .Some(.Of(.System)) => fold_commands(mut s, !s.settings.expanded)
         .Some(.Of(f)) => toggle_feature(mut s, f)
         .Some(.Ext(k)) => flip_ext(mut s, s.ext.list[k].id)
         .Some(_) => enter_page(mut s, true)
@@ -509,6 +548,13 @@ fn change_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
             focus_view(s, mut cmds)
         }
         .Caps => toggle_caps(mut s)
+        .SystemKey(row) => {
+            if !system_enabled(s, row) { return }
+            s.settings.recording = true
+            reveal_setting(mut s)
+            if system_chord(s, row) is .Some(chord) { s.settings.held = chord.mods }
+            focus_view(s, mut cmds)
+        }
         .Login => s.login.ask = if s.login.on { LoginAsk.Off } else { LoginAsk.On }
         .Key(i) => {
             s.settings.recording = true
@@ -550,8 +596,12 @@ fn change_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
         .Quiet(k) => drop_quiet(mut s, k)
         .AddQuiet => choose_quiet(mut s)
         .Access => press_access(mut s)
+        .Notices => s.background.notices.pane = true
     }
 }
+
+/// The room for a Mask on a card of the intro.
+const PICK_ROOM: (f32, f32) = (30.0, 22.0)
 
 fn setup_control(s: State, id: u64, heads: Vec<ui.ImageId>, lk: Look, mut v: ui.View<Msg>) {
     if id == THEME { theme_faces(s, heads, lk, mut v) }
@@ -580,7 +630,7 @@ fn step_taste(mut s: State, i: u64, next: bool, activate: bool) {
         s.taste_changed = true
         return
     }
-    let n = match i { 0 => THEMES.len(), 1 => STYLES.len(), 3 => SIZES.len(), 4 => WINDOWS.len() + 1, 7 => ICON_COLOURS.len(), 8 => ICON_SIZES.len(), 10 => 2, 11 => COLOUR_STYLES.len(), ROW_COLOUR => ROW_COLOURS.len(), _ => BACKGROUNDS.len() }
+    let n = match i { 0 => THEMES.len(), 1 => STYLES.len(), 3 => SIZES.len(), 4 => WINDOWS.len() + 1, 7 => ICON_COLOURS.len(), 8 => ICON_SIZES.len(), 10 => 2, 11 => COLOUR_STYLES.len(), ROW_COLOUR => ROW_COLOURS.len(), MASCOT_PLACE => MASCOT_PLACES.len(), MASCOT_SIZE => MASCOT_SIZES.len(), _ => BACKGROUNDS.len() }
     if i == WINDOW && activate && s.taste.window == CUSTOM_WINDOW { size_launcher(mut s); return }
     let at = taste_at(s.taste, i)
     wear(mut s, i, cycle_value(at, next, n))
@@ -610,6 +660,11 @@ fn sideways(mut s: State, right: bool) {
         return
     }
     if tab_at(s) == TAB_KEYS { change_column(mut s, right); return }
+    if open_page(s) == .Some(Page.Of(.System)) && !s.settings.pane {
+        if right && s.settings.expanded && s.settings.command.is_none() { enter_page(mut s, true) }
+        else if !right || s.settings.command.is_none() { fold_commands(mut s, right) }
+        return
+    }
     if open_item(s) is .Some(.Choice(i)) {
         clear_note(mut s)
         let all = choice_values(i)
@@ -630,6 +685,10 @@ fn sideways(mut s: State, right: bool) {
 }
 
 fn toggle_feature(mut s: State, f: Feature) {
+    if f == Feature.System {
+        if s.shortcuts.system_edit.is_some() { return }
+        s.shortcuts.system_edit = .Some(.Master(s.features.clone()))
+    }
     let on = s.features.contains(f)
     if on { s.features.retain(|x| x != f) } else { s.features.push(f) }
     if f == Feature.Files { s.choices[FILES_ASKED] = ANSWERED }
@@ -645,6 +704,16 @@ fn record(mut s: State, incoming: Chord, mut cmds: ui.Cmds<Msg>) {
     let .Some(chord) = recording_chord(s, incoming) else { return }
     if s.links.form is .Some(_) {
         record_link(mut s, chord)
+        focus_view(s, mut cmds)
+        return
+    }
+    if open_item(s) is .Some(.SystemKey(row)) {
+        s.note = ""
+        if chord != (Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }) && system_chord(s, row) != .Some(chord) {
+            if system_key_refusal(s, chord) is .Some(why) { refuse(mut s, why); return }
+            change_system_key(mut s, row, .Some(chord))
+        }
+        s.settings.recording = false
         focus_view(s, mut cmds)
         return
     }
@@ -691,6 +760,7 @@ fn remember_keys(mut s: State) {
 }
 
 fn give_key(mut s: State, i: u64, chord: Chord) {
+    if system_with(s, chord) is .Some(row) { refuse(mut s, "used by ${system_row_name(row)}"); return }
     if refusal(s.keys, i, chord) is .Some(why) { refuse(mut s, why); return }
     remember_keys(mut s)
     s.keys[i] = .Some(chord)
@@ -743,6 +813,7 @@ fn reset_key(mut s: State) {
         return
     }
     if open_item(s) is .Some(.Leader) { set_leader(mut s, LEADER); return }
+    if open_item(s) is .Some(.SystemKey(row)) { if system_enabled(s, row) { change_system_key(mut s, row, .None) }; return }
     if open_item(s) is .Some(.ExtKey) && open_page(s) is .Some(page) && page_ext(s, page) is .Some(ext) { chord_ext(mut s, ext.id, ""); return }
     if open_item(s) is .Some(.FnKey(k)) && k < s.fns.list.len() { chord_fn(mut s, s.fns.list[k].id, ""); return }
     let .Some(.Key(i)) = open_item(s) else { return }
@@ -775,13 +846,20 @@ fn settings_hint(s: State) -> str {
     if s.settings.recording { return if open_item(s) is .Some(.Leader) { "esc done" } else { "esc cancel" } }
     if s.fonts.picking { return "${hint(s, COMPLETE, if s.fonts.every { "fixed-width" } else { "all fonts" })}↵ keep · esc undo" }
     if s.settings.query.len() > 0 { return "↵ show · esc clear" }
+    if !s.settings.tabs && !s.settings.pane && open_page(s) == .Some(Page.Of(.System)) {
+        if s.settings.command is .Some(row) {
+            return if system_enabled(s, row) { "↵ change shortcut · ⌫ clear · ← collapse" } else { "← collapse" }
+        }
+        if !s.settings.expanded { return "→ expand" }
+        return if s.features.contains(Feature.System) { "← collapse · → shortcut" } else { "← collapse" }
+    }
     "⌘F find · ↵ change · ${if can_reset(s) { "⌫ default · " } else { "" }}esc close"
 }
 
 /// Whether the selected row has a default to go back to.
 fn can_reset(s: State) -> bool {
     !s.settings.recording && match open_item(s) {
-        .Some(.Taste(_)) | .Some(.Leader) | .Some(.Key(_)) | .Some(.ExtKey) | .Some(.FnKey(_)) => true
+        .Some(.Taste(_)) | .Some(.Leader) | .Some(.Key(_)) | .Some(.ExtKey) | .Some(.SystemKey(_)) | .Some(.FnKey(_)) => true
         _ => false
     }
 }
@@ -790,6 +868,12 @@ fn can_reset(s: State) -> bool {
 fn show_folder(mut s: State, page: Page, item: Item) {
     let all = pages(s, "")
     for i in 0..all.len() { if all[i] == page { go_page(mut s, i) } }
+    if page == Page.Of(.System) && item is .SystemKey(row) {
+        fold_commands(mut s, true)
+        s.settings.command = .Some(row)
+        reveal_setting(mut s)
+        return
+    }
     let items = open_items(s)
     for i in 0..items.len() { if items[i] == item { s.settings.pane = true; s.settings.sel = i } }
     s.settings.items = new_slide(s.settings.items)

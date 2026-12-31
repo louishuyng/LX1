@@ -5,7 +5,7 @@ Follow these rules when you add a row, a page or a message. A reader should know
 ## Words
 
 1. One idea has one word, everywhere: list, footer, <kbd>⌘K</kbd>, settings, messages and docs. Look in the table before you write a new one.
-2. One word has one idea. The one exception is *open*: in the footer it is what <kbd>↵</kbd> does, and VoiceOver says it of an app that has a process.
+2. One word has one idea. There are two exceptions. *Open* in the footer is what <kbd>↵</kbd> does, and VoiceOver says it of an app that has a process. *Background* in the *Look* settings is what stands behind the words, and in the main list it is what goes on without its page, as in macOS.
 3. An action is a verb: *delete*, *move to Trash*, *pin*. A state is an adjective: *pinned*, *off*.
 4. A name comes from macOS or plain English, not from our code or a setup of our own.
 5. A row that needs a second <kbd>↵</kbd> ends in `…`.
@@ -26,6 +26,7 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | A part of Muỗi that settings can turn off | feature |
 | *google* or *ask* at the end of the search bar, which takes what is typed | tab |
 | How Muỗi looks: theme, background, layout, font, sizes | look |
+| The character of a theme, at the search, on a floating note, in empty lists and in the picture of the app | mascot; at the search and on a note it is on the *corner*, *in bar* or *hidden* |
 | What stands behind the words | background: *glass*, which lets the screen glow through, or *solid* |
 | The sign-in that answers for *improve text* and *ask* | AI account |
 | A Markdown file that you write in Muỗi | note |
@@ -39,6 +40,9 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | A small program that the user adds, shown by Muỗi | extension |
 | A script of the user's own, found by its name | function |
 | Start a function | run; it is *running*, then *done* or *failed* |
+| Goes on after you left its page or closed Muỗi | in the background; the list of all of it is *background* |
+| Works until you turn it off, with no result | on |
+| What tells you that something ended while Muỗi is closed | strip, then a notification of macOS |
 | Where Muỗi gets extensions that it has checked | store |
 | Put an extension from the store on this Mac | install |
 | What an extension shows: a list, a page, a form or a text to type | screen |
@@ -48,6 +52,8 @@ Follow these rules when you add a row, a page or a message. A reader should know
 | What a version brought | what's new |
 | A file or folder found by its name | file; both stand under the title *files* |
 | What takes files out of the list on the *files* page | filter; you *tick* it |
+| Choosing something in *storage* that will go | *tick*, untick |
+| Taking what is ticked off the disk | clean-up; it *moves to the Trash* or *deletes for good* |
 | A folder that holds a `package.json`, a `go.mod` or the like | project |
 | More than the limit in settings | high cpu, high memory |
 | Emoji and symbols you pasted most recently | last used |
@@ -55,14 +61,20 @@ Follow these rules when you add a row, a page or a message. A reader should know
 
 ## Rows
 
+Every list, including menus and pickers, takes <kbd>↑</kbd> and <kbd>↓</kbd> as well as the user's Move down and Move up shortcuts (<kbd>⌃J</kbd> and <kbd>⌃K</kbd> by default). Bind both pairs with `list_keys`. Cover each new list in the [panel](../src/panel/list_keys_tests.blood), [nested list](../src/panel/nested_keys_tests.blood) or [window](../src/panel/window_keys_tests.blood) tests. A question from macOS keeps the launcher open. After either answer, the same list has the keyboard, with the same selection and text.
+
+Use the [shared footer](../src/panel/bars.blood) on every launcher page. Keep choices in the list and put actions such as *Refresh* in <kbd>⌘K</kbd>, each with a direct shortcut. When the list is empty, also show the most useful action in the middle of the page. The only exceptions are the cleanup review and result in Storage and the confirmation in Uninstall. Keep their dedicated buttons.
+
 | Place | Holds |
 |---|---|
 | Icon | What the row is. A page of Muỗi has its own icon, never an app's |
 | Name | The name, cut with `…` when it is long |
 | After the name | One muted line, only when the name does not say enough. For an app that is its folder, and only when another row has the same name. For a quick link it is its alias. For a file it is always its folder, because many files share a name |
-| Right edge | One thing: the shortcut that does the same, the value the list is sorted by, or what a quick link still asks for, as `+ owner repo`. For a function, what it asks for, as `+ file, shelf`, and *running*, *done* or *failed* until the user looks. Otherwise empty |
+| Right edge | One thing: the shortcut that does the same, the value the list is sorted by, or what a quick link still asks for, as `+ owner repo`. For a system command, the current value or where to change it, never both a value and a shortcut. For a function, what it asks for, as `+ file, shelf`, and *running*, *done* or *failed* until the user looks. Otherwise empty |
 | Under the icon | A 3 pt dot for an open app. It is muted, and in ink on the selected row |
 | Title over rows | Why these rows are together. In the main list it lines up with the icons, with 8 pt more over every title but the first |
+
+One row can stand above the footer of the main list, with a line over it: what goes on [in the background](../src/panel/background.blood), or else a new version. It has its icon, a bold sentence, one muted line and its key. One row tells about everything in the background, and its list opens over it. It goes away as soon as the user types.
 
 The weight and slant of a word say what it is. Take them from [`Look`](../src/look/look.blood):
 
@@ -84,6 +96,10 @@ In settings, clicking a row label or empty space only focuses the row. Click the
 
 The settings window has three kinds of pages. Pages about Muỗi itself are forms, with the name at the left and its control beside it. Features and extensions are tables: one row each, the same columns under one header, and the options of the selected row in the pane at the right. Shortcuts are three columns over a keyboard.
 
+In *Features*, put the command count and chevron at the right of the *System commands* row, in the *Shortcut* column. Clicking them expands or collapses the group. Clicking the name only selects the row. With the row selected, <kbd>→</kbd> expands it and <kbd>←</kbd> collapses it.
+
+Keep each command’s name, switch and shortcut on one line in the table. Put the selected command’s description and the access it needs in the pane on the right. Press <kbd>↵</kbd> on a command to record its shortcut. Dim a hidden command’s saved shortcut. When *System commands* is off, disable the individual controls.
+
 Settings search looks through page and section names, labels, descriptions, option names and the launcher's search words. For example, `sound`, `volume` and `âm thanh` lead to the same row in General. Press ↵ to show the match without changing it.
 
 Write a shortcut with `chord_text`. When it starts with the leader key, it shows the leader's sign and one letter: `⌥V` for a leader of one key, and a mosquito coil before the V for a leader of several. In code the sign is `LEADER_SIGN`; draw text that may hold it with `signed`, which puts the picture in its place. Only the *leader key* row in settings spells the keys out.
@@ -102,7 +118,7 @@ Use the accent for switches that are on and the caret. Muỗi’s icons keep the
 
 ## Row prefixes
 
-Use the feature’s icon before its name. Muỗi’s icons are stickers cut from a thick board: upright, with a white edge, ink lines and a second colour on the side. Never tilt one, and never use its colour to show a state. The one exception is a function that runs or just ended: its icon turns yellow with three lights, green with a tick or red with a cross, always with *Running*, *Done* or *Failed* in words on the same row or in the footer. In the launcher it follows *icon size*, 2 pt smaller than an app’s icon and centred in the same column. Everywhere else it is 20 pt. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The rounded ground under a row shows which one has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
+Use the feature’s icon before its name. Muỗi’s icons are stickers cut from a thick board: upright, with a white edge, ink lines and a second colour on the side. Never tilt one, and never use its colour to show a state. The one exception is a function that runs or just ended: its icon turns yellow with three lights, green with a tick or red with a cross, always with *Running*, *Done* or *Failed* in words on the same row or in the footer. Draw these words with `state_style`, which takes the colour of the state from the theme and falls back to ink or the danger colour where that would be hard to read. In the launcher it follows *icon size*, 2 pt smaller than an app’s icon and centred in the same column. Everywhere else it is 20 pt. Settings and actions reuse the icon of their page or feature. Keep app icons, key signs and the Google logo distinct. The rounded ground under a row shows which one has keyboard focus. In *Look*, each theme has its own mascot face. A ring shows the saved choice even when focus moves away.
 
 Use [`style_paint(theme, style)`](../src/look/taste.blood) for the selected palette. `paint_of(theme)` returns Graphite, the default. The mascot and the colour style are independent. Each pair below gives the solid background and the accent for switches and the caret.
 

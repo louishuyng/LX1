@@ -172,7 +172,7 @@ fn run_clipboard(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Bo
     }
     if s.shown && shows_clips(s) {
         wait = std.num.min<u64>(wait, load_picture(mut s, mut r, now))
-        if load_thumb(mut s, mut r) { wait = 1 }
+        if load_thumb(mut s, mut r, now) { wait = 1 }
         if now >= s.clip.since + REST_NS && count_text(mut s) { r.invalidate(Win.Panel) }
     }
     std.num.min<u64>(wait, until(s.clip.due))
@@ -228,11 +228,13 @@ fn load_picture(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 n
     if !is_split(s) || s.clip.clips.list[i].kind != ClipKind.Image { return never }
     let (w, h) = picture_size(s, s.clip.clips.list[i])
     let old = s.clip.picture
-    if old.clip == id && old.w == w && old.h == h { return never }
+    if old.clip == id && old.w == w && old.h == h || now < s.picture_retry { return never }
     if now < s.clip.since + REST_NS { return (s.clip.since + REST_NS - now) / 1_000_000 + 1 }
     release(mut r, old.image)
     let rgba = shrunk_rgba(image_path(s.clip.clips, i, s.clip.dir), w, h, std.num.max<u64>(w, h))
-    s.clip.picture = Picture { clip: id, w, h, image: if rgba.len() > 0 { upload_sized(mut r, rgba, w, h) } else { ui.ImageId.none() } }
+    let image = if rgba.len() > 0 { upload_sized(mut r, rgba, w, h) } else { ui.ImageId.none() }
+    if image.is_none() && rgba.len() > 0 { s.clip.picture = Picture {}; s.picture_retry = now + PICTURE_RETRY; return never }
+    s.clip.picture = Picture { clip: id, w, h, image }
     r.invalidate(Win.Panel)
     never
 }
@@ -301,7 +303,8 @@ fn thumb_of(s: State, id: u64) -> Option<ui.ImageId> {
 }
 
 /// Loads the next missing thumbnail on screen; false when none is missing.
-fn load_thumb(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Mac, std.sys.Fs, ui.WindowHost } {
+fn load_thumb(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> bool needs { Mac, std.sys.Fs, ui.WindowHost } {
+    if now < s.picture_retry { return false }
     for seat in window_at(list_lay(s), s.slide.at, 1.0).seats {
         let .Clip(id) = s.rows[seat.i].target else { continue }
         let .Some(i) = clip_at(s, id) else { continue }
@@ -311,7 +314,9 @@ fn load_thumb(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Mac,
             release(mut r, old.image)
         }
         let rgba = thumb_rgba(s.clip.clips.list[i], image_path(s.clip.clips, i, s.clip.dir), s.clip.dir)
-        s.clip.thumbs.push(Thumb { clip: id, image: if rgba.len() > 0 { upload(mut r, rgba, THUMB_PX) } else { ui.ImageId.none() } })
+        let image = if rgba.len() > 0 { upload(mut r, rgba, THUMB_PX) } else { ui.ImageId.none() }
+        if image.is_none() && rgba.len() > 0 { s.picture_retry = now + PICTURE_RETRY; return false }
+        s.clip.thumbs.push(Thumb { clip: id, image })
         r.invalidate(Win.Panel)
         return true
     }

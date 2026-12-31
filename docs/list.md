@@ -12,7 +12,7 @@ Scroll with a trackpad or mouse wheel. The list follows your movement immediatel
 - Type a sum or a unit conversion, such as `12*7`, to see its result in the list. See [Calculator](calculator.md).
 - Type `/` to look for features rather than files or apps. For example, type `/monitor` and press <kbd>↵</kbd>.
 - An app, file, note or quick link opens. A snippet is pasted where you were working. A feature or settings result takes you to its page. An extension opens its own screen. A function may ask for input before it runs.
-- *Lock screen* and *Sleep* act at once. *Trash* opens in Finder. See [System commands](system-commands.md).
+- Type `/sys` to open [System commands](system-commands.md), including Wi-Fi networks, audio devices and Keep awake. *Lock screen* and *Sleep* act at once. *Trash* opens in Finder.
 - The *Google* and *Ask* tabs take the text already in the search bar. Google sends it to your browser. Ask opens a conversation in Muỗi.
 
 ## Choose an action
@@ -38,16 +38,21 @@ Press <kbd>⌘K</kbd> on a row, type to filter its actions, then press <kbd>↵<
 
    ![Fieldnote with no related files selected.](media/steps/fieldnote.webp "Only the app is selected. Review each path before adding any related files.")
 3. Choose *Review*. Check the paths before confirming *Move to Trash*. A selected folder includes everything inside it. Go back to change your choices.
+4. To remove it without the Trash, choose *Delete for good* or press <kbd>⌥⌘⌫</kbd>. Muỗi asks once more. Press <kbd>⌥⌘⌫</kbd> again to delete, or <kbd>⌘↵</kbd> to use the Trash after all. There is no undo.
+
+   ![Muỗi asks before it deletes Fieldnote for good.](media/steps/uninstall-delete.webp "The second question says what cannot come back. Return does nothing here.")
 
 If the app is open, press <kbd>↵</kbd> for *Quit and Continue*. Muỗi asks the app to quit, waits for it and then shows the review. It never forces the app to quit, so you can save your work first.
 
-Muỗi can move any app that is not running, except itself and the apps that macOS protects, such as Safari. For an app from the App Store, macOS may ask for your password.
+Muỗi can move any app that is not running, except itself and the apps that macOS protects, such as Safari. For an app from the App Store, macOS may ask for your password. Such an app can only go to the Trash, so *Delete for good* does not show. It is also missing when a file is locked.
 
 Muỗi keeps all related files when it cannot be sure whose they are. This happens when a second app has the same identifier, as a renamed copy does, when an app in your Applications folders cannot be read, and for apps from Apple.
 
 If Muỗi closes during a move, it shows a reminder the next time you open it. It never resumes the move automatically. Closing the reminder clears only the reminder, not the recovered files.
 
 If a move stops, check the Trash and the original folder before trying again. Look for a folder starting with `Muoi Recovery` beside the original location. If the original name is free, move the item back to its original folder. If a new item has that name, keep both and compare them before deciding which to use. Muỗi does not empty the Trash.
+
+If a delete stops, Muỗi says what is gone for good, what is partly deleted and what is still here. The rest goes back to its place, and you can review it again. If Muỗi closed during the delete, look for the `Muoi Recovery` folder: it holds only what was left.
 
 ## Change what comes first
 

@@ -2,17 +2,90 @@
 namespace muoi
 
 @derive(Copy, Eq)
-pub enum SystemRow { LockScreen, Sleep, Trash }
+pub enum SystemRow { LockScreen, Sleep, Trash, WifiPower, WifiNetworks, BluetoothDevices, AudioOutput, AudioInput, KeepAwake, Volume, MuteOutput, MuteInput, DarkMode, ScreenSaver, SleepDisplays, Restart, ShutDown, LogOut, EjectDisks, Airdrop, HideDock, HideMenuBar }
 
 @derive(Copy, Eq)
 pub enum TrashResult { Deleted, Denied, TimedOut, Failed }
 
+fn system_rows() -> Vec<SystemRow> { [SystemRow.LockScreen, SystemRow.Sleep, SystemRow.Trash, SystemRow.WifiPower, SystemRow.WifiNetworks, SystemRow.BluetoothDevices, SystemRow.AudioOutput, SystemRow.AudioInput, SystemRow.KeepAwake, SystemRow.Volume, SystemRow.MuteOutput, SystemRow.MuteInput, SystemRow.DarkMode, SystemRow.ScreenSaver, SystemRow.SleepDisplays, SystemRow.Restart, SystemRow.ShutDown, SystemRow.LogOut, SystemRow.EjectDisks, SystemRow.Airdrop, SystemRow.HideDock, SystemRow.HideMenuBar] }
+
 fn system_row_id(row: SystemRow) -> str {
-    match row { .LockScreen => "lock-screen", .Sleep => "sleep", .Trash => "trash" }
+    match row {
+        .LockScreen => "lock-screen"
+        .Sleep => "sleep"
+        .Trash => "trash"
+        .WifiPower => "wifi-power"
+        .WifiNetworks => "wifi-networks"
+        .BluetoothDevices => "bluetooth-devices"
+        .AudioOutput => "audio-output"
+        .AudioInput => "audio-input"
+        .KeepAwake => "keep-awake"
+        .Volume => "volume"
+        .MuteOutput => "mute-output"
+        .MuteInput => "mute-input"
+        .DarkMode => "dark-mode"
+        .ScreenSaver => "screen-saver"
+        .SleepDisplays => "sleep-displays"
+        .Restart => "restart"
+        .ShutDown => "shut-down"
+        .LogOut => "log-out"
+        .EjectDisks => "eject-disks"
+        .Airdrop => "airdrop"
+        .HideDock => "hide-dock"
+        .HideMenuBar => "hide-menu-bar"
+    }
+}
+
+fn system_deed_index(row: SystemRow) -> Option<u64> {
+    let id = system_row_id(row)
+    DEEDS.find_index(|d| d.feature == Feature.System && d.id == id)
 }
 
 fn system_row_name(row: SystemRow) -> str {
-    match row { .LockScreen => "lock screen", .Sleep => "sleep", .Trash => "Trash" }
+    if system_deed_index(row) is .Some(i) { DEEDS[i].name.clone() } else { "" }
+}
+
+fn system_row_icon(row: SystemRow) -> Icon {
+    match row {
+        .LockScreen => Icon.LockScreen
+        .Sleep => Icon.Sleep
+        .Trash => Icon.Trash
+        .WifiPower => Icon.WifiPower
+        .WifiNetworks => Icon.WifiNetworks
+        .BluetoothDevices => Icon.BluetoothDevices
+        .AudioOutput => Icon.AudioOutput
+        .AudioInput => Icon.AudioInput
+        .KeepAwake => Icon.KeepAwake
+        .Volume => Icon.Volume
+        .MuteOutput => Icon.MuteOutput
+        .MuteInput => Icon.MuteInput
+        .DarkMode => Icon.Look
+        .ScreenSaver => Icon.ScreenSaver
+        .SleepDisplays => Icon.SleepDisplays
+        .Restart => Icon.Restart
+        .ShutDown => Icon.System
+        .LogOut => Icon.LogOut
+        .EjectDisks => Icon.EjectDisks
+        .Airdrop => Icon.Airdrop
+        .HideDock => Icon.HideDock
+        .HideMenuBar => Icon.HideMenuBar
+    }
+}
+
+fn system_configured(s: State, row: SystemRow) -> bool { !s.controls.hidden.contains(system_row_id(row)) }
+
+fn system_enabled(s: State, row: SystemRow) -> bool { s.features.contains(Feature.System) && system_configured(s, row) }
+
+fn set_system_enabled(mut s: State, row: SystemRow, on: bool) {
+    let id = system_row_id(row)
+    if on { s.controls.hidden.retain(|entry| entry != id); return }
+    if system_configured(s, row) { s.controls.hidden.push(id) }
+    if row == SystemRow.KeepAwake { stop_awake(mut s) }
+    if row == SystemRow.Trash { hide_system_commands(mut s) }
+    if s.system_request == .Some(row) { s.system_request = .None }
+    if s.controls.landing == .Some(row) { s.controls.landing = .None }
+    s.controls.values.retain(|v| v.row != row)
+    dismiss_control(mut s)
 }
 
 pub struct TrashQuestion {
@@ -20,6 +93,12 @@ pub struct TrashQuestion {
     request_count: bool = false
     request_empty: bool = false
     deleting: u64 = 0
+    /// Finder empties it now, which goes on when the launcher closes.
+    sent: bool = false
+    /// When Finder is asked again whether it is done, after it took too long, and what it said last.
+    ask_at: u64 = 0
+    left: Option<u64> = .None
+    left_at: u64 = 0
     ready: bool = false
     round: u64 = 0
     epoch: u64 = 0
@@ -28,28 +107,47 @@ pub struct TrashQuestion {
 fn hide_system_commands(mut s: State) {
     s.system_request = .None
     if s.note == "counting…" { s.note = "" }
-    s.trash = TrashQuestion { round: s.trash.round, epoch: s.trash.epoch + 1 }
+    s.trash = TrashQuestion { round: s.trash.round, epoch: s.trash.epoch + 1, sent: s.trash.sent, ask_at: s.trash.ask_at, left: s.trash.left, left_at: s.trash.left_at }
+}
+
+const BIN_ASKS_NS: u64 = 5_000_000_000
+/// A big folder keeps the count as it is while its files go, so the same count has to stand this long.
+const BIN_RESTS_NS: u64 = 60_000_000_000
+
+/// Every answer of Finder ends the guard, whoever waits for it. After one that took too long only a count can:
+/// Finder goes on by itself, so the Trash has to be empty or to have stopped getting emptier.
+fn settle_trash(mut s: State, reply: SystemReply, now: u64) {
+    if !s.trash.sent { return }
+    match reply {
+        .Late => s.trash.left = .None
+        .Count(n) => if n > 0 && s.trash.left != .Some(n) { s.trash.left = .Some(n); s.trash.left_at = now }
+            else if n == 0 || now - s.trash.left_at >= BIN_RESTS_NS { s.trash.sent = false }
+        _ => s.trash.sent = false
+    }
+    s.trash.ask_at = if s.trash.sent { now + BIN_ASKS_NS } else { 0 }
+    if !s.trash.sent { s.trash.left = .None }
 }
 
 fn system_session_accepts(s: State, epoch: u64) -> bool {
-    s.shown && !s.done && s.features.contains(Feature.System) && epoch == s.trash.epoch
+    s.shown && !s.done && (s.features.contains(Feature.System) || shows_disk(s)) && epoch == s.trash.epoch
 }
 
 fn trash_selected(s: State) -> bool {
-    system_selected(s) == .Some(SystemRow.Trash)
+    system_enabled(s, .Trash) && system_selected(s) == .Some(SystemRow.Trash) || bin_chosen(s)
 }
 
 fn system_deed(ways: [Deed], i: u64) -> Option<SystemRow> {
     if i >= ways.len || ways[i].feature != Feature.System { return .None }
-    for row in [SystemRow.LockScreen, SystemRow.Sleep, SystemRow.Trash] {
+    for row in system_rows() {
         if ways[i].id == system_row_id(row) { return .Some(row) }
     }
     .None
 }
 
 fn system_selected(s: State) -> Option<SystemRow> {
-    if s.view != View.Open || !s.features.contains(Feature.System) || s.sel >= s.rows.len() { return .None }
-    if s.rows[s.sel].target is .Deed(i) { system_deed(DEEDS, i) } else { .None }
+    if !control_list(s) || s.sel >= s.rows.len() { return .None }
+    if s.rows[s.sel].target is .Deed(i) && system_deed(DEEDS, i) is .Some(row) && system_enabled(s, row) { return .Some(row) }
+    .None
 }
 
 fn trash_shortcut(key: ui.KeyIn, mods: ui.Mods) -> bool {
@@ -67,10 +165,17 @@ fn ask_trash(mut s: State, count: u64, mut cmds: ui.Cmds<Msg>) {
     s.trash.ready = false
     s.trash.round += 1
     cmds.after(std.time.millis(400), .TrashReady(s.trash.round))
-    cmds.focus(trash_question_id())
+    s.refocus = true
 }
 
 fn act_trash(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    // What a clean-up moves there now was not in the question.
+    if msg == Msg.EmptyTrash && s.disk.step == DiskStep.Going && !s.disk.run.wipe {
+        s.trash.count = .None
+        s.note = "a clean-up is moving items to the Trash"
+        focus_view(s, mut cmds)
+        return true
+    }
     let .Some(count) = s.trash.count else {
         if msg == Msg.EmptyTrash && trash_selected(s) && s.shown && !s.trash.request_count && s.trash.deleting == 0 {
             s.trash.request_count = true
@@ -105,6 +210,7 @@ fn act_trash(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
 
 fn finish_trash(mut s: State, result: TrashResult) {
     if s.trash.deleting == 0 && !s.trash.request_count { return }
+    if result == TrashResult.Deleted && s.view == View.Storage { emptied_bin(mut s) }
     s.note = match result {
         .Deleted => "deleted ${trash_items(s.trash.deleting)}"
         .Denied => "not allowed. see System Settings"
@@ -116,17 +222,18 @@ fn finish_trash(mut s: State, result: TrashResult) {
     s.trash.request_empty = false
 }
 
+/// A count that only the guard asked for says nothing on screen.
+fn fail_trash(mut s: State, note: str) {
+    if !s.trash.request_count && s.trash.deleting == 0 { return }
+    s.trash.request_count = false
+    s.trash.request_empty = false
+    s.trash.deleting = 0
+    s.note = note.clone()
+}
+
 fn draw_trash_question(s: State, lk: Look, mut v: ui.View<Msg>) {
     let .Some(count) = s.trash.count else { return }
     v.col("trash-question", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.on_input { move ev =>
-            match ev.kind {
-                .Key { key, repeat } => if trash_shortcut(key, ev.mods) {
-                    if repeat { .Take } else { .Send(Msg.EmptyTrash) }
-                } else if key == ui.KeyIn.Escape { .Send(Msg.Escape) } else if key == ui.KeyIn.Enter { .Send(Msg.Open) } else { .Take }
-                _ => .Pass
-            }
-        }
         header(s, lk, mut v)
         head_line(lk, mut v, "top")
         v.col("question", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center, gap: 12.0 }) { mut v =>
@@ -142,6 +249,15 @@ fn draw_trash_question(s: State, lk: Look, mut v: ui.View<Msg>) {
         }
         hairline(lk, mut v, "bottom")
         footer(s, lk, mut v)
+    }
+    // It belongs to what was closed last, so it stands after it.
+    v.on_input { move ev =>
+        match ev.kind {
+            .Key { key, repeat } => if trash_shortcut(key, ev.mods) {
+                if repeat { .Take } else { .Send(Msg.EmptyTrash) }
+            } else if key == ui.KeyIn.Escape { .Send(Msg.Escape) } else if key == ui.KeyIn.Enter { .Send(Msg.Open) } else { .Take }
+            _ => .Pass
+        }
     }
 }
 

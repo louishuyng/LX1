@@ -36,13 +36,13 @@ const FN_DONE: u64 = 4
 const FN_FAILED: u64 = 5
 
 /// What the face beside the search tells: `kind` is the bolt, the tick or the cross. `way`: how far its motion is, to 1.
-@derive(Copy, Eq) pub struct FnBadge { kind: u64 = 0, run: u64 = 0, way: f32 = 1.0 }
+@derive(Copy, Eq) pub struct FnBadge { kind: u64 = 0, id: ChoreId = ChoreId.Function(0), way: f32 = 1.0 }
 
 /// `frame`: of `FN_FACE` times four, and of `FN_BOARD`.
 struct FnPicture { win: Win, frame: u64, large: bool, image: ui.ImageId }
 
 /// `strip`: the frame in the strip. The pictures are only there while a face or a badge shows.
-pub struct FnFaces { strip: u64 = 0, badge: Option<FnBadge> = .None, pics: Vec<FnPicture> = [], theme: u64 = 0, large: f32 = 0.0, small: f32 = 0.0 }
+pub struct FnFaces { strip: u64 = 0, badge: Option<FnBadge> = .None, retry: Option<(Win, u64)> = .None, pics: Vec<FnPicture> = [], theme: u64 = 0, large: f32 = 0.0, small: f32 = 0.0, sign: f32 = 0.0 }
 
 /// The frame at `ms` of a press from `old` to `new`, and the milliseconds it stays.
 fn pressed(old: u64, new: u64, ms: u64) -> (u64, u64) {
@@ -70,19 +70,28 @@ fn run_frame(run: FnRun, held: bool, now: u64, reduced: bool) -> (u64, u64) {
     (FN_READY, still)
 }
 
-/// The run that the face tells about: one that failed before one that is done, and that before one at work.
+/// What the face tells about: a failure before a result, and that before work. None while the row of chores tells it.
 fn badge_of(s: State, now: u64) -> Option<FnBadge> {
+    if row_chores(s).len() > 0 { return .None }
     let best: Option<FnBadge> = .None
-    for k in 0..s.fns.runs.len() {
-        // Its own page says how it goes.
-        if shown_run(s) == .Some(k) { continue }
-        let run = s.fns.runs[k]
+    let told: Vec<(ChoreId, u64, u64)> = []
+    for c in chores(s) {
+        let kind: u64 = match c.state { .Running => 0, .Done => 1, .Failed => 2, .On => continue }
+        told.push((c.id, kind, since(c)))
+    }
+    // A result that was looked at stays for a moment, as its sticker does.
+    for run in s.fns.runs {
+        if run.over is .None || run.fresh { continue }
         let face = run.face / 4
-        let kind: u64 = if run.over is .None { 0 } else if face == FN_DONE { 1 } else if face == FN_FAILED { 2 } else { continue }
+        if face == FN_DONE || face == FN_FAILED { told.push((.Function(run.serial), if face == FN_DONE { 1 } else { 2 }, run.ended)) }
+    }
+    for (id, kind, from) in told {
+        // Its own page says how it goes.
+        if shown_run(s) is .Some(k) && id == ChoreId.Function(s.fns.runs[k].serial) { continue }
+        if id is .Disk(_) && s.view == View.Storage { continue }
         if best is .Some(b) && b.kind >= kind { continue }
-        let since = if kind == 0 { run.began } else { run.ended }
         let length: u64 = if kind == 0 { 140 } else if kind == 1 { 260 } else { 280 }
-        best = .Some(FnBadge { kind, run: run.serial, way: if s.reduced || since == 0 { 1.0 } else { passed(now, since, length) } })
+        best = .Some(FnBadge { kind, id, way: if s.reduced || from == 0 { 1.0 } else { passed(now, from, length) } })
     }
     best
 }
@@ -103,51 +112,96 @@ fn run_fn_faces(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 n
     let badge: Option<FnBadge> = if s.shown { badge_of(s, now) } else { .None }
     if badge != s.fns.faces.badge { s.fns.faces.badge = badge; changed = true }
     if badge is .Some(b) && b.way < 1.0 { wait = std.num.min<u64>(wait, 8) }
-    let strip = !s.shown && s.fns.strip is .Some(_)
-    if s.fns.strip is .Some(t) && strip {
-        let end = if t.bad { FN_FAILED } else { FN_DONE }
-        let ms = if t.until == 0 { 0 } else { ((if t.bad { BAD_STRIP_NS } else { STRIP_NS }) - std.num.min<u64>(t.until - std.num.min<u64>(now, t.until), BAD_STRIP_NS)) / MS }
+    let strip = !s.shown && s.background.strip is .Some(_)
+    if s.background.strip is .Some(t) && strip {
+        let end = if t.chore.state == ChoreState.Failed { FN_FAILED } else { FN_DONE }
+        let ms = if t.since == 0 { 0 } else { (now - std.num.min<u64>(now, t.since)) / MS }
         // The strip opens with the board down.
-        let (frame, left) = if s.reduced { (end * 4, ui.app.DEFAULT_IDLE_WAIT_MS) } else { pressed(end, end, ms + 2 * FN_PRESS_STEP) }
+        let (frame, left) = if t.chore.id is .Disk(_) { (DISK_STICKER, ui.app.DEFAULT_IDLE_WAIT_MS) } else if s.reduced { (end * 4, ui.app.DEFAULT_IDLE_WAIT_MS) } else { pressed(end, end, ms + 2 * FN_PRESS_STEP) }
         if ms < FN_PRESS_MS && !s.reduced { wait = std.num.min<u64>(wait, left) }
         if frame != s.fns.faces.strip { s.fns.faces.strip = frame; changed = true }
     }
-    if !load_fn_pictures(mut s, mut r, any || badge is .Some(_), strip) { wait = std.num.min<u64>(wait, 8) }
+    wait = std.num.min<u64>(wait, load_fn_pictures(mut s, mut r, any || badge is .Some(_), strip, now))
     if changed { r.invalidate(if strip { Win.Strip } else { Win.Panel }) }
     wait
 }
 
-/// Draws the pictures that the faces need now, and lets all of them go with the last face. False while a window is
-/// not there yet to take them.
-fn load_fn_pictures(mut s: State, mut r: ui.app.Runner<Win, Msg>, panel: bool, strip: bool) -> bool needs { ui.WindowHost } {
-    let look = (s.worn.theme, s.icons.large, icon_side(Icon.Functions, zoom(s)))
-    for win in [Win.Panel, Win.Strip] {
-        if (if win == Win.Strip { strip } else { panel }) && (s.fns.faces.theme, s.fns.faces.large, s.fns.faces.small) == look { continue }
-        for p in s.fns.faces.pics { if p.win == win { release_from(mut r, win, p.image) } }
-        s.fns.faces.pics.retain(|p| p.win != win)
-    }
-    s.fns.faces.theme = look.0
-    s.fns.faces.large = look.1
-    s.fns.faces.small = look.2
+/// A result takes precedence over a moving board or a running light.
+fn face_priority(frame: u64) -> u64 {
+    if frame >= FN_BADGES { return if frame == FN_BADGES { 0 } else { 2 } }
+    if frame / 4 < FN_DONE { 0 } else if frame % 4 == 0 { 2 } else { 1 }
+}
+
+/// Draws the pictures in sight, and lets all of them go with the last face. Returns the milliseconds until it should
+/// try again: a window has room for only so many.
+fn load_fn_pictures(mut s: State, mut r: ui.app.Runner<Win, Msg>, panel: bool, strip: bool, now: u64) -> u64 needs { ui.WindowHost } {
+    if !panel && !strip && s.fns.faces.pics.len() == 0 { s.fns.faces.retry = .None; return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let look = (s.worn.theme, s.icons.large, icon_side(Icon.Functions, zoom(s)), sign_side(s))
     let wanted: Vec<(Win, u64, bool)> = []
     if strip { wanted.push((Win.Strip, s.fns.faces.strip, true)) }
     if panel {
-        for run in s.fns.runs { if run.face > 0 { wanted.push((Win.Panel, run.face, true)) } }
         if shown_run(s) is .Some(k) { wanted.push((Win.Panel, s.fns.runs[k].face, false)) }
-        if s.fns.faces.badge is .Some(b) { wanted.push((Win.Panel, FN_BADGES + b.kind, true)) }
+        if s.fns.faces.badge is .Some(b) && !wears_mask(s) { wanted.push((Win.Panel, FN_BADGES + b.kind, true)) }
+        for c in row_chores(s) {
+            if c.id is .Function(serial) && run_with(s, serial) is .Some(k) {
+                let frame = s.fns.runs[k].face
+                if frame > 0 && !wanted.contains((Win.Panel, frame, true)) { wanted.push((Win.Panel, frame, true)) }
+            }
+        }
+        if !holds_fn(s) && s.rows.any(|row| row.target is .Function(_)) {
+            for seat in window_at(list_lay(s), s.slide.at, 1.0).seats {
+                if s.rows[seat.i].target is .Function(i) && i < s.fns.list.len() && run_named(s, s.fns.list[i].id) is .Some(k) {
+                    let frame = s.fns.runs[k].face
+                    if frame > 0 && !wanted.contains((Win.Panel, frame, true)) { wanted.push((Win.Panel, frame, true)) }
+                }
+            }
+        }
     }
-    let all = true
+    wanted.sort_by { a, b => if face_priority(a.1) > face_priority(b.1) { .Less } else if face_priority(a.1) < face_priority(b.1) { .Greater } else { .Equal } }
+
+    // Replace obsolete frames in place. Even a window with just one free slot can keep animating.
+    let same = (s.fns.faces.theme, s.fns.faces.large, s.fns.faces.small, s.fns.faces.sign) == look
+    let spare: Vec<(Win, ui.ImageId)> = []
+    for p in s.fns.faces.pics {
+        if !same || !wanted.contains((p.win, p.frame, p.large)) { spare.push((p.win, p.image)) }
+    }
+    s.fns.faces.pics.retain(|p| same && wanted.contains((p.win, p.frame, p.large)))
+    s.fns.faces.theme = look.0
+    s.fns.faces.large = look.1
+    s.fns.faces.small = look.2
+    s.fns.faces.sign = look.3
+    let wait = ui.app.DEFAULT_IDLE_WAIT_MS
     for (win, frame, large) in wanted {
         if fn_picture(s, win, frame, large) is .Some(_) { continue }
-        let side = if frame >= FN_BADGES { badge_side(s.icons.large) } else if large { look.1 } else { look.2 }
+        // The next turn opens the window, and this runs again right after it.
+        if r.find_slot(win).is_none() { wait = std.num.min<u64>(wait, 500); continue }
+        let old = spare.find_index(|p| p.0 == win)
+        let lower = s.fns.faces.pics.find_index(|p| p.win == win && face_priority(p.frame) < face_priority(frame))
+        let retry = if s.fns.faces.retry is .Some((w, at)) && w == win { at } else { 0 }
+        if old is .None && lower is .None && now < retry {
+            wait = std.num.min<u64>(wait, (retry - now) / MS + 1)
+            continue
+        }
+        let side = if frame >= FN_BADGES && frame != DISK_STICKER { look.3 } else if large { look.1 } else { look.2 }
         let px = (2.0 * side).to_u64()
-        let rgba = art_picture(if frame >= FN_BADGES { badge_art(frame - FN_BADGES, look.0) } else { fn_art(frame) }, px, paint(s))
-        let image = if px == 0 || rgba.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, win, rgba, px, px) }
-        if image.is_none() { all = false; continue }
+        let rgba = art_picture(if frame == DISK_STICKER { icon_art(.Storage) } else if frame >= FN_BADGES { badge_art(frame - FN_BADGES, look.0) } else { fn_art(frame) }, px, paint(s))
+        let id = if old is .Some(i) { spare[i].1 } else { ui.ImageId.none() }
+        let image = if id.is_none() && now < retry || rgba.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, win, rgba, px, px, id) }
+        if image.is_none() && rgba.len() > 0 && lower is .Some(i) {
+            image = upload_to(mut r, win, rgba, px, px, s.fns.faces.pics[i].image)
+            if !image.is_none() { let _ = s.fns.faces.pics.remove(i) catch { std.NotFound => continue } }
+        } else if !image.is_none() && old is .Some(i) { let _ = spare.remove(i) catch { std.NotFound => continue } }
+        if image.is_none() {
+            s.fns.faces.retry = .Some((win, now + 500 * MS))
+            wait = std.num.min<u64>(wait, 500)
+            continue
+        }
         s.fns.faces.pics.push(FnPicture { win, frame, large, image })
         r.invalidate(win)
     }
-    all
+    for (win, image) in spare { release_from(mut r, win, image) }
+    if wait == ui.app.DEFAULT_IDLE_WAIT_MS { s.fns.faces.retry = .None }
+    wait
 }
 
 fn fn_picture(s: State, win: Win, frame: u64, large: bool) -> Option<ui.ImageId> {
@@ -168,6 +222,8 @@ fn fn_art(frame: u64) -> str {
 
 /// The frames from here on are the badges of the face.
 const FN_BADGES: u64 = 100
+/// Not a face: the sticker of Storage in the strip, for a scan or a clean-up that ended.
+const DISK_STICKER: u64 = 200
 
 fn badge_side(large: f32) -> f32 { std.f32.round(large * 0.72) }
 
@@ -198,32 +254,20 @@ fn badge_place(b: FnBadge) -> (f32, f32, f32) {
     }
 }
 
-/// The face beside the search, with what a function has to say. A click opens the result.
+/// The place of a mascot with something to say. A click opens the result.
 fn draw_fn_face(s: State, b: FnBadge, lk: Look, mut v: ui.View<Msg>) {
-    let (side, badge) = (lk.mark, badge_side(s.icons.large))
-    let (up, right, fall) = badge_place(b)
-    v.stack("mark", ui.Box { w: .Fixed(side), h: .Fixed(side + 12.0) }) { mut v =>
-        v.on_click(.Fn(.See(b.run)))
+    // The top edge of the launcher stays free, because it changes the size.
+    v.stack("mark", ui.Box { w: .Fixed(lk.mark), h: .Fixed(if mask_in_bar(s) { head_row(s) - 14.0 } else { lk.mark + 12.0 }) }) { mut v =>
+        v.on_click(.Chore(.Pick(b.id)))
         v.describe(0u8, fn_news(s) ?? "")
-        placed("face", right, 6.0 - up, mut v) { mut v => if !lk.head.is_none() { v.image("mascot", ui.Size { w: side, h: side }, lk.head) } }
-        if fn_picture(s, Win.Panel, FN_BADGES + b.kind, true) is .Some(image) {
-            placed("badge", side - badge + 7.0 + right, std.num.max<f32>(0.0, side - badge + 11.0 - up - fall), mut v) { mut v => v.image("b", ui.Size { w: badge, h: badge }, image) }
-        }
     }
 }
 
-/// `Backup Photos is running`
 fn fn_news(s: State) -> Option<str> {
     let .Some(b) = s.fns.faces.badge else { return .None }
-    let .Some(k) = run_with(s, b.run) else { return .None }
-    .Some("${cut(s.fns.runs[k].title, 28)} ${["is running", "is done", "failed"][b.kind]}")
-}
-
-/// Opens what a run said, which never starts it again.
-fn see_run(mut s: State, serial: u64) {
-    let .Some(k) = run_with(s, serial) else { return }
-    if s.fns.runs[k].over is .Some(_) && !s.fns.runs[k].fresh || shown_run(s) == .Some(k) { return }
-    if fn_named(s, s.fns.runs[k].id) is .Some(i) { open_function(mut s, i) }
+    for c in chores(s) { if c.id == b.id { return .Some(chore_news(c)) } }
+    let .Function(serial) = b.id else { return .None }
+    if run_with(s, serial) is .Some(k) { .Some(chore_news(run_chore(s.fns.runs[k]))) } else { .None }
 }
 
 fn after(ms: u64) -> u64 { (ms + 1) * MS }
@@ -267,10 +311,166 @@ test "every face and badge is a picture of its own, and a result that waits come
     }
     let s = test_state([])
     s.fns.runs = [FnRun { serial: 1, id: "a", title: "Sync", mode: FnMode.Page, began: MS, face: 4 }, FnRun { serial: 2, id: "b", title: "Backup", mode: FnMode.Line, began: MS, over: .Some(.Code(1u8)), ended: MS, fresh: true, face: FN_FAILED * 4 }]
+    // With words typed the face tells, not the row of chores.
+    s.query = "x"
     s.fns.faces.badge = badge_of(s, 900 * MS)
-    assert s.fns.faces.badge == .Some(FnBadge { kind: 2, run: 2 }) && fn_news(s) == .Some("Backup failed")
+    assert s.fns.faces.badge == .Some(FnBadge { kind: 2, id: .Function(2) }) && fn_news(s) == .Some("Backup failed")
     s.fns.runs.truncate(1)
     s.fns.faces.badge = badge_of(s, 900 * MS)
     assert fn_news(s) == .Some("Sync is running")
     for kind in 0..3u64 { assert badge_place(FnBadge { kind, way: 1.0 }) == (0.0, 0.0, 0.0) }
+}
+
+fn fill_fn_window(mut r: ui.app.Runner<Win, Msg>, win: Win, n: u64) needs { ui.WindowHost } {
+    let pixel: Vec<u8> = [0, 0, 0, 255]
+    for _ in 0..n { assert !upload_to(mut r, win, pixel, 1, 1).is_none() }
+}
+
+test "function pictures keep the result on a crowded page without waking every eight milliseconds" {
+    provide { ui.WindowHost } {
+        let s = fn_state()
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        assert r.next(mut s, shell, draw, on)
+        fill_fn_window(mut r, Win.Panel, 233)
+        s.fns.list[1].mode = FnMode.Page
+        start_run(mut s, s.fns.list[1])
+        s.fns.runs[0].began = MS
+        assert shown_run(s) == .Some(0)
+        for ms in [0u64, 38, 76, 114, 152, 190, 304, 634, 964] {
+            let _ = run_fn_faces(mut s, mut r, after(ms))
+            assert fn_picture(s, Win.Panel, s.fns.runs[0].face, false) is .Some(_)
+        }
+        end_run(mut s, 0, .Code(0u8), after(3000))
+        for ms in [0u64, 38, 76, 114, 152, 190, 304, 312, 320] {
+            let wait = run_fn_faces(mut s, mut r, after(3000 + ms))
+            assert fn_picture(s, Win.Panel, s.fns.runs[0].face, false) is .Some(_)
+            assert s.fns.faces.pics.len() == 1
+            if ms >= FN_PRESS_MS { assert wait == ui.app.DEFAULT_IDLE_WAIT_MS }
+        }
+        assert fn_picture(s, Win.Panel, FN_DONE * 4, false) is .Some(_)
+        assert r.next(mut s, shell, draw, on)
+        assert run_fn_faces(mut s, mut r, after(60_000)) == ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+}
+
+test "function pictures wait after a failed upload and reuse the last slot for the cross" {
+    provide { ui.WindowHost } {
+        let s = fn_state()
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        assert r.next(mut s, shell, draw, on)
+        fill_fn_window(mut r, Win.Panel, 255)
+        let pixel: Vec<u8> = [0, 0, 0, 255]
+        let last = upload(mut r, pixel, 1)
+        assert !last.is_none()
+        s.reduced = true
+        s.fns.list[1].mode = FnMode.Page
+        start_run(mut s, s.fns.list[1])
+        assert run_fn_faces(mut s, mut r, MS) == 500
+        release(mut r, last)
+        for turn in 1..60u64 {
+            assert run_fn_faces(mut s, mut r, after(turn * 8)) > 8
+            assert s.fns.faces.pics.len() == 0
+        }
+        let _ = run_fn_faces(mut s, mut r, after(500))
+        assert s.fns.faces.pics.len() == 1
+        let light = s.fns.faces.pics[0].image
+        end_run(mut s, 0, .Code(1u8), after(510))
+        assert run_fn_faces(mut s, mut r, after(510)) == ui.app.DEFAULT_IDLE_WAIT_MS
+        assert fn_picture(s, Win.Panel, FN_FAILED * 4, false) == .Some(light)
+        s.shown = false
+        let _ = run_fn_faces(mut s, mut r, after(520))
+        assert s.fns.faces.pics.len() == 0 && !upload(mut r, pixel, 1).is_none()
+    }
+}
+
+test "function pictures put results before lights on rows, the badge and the strip" {
+    provide { ui.WindowHost } {
+        for (code, face, kind) in [(0u8, FN_DONE, 1u64), (1u8, FN_FAILED, 2u64)] {
+            let s = fn_state()
+            let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+            defer r.close()
+            s.reduced = true
+            assert r.next(mut s, shell, draw, on)
+            fill_fn_window(mut r, Win.Panel, 254)
+            s.fns.list[0].mode = FnMode.Line
+            start_run(mut s, s.fns.list[0])
+            s.rows = [Row { target: Target.Function(0), hits: [] }, Row { target: Target.Function(3), hits: [] }]
+            start_run(mut s, s.fns.list[3])
+            let _ = run_fn_faces(mut s, mut r, MS)
+            assert face_on_row(s, "a.sh") is .Some(_)
+            end_run(mut s, 1, .Code(code), after(1000))
+            let _ = run_fn_faces(mut s, mut r, after(1000))
+            if code == 0 {
+                assert fn_picture(s, Win.Panel, FN_BADGES + kind, true) is .Some(_)
+                assert face_on_row(s, "s.sh") is .Some(_) && face_on_row(s, "a.sh") is .None
+            } else {
+                assert shown_run(s) == .Some(1) && face_on_row(s, "s.sh") is .None
+                assert fn_picture(s, Win.Panel, face * 4, false) is .Some(_)
+            }
+            s.shown = false
+            start_run(mut s, s.fns.list[1])
+            end_run(mut s, 2, .Code(code), after(1100))
+            assert r.next(mut s, shell, draw, on)
+            fill_fn_window(mut r, Win.Strip, 255)
+            let _ = run_fn_faces(mut s, mut r, after(1100))
+            assert fn_picture(s, Win.Strip, face * 4, true) is .Some(_)
+            assert r.next(mut s, shell, draw, on)
+            s.shown = true
+            s.done = false
+            open_view(mut s, View.Functions)
+            s.rows = fn_rows(s)
+            let _ = run_fn_faces(mut s, mut r, after(1200))
+            assert fn_picture(s, Win.Panel, FN_BADGES + kind, true) is .Some(_)
+            assert face_on_row(s, "d.sh") is .Some(_)
+        }
+    }
+}
+
+test "the row of chores shows how its functions go, also in a window with two free places" {
+    provide { ui.WindowHost } {
+        let s = fn_state()
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        s.reduced = true
+        s.view = View.Open
+        s.query = ""
+        s.rows = []
+        assert r.next(mut s, shell, draw, on)
+        fill_fn_window(mut r, Win.Panel, 254)
+        for i in [0u64, 3] { start_run(mut s, s.fns.list[i]) }
+        s.view = View.Open
+        s.query = ""
+        for k in 0..2u64 { s.fns.runs[k].began = MS }
+        s.background.now = after(2000)
+        let _ = run_fn_faces(mut s, mut r, after(2000))
+        assert row_chores(s).len() == 2 && s.fns.faces.badge is .None
+        for k in 0..2u64 { assert fn_picture(s, Win.Panel, s.fns.runs[k].face, true) is .Some(_) }
+        end_run(mut s, 0, .Code(1u8), after(2100))
+        assert run_fn_faces(mut s, mut r, after(2100)) == ui.app.DEFAULT_IDLE_WAIT_MS
+        assert fn_picture(s, Win.Panel, FN_FAILED * 4, true) is .Some(_)
+        s.shown = false
+        let _ = run_fn_faces(mut s, mut r, after(2200))
+        assert s.fns.faces.pics.len() == 0
+    }
+}
+
+test "a face waits for its window without waking Muỗi all the time" {
+    provide { ui.WindowHost } {
+        let s = fn_state()
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        s.reduced = true
+        s.shown = false
+        assert r.next(mut s, shell, draw, on)
+        start_run(mut s, s.fns.list[1])
+        end_run(mut s, 0, .Code(0u8), after(1100))
+        assert run_fn_faces(mut s, mut r, after(1100)) == 500 && s.fns.faces.pics.len() == 0
+        // What `run_background` does when the strip comes.
+        r.invalidate(Win.Panel)
+        assert r.next(mut s, shell, draw, on)
+        assert run_fn_faces(mut s, mut r, after(1108)) == ui.app.DEFAULT_IDLE_WAIT_MS
+        assert fn_picture(s, Win.Strip, FN_DONE * 4, true) is .Some(_)
+    }
 }
