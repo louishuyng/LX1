@@ -12,7 +12,10 @@ const OURS: str = "=anchor apple generic and certificate 1[field.1.2.840.113635.
 const TRADE_FLAG: str = "--trade-update"
 const UPDATED_FLAG: str = "--updated"
 const RETURNED_FLAG: str = "--returned"
+const LATE_FLAG: str = "--late"
 const START_MS: u64 = 15_000
+/// Quitting waits for its threads, and one may be in a request of 30 seconds or at a large item of a clean-up.
+const LATE_MS: u64 = 600_000
 /// `RENAME_SWAP` of `sys/stdio.h`.
 const SWAP: u32 = 2u32
 
@@ -126,8 +129,8 @@ fn open_muoi(app: str, args: Vec<str>) needs { std.sys.Process } {
     let _ = run_tool(argv)
 }
 
-fn wait_for_end(pid: i32) -> bool needs { Trade, std.sys.Clock } {
-    for _ in 0..START_MS / 50 {
+fn wait_for_end(pid: i32, ms: u64) -> bool needs { Trade, std.sys.Clock } {
+    for _ in 0..ms / 50 {
         if Trade.kill(pid, 0i32) != 0i32 { return true }
         std.sys.Clock.sleep(std.time.millis(50))
     }
@@ -145,14 +148,20 @@ fn wait_for_file(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 /// Muỗi started as the process that trades: puts the new app in place, and the old one back when the
 /// new one does not say that it runs.
 fn trade_update() -> u8 needs { Trade, std.sys.FsSys, std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let app = std.sys.Env.arg(1) ?? ""
-    let from = std.sys.Env.arg(2) ?? ""
-    let to = std.sys.Env.arg(3) ?? ""
     let pid = (std.num.parse_i64(std.sys.Env.arg(4) ?? "") ?? 0).to_i32()
-    let shows = std.sys.Env.arg(5) ?? "hide"
+    trade_apps(std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "", std.sys.Env.arg(3) ?? "", pid, std.sys.Env.arg(5) ?? "hide")
+}
+
+fn trade_apps(app: str, from: str, to: str, pid: i32, shows: str) -> u8 needs { Trade, std.sys.FsSys, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let dir = update_dir(app)
     let staged = "$dir/Muoi.app"
-    if pid <= 1i32 || !wait_for_end(pid) { return 1 }
+    if pid <= 1i32 { return 1 }
+    if !wait_for_end(pid, START_MS) {
+        // It is on its way out, so the user would be left without a Muỗi. Beside a live one, a second would fight it for
+        // the shortcuts.
+        if wait_for_end(pid, LATE_MS) { open_muoi(app, [LATE_FLAG, to.clone(), shows.clone()]) }
+        return 1
+    }
     if !is_proven(staged, to) || !swap_apps(staged, app) { open_muoi(app, [RETURNED_FLAG, to.clone(), shows.clone()]); return 1 }
     open_muoi(app, [UPDATED_FLAG, from.clone(), shows.clone()])
     let runs = wait_for_file("$dir/runs")
@@ -171,6 +180,58 @@ test "the app and the folder beside it are found from the program" {
     assert app_of_program("/Applications/Muoi.app/Contents/MacOS/Muoi") == "/Applications/Muoi.app"
     assert app_of_program("/tmp/hlfbin") == "" && app_of_program("/Contents/MacOS/Muoi") == ""
     assert update_dir("/Applications/Muoi.app") == "/Applications/.muoi-update"
+}
+
+/// Says what would have been started.
+priv layer Asked(said: std.sync.Sink<str>): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let _ = said.send("${cmd.program} ${std.text.join(cmd.args, " ")}")
+        std.sys.Output { status: .Code(0), stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+/// Runs through the first `quick` pauses, and then through real ones.
+priv layer SlowEnd(quick: std.sync.Channel<u64>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn wall() -> std.time.Timestamp { std.sys.Clock.wall() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { if quick.try_recv() is .Err(_) { std.sys.Clock.sleep(d) } }
+}
+
+test "a Muỗi that quits late is opened again once it has ended, and its update is not given up" {
+    provide { std.sys.Host, std.sys.FsSys } {
+        let said = std.sync.Channel.new<str>(8)
+        let say = said.sink()
+        // This test does not end while it waits for itself, so no second Muỗi may start.
+        let me = std.sys.Process.pid().to_i32()
+        provide { Trade, Asked(say), std.sys.Clock.Test } {
+            assert trade_apps("/invented/Muoi.app", "1.5.0", "1.5.1", me, "hide") == 1
+            assert std.sys.Clock.now() == (START_MS + LATE_MS) * 1_000_000
+        }
+        assert said.try_recv() is .Err(_)
+
+        // The shell leaves this one alone, so it is gone for good when it ends.
+        let late = std.num.parse_i64(std.text.trim(run_tool(["/bin/sh", "-c", "/bin/sleep 1 >/dev/null 2>&1 & echo $!"]) ?? "")) ?? 0
+        assert late > 1
+        let quick = std.sync.Channel.new<u64>(START_MS / 50)
+        let pause = quick.sink()
+        for _ in 0..START_MS / 50 { let _ = pause.send(1) }
+        provide { Trade, Asked(say), SlowEnd(quick) } {
+            assert trade_apps("/invented/Muoi.app", "1.5.0", "1.5.1", late.to_i32(), "hide") == 1
+            assert Trade.kill(late.to_i32(), 0i32) != 0i32 && quick.try_recv() is .Err(_)
+        }
+        pause.release(); quick.release()
+        assert said.try_recv() == .Ok("/usr/bin/open -n -g /invented/Muoi.app --args $LATE_FLAG 1.5.1 hide") && said.try_recv() is .Err(_)
+        say.release(); said.release()
+    }
+    let u = Update { version: "1.5.0" }
+    read_start(mut u, LATE_FLAG, "1.5.1")
+    assert u.skip == "" && u.returned_note == "Muỗi did not quit in time, so 1.5.0 stays" && u.stage is .Failed(_) && !u.changed
 }
 
 test "two apps trade places" {

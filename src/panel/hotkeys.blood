@@ -2,6 +2,7 @@
 namespace muoi
 
 const HOTKEY: u32 = 1u32
+const DOCK_ESCAPE: u32 = 199u32
 
 /// `HOTKEY` opens the panel; the shortcuts of features come after it.
 fn hotkey_id(key: u64) -> u32 { if key == OPEN { HOTKEY } else { HOTKEY + key.to_u32() } }
@@ -36,7 +37,8 @@ fn bindings(s: State) -> Vec<(u64, Msg)> {
         for (k, _) in own { if k == key { known = true } }
         if !known { own.push((key, Msg.Act(action))) }
     }
-    let shared = false
+    // Storage has nothing to complete, and its Tab goes between the map and the list.
+    let shared = shows_disk(s) && !s.menu.open
     for (key, msg) in own {
         if s.keys[key] == s.keys[COMPLETE] { shared = true }
         out.push((key, msg.clone()))
@@ -84,6 +86,11 @@ fn apply_translate_fallback(mut s: State, added_keys: Vec<str>) {
 
 fn translation_key_taken(s: State, chord: Chord) -> bool {
     refusal(s.keys, TRANSLATE, chord).is_some()
+        || saved_shortcut_taken(s, chord)
+}
+
+fn saved_shortcut_taken(s: State, chord: Chord) -> bool {
+    system_with(s, chord).is_some()
         || s.links.chords.any(|p| p.1 == chord)
         || s.fns.keys.any(|p| p.1.len() > 0 && read_chord(p.1) == .Some(chord))
         || s.ext.owned.any(|o| o.chord.len() > 0 && read_chord(o.chord) == .Some(chord))
@@ -104,8 +111,13 @@ fn check_translation_key(mut s: State, changed: bool) {
 pub struct Registration { number: u32, owner: u32, chord: Chord }
 
 pub struct Shortcuts {
+    system_keys: Vec<(SystemRow, Chord)> = []
+    system_edit: Option<SystemEdit> = .None
     active: Vec<Registration> = []
+    /// macOS did not let go of these. `retry_at`: when to ask it again, after `tries` that did not work.
     retiring: Vec<u32> = []
+    retry_at: u64 = 0
+    tries: u64 = 0
     before_intro: Vec<u32> = []
     in_intro: bool = false
     next: u32 = 100000u32
@@ -157,6 +169,17 @@ fn shortcut_requests(s: State) -> Vec<(u32, Chord)> {
     }
     for (id, chord) in s.ext.chords { out.push((EXT_HOTKEY + id.to_u32(), chord)) }
     for (id, chord) in s.fns.chords { out.push((FN_HOTKEY + id.to_u32(), chord)) }
+    if s.shortcuts.system_keys.len() > 0 {
+        let rows = system_rows()
+        for (row, chord) in s.shortcuts.system_keys {
+            if requests_system_key(s, row) && rows.find_index(|r| r == row) is .Some(i) {
+                out.push((SYSTEM_HOTKEY + i.to_u32(), chord))
+            }
+        }
+    }
+    if permission_escape(s) && out.len() < 32 {
+        out.push((DOCK_ESCAPE, Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }))
+    }
     out
 }
 
@@ -175,7 +198,8 @@ fn reserve_shortcut(host: u64, mut book: Shortcuts, owner: u32, chord: Chord) ->
         if k.chord == chord { return (Registration { number: k.number, owner, chord }, 1) }
     }
     let slot = Registration { number: book.next, owner, chord }
-    let .Some(code) = key_code(chord.key) else { return (slot, 0) }
+    let key: Option<u64> = if owner == DOCK_ESCAPE { .Some(53) } else { key_code(chord.key) }
+    let .Some(code) = key else { return (slot, 0) }
     if book.next >= 2147483647u32 { return (slot, 0) }
     book.next += 1u32
     (slot, ui.WindowHost.register_hotkey(host, slot.number.to_u64(), code, ui.engine.mac_mod_bits(chord.mods).to_u64()))
@@ -188,6 +212,38 @@ fn release_shortcuts(host: u64, mut book: Shortcuts, numbers: Vec<u32>) needs { 
         if ui.WindowHost.unregister_hotkey(host, number.to_u64()) == 0 { pending.push(number) }
     }
     book.retiring = pending
+}
+
+const RELEASE_RETRY_NS: u64 = 1_000_000_000
+
+/// A key that could not be released still takes its shortcut from every app, so it is tried again: after a second, then
+/// each time after twice as long, up to about a minute. Returns the milliseconds until the next try.
+fn retry_release(host: u64, mut book: Shortcuts, now: u64) -> u64 needs { ui.WindowHost } {
+    if book.retiring.len() == 0 { book.retry_at = 0; book.tries = 0; return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if book.retry_at > 0 && now >= book.retry_at {
+        let numbers = book.retiring.clone()
+        release_shortcuts(host, mut book, numbers)
+        if book.retiring.len() == 0 { return retry_release(host, mut book, now) }
+        book.tries += 1
+        book.retry_at = 0
+    }
+    if book.retry_at == 0 { book.retry_at = now + (RELEASE_RETRY_NS << std.num.min<u64>(book.tries, 6)) }
+    (book.retry_at - now) / 1_000_000 + 1
+}
+
+test "a shortcut that macOS did not let go of is tried again, each time after a longer wait" {
+    provide { ui.WindowHost } {
+        // There is no window 0, so nobody can release it.
+        let book = Shortcuts { retiring: [77u32] }
+        let second: u64 = 1_000_000_000
+        assert retry_release(0, mut book, second) == 1001
+        assert retry_release(0, mut book, 3 * second / 2) == 501 && book.tries == 0
+        for (at, wait) in [(2u64, 2001u64), (4, 4001), (8, 8001), (16, 16001), (32, 32001), (64, 64001), (128, 64001)] {
+            assert retry_release(0, mut book, at * second) == wait && book.retiring.len() == 1
+        }
+        book.retiring = []
+        assert retry_release(0, mut book, 129 * second) == ui.app.DEFAULT_IDLE_WAIT_MS && book.tries == 0 && book.retry_at == 0
+    }
 }
 
 test "shortcut transaction retains the working key when a leader batch fails" {
@@ -283,4 +339,20 @@ test "emoji side keys yield to active shortcuts and only move in the grid" {
     s.settings.recording = false
     s.query = "/"
     assert emoji_side_keys(s, bindings(s)).len() == 0
+}
+
+test "system commands shortcut is optional, global and independent of command shortcuts" {
+    let s = test_state([])
+    s.keys = chords_from(["storage=ctrl+opt+g"])
+    assert s.keys[STORAGE] == read_chord("ctrl+opt+g") && s.keys[SYSTEM].is_none()
+    assert !shortcut_requests(s).any(|p| p.0 == hotkey_id(SYSTEM))
+    assert !may_share(SYSTEM, COMPLETE) && refusal(s.keys, SYSTEM, Chord { key: .Tab, mods: ui.Mods {} }).is_some()
+    let .Some(chord) = read_chord("ctrl+opt+b") else { assert false; return }
+    s.keys = chords_from(["system=ctrl+opt+b"])
+    assert bindings(s).contains((SYSTEM, Msg.Summon(View.System)))
+    assert shortcut_requests(s).contains((hotkey_id(SYSTEM), chord))
+    assert system_key_refusal(s, chord).is_some()
+    s.features = features_from(["system=off"])
+    assert !bindings(s).any(|p| p.0 == SYSTEM) && !shortcut_requests(s).any(|p| p.1 == chord)
+    assert s.keys[SYSTEM] == .Some(chord)
 }

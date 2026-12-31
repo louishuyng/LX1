@@ -1,0 +1,194 @@
+namespace muoi
+
+// Arrows, Control-J/K, and their replacements Control-N/P.
+const WINDOW_PAIRS: [(i32, i32); 3] = [(ui.engine.HOST_KEY_DOWN, ui.engine.HOST_KEY_UP), (106, 107), (110, 112)]
+
+fn window_bindings(mut s: State, down: i32) {
+    // The arrows must still work after both shortcuts change.
+    if down == 106 { return }
+    s.keys[DOWN] = .Some(ctrl_letter(110u32))
+    s.keys[UP] = .Some(ctrl_letter(112u32))
+}
+
+fn window_press(mut s: State, mut w: ui.Scene<Msg>, sh: ui.Window, draw: (State, mut ui.View<Msg>) -> (), code: i32, repeat: bool) needs { ui.WindowHost } {
+    let mods = ui.Mods { ctrl: code < 128 }
+    if !repeat {
+        w.input_with(mut s, .Key { key: ui.engine.mac_key(code), mods }, draw, sent_on)
+        return
+    }
+    // Only the host event carries the repeat bit.
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.mac_mod_bits(mods) | ui.engine.MOD_REPEAT, a: code, b: 0, t_ns: 5 }
+    let _ = sh.route_event_with(ev, mut w, mut s, draw, sent_on)
+}
+
+test "window keys enter every settings tab, move a row and return to the tabs" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            let s = test_state([])
+            window_bindings(mut s, down)
+            s.ext.list = [Extension { id: "a", title: "Lamps", dir: "/x/a" }, Extension { id: "b", title: "Tides", dir: "/x/b" }]
+            open_view(mut s, View.Settings)
+            for tab in 0..TABS.len {
+                open_tab(mut s, tab)
+                let w = settings_scene(s, mut sh)
+                w.input_with(mut s, .Focus { id: settings_id() }, draw_settings, sent_on)
+                let table = tab == TAB_FEATURES || tab == TAB_EXTENSIONS
+                for (code, repeat, row) in [(down, false, 0u64), (down, true, 1), (up, false, 0)] {
+                    window_press(mut s, mut w, sh, draw_settings, code, repeat)
+                    assert tab_at(s) == tab && !s.settings.tabs && s.settings.pane != table
+                    if table { assert table_index(s, table_places(s)) == .Some(row) }
+                    else { assert s.settings.sel == row }
+                }
+                window_press(mut s, mut w, sh, draw_settings, up, true)
+                assert s.settings.tabs && tab_at(s) == tab
+            }
+        }
+    }
+}
+
+test "window keys walk into and out of expanded system commands" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            let s = test_state([])
+            window_bindings(mut s, down)
+            open_view(mut s, View.Settings)
+            fold_commands(mut s, true)
+            let w = settings_scene(s, mut sh)
+            w.input_with(mut s, .Focus { id: settings_id() }, draw_settings, sent_on)
+            for (code, repeat, row) in [(down, false, 0u64), (down, true, 1), (up, false, 0)] {
+                window_press(mut s, mut w, sh, draw_settings, code, repeat)
+                assert s.settings.command == .Some(system_rows()[row])
+            }
+            window_press(mut s, mut w, sh, draw_settings, up, true)
+            assert open_page(s) == .Some(Page.Of(.System)) && s.settings.command.is_none() && s.settings.expanded
+        }
+    }
+}
+
+test "window keys move search hits and fonts without editing the field and Escape restores settings focus" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            for fonts in [false, true] {
+                let s = test_state([])
+                window_bindings(mut s, down)
+                open_view(mut s, View.Settings)
+                if fonts {
+                    s.fonts.fixed = ["First", "Vim One", "Vim Two"]
+                    s.taste.font = "First"
+                    pick_font(mut s)
+                }
+                let w = settings_scene(s, mut sh)
+                w.input_with(mut s, .Focus { id: if fonts { find_setting_id() } else { settings_id() } }, draw_settings, sent_on)
+                if !fonts { w.input_with(mut s, .Key { key: char_key(102u32), mods: CMD }, draw_settings, sent_on) }
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+                assert w.focused() == find_setting_id()
+                w.input_with(mut s, .Commit { text: "vim" }, draw_settings, sent_on)
+                let (width, height) = (s.settings.w, s.settings.h)
+                ui.dispatch_with(mut w, mut s, .Settings(.Seen(width, height, false)), draw_settings, sent_on)
+                w.input_with(mut s, .Focus { id: settings_id() }, draw_settings, sent_on)
+                assert !in_settings(s) && w.focused() == settings_id()
+                ui.dispatch_with(mut w, mut s, .Settings(.Seen(width, height, true)), draw_settings, sent_on)
+                assert in_settings(s) && w.focused() == find_setting_id()
+                for repeat in [false, true] {
+                    for (code, row) in [(down, 1u64), (up, 0)] {
+                        if down == 110 {
+                            window_press(mut s, mut w, sh, draw_settings, if code == down { 106 } else { 107 }, repeat)
+                            if fonts { assert s.fonts.sel != row } else { assert s.settings.hit != row }
+                        }
+                        window_press(mut s, mut w, sh, draw_settings, code, repeat)
+                        assert s.settings.query == "vim" && w.focused() == find_setting_id()
+                        if fonts { assert s.fonts.sel == row && s.taste.font == s.fonts.fixed[row + 1] }
+                        else { assert s.settings.hit == row }
+                    }
+                }
+                w.input_with(mut s, .Key { key: .Escape }, draw_settings, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+                assert s.settings.open && s.settings.query == "" && w.focused() == settings_id()
+                if fonts { assert !s.fonts.picking && s.taste.font == "First" && open_item(s) == .Some(Item.Taste(TYPEFACE)) }
+            }
+        }
+    }
+}
+
+fn walk_start_lists(down: i32, up: i32) needs { ui.WindowHost } {
+    let sh = ui.Window.headless(.Dark)
+    for step in [StartStep.Off, .Intro, .Key, .Dark, .Works, .Lost, .Leader, .Look, .Files, .Suggestions, .Ai, .Raycast, .Login] {
+        let s = new_start(["Raycast"])
+        window_bindings(mut s, down)
+        start_to(mut s, step)
+        match step {
+            .Off | .Intro | .Key | .Dark | .Works => { assert start_rows(s).len() == 0; continue }
+            // Look moves between the two mascot controls, not between setup pages.
+            .Look => adjust_setup(mut s, MASCOT_PLACE, true)
+            .Lost | .Leader | .Files | .Suggestions | .Ai | .Raycast | .Login => {
+                assert start_rows(s).len() >= 2
+                pick_start(mut s, 0)
+            }
+        }
+        s.start.frame = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+        let w = ui.Scene.open<Msg>(1024, s.start.frame.w, s.start.frame.h)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_start)
+        w.input_with(mut s, .Focus { id: start_id() }, draw_start, sent_on)
+        for repeat in [false, true] {
+            for (code, row) in [(down, 1u64), (up, 0)] {
+                window_press(mut s, mut w, sh, draw_start, code, repeat)
+                assert s.start.step == step
+                if step == StartStep.Look { assert s.start.setup.pair == row }
+                else { assert start_row(s) == row }
+            }
+        }
+    }
+}
+
+test "window keys move every setup list with arrows and Control-J/K" {
+    provide { ui.WindowHost } {
+        walk_start_lists(ui.engine.HOST_KEY_DOWN, ui.engine.HOST_KEY_UP)
+        walk_start_lists(106, 107)
+    }
+}
+
+test "window keys move every setup list with the configured shortcuts" {
+    provide { ui.WindowHost } { walk_start_lists(110, 112) }
+}
+
+test "window keys navigate floating Notes search and Escape returns typing to the note" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            let s = notes_state()
+            window_bindings(mut s, down)
+            open_note(mut s, 1, true)
+            s.shown = false
+            lay_notes(mut s)
+            let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            w.input_with(mut s, .Focus { id: pad_id(true) }, draw_note_window, sent_on)
+            s.notes.boot = 0
+            w.input_with(mut s, .Key { key: char_key(112u32), mods: CMD }, draw_note_window, sent_on)
+            assert s.notes.boot == AIMS
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            ui.dispatch_with(mut w, mut s, .Note(.Boot), draw_note_window, sent_on)
+            assert w.focused() == find_note_id()
+            for repeat in [false, true] {
+                for (code, row) in [(down, 1u64), (up, 0)] {
+                    window_press(mut s, mut w, sh, draw_note_window, code, repeat)
+                    assert s.notes.find is .Some(find) && find.sel == row && find.query == ""
+                }
+            }
+            s.notes.boot = 0
+            w.input_with(mut s, .Key { key: .Escape }, draw_note_window, sent_on)
+            assert s.notes.find.is_none() && s.notes.boot == AIMS
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            ui.dispatch_with(mut w, mut s, .Note(.Boot), draw_note_window, sent_on)
+            assert w.focused() == pad_id(true)
+            let before = s.notes.float.pad.text.clone()
+            w.input_with(mut s, .Commit { text: "!" }, draw_note_window, sent_on)
+            assert s.notes.float.pad.text == "$before!"
+        }
+    }
+}

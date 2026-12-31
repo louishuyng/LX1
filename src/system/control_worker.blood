@@ -1,0 +1,111 @@
+/// One worker owns the native calls. No AppKit object crosses the channel.
+namespace muoi
+
+pub struct ControlRequest { id: str, op: str, round: u64, token: str = "", page: str = "", top: f32 = 0.0 }
+pub struct ControlItem {
+    title: str
+    detail: str = ""
+    value: str = ""
+    action: str = ""
+    token: str = ""
+    confirm: str = ""
+}
+pub struct ControlNews {
+    id: str
+    op: str
+    round: u64
+    pending: bool = false
+    value: str = ""
+    token: str = ""
+    error: str = ""
+    settings: str = ""
+    items: Vec<ControlItem> = []
+    pane: Option<SysPane> = .None
+    pixels: Vec<u8> = []
+}
+
+fn control_class(id: str) -> str {
+    match id {
+        "keep-awake" => "MuoiAwake"
+        "audio-input" | "audio-output" | "volume" | "mute-output" | "mute-input" => "MuoiSound"
+        "wifi-power" | "wifi-networks" | "bluetooth-devices" => "MuoiWireless"
+        "eject-disks" => "MuoiEject"
+        _ => "MuoiDesktop"
+    }
+}
+
+fn control_ns(text: str) -> Option<Obj> needs { ControlMac } {
+    let bytes = std.bytes.of_str(text)
+    ControlMac.make_text(.None, bytes, bytes.len().to_i64(), UTF8, false)
+}
+
+fn control_entry(dict: Obj, key: str) -> Option<Obj> needs { ControlMac } {
+    let .Some(field) = control_ns(key) else { return .None }
+    defer ControlMac.release(field)
+    ControlMac.control_field(dict, field)
+}
+
+fn control_string(dict: Obj, key: str) -> str needs { ControlMac } {
+    let .Some(value) = control_entry(dict, key) else { return "" }
+    ControlMac.utf8(value) ?? ""
+}
+
+fn control_call(order: ControlRequest) -> Option<Obj> needs { ControlMac } {
+    let target = if order.op == "settings" { "settings" } else { order.id.clone() }
+    let class_name = control_ns(control_class(target))?
+    defer ControlMac.release(class_name)
+    let service = ControlMac.named_class(ControlMac.main_bundle(ControlMac.bundle_class()), class_name)?
+    let id = control_ns(target)?
+    defer ControlMac.release(id)
+    let op = control_ns(if order.op == "settings" { "open" } else if order.op == "check" { "read" } else { order.op.clone() })?
+    defer ControlMac.release(op)
+    let token = control_ns(order.token)?
+    defer ControlMac.release(token)
+    ControlMac.control_request(service, id, op, token)
+}
+
+fn read_control_reply(order: ControlRequest) -> ControlNews needs { ControlMac } {
+    let pool = ControlMac.push_pool()
+    defer ControlMac.pop_pool(pool)
+    let reply = ControlNews { id: order.id.clone(), op: order.op.clone(), round: order.round }
+    let .Some(dict) = control_call(order) else { reply.error = "System control unavailable"; return reply }
+    reply.error = control_string(dict, "error")
+    reply.settings = control_string(dict, "settings")
+    reply.value = control_string(dict, "value")
+    reply.token = control_string(dict, "token")
+    reply.pending = control_entry(dict, "pending").is_some()
+    if reply.error.len() > 0 || order.op != "open" && order.op != "refresh" { return reply }
+    let .Some(array) = control_entry(dict, "items") else { return reply }
+    for i in 0..ControlMac.count(array) {
+        let item = ControlMac.at(array, i)
+        reply.items.push(ControlItem {
+            title: control_string(item, "title"), detail: control_string(item, "detail")
+            value: control_string(item, "value"), token: control_string(item, "token")
+            action: control_string(item, "action"), confirm: control_string(item, "confirm")
+        })
+    }
+    reply
+}
+
+/// Ends what a command waits for, up to two minutes for an answer about access, so that quitting never does.
+fn end_controls() needs { ControlMac } {
+    for id in ["wifi-networks", "bluetooth-devices"] {
+        let _ = control_call(ControlRequest { id: id.clone(), op: "cancel", round: 0 })
+    }
+    let .Some(class_name) = control_ns("MuoiDesktop") else { return }
+    defer ControlMac.release(class_name)
+    let .Some(service) = ControlMac.named_class(ControlMac.main_bundle(ControlMac.bundle_class()), class_name) else { return }
+    ControlMac.quit_controls(service)
+}
+
+fn control_worker(dir: str, inbox: std.sync.Channel<ControlRequest>, out: std.sync.Sink<ControlNews>, stop: std.tasks.CancelSource) needs { ControlMac, Brush, PaneReader, std.sys.Fs, std.sys.Clock } {
+    let held = false
+    loop {
+        let order = inbox.recv() catch { std.sync.ChannelClosed => break }
+        if stop.is_cancelled() { break }
+        let reply = if order.id == "permission" { permission_work(dir, order) } else { read_control_reply(order) }
+        if order.id == "keep-awake" && reply.error.len() == 0 { held = reply.value != "Off" }
+        let _ = out.try_send(move reply)
+    }
+    if held { let _ = read_control_reply(ControlRequest { id: "keep-awake", op: "apply", token: "stop", round: 0 }) }
+}

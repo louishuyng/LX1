@@ -49,3 +49,11 @@
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/media/clip-uninstall-still.webp"><img src="../../docs/media/clip-uninstall.webp" alt="A mosquito drops an app into Trash. Preferences and Cache stay unchecked." width="320"></picture>
 
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/media/clip-extensions-still.webp"><img src="../../docs/media/clip-extensions.webp" alt="Illustration: Blood Rush → Start typing." width="320"></picture>
+
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/media/clip-background-still.webp"><img src="../../docs/media/clip-background.webp" alt="Muỗi is closed and Sync Songs is done. Esc Artist opens the notification with his beak: 240 songs, it took 42 seconds." width="320"></picture>
+
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/media/clip-storage-still.webp"><img src="../../docs/media/clip-storage.webp" alt="The disk as a map, opened down to shop-app. Byte Me ticks demo.mov, 10.6 GB, for the Trash." width="320"></picture>
+
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/media/clip-system-controls-still.webp"><img src="../../docs/media/clip-system-controls.webp" alt="Keep awake is set to Until stopped. The display goes dark, and No Sleep’s eyes stay open." width="320"></picture>
+
+<picture><source media="(prefers-reduced-motion: reduce)" srcset="../../docs/media/clip-notes-undo-still.webp"><img src="../../docs/media/clip-notes-undo.webp" alt="The note Set list is open again and Command Z brings back its last line. The esc key is stuck on Ctrl Freak’s beak." width="320"></picture>

@@ -62,6 +62,11 @@ flowchart TD
 | `sound.blood` | Which action sounds, and playing it |
 | `stage.blood` | The mascot and the words of an empty list, and the row that offers a new version |
 | `compact.blood` | When the compact bar expands to show results |
+| `mask.blood` | The Mask over the corner of the launcher: when it is there, its place, picture, sign and hop. Its window is `app/MaskWindow.m`, a child of the launcher, so macOS shows, hides and moves both at once. It is there only while the mascot is on the corner. In the search bar the same drawing is a picture of the launcher’s own window. Also the sign that stands alone when the mascot is hidden, and `load_card`, the Mask fitted whole into the cards of the theme pickers |
+| `chores.blood` | What goes on in the background, as one list that is worked out each time and never stored. Each feature with such work adds a `ChoreId` and says how to open and stop it |
+| `app_pictures.blood` | Which apps have their icon in the window, and drawing the next ones |
+| `background.blood` | The row under the main list that tells about the chores, and the list it opens |
+| `strip.blood` | Telling that a chore ended while the panel is closed: the strip, then a notification. A feature calls `tell_ended` |
 
 ### `start/`: the intro
 
@@ -85,7 +90,7 @@ flowchart TD
 | `keycaps.blood`, `controls.blood` | The one look of a key and of a button, and the switches and choices of settings |
 | `prose.blood` | Drawing Markdown: the lines of an answer and the boxes around code |
 | `icons.blood`, `icon_art.blood` | The sticker of each feature in its own colours, and the signs of keys |
-| `art.blood`, `mascot.blood`, `dock_brand.blood` | Pixel art, the panel’s mascot texture and the mapping from saved theme to Dock icon |
+| `art.blood`, `mascot.blood`, `dock_brand.blood` | Pixel art, the half figure of the mascot and the mapping from saved theme to Dock icon |
 | `mesh.blood`, `pictures.blood` | Smooth shapes as triangles, and pictures on their way to the screen |
 
 ### `text/`: text without drawing
@@ -104,6 +109,7 @@ flowchart TD
 
 | File | What it holds |
 |---|---|
+| `control_worker.blood` | Serial requests to the system controls in `app/Muoi*.m`. Only an explicit command can request permission. |
 | `brush.blood` | Drawing a row of text into pixels on any thread |
 | `mac.blood`, `processes.blood` | Calls to AppKit and Carbon, and what the kernel says about processes |
 | `pasteboard.blood`, `selection.blood` | Reading and writing the macOS clipboard, and the selected text of the app behind |
@@ -111,6 +117,7 @@ flowchart TD
 | `own_files.blood` | The folders Muỗi keeps its own files in, which only this user can open |
 | `web.blood`, `signed.blood` | Downloads through `curl`, and what a key of the maker signed |
 | `login.blood` | Whether macOS starts Muỗi at login, and whether this start came from it |
+| `notify.blood` | Notifications of macOS, sent by `app/MuoiNotify.m`. Only the app holds that class, so a test sends nothing |
 | `heard_keys.blood` | The one file that hears keys pressed in other apps, only while filling in is on. It listens and cannot hold a key back |
 
 ### Features
@@ -121,6 +128,15 @@ flowchart TD
 | `emoji/emoji.blood`, `emoji_page.blood`, `emoji_motion.blood` | A worker loads the bundled catalogue, filters it by macOS version, and searches it in English and Vietnamese. The page keeps the grid and queues clipboard work for the main loop |
 | `emoji/emoji_pictures.blood` | The rows of the grid as pictures. The worker draws those in sight with its answer, then six more on each side, and the main loop only uploads them |
 | `monitor/monitor.blood`, `usage.blood` | The activity monitor, and reading CPU, memory and disk |
+| `storage/storage.blood`, `disk_keys.blood` | What fills the disk: the suggestions, filters and ticks, what a review and a clean-up came to, and what each key does |
+| `storage/disk_tree.blood` | All that was measured, packed into one row of numbers for each file or folder, and the rule for what may be ticked |
+| `storage/disk_plan.blood`, `disk_scan.blood` | Which folders are measured, as what, and the thread that leads a scan: it hears the page and tells what was found |
+| `storage/disk_walk.blood`, `disk_table.blood` | Up to 6 threads that read folders with `getattrlistbulk`, and the one table they add to. What a folder is comes from the whole list of the folder around it, so 1 thread and 6 find the same |
+| `storage/disk_parts.blood` | Which folders the map shows, with true paths, at any moment of a scan: the large ones, one tile for the small ones, and shares that add up to 100 |
+| `storage/disk_map.blood`, `disk_tiles.blood` | Where each tile is and how it moves, and how a tile looks and which words have room on it |
+| `storage/storage_page.blood` | The page around the map |
+| `storage/storage_run.blood` | What the main loop does for it, and the thread that runs the helper in `app/Storage.swift` for each look and each item |
+| `storage/disk_chore.blood` | What Storage tells the list of background work |
 | `files/files.blood` | File results in the main list: asking for them, how many stay, where they go, what a row says |
 | `files/where.blood` | The question where Muỗi may look, the folders the user chose, and the *files* page in settings |
 | `files/all_files.blood`, `sift.blood` | The page with every file that fits and its filters, and what each filter stands for |
@@ -135,10 +151,11 @@ flowchart TD
 | `snippets/typed.blood`, `fill.blood` | Filling in while you type: finding a keyword in the last letters, and each step until its text stands there. Both only take values and give values |
 | `snippets/fill_page.blood` | The one question about filling in, the apps where Muỗi does not listen, and how both are saved |
 | `snippets/fill_run.blood` | When Muỗi may listen, and doing with macOS what `fill.blood` says. A thread of its own asks an app what stands before the caret |
-| `notes/notes.blood` | Notes as files |
+| `notes/notes.blood`, `note_history.blood` | Notes as files and undo across visits |
 | `notes/note_rows.blood`, `note_syntax.blood`, `note_view.blood`, `chart.blood` | Markdown rows, fenced code highlighting, drawing and Mermaid flowcharts |
 | `notes/notes_page.blood`, `note_keys.blood`, `note_vim.blood`, `note_input.blood` | What keys and clicks do to notes, and where an input method such as Telex writes: in a note, or in the form of a snippet |
 | `notes/note_window.blood`, `notes_run.blood` | The window that floats, the lists of notes, and what notes need from the main loop |
+| `notes/note_mask.blood` | The Mask of the window that floats: over its corner with a window of its own, or in its title row. Place and size are those of `panel/mask.blood` |
 | `ai/ai.blood`, `task.blood`, `worker.blood` | One question at a time to either AI, answered by a thread of its own so that the panel never waits |
 | `ai/chat.blood`, `chat_page.blood` | Asking the AI: the talk, what each key does, and how the page is drawn |
 | `ai/improve.blood`, `improve_box.blood`, `improve_page.blood` | Improving the selected text: its steps, the small box beside the text, and what is said around it |
@@ -152,6 +169,7 @@ flowchart TD
 | `extensions/owned.blood`, `ext_settings.blood`, `ext_pics.blood` | What the user chose for each extension, their pages in settings, and their pictures |
 | `extensions/store_tool.blood`, `store_files.blood`, `store_rules.blood`, `store_pack.blood` | The tool of the store, which is a program of its own: checks an extension against the rules, packs them all and signs the list |
 | `functions/functions.blood`, `fn_page.blood` | The open function: its question, form and result, what each key does, its shortcuts, and how it looks |
+| `functions/fn_chores.blood` | The runs of functions as chores: which ones count, opening and stopping one |
 | `functions/fn_face.blood` | The icon of a function while it runs and after, and the small sign on the mascot beside the search |
 | `functions/fn_files.blood`, `fn_run.blood`, `fn_text.blood` | The folder of scripts and their headers, the thread that runs them and reads what they print, and that text as rows |
 | `settings/settings.blood`, `settings_page.blood`, `keyboard.blood` | What the settings hold, how a row looks, and the keyboard shown under the shortcuts |
@@ -172,7 +190,7 @@ flowchart TD
 - **A token never leaves the Keychain and the worker thread.** A Claude key is in state only while its page is open. Neither is in defaults, logs or the arguments of a process.
 - **An extension runs without Muỗi's permissions.** Muỗi starts itself with `--run-extension`, and that process turns into the program after telling macOS that it answers for itself. Never start one in another way.
 - **An extension runs only with the files the user said yes to.** The hash is taken right before each start. Everything about the program happens on its own thread, so the panel never waits for it.
-- **A function goes on when the user leaves.** It starts through `start_alone`, so it has no permissions of Muỗi either. `needs_muoi_up` keeps an update from ending it halfway.
+- **A function goes on when the user leaves.** It starts through `start_alone`, so it has no permissions of Muỗi either. It is a chore until the user has seen how it ended. `needs_muoi_up` keeps an update from ending it halfway.
 - **The store has a key of its own.** Its list is signed, only ever gets newer, and names the SHA-256 of each zip and of the files in it. Files are proven in a hidden folder, then trade places with the old ones. What the user changed or made is never replaced without a second yes.
 - **An extension is updated on its own only when it reaches no further.** A new command or a new word in `uses` waits for the user.
 - **One sound for one action.** `cue_of` finds it from what the action changed. Set `s.cue` only for what that cannot see, and use `refuse` and `tell` for messages.
@@ -185,6 +203,8 @@ flowchart TD
 - **A link never runs code.** `link_refusal` refuses `javascript:` and its like, and what opens the link is always written out, never filled in. A link from a file that leaves the web asks twice the first time.
 - **File results may arrive after the row you see.** The panel never waits for them while you type. They always go below the apps and links, so none of those rows moves and <kbd>↵</kbd> opens one at once. When they arrive the selected row stays selected. On any other row <kbd>↵</kbd> waits up to 200 ms for the answer to the last letter. A question asked while folders are still being read is answered once more when they are, because its first answer can miss files.
 - **No file name is read before the user says where.** `reads_files` is false on a new Mac until the question is answered. A Mac that had 1.0.0 goes on as it was.
+- **A scan of the disk is never written to disk,** and reads no contents. It has a thread of its own, and one folder at a time comes back to the main loop. macOS can hold a thread that opens a folder until you answer its question, so nothing ever waits for the threads that read: a quit gives them half a second and then ends the process.
+- **Storage never clears by path alone.** The helper takes the token of the review, holds the item beside its place, compares it again, and only then moves or deletes what it holds. What it cannot say for sure counts as the worst. `tools/test-storage.py` tries this on invented files.
 - **A date is read only when it can change the list.** `dated` skips a file that no date could bring in. Only the *files* page reads them all, on the thread of the index.
 - **The index of file names is never written to disk.** It is read again at each start and dropped when *files* is off.
 - **A note belongs to the user.** `Shelf.save` compares the file with what it last read, and never writes over an edit made elsewhere. A text that could not be saved stays in memory and is tried again.
@@ -222,8 +242,14 @@ These stay on purpose, and each has a limit:
 | Apps, file names, clips, note texts, links and snippets | The search answers from memory | The feature is turned off, or the item is deleted |
 | A conversation in *ask* | You can look something up and come back | The panel closes |
 | A form you changed and did not save | It would lose what you typed | You save or discard it |
-| Output of a function you have not looked at, up to 1 MiB for each function | You left while it ran | You looked at it and left |
-| The window of a floating note | A note that opens again at once | 10 seconds after it closes |
+| Output of a function you have not looked at, up to 1 MiB for each function | You left while it ran, or a strip leads to it | You looked at it and left |
+| The icons of up to 88 apps | The list opens and scrolls without an empty row. A window holds only 256 pictures, so the rows in sight and ten on either side come first | An app far from the rows in sight, the one drawn longest ago first. `app_pictures.blood` |
+| A visible system command sticker, at one size per window | The row or the picker header needs it. A failed upload uses the existing System icon without retrying every frame. | The row scrolls out of sight, the picker closes or the view changes |
+| The active *Keep awake* assertion and its deadline | The Mac must stay awake after the launcher closes. Automatic updates wait. | Stop, expiry, disabling the command, quitting or a manual update |
+| What *storage* measured, up to 8 MB. A disk with 5.6 million files took 4 MB | A scan reads the whole disk, and you may come back for a second look or to clear what you ticked | 15 minutes after you left, or 12 hours when you ticked something. `age_disk`, with a test in `leave_tests.blood` |
+| The window of a floating note, with its mascot | A note that opens again at once | 10 seconds after it closes |
+| Undo, redo and caret for up to 12 closed notes, 4 MiB total including allowances for edit buffers | Reopening a saved note picks up where you left off. Pending writes stay separate. | Oldest first at either limit, or when the file changes elsewhere, the note is deleted, the folder changes, Notes is turned off or Muỗi quits |
+| The mascot in the search bar, one picture of at most 62 KB | Every page with a search shows it, and going from one to the next must not flash | The launcher closes, or the theme, place or size changes |
 | Up to 16 app icons in colour | The next opening shows them at once | A newer icon takes the place |
 
 ### How it is proved

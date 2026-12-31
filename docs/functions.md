@@ -99,14 +99,30 @@ Create [Say Hello](#start-with-one-file) with *Shows* set to *All of it*, then r
 |---|---|---|
 | `fullOutput` | A page with all it printed, as it comes | The same page |
 | `compact`, `inline` | Its last line, at the bottom of Muỗi | A page with all it printed |
-| `silent` | Muỗi closes at once. A strip shows the last line for about two seconds | The strip says that it failed, for four seconds |
+| `silent` | Muỗi closes at once. A [strip](#leave-it-in-the-background) shows the last line | The strip says that it failed |
 
-The table assumes you stay in Muỗi. If you close the panel before a run finishes, Muỗi shows its result in a strip. A failed `compact` or `inline` run opens the output page from the main list or the functions list when the action menu is closed. Muỗi does not run an `inline` function on a timer.
+The table assumes you stay in Muỗi. If you leave before a run finishes, it [goes on in the background](#leave-it-in-the-background). A failed `compact` or `inline` run opens the output page from the main list or the functions list when the action menu is closed. Muỗi does not run an `inline` function on a timer.
 
 A nonzero exit code marks a run as failed. The page shows plain text. Muỗi removes colour codes and trims long output from the start. What a script writes to standard output and to standard error at the same moment can change places.
 
 > [!TIP]
-> A run has no time limit, and goes on when you press <kbd>esc</kbd> or close Muỗi. Its row says *Running*, then *Done* or *Failed* until you look, and so does the footer. The [icon](#watch-a-run) shows it too. On the running function’s output page, press <kbd>⌘.</kbd> to stop it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
+> A run has no time limit. Its row says *Running*, then *Done* or *Failed* until you look, and so does the footer. The [icon](#watch-a-run) shows it too. On the running function’s output page, press <kbd>⌘.</kbd> to stop it and all it started. Quitting Muỗi does the same. One function runs once at a time, and eight can run together. Muỗi does not update itself while one runs, or for 12 hours while a result waits for you.
+
+## Leave it in the background
+
+Press <kbd>esc</kbd> or close Muỗi, and the run goes on. From one second on, a row above the footer of the main list says so. Press <kbd>⌘B</kbd> or click the row to open the run with all it printed.
+
+![The row above the footer says that Backup Photos is running, with its last line and ⌘B.](media/steps/release-1-5-0-background.webp "Press ⌘B to open it again.")
+
+The same row tells about a scan or a clean-up in [Storage](storage.md#leave-it-running) and about [Keep awake](system-commands.md#keep-awake). When there is more than one, the row counts them and <kbd>⌘B</kbd> opens the list *Background*. Press <kbd>↵</kbd> to open one, or <kbd>⌘.</kbd> to stop it. A result stays there until you look at it. The row goes away as soon as you type.
+
+![The Background list over the main list. Deploy Site failed, Sync Notes is done and Backup Photos is running.](media/steps/release-1-5-0-background-list.webp "What failed comes first.")
+
+If a run ends while Muỗi is closed, a strip tells you for six seconds, at the place of the search bar. Click it to open the result. If you don’t, a notification of macOS takes over when the run failed or took ten seconds or more. Click that at any time before you quit Muỗi. It goes away once you have seen the result. A `silent` function that went well leaves nothing to open, so its notification opens Muỗi.
+
+macOS asks whether Muỗi may notify you the first time a run goes on with Muỗi closed. If you say no, the strip still works and Muỗi does not ask again. To change your answer, open *General* → *macOS* → *Notifications* in settings.
+
+A notification shows the name, the last line and how long it took. For a function that asks for a password it leaves the last line out. See [Privacy](privacy.md#notifications).
 
 ## Watch a run
 
@@ -114,7 +130,7 @@ The function’s icon goes down like a key when it starts, and three lights run 
 
 ![Three functions. Backup Photos is running with three lights, Deploy Site has a tick and Sync Notes a cross.](media/steps/release-1-4-1-functions.webp "The word at the end of the row says the same as the icon.")
 
-The mascot beside the search wears a small sign with the same news on every other page, so you can go on with something else. The tick, the cross and the word stay until you look. With **Reduce Motion** on in macOS, the icons hold still.
+The mascot at the search wears a small sign with the same news on every other page and while you type, so you can go on with something else. If you [hid the mascot](look-and-sound.md#choose-where-the-mascot-sits), the sign shows alone before the words. The tick, the cross and the word stay until you look. With **Reduce Motion** on in macOS, the icons hold still.
 
 ## Keys
 
@@ -126,6 +142,7 @@ The mascot beside the search wears a small sign with the same news on every othe
 | <kbd>⌘↵</kbd> | Runs it from any answer |
 | <kbd>←</kbd> <kbd>→</kbd> | Choose from a dropdown |
 | <kbd>⌘.</kbd> | Stop |
+| <kbd>⌘B</kbd> | In the main list, opens what is [in the background](#leave-it-in-the-background) |
 | <kbd>⇧⌘C</kbd> | Copies the result |
 | <kbd>⌘E</kbd> | Opens the file in your text editor |
 | <kbd>⌘,</kbd> | Goes to its row in settings, where you record a shortcut that starts it from any app |

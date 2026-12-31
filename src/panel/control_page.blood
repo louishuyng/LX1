@@ -1,0 +1,147 @@
+namespace muoi
+
+fn control_layout(s: State) -> Lay {
+    let heads: Vec<str> = []
+    for _ in s.controls.page.items { heads.push("") }
+    let h = room(s) - (if s.controls.page.explanation.len() > 0 { row_h(s) } else { 0.0 })
+    lay_out(heads, list_row_h(s), 0.0, 0.0, h)
+}
+
+// Indices below items.len() name actual choices. The remaining indices belong to ⌘K.
+fn control_actions(s: State) -> Vec<Action> {
+    let p = s.controls.page
+    if p.owner.is_none() || control_pending(s) || p.items.len() > 0 && p.items[0].action == "Cancel" { return [] }
+    let actions: Vec<Action> = []
+    if p.sel < p.items.len() && control_action_name(s, p.sel).len() > 0 { actions.push(Action.Control(s.controls.round, p.sel)) }
+    for j in 0..p.deeds.len() { actions.push(Action.Control(s.controls.round, p.items.len() + j)) }
+    actions
+}
+
+fn control_action_name(s: State, i: u64) -> str {
+    let p = s.controls.page
+    if i < p.items.len() { return if p.items[i].action == "Current" { "Done" } else if p.items[i].action == "Secured" { "" } else { p.items[i].action.clone() } }
+    let j = i - p.items.len()
+    if j < p.deeds.len() { p.deeds[j].title.clone() } else { "" }
+}
+
+fn control_chord(s: State, i: u64) -> Option<Chord> {
+    let p = s.controls.page
+    if i < p.items.len() || i - p.items.len() >= p.deeds.len() { return .None }
+    let deed = p.deeds[i - p.items.len()].action
+    if deed != "Refresh" && deed != "Settings" { return .None }
+    let key = char_key(if deed == "Refresh" { 114u32 } else { 111u32 })
+    for mods in [ui.Mods { cmd: true }, ui.Mods { cmd: true, shift: true }, ui.Mods { cmd: true, ctrl: true }, ui.Mods { cmd: true, opt: true }] {
+        let k = Chord { key, mods }
+        if list_keys(s).any(|b| b.0 == k) || s.keys[ACTIONS] == .Some(k) || s.keys[OPEN] == .Some(k) { continue }
+        if system_with(s, k).is_some() || s.links.chords.any(|p| p.1 == k) || s.ext.chords.any(|p| p.1 == k) || s.fns.chords.any(|p| p.1 == k) { continue }
+        if !s.features.any(|f| feature_view(f).is_some() && s.keys[feature_keys(f)[0]] == .Some(k)) { return .Some(k) }
+    }
+    .None
+}
+
+fn control_footer(s: State) -> str {
+    let p = s.controls.page
+    if control_pending(s) { return "esc back" }
+    if p.items.len() == 0 && p.deeds.len() == 0 { return "esc back" }
+    let actions = if control_actions(s).len() > 0 { hint(s, ACTIONS, "actions") } else { "" }
+    let name = control_action_name(s, p.sel)
+    if name.len() == 0 { return "${actions}esc back" }
+    "${actions}↵ $name"
+}
+
+fn act_control(mut s: State, msg: Msg) -> bool {
+    if s.controls.page.owner.is_none() { return false }
+    // Give the menu its own input, never the search or the rows behind the menu.
+    if s.menu.open {
+        match msg {
+            .Escape => { s.menu = Menu {}; return true }
+            .Up | .Down | .Wheel(_, _, _) | .Open | .Find(_) | .MenuPick(_) | .Fire => return false
+            .Press(_) | .ControlPick(_, _) => return true
+            _ => {}
+        }
+    }
+    if control_pending(s) && (msg is .Up || msg is .Down || msg is .Wheel(_, _, _)) { return true }
+    let n = s.controls.page.items.len()
+    let sel = s.controls.page.sel
+    let lay = control_layout(s)
+    match msg {
+        .Up => if sel > 0 { s.controls.page.sel -= 1 }
+        .Down => if sel + 1 < n { s.controls.page.sel += 1 }
+        .Wheel(_, by, notched) => {
+            turn(mut s.controls.page.slide, lay, by, notched)
+            s.controls.page.sel = row_in_sight(s.controls.page.slide, lay, sel)
+            return true
+        }
+        .Escape => dismiss_control(mut s)
+        .Open => control_pick(mut s, sel)
+        .ControlPick(round, i) => if round == s.controls.round && !control_pending(s) {
+            if i < n { s.controls.page.sel = i }
+            control_pick(mut s, i)
+        }
+        .Menu | .Act(.Control(_, _)) => return false
+        .Press(key) => return key != "↵" && key != "esc" && key != key_of(s, ACTIONS)
+        // The list under the page, with its words and its menu, stays as it is.
+        .Query(_) | .Left | .Right | .OpenNth(_) | .Complete | .Erase | .Select(_) | .MenuPick(_) | .Find(_) | .Act(_) | .Fire |
+        .Go(_) | .Summon(_) | .Force | .Google | .Send(_) | .Filter | .Sort | .EmptyTrash | .Chore(.Show) | .Chore(.Stop) | .SystemShortcut(_) => return true
+        _ => return false
+    }
+    if sel != s.controls.page.sel && s.controls.page.items.len() == n { reveal_row(mut s.controls.page.slide, lay, s.controls.page.sel) }
+    if s.controls.page.owner.is_none() { roll(mut s) }
+    true
+}
+
+fn control_page_id() -> ui.Id { ui.key("root").child("main").child("in").child("control-page") }
+
+fn draw_control_page(s: State, row: SystemRow, lk: Look, mut v: ui.View<Msg>) {
+    let lay = control_layout(s)
+    let shown = window("controls", lay, s.controls.page.slide, mut v)
+    let width = inner_w(s)
+    let lk = lk
+    lk.row = lay.row
+    let sel = s.controls.page.sel
+    let item_st = v.style(ui.Style {})
+    header(s, lk, mut v)
+    head_line(lk, mut v, "top")
+    v.spacer("s1", .Fill, .Fixed(8.0))
+    if s.controls.page.explanation.len() > 0 {
+        v.row("why", ui.Box { w: .Fill, h: .Fixed(row_h(s)), align: .Center }) { mut v =>
+            v.text("help", cut(s.controls.page.explanation, (width / lk.em).to_u64()), lk.about)
+        }
+    }
+    v.stack("controls", strip(lay.h)) { mut v =>
+        if s.controls.page.items.len() == 0 && s.controls.page.deeds.len() > 0 {
+            v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                button("action", s.controls.page.deeds[0].title, .Plain, lk, mut v)
+                v.on_click(.ControlPick(s.controls.round, 0))
+            }
+            return
+        }
+        v.list("under", strip(lay.h), slid(shown)) { mut v =>
+            v.stack("in", strip(lay.h + shown.shift)) { mut v =>
+                if s.controls.page.items.len() > 0 { selection("control", shown, sel, ui.Size { w: width, h: lay.h + shown.shift }, s.menu.open, lk, mut v) }
+            }
+        }
+        v.list("over", strip(lay.h), slid(shown)) { mut v =>
+            v.col("rows", strip(lay.h + shown.shift)) { mut v =>
+                for seat in shown.seats {
+                    let item = s.controls.page.items[seat.i]
+                    let detail = item.detail.clone()
+                    if item.action == "Secured" {
+                        let all = named_columns(s, true, lk)
+                        let used = columns(item.title) + columns(item.value) + 4
+                        if used + columns(detail) > all {
+                            let short = "Secured · Wi-Fi menu"
+                            detail = if used + columns(short) <= all { short } else { "Use Wi-Fi menu" }
+                        }
+                    }
+                    named_row(s, seat.i, .Some(system_row_icon(row)), item.title, detail, if item.action == "Current" && row != SystemRow.BluetoothDevices { "Current" } else { item.value.clone() }, lk.on_row(seat.i == sel && !s.menu.open), item_st, mut v, .None, "", .None, true)
+                }
+            }
+        }
+        soft_edges(shown, lay.h, lk, mut v)
+    }
+    v.spacer("space", .Fill, .Fill)
+    hairline(lk, mut v, "bottom")
+    v.spacer("s3", .Fill, .Fixed(6.0))
+    footer(s, lk, mut v)
+}

@@ -44,6 +44,8 @@ SCREENS = (("monitor", 1, 18), ("clipboard", 2, 19), ("ask", 3, 20), ("links", 4
            ("functions", 6, 22), ("snippets", 7, 26), ("emoji", 8, 28))
 # The app lets go of a hidden note window after ten seconds.
 NOTE_REST = 13
+# The Mask with its room is at most 110 points, and a note or the launcher at least 220.
+MASK_SIDE = 160
 
 system = ctypes.CDLL(None)
 graphics = ctypes.CDLL("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
@@ -105,19 +107,21 @@ def press_command(pid, code):
         time.sleep(0.03)
 
 
-def turn(app, press, shown, name, level=3):
-    """Presses until the window `name` is there, or gone. A click in a different app closes the launcher, so a
-    press that a person working on this Mac got between is repeated."""
+def turn(app, press, shown, name, window="launcher"):
+    """Presses until `window` is the only one there, or gone too. `name`: what it shows. A click in a different app
+    closes the launcher, so a press that a person working on this Mac got between is repeated."""
+    level = 0 if window == "settings" else 3
+    want = [window] if shown else []
     for _ in range(3):
-        if trial_windows(app.pid, level)[1] == shown:
+        if on_screen(app.pid, level) == want:
             return
         press()
         for _ in range(60):
             time.sleep(0.05)
-            if trial_windows(app.pid, level)[1] == shown:
+            if on_screen(app.pid, level) == want:
                 time.sleep(0.25)
                 return
-    raise RuntimeError(f"{name} did not {'open' if shown else 'close'}. May this terminal control the Mac (Accessibility)?")
+    raise RuntimeError(f"{name} did not {'open' if shown else 'close'}, {on_screen(app.pid, level)} is there. May this terminal control the Mac (Accessibility)?")
 
 
 def visit_screens(app, rounds):
@@ -129,14 +133,18 @@ def visit_screens(app, rounds):
     for _ in range(rounds):
         for name, _, code in SCREENS + (("note", 9, 25),):
             for shown in (1, 0):
-                turn(app, lambda: press_shortcut(code), shown, name)
-        turn(app, settings, 1, "settings", 0)
+                turn(app, lambda: press_shortcut(code), shown, name, "note" if name == "note" else "launcher")
+        turn(app, settings, 1, "settings", "settings")
         time.sleep(0.5)
-        turn(app, lambda: press_command(app.pid, 13), 0, "settings", 0)
+        turn(app, lambda: press_command(app.pid, 13), 0, "settings", "settings")
 
 
 def trial_windows(pid, level=3):
-    """Count extra windows and all visible windows of this process: panels float at level 3, the settings are at 0."""
+    """The windows of this process as (number, what it is, on screen): panels float at level 3, the settings are at 0.
+
+    Titles need the Screen Recording permission, so the rest tells them apart. The window of the launcher is made
+    first and stays, and every later large one is a note. The Mask is small and lies over the corner of the launcher.
+    macOS adds a small one of its own, a TUINSWindow that shows the input language beside the text cursor."""
     foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
     foundation.CFArrayGetCount.argtypes = [ctypes.c_void_p]
     foundation.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
@@ -146,27 +154,57 @@ def trial_windows(pid, level=3):
     foundation.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.c_void_p]
     foundation.CFRelease.argtypes = [ctypes.c_void_p]
     graphics.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
-    owner = ctypes.c_void_p.in_dll(graphics, "kCGWindowOwnerPID")
-    layer = ctypes.c_void_p.in_dll(graphics, "kCGWindowLayer")
+    graphics.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    owner, layer, number, bounds = (ctypes.c_void_p.in_dll(graphics, f"kCGWindow{name}")
+                                    for name in ("OwnerPID", "Layer", "Number", "Bounds"))
 
-    def count(option):
+    def find(option):
+        """The number and the frame of each."""
         windows = graphics.CGWindowListCopyWindowInfo(option, 0)
-        found = 0
+        found = {}
         for i in range(foundation.CFArrayGetCount(windows)):
             window = foundation.CFArrayGetValueAtIndex(windows, i)
             values = []
-            for key in (owner, layer):
-                number = ctypes.c_int32(-1)
-                value = foundation.CFDictionaryGetValue(window, key)
-                if value:
-                    foundation.CFNumberGetValue(value, 3, ctypes.byref(number))
-                values.append(number.value)
-            found += values == [pid, level]
+            for key in (owner, layer, number):
+                value = ctypes.c_int32(-1)
+                held = foundation.CFDictionaryGetValue(window, key)
+                if held:
+                    foundation.CFNumberGetValue(held, 3, ctypes.byref(value))
+                values.append(value.value)
+            if values[:2] == [pid, level]:
+                frame = (ctypes.c_double * 4)()
+                graphics.CGRectMakeWithDictionaryRepresentation(foundation.CFDictionaryGetValue(window, bounds), frame)
+                found[values[2]] = tuple(frame)
         foundation.CFRelease(windows)
         return found
 
-    # The launcher's own window always exists.
-    return count(0) - 1, count(1)
+    made, shown = find(0), find(1)
+    made.update(shown)
+    large = sorted(n for n, frame in made.items() if max(frame[2:]) > MASK_SIDE)
+
+    def kind(n):
+        if n not in large:
+            x, y, w, h = made[n]
+            left, top = made[large[0]][:2] if large else (0, 0)
+            return "mask" if large and x < left < x + w and y < top < y + h else "macOS"
+        return "settings" if level == 0 else "launcher" if n == large[0] else "note"
+
+    return [(n, kind(n), n in shown) for n in sorted(made)]
+
+
+def on_screen(pid, level=3):
+    """What is there, sorted. The Mask counts as a part of the launcher, and is told when it is there alone or twice."""
+    there = sorted(kind for _, kind, shown in trial_windows(pid, level) if shown and kind != "macOS")
+    if there.count("launcher") == 1 and there.count("mask") == 1:
+        there.remove("mask")
+    return there
+
+
+def check_mask(pid, place):
+    """The Mask has a window only on the corner."""
+    masks = sum(kind == "mask" for _, kind, _ in trial_windows(pid))
+    if masks != (place == "corner"):
+        raise RuntimeError(f"{masks} windows of the Mask are there with the mascot set to {place}")
 
 
 def picture(seed, width=6016, height=3384):
@@ -206,6 +244,8 @@ def main():
     parser.add_argument("app", nargs="?", default="build/Muoi.app", type=Path)
     parser.add_argument("--screens", action="store_true", help="open and leave every screen, and measure what stays")
     parser.add_argument("--no-note", action="store_true", help="press no shortcut")
+    parser.add_argument("--mascot", default="corner", choices=("corner", "in bar", "hidden"), help="where the mascot is")
+    parser.add_argument("--size", default="medium", choices=("small", "medium", "large"), help="how big the mascot is")
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix="muoi-rest-"))
     app = None
@@ -219,6 +259,7 @@ def main():
             str(program), "trial", "0", "hide", "-start", "(over)", "-clipboard", '("keep=on")',
             "-keys", "(" + ",".join(f'"{name}=ctrl+opt+shift+cmd+{digit}"' for name, digit, _ in (("notes", 9, 25),) + SCREENS) + ',"leader=ctrl+opt+shift+cmd+")',
             "-choices", '("notes-as=1","sound=0","files-asked=1")', "-features", '("files=off")',
+            "-lookPlus", f'("schema=1","mascot-place={args.mascot}","mascot-size={args.size}")',
         ], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(300):
             if len(list(clips.glob("clip-*.rgb"))) == PICTURES:
@@ -229,6 +270,7 @@ def main():
         time.sleep(3)
         if args.screens:
             visit_screens(app, WARM_ROUNDS)
+            check_mask(app.pid, args.mascot)
             time.sleep(NOTE_REST)
             before = rest(app.pid, f"after {WARM_ROUNDS} rounds of every screen", 5)[1]
             visit_screens(app, ROUNDS)
@@ -241,13 +283,13 @@ def main():
         if not args.no_note:
             press_shortcut()
             time.sleep(1)
-            if trial_windows(app.pid)[1] != 1:
+            if on_screen(app.pid) != ["note"]:
                 raise RuntimeError("The note did not open. May this terminal control the Mac (Accessibility)?")
             rest(app.pid, "a floating note is open", 3)
             press_shortcut()
             time.sleep(NOTE_REST)
-            made, shown = trial_windows(app.pid)
-            if shown:
+            made = sum(kind == "note" for _, kind, _ in trial_windows(app.pid))
+            if on_screen(app.pid):
                 raise RuntimeError("The note did not close")
             rests.append(rest(app.pid, f"{NOTE_REST} s after it closed", 5))
             if made:
@@ -256,10 +298,11 @@ def main():
         ok = cpu <= MOST_CPU and memory <= MOST_MEMORY and rests[0][2] <= MOST_PEAK and rests[-1][2] <= MOST_DRAWN
         app.send_signal(signal.SIGUSR1)
         time.sleep(3)
-        if trial_windows(app.pid)[1] != 1:
-            raise RuntimeError("The launcher did not open")
+        if on_screen(app.pid) != ["launcher"]:
+            raise RuntimeError(f"The launcher did not open, {on_screen(app.pid)} is there")
+        check_mask(app.pid, args.mascot)
         cpu, _, peak, wakes = rest(app.pid, "idle launcher, empty folders", 5)
-        if trial_windows(app.pid)[1] != 1:
+        if on_screen(app.pid) != ["launcher"]:
             raise RuntimeError("The launcher closed during the sample")
         ok = ok and cpu <= MOST_LAUNCHER_CPU and wakes <= MOST_LAUNCHER_WAKES and peak <= MOST_DRAWN
         print(f"{'ok' if ok else 'TOO MUCH'}: hidden ≤ {MOST_CPU}% CPU and {MOST_MEMORY} MiB, peak ≤ {MOST_PEAK} MiB hidden and {MOST_DRAWN} MiB drawn")

@@ -1,0 +1,366 @@
+/// Exercise the keys on the drawn panel, not just the messages they ought to send.
+namespace muoi
+
+fn nested_frame(s: State, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+}
+
+fn nested_scene(mut s: State, id: ui.Id) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+    nested_frame(s, mut w)
+    w.input_with(mut s, .Focus { id }, draw_panel, sent_on)
+    assert w.focused() == id
+    move w
+}
+
+fn nested_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods = NO_KEYS) {
+    w.input_with(mut s, .Key { key, mods }, draw_panel, sent_on)
+    if w.needs_routes_step() { nested_frame(s, mut w) }
+}
+
+// Only a host event carries the repeat flag.
+fn nested_held(mut s: State, mut w: ui.Scene<Msg>, code: i32, mods: ui.Mods = NO_KEYS) needs { ui.WindowHost } {
+    let sh = ui.Window.headless(.Dark)
+    let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.mac_mod_bits(mods) | ui.engine.MOD_REPEAT, a: code, b: 0, t_ns: 5 }
+    let _ = sh.route_event_with(ev, mut w, mut s, draw_panel, sent_on)
+    if w.needs_routes_step() { nested_frame(s, mut w) }
+}
+
+fn walk_nested(mut s: State, mut w: ui.Scene<Msg>, at: (State) -> u64, second: u64 = 1) needs { ui.WindowHost } {
+    let id = w.focused()
+    let first = at(s)
+    on(mut s, .Focus(true), mut ui.Cmds.new<Msg>())
+    assert at(s) == first && !s.done
+    // Replace Ctrl-J/K with Ctrl-N/P, then try the arrows with the replacements still active.
+    for (down, up) in [(106i32, 107i32), (110, 112), (ui.engine.HOST_KEY_DOWN, ui.engine.HOST_KEY_UP)] {
+        let mods = ui.Mods { ctrl: down != ui.engine.HOST_KEY_DOWN }
+        if down == 110 {
+            s.keys[DOWN] = .Some(ctrl_letter(110u32))
+            s.keys[UP] = .Some(ctrl_letter(112u32))
+            nested_frame(s, mut w)
+            nested_key(mut s, mut w, char_key(106u32), mods)
+            assert at(s) == first
+        }
+        nested_key(mut s, mut w, ui.engine.mac_key(down), mods)
+        assert at(s) == second
+        if down == 110 {
+            nested_key(mut s, mut w, char_key(107u32), mods)
+            assert at(s) == second
+        }
+        nested_key(mut s, mut w, ui.engine.mac_key(up), mods)
+        assert at(s) == first
+        nested_held(mut s, mut w, down, mods)
+        assert at(s) == second
+        nested_held(mut s, mut w, up, mods)
+        assert at(s) == first && w.focused() == id
+    }
+    nested_held(mut s, mut w, 13)
+    assert at(s) == first && w.focused() == id
+}
+
+test "nested keys filter a picker menu without opening the row beneath it" {
+    provide { ui.WindowHost } {
+        let s = nested_command(.BluetoothDevices)
+        let w = nested_scene(mut s, field_id())
+        let cmd = ui.Mods { cmd: true }
+        let origin = s.sel
+        nested_key(mut s, mut w, .Enter)
+        nested_reply(mut s, mut w, [ControlItem { title: "Office", action: "Connect" }, ControlItem { title: "Desk", action: "Connect" }])
+        assert footer_hint(s) == "⌘K actions · ↵ Connect" && footer_label(s) == " devices"
+        assert s.controls.page.items.len() == 2 && selected_actions(s).len() == 2
+        nested_key(mut s, mut w, .Down)
+        nested_key(mut s, mut w, char_key(107u32), cmd)
+        assert s.menu.open && w.focused() == find_id() && menu_title(s) == "Desk"
+        walk_nested(mut s, mut w, |s| s.menu.sel)
+        let stale = selected_actions(s)[1]
+        on(mut s, .ControlPick(s.controls.round, 0), mut ui.Cmds.new<Msg>())
+        on(mut s, .OpenNth(0), mut ui.Cmds.new<Msg>())
+        on(mut s, .Act(.OpenIt), mut ui.Cmds.new<Msg>())
+        assert s.controls.next.is_none() && s.menu.open && s.controls.page.sel == 1
+        w.input_with(mut s, .Commit { text: "ref" }, draw_panel, sent_on)
+        assert menu_rows(s).len() == 1 && menu_rows(s)[0].0 == stale
+        nested_key(mut s, mut w, .Escape)
+        assert !s.menu.open && w.focused() == control_page_id() && s.controls.page.sel == 1 && s.sel == origin && s.query == "system"
+        nested_key(mut s, mut w, char_key(114u32), cmd)
+        assert s.controls.next is .Some(r) && r.op == "refresh" && s.controls.page.items.len() == 2
+        nested_reply(mut s, mut w, [ControlItem { title: "Room", action: "Connect" }])
+        on(mut s, .Act(stale), mut ui.Cmds.new<Msg>())
+        assert s.controls.next.is_none() && s.controls.page.items.len() == 1
+        assert selected_actions(s).len() == 2
+        nested_key(mut s, mut w, char_key(114u32), cmd)
+        nested_reply(mut s, mut w, [], "bluetooth")
+        nested_key(mut s, mut w, char_key(111u32), cmd)
+        assert s.controls.next is .Some(r) && r.op == "settings" && r.token == "bluetooth"
+    }
+}
+
+test "nested keys keep a menu shortcut clear of navigation and ask only once" {
+    provide { ui.WindowHost } {
+        let s = nested_command(.WifiNetworks)
+        let cmd = ui.Mods { cmd: true }
+        s.keys[DOWN] = .Some(Chord { key: char_key(114u32), mods: cmd })
+        let w = nested_scene(mut s, field_id())
+        nested_key(mut s, mut w, .Enter)
+        nested_reply(mut s, mut w, [ControlItem { title: "One", action: "Current" }, ControlItem { title: "Two", action: "Join", confirm: "Join Two?", token: "two" }])
+        nested_key(mut s, mut w, char_key(114u32), cmd)
+        assert s.controls.page.sel == 1 && s.controls.next.is_none()
+        assert chord_of(s, selected_actions(s)[1]) == .Some(Chord { key: char_key(114u32), mods: ui.Mods { cmd: true, shift: true } })
+        ui.dispatch_with(mut w, mut s, .Press("⌘K"), draw_panel, sent_on)
+        assert s.menu.open
+        ui.dispatch_with(mut w, mut s, .MenuPick(0), draw_panel, sent_on)
+        assert !s.menu.open && s.controls.page.items[0].action == "Cancel" && selected_actions(s).len() == 0
+        nested_key(mut s, mut w, .Down)
+        nested_held(mut s, mut w, 13)
+        assert s.controls.next.is_none()
+        nested_key(mut s, mut w, .Enter)
+        assert s.controls.next is .Some(r) && r.op == "apply" && r.token == "two"
+    }
+}
+
+test "nested keys walk background chores without moving the list underneath" {
+    provide { ui.WindowHost } {
+        let s = background_state()
+        let w = nested_scene(mut s, field_id())
+        nested_key(mut s, mut w, CHORES_KEY.key, CHORES_KEY.mods)
+        assert shows_chores(s)
+        walk_nested(mut s, mut w, |s| chore_at(s, row_chores(s)))
+        nested_key(mut s, mut w, .Down)
+        nested_held(mut s, mut w, ui.engine.HOST_KEY_DOWN)
+        assert chore_at(s, row_chores(s)) == 2 && s.sel == 0
+        nested_key(mut s, mut w, .Up)
+        nested_held(mut s, mut w, ui.engine.HOST_KEY_UP)
+        assert chore_at(s, row_chores(s)) == 0
+        nested_key(mut s, mut w, .Escape)
+        assert !shows_chores(s) && w.focused() == field_id()
+        w.input_with(mut s, .Commit { text: "mus" }, draw_panel, sent_on)
+        assert s.query == "mus"
+    }
+}
+
+test "nested keys walk uninstall choices and review pages without approving a move" {
+    provide { ui.WindowHost } {
+        let s = uninstall_example()
+        let w = nested_scene(mut s, uninstall_id())
+        walk_nested(mut s, mut w, |s| s.uninstall.row)
+        assert s.uninstall.status == "ready" && s.uninstall.picked == 0
+        nested_key(mut s, mut w, .Escape)
+        assert !s.uninstall.open && w.focused() == field_id()
+
+        let review = uninstall_example()
+        review.uninstall.sizes = [1024, 512, 1, 0, 1, 12]
+        let page = nested_scene(mut review, uninstall_id())
+        nested_key(mut review, mut page, .Space)
+        nested_key(mut review, mut page, .Enter)
+        assert review.uninstall.status == "confirm" && review.uninstall.pages > 1
+        walk_nested(mut review, mut page, |s| s.uninstall.page, 2)
+        assert review.uninstall.status == "confirm" && review.uninstall.mask == 0
+    }
+}
+
+test "nested keys walk installed extensions and an extension's own list" {
+    provide { ui.WindowHost } {
+        for inside in [false, true] {
+            let s = ext_state()
+            open_view(mut s, View.Extensions)
+            if inside {
+                open_extension(mut s, 0, mut ui.Cmds.new<Msg>())
+                hear_lines(mut s, [LIST_LINE])
+            }
+            let w = nested_scene(mut s, field_id())
+            walk_nested(mut s, mut w, |s| s.sel)
+            assert holds_ext(s) == inside && !s.ext.waits && s.query == ""
+            if inside {
+                nested_key(mut s, mut w, .Escape)
+                assert !holds_ext(s) && s.view == View.Extensions && w.focused() == field_id()
+            }
+        }
+    }
+}
+
+test "nested keys change extension fields without sending or losing a choice" {
+    provide { ui.WindowHost } {
+        let s = ext_state()
+        open_extension(mut s, 0, mut ui.Cmds.new<Msg>())
+        hear_lines(mut s, ["{\"show\":\"form\",\"title\":\"new\",\"fields\":[{\"id\":\"t\",\"label\":\"text\"},{\"id\":\"k\",\"label\":\"kind\",\"options\":[\"bug\",\"idea\"]}]}"])
+        let w = nested_scene(mut s, field_id())
+        w.input_with(mut s, .Commit { text: "report" }, draw_panel, sent_on)
+        walk_nested(mut s, mut w, |s| s.ext.panes[0].field)
+        nested_key(mut s, mut w, .Down)
+        nested_key(mut s, mut w, .Right)
+        assert ext_form(s) is .Some(p) && p.values == ["report", "idea"]
+        nested_key(mut s, mut w, .Left)
+        assert ext_form(s) is .Some(p) && p.values == ["report", "bug"] && !s.ext.waits
+        nested_key(mut s, mut w, .Escape)
+        nested_held(mut s, mut w, 27)
+        assert ext_form(s) is .Some(p) && p.sure
+        nested_key(mut s, mut w, .Escape)
+        assert !holds_ext(s) && w.focused() == field_id()
+    }
+}
+
+test "nested keys walk both function forms and change only the selected choice" {
+    provide { ui.WindowHost } {
+        for make in [false, true] {
+            let s = fn_state()
+            if make { new_function(mut s) } else { open_function(mut s, 3) }
+            let w = nested_scene(mut s, field_id())
+            w.input_with(mut s, .Commit { text: "sample" }, draw_panel, sent_on)
+            walk_nested(mut s, mut w, |s| s.fns.field)
+            let ctrl = ui.Mods { ctrl: true }
+            nested_key(mut s, mut w, char_key(110u32), ctrl)
+            nested_held(mut s, mut w, 110, ctrl)
+            assert s.fns.field == 2
+            nested_key(mut s, mut w, char_key(112u32), ctrl)
+            nested_held(mut s, mut w, 112, ctrl)
+            assert s.fns.field == 0
+            nested_key(mut s, mut w, .Down)
+            if make { nested_key(mut s, mut w, .Down) }
+            let i = s.fns.field
+            let .Some(f) = fn_field(s) else { assert false; return }
+            assert f.kind == FnKind.Choice
+            nested_key(mut s, mut w, .Right)
+            assert s.fns.values[i] == f.options[1].0
+            nested_key(mut s, mut w, .Left)
+            assert s.fns.values[i] == f.options[0].0 && s.fns.values[0] == "sample"
+            nested_key(mut s, mut w, .Escape)
+            nested_held(mut s, mut w, 27)
+            assert s.fns.sure && holds_fn(s)
+            nested_key(mut s, mut w, .Escape)
+            assert !holds_fn(s) && w.focused() == field_id() && s.fns.asks.len() == 0
+        }
+    }
+}
+
+fn nested_command(row: SystemRow) -> State {
+    let s = test_state([])
+    s.shown = true
+    s.features = [Feature.System]
+    open_view(mut s, .Open)
+    set_query(mut s, "system", mut ui.Cmds.new<Msg>())
+    for i in 0..s.rows.len() {
+        if s.rows[i].target is .Deed(k) && system_deed(DEEDS, k) == .Some(row) { select(mut s, i); break }
+    }
+    assert system_selected(s) == .Some(row)
+    s
+}
+
+fn nested_reply(mut s: State, mut w: ui.Scene<Msg>, items: Vec<ControlItem>, settings: str = "") {
+    let .Some(req) = s.controls.next.clone() else { assert false; return }
+    assert req.op == "open" || req.op == "refresh"
+    s.controls.next = .None
+    accept_control(mut s, ControlNews {
+        id: req.id, op: req.op, round: req.round, items: items.clone()
+        settings: settings.clone(), error: if settings == "" { "" } else { "Allow access" }
+    }, 1)
+    nested_frame(s, mut w)
+    ui.dispatch_with(mut w, mut s, .Boot, draw_panel, sent_on)
+    assert w.focused() == control_page_id()
+}
+
+test "nested keys repeat a remapped Return without confirming a control" {
+    provide { ui.WindowHost } {
+        let s = nested_command(.Restart)
+        let ctrl = ui.Mods { ctrl: true }
+        s.keys[DOWN] = .Some(Chord { key: ui.KeyIn.Enter, mods: ctrl })
+        let w = nested_scene(mut s, field_id())
+        nested_key(mut s, mut w, .Enter)
+        assert s.controls.page.sel == 0
+        nested_held(mut s, mut w, 13, ctrl)
+        assert s.controls.page.sel == 1
+        nested_held(mut s, mut w, 13)
+        assert s.controls.next.is_none() && s.controls.page.owner == .Some(SystemRow.Restart)
+    }
+}
+
+test "nested keys follow all 22 system commands and never reach the search below a page" {
+    provide { ui.WindowHost } {
+        assert system_rows().len() == 22
+        for row in system_rows() {
+            let s = nested_command(row)
+            if row == SystemRow.WifiPower { s.controls.values = [ControlValue { row, label: "On" }] }
+            let w = nested_scene(mut s, field_id())
+            nested_key(mut s, mut w, .Enter)
+            match row {
+                .LockScreen | .Sleep | .Trash => {
+                    assert s.system_request == .Some(row) && s.controls.page.owner.is_none()
+                    continue
+                }
+                .WifiNetworks | .BluetoothDevices | .AudioOutput | .AudioInput | .Volume | .EjectDisks => {
+                    nested_reply(mut s, mut w, [ControlItem { title: "First", action: "Use" }, ControlItem { title: "Second", action: "Use" }])
+                }
+                .WifiPower | .Restart | .ShutDown | .LogOut => {
+                    assert s.controls.page.items.len() == 2 && s.controls.page.items[0].action == "Cancel"
+                }
+                .KeepAwake => assert s.controls.page.items.len() == 5
+                .MuteInput | .MuteOutput | .DarkMode | .HideDock | .HideMenuBar | .Airdrop | .ScreenSaver | .SleepDisplays => {
+                    assert s.controls.page.owner.is_none() && control_pending(s) && s.controls.next.is_some()
+                    assert w.focused() == field_id()
+                    continue
+                }
+            }
+            assert s.controls.page.owner == .Some(row) && w.focused() == control_page_id()
+            let round = s.controls.round
+            let second = if s.controls.page.items.len() > 1 { 1u64 } else { 0u64 }
+            walk_nested(mut s, mut w, |s| s.controls.page.sel, second)
+            assert s.controls.round == round && system_selected(s) == .Some(row)
+            nested_key(mut s, mut w, .Escape)
+            assert s.controls.page.owner.is_none() && s.controls.next.is_none() && w.focused() == field_id()
+            w.input_with(mut s, .Commit { text: "x" }, draw_panel, sent_on)
+            assert s.query.contains("x")
+        }
+    }
+}
+
+test "nested keys work after wireless permission denial and a second scan" {
+    provide { ui.WindowHost } {
+        for (row, settings) in [(SystemRow.WifiNetworks, "location"), (SystemRow.BluetoothDevices, "bluetooth-privacy")] {
+            let s = nested_command(row)
+            let w = nested_scene(mut s, field_id())
+            nested_key(mut s, mut w, .Enter)
+            let .Some(req) = s.controls.next.clone() else { assert false; return }
+            assert req.op == "open"
+            s.controls.next = .None
+            accept_control(mut s, ControlNews { id: req.id, op: req.op, round: req.round, pending: true }, 1)
+            assert s.controls.page.access_until > 0
+            let _ = run_wireless_access(mut s, 1)
+            let .Some(ask) = s.controls.next.clone() else { assert false; return }
+            assert ask.op == "ask" && ask.round == req.round
+            s.controls.next = .None
+            s.controls.asking = .Some(row)
+            nested_frame(s, mut w)
+            ui.dispatch_with(mut w, mut s, .Boot, draw_panel, sent_on)
+            nested_held(mut s, mut w, 13)
+            assert s.controls.next.is_none() && w.focused() == control_page_id()
+
+            // The agent returns the keyboard. Only the worker's read can tell us the answer.
+            on(mut s, .Focus(true), mut ui.Cmds.new<Msg>())
+            accept_control(mut s, ControlNews { id: ask.id, op: ask.op, round: ask.round }, 2)
+            assert next_control(s) is .Some(cancel) && cancel.op == "cancel"
+            s.controls.asking = .None
+            assert next_control(s) is .Some(read) && read.op == "refresh"
+            nested_reply(mut s, mut w, [], settings)
+            assert s.controls.page.items.len() == 0
+            assert s.controls.page.deeds[0].token == settings && s.controls.page.deeds[1].action == "Refresh"
+            nested_key(mut s, mut w, char_key(107u32), ui.Mods { cmd: true })
+            assert w.focused() == find_id()
+            walk_nested(mut s, mut w, |s| s.menu.sel)
+            let ctrl = ui.Mods { ctrl: true }
+            nested_key(mut s, mut w, char_key(110u32), ctrl)
+            nested_key(mut s, mut w, .Enter)
+            assert s.controls.next is .Some(order) && order.op == "refresh"
+            nested_reply(mut s, mut w, [ControlItem { title: "Pond", action: "Current" }, ControlItem { title: "Desk", action: "Use" }])
+            nested_held(mut s, mut w, 13)
+            assert s.controls.next.is_none() && s.controls.page.sel == 0
+            nested_key(mut s, mut w, char_key(110u32), ctrl)
+            nested_held(mut s, mut w, 110, ctrl)
+            assert s.controls.page.sel == 1
+            nested_key(mut s, mut w, char_key(112u32), ctrl)
+            nested_held(mut s, mut w, 112, ctrl)
+            assert s.controls.page.sel == 0 && !s.done
+            nested_key(mut s, mut w, .Escape)
+            assert w.focused() == field_id() && system_selected(s) == .Some(row)
+        }
+    }
+}

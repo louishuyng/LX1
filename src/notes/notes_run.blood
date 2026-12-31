@@ -107,6 +107,7 @@ fn resize_note(mut s: State, f: ui.Rect, dx: f32, dy: f32) {
 /// Saves an open sheet once it is due. True when the screen has something new to say.
 fn tend(mut shelf: Shelf, mut sheet: Sheet, now: u64) -> bool needs { std.sys.Fs } {
     if sheet.id == 0 { return false }
+    if shelf.resume(mut sheet) { return true }
     if sheet.due == 1 { sheet.due = now + SAVE_NS; return true }
     if sheet.due != 0 && now >= sheet.due {
         let done = shelf.save(mut sheet)
@@ -161,7 +162,10 @@ fn trash_note(mut s: State, wanted: u64) needs { std.sys.Process, std.sys.Fs } {
         let out = std.sys.Process.run_status(cmd)?
         moved = out.status is .Code(0)
     } catch { std.sys.IoError { .. } => {} }
-    if moved { s.notes.shelf.list.retain(|n| n.id != id) }
+    if moved {
+        s.notes.shelf.list.retain(|n| n.id != id)
+        s.notes.shelf.history.retain(|item| item.id != id)
+    }
     relist_notes(mut s)
     tell(mut s, moved, "${cut(title, 24)} is in the Trash", "could not move it to Trash", Cue.Delete)
 }
@@ -180,6 +184,7 @@ fn drop_hidden(mut s: State, now: u64) -> bool {
     s.notes.front = false
     s.notes.signs = []
     s.notes.face = ui.ImageId.none()
+    s.notes.cut = .None
     s.notes.shown_theme = Notes {}.shown_theme
     s.notes.glass = Glazing {}
     true
@@ -195,17 +200,13 @@ fn dress_note(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { Bo
         s.notes.ready = true
         r.invalidate(Win.Note)
     }
-    if s.notes.shown_theme == s.worn.theme && s.notes.shown_colour_style == s.taste.colour_style && s.notes.shown_size == s.taste.size && s.notes.shown_side == app_side(s) { return }
-    if s.notes.shown_theme != s.worn.theme || s.notes.shown_side != app_side(s) {
-        release_from(mut r, Win.Note, s.notes.face)
-        s.notes.face = load_mascot(mut r, Win.Note, s.worn.theme, "head", app_side(s))
-    }
+    dress_note_bar(mut s, mut r, now)
+    if s.notes.shown_theme == s.worn.theme && s.notes.shown_colour_style == s.taste.colour_style && s.notes.shown_size == s.taste.size { return }
     for id in s.notes.signs { release_from(mut r, Win.Note, id) }
     s.notes.signs = []
     s.notes.shown_theme = s.worn.theme
     s.notes.shown_colour_style = s.taste.colour_style
     s.notes.shown_size = s.taste.size
-    s.notes.shown_side = app_side(s)
     for icon in sign_icons() {
         let px = 2 * icon_side(icon, zoom(s)).to_u64()
         let rgba = icon_picture(icon, px, paint(s))
@@ -229,7 +230,7 @@ fn aim(mut s: State, mut r: ui.app.Runner<Win, Msg>, win: Win, left: u64) -> u64
 
 /// Does what notes wait for. Returns the milliseconds until they want another turn.
 fn run_notes(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut grip: NoteGrip, now: u64) -> u64 needs { std.sys.Fs, std.sys.Process, Board, Mac, ui.WindowHost } {
-    if !s.features.contains(Feature.Notes) { close_float(mut s) }
+    if !s.features.contains(Feature.Notes) { stop_notes(mut s) }
     let moved = run_note_input(mut s, mut r)
     let _ = drop_hidden(mut s, now)
     let open = floats(s) || s.view == View.Notes
@@ -308,15 +309,24 @@ fn run_folder_box(mut s: State, turns: u64) -> u64 needs { Mac, std.sys.Fs } {
     s.notes.pick_folder = false
     return_to_settings(mut s)
     show_folder(mut s, Page.Of(Feature.Notes), Item.Folder)
-    if ask_folder("Choose the folder for your notes") is .Some(path) && path != s.notes.shelf.dir {
-        // An open note stays in the folder it came from.
-        keep_notes(mut s)
-        s.notes.shelf = Shelf { dir: path.clone(), ids: s.notes.shelf.ids, closed: s.notes.shelf.closed.clone() }
-        s.notes.last = ""
-        s.notes.changed = true
-        s.note = "notes are in ${short_path(path, s.home)}"
-    }
+    if ask_folder("Choose the folder for your notes") is .Some(path) && path != s.notes.shelf.dir { change_notes_folder(mut s, path) }
     0
+}
+
+fn change_notes_folder(mut s: State, path: str) needs { std.sys.Fs } {
+    keep_notes(mut s)
+    let pending = std.mem.take<Vec<Sheet>>(mut s.notes.shelf.closed)
+    s.notes.shelf = Shelf { dir: path.clone(), ids: s.notes.shelf.ids }
+    // Even a file with the same name and base text belongs to the new folder.
+    for sheet in move pending {
+        sheet.pad.past = []
+        sheet.pad.future = []
+        s.notes.shelf.closed.push(Sheet { id: sheet.id, pad: sheet.pad, fresh: true, due: 1 })
+    }
+    s.notes.retry = 0
+    s.notes.last = ""
+    s.notes.changed = true
+    s.note = "notes are in ${short_path(path, s.home)}"
 }
 
 test "the window comes back inside the screen it is on" {

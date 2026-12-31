@@ -280,7 +280,7 @@ class WholeSite(unittest.TestCase):
         self.assertEqual(index.count('<details open>'), 1)
         self.assertIn('<strong>Setlist</strong>', index)
         self.assertEqual(index.count('<svg aria-hidden="true"'), 8)
-        self.assertIn('</svg>Use Muỗi<span>21</span></summary>', index.split('<details open>')[1].split('<ul>')[0])
+        self.assertIn('</svg>Use Muỗi<span>22</span></summary>', index.split('<details open>')[1].split('<ul>')[0])
         self.assertIn('aria-label="Find a guide"', index)
         self.assertIn('href="/muoi/docs/list/" aria-current="page"><span aria-hidden="true">02</span>', index)
 

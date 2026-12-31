@@ -1,6 +1,84 @@
 # System commands
 
-Lock the screen, put the Mac to sleep or empty the Trash from the main list. Type `lock screen`, `sleep` or `empty trash`. To find the Trash without deleting anything, type `trash` and select the *Trash* row.
+Search for one of the 22 commands by name, or type `/sys` and press <kbd>↵</kbd> to open *System commands*. The page lists every command that is on. Type there to filter them. No system command appears in Suggestions.
+
+![The System commands page lists the commands, with Wi-Fi power, Audio output and more beside their current values.](media/steps/system-controls-page.webp "Type to filter, or move down the list.")
+
+The right edge shows the current value when macOS provides it. A switch such as *Dark mode* changes on its row, without a page of its own.
+
+The page has no shortcut until you give it one under *From any app* in *Settings* → *Shortcuts*. You can also type `system` in the main list to see the same commands among your results.
+
+![System commands in the main list.](media/steps/system-controls-list.webp "The main list finds them too.")
+
+## Choose commands and shortcuts
+
+Open *Settings* → *Features*. On the *System commands* row, click the count and chevron in the *Shortcut* column. With the row selected, press <kbd>→</kbd> to expand it or <kbd>←</kbd> to collapse it. Choosing a command in Settings search expands the group for you.
+
+![System commands expanded in Features, with a switch and shortcut on each command’s row.](media/steps/system-controls-settings.webp "Select a command to see what it does and what access it needs.")
+
+Click a command’s name or use <kbd>↑</kbd> and <kbd>↓</kbd> to select it. The pane on the right explains what the command does and what access it needs.
+
+Click the shortcut on the same row or press <kbd>↵</kbd> to record a shortcut that works in any app. No command has one by default. If the shortcut conflicts with another or Muỗi cannot register it, your previous shortcut stays in place.
+
+Turn off a command’s switch to hide it from the launcher. Muỗi releases the shortcut but keeps it dimmed in the table. Turn off *System commands* to disable all commands and their shortcuts.
+
+## Wi-Fi and Bluetooth
+
+*Wi-Fi power* works without Location access. Press <kbd>↵</kbd> to turn Wi-Fi on. To turn it off, confirm first. This can disconnect calls and remote sessions. The row says *Unavailable* when macOS does not tell Muỗi whether Wi-Fi is on.
+
+*Wi-Fi networks* asks for Location access the first time you open it. Allow access to see nearby networks. Choose a network marked *Open* and confirm to join it. A secured network you’re not connected to says *Secured* and points to the *Wi-Fi menu* of macOS. Join it there. Pressing <kbd>↵</kbd> on that row keeps it selected. Muỗi never asks for a network password.
+
+![Nearby networks with the current network marked.](media/steps/system-controls-wifi.webp "The network you are on is marked.")
+
+*Bluetooth devices* asks for Bluetooth access when you open it. Choose a paired Bluetooth Classic device to connect. This does not pair new devices or select an audio profile.
+
+After you answer either question, the list updates without a second press. Use <kbd>↓</kbd> and <kbd>↑</kbd> or your Move down and Move up shortcuts to choose a row. If you deny access, press <kbd>↵</kbd> on *Open System Settings*. It opens at *Privacy & Security* → *Location Services* or *Bluetooth*, with a card under the window that says what to turn on. The card follows the window when you move it.
+
+![The card for Wi-Fi networks says to turn on Muỗi in Location Services.](media/steps/permission-location.webp "The card sits under System Settings.")
+
+Muỗi checks for up to five minutes and returns to the list when access is on. *Stop* on the card ends the guide.
+
+Press <kbd>⌘R</kbd> to scan again or refresh the device list. In <kbd>⌘K</kbd>, type to find *Scan again* or *Refresh*. The menu shows the shortcut for each action. Press <kbd>Esc</kbd> to return to the same row.
+
+![The actions for an open network: Join and Scan again with ⌘R.](media/steps/system-controls-menu.webp "Each action has a shortcut that works without the menu.")
+
+## Sound
+
+- *Audio input* and *Audio output* change the default device. An app with its own device selection can keep using that device.
+- *Mute input* and *Mute output* change the default device’s mute switch, if it has one. Input mute is not a privacy switch for every microphone.
+- *Volume* offers 0–100% in steps of 10. Confirm before raising it to 80% or more.
+
+If the default device lacks one of these controls, the row says *Fixed volume* or *No mute control*.
+
+![Choosing a default audio device.](media/steps/system-controls-audio.webp "The current device is marked.")
+
+## Keep awake
+
+Choose 15 minutes, 30 minutes, 1 hour, 2 hours or *Until stopped*. Muỗi prevents idle system sleep, not display sleep. Closing the launcher leaves the session running, and a row above the footer of the main list says that it is on. Press <kbd>⌘B</kbd> there, or choose *Keep awake* again, to stop it.
+
+![Keep awake duration choices.](media/steps/system-controls-awake.webp "Choose when the session ends.")
+
+Automatic updates wait while the session runs. Updating manually with <kbd>⌘U</kbd>, quitting Muỗi or turning off the command ends the session. If Muỗi crashes, macOS releases the request. Muỗi never restores it on launch.
+
+## Desktop and power
+
+- *Dark mode* switches between light and dark. *Hide Dock* and *Hide menu bar* turn automatic hiding on or off. *Screen saver* starts the current saver. macOS may ask for Automation permission to control System Events. If you denied access, the command leads to *Privacy & Security* → *Automation*, with the same card under the window. Open Muỗi in that list and turn on *System Events*. Muỗi returns to the row and does not repeat the action.
+
+  ![The card for Automation says to open Muỗi in the list and turn on System Events.](media/steps/permission-automation.webp "Dark mode, Screen saver and the Dock need System Events.")
+
+- *Sleep displays* puts the displays to sleep without putting the Mac to sleep.
+- *AirDrop* opens the AirDrop window in Finder.
+- *Restart*, *Shut down* and *Log out* appear only for the full command name or `system`. They ask first, even from a shortcut. Save your work, then select the action instead of *Cancel* and press <kbd>↵</kbd>.
+
+## Eject disks
+
+Choose a removable drive, check its name, then confirm. Muỗi never forces an eject. If the disk is busy, close files on it and try again. If macOS times out or eject fails after unmounting, check the disk in Finder before unplugging it.
+
+Only verified external, removable USB or SD disks with one plain FAT, exFAT or HFS volume appear. Use Finder for APFS, disk images and disks with several partitions. Muỗi never offers the startup disk.
+
+## Find the Trash
+
+Type `trash` to find the Trash without deleting anything.
 
 ![The Trash row is selected in Muỗi’s results for “trash”.](media/steps/system-commands-trash.webp "Trash is selected in the launcher.")
 
@@ -31,14 +109,10 @@ Type `trash`. <kbd>↵</kbd> opens the Trash in Finder and deletes nothing. To e
 | Muỗi says | Do this |
 |---|---|
 | *Not allowed. see System Settings* | Allow Muỗi to control Finder in System Settings, under **Privacy & Security** → **Automation** |
-| *Finder took too long* | Look in the Trash before you try again. Finder may still be deleting |
+| *Finder took too long* | Look in the Trash before you try again. Finder may still be deleting, and a clean-up in Storage waits until it is done |
 | *Could not run the command* | Try again. If it stays, open the Trash in Finder |
 | *The Trash is empty* | Nothing |
 
 Once Finder starts deleting, closing Muỗi does not cancel it.
 
-## Limits
-
-Muỗi has no command to restart, shut down, log out or change the volume. The three commands have no shortcut of their own, and <kbd>⇧⌘⌫</kbd> on *Trash* cannot be changed. They never appear among the suggestions, so *Sleep* cannot move to the front of an empty list.
-
-Finder tells Muỗi how many items are in the Trash, not their names. Muỗi saves nothing about these commands. To turn them off, open settings with <kbd>⌘,</kbd> and use the switch of *System commands* under *Features*. See [Privacy](privacy.md) for the permissions Muỗi uses.
+The <kbd>⇧⌘⌫</kbd> action on *Trash* cannot be reassigned. A shortcut you set for *Trash* only opens it. See [Privacy](privacy.md) for what Muỗi reads and saves.

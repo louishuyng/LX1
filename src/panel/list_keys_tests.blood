@@ -1,0 +1,246 @@
+/// Go through the focused control and the panel's bindings, not straight to on(.Down).
+namespace muoi
+
+fn panel_list_position(s: State) -> u64 {
+    if s.menu.open { return s.menu.sel }
+    if s.links.form is .Some(f) { return f.sel }
+    if s.snips.form is .Some(f) { return f.sel }
+    if shows_files(s) && s.sift.side { return s.sift.sel }
+    if shows_emoji(s) { return s.emoji.row }
+    if shows_improve(s) { return s.improve.top }
+    if shows_chat(s) { return (s.chat.slide.at / prose_line_h(s)).to_u64() }
+    if shows_disk(s) { return if s.disk.filtering { s.disk.box } else { s.disk.sel } }
+    s.sel
+}
+
+fn panel_list_scene(mut s: State) -> ui.Scene<Msg> {
+    s.shown = true
+    s.reduced = true
+    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw_panel)
+    // Import has a label in place of the field.
+    if s.view != View.Import || s.menu.open {
+        let id = if s.menu.open { find_id() } else if translating(s) { translate_id() } else { bar_id(s) }
+        w.input_with(mut s, .Focus { id }, draw_panel, sent_on)
+        assert w.focused() == id
+    }
+    w
+}
+
+fn panel_list_press(mut w: ui.Scene<Msg>, mut s: State, k: Chord) {
+    w.input_with(mut s, .Key { key: k.key, mods: k.mods }, draw_panel, sent_on)
+    let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw_panel)
+}
+
+fn panel_list_pairs(mut w: ui.Scene<Msg>, mut s: State) needs { ui.WindowHost } {
+    let query = s.query.clone()
+    let menu = s.menu.open
+    let behind = s.sel
+    let id = w.focused()
+    // The native permission guard withholds blur and forwards the returning key event.
+    on(mut s, .Focus(true), mut ui.Cmds.new<Msg>())
+    // Ctrl-J/K, then Ctrl-N/P, then the arrows with the replacements still installed.
+    for (down, up) in [(106i32, 107i32), (110, 112), (ui.engine.HOST_KEY_DOWN, ui.engine.HOST_KEY_UP)] {
+        let mods = ui.Mods { ctrl: down != ui.engine.HOST_KEY_DOWN }
+        if down == 110 {
+            s.keys[DOWN] = .Some(ctrl_letter(110u32))
+            s.keys[UP] = .Some(ctrl_letter(112u32))
+            w.invalidate()
+            let _ = w.step_with(s, mut ui.FakeShell {}, ui.OutlineText {}, draw_panel)
+            panel_list_press(mut w, mut s, ctrl_letter(106u32))
+        }
+        assert panel_list_position(s) == 0
+        panel_list_press(mut w, mut s, Chord { key: ui.engine.mac_key(down), mods })
+        assert panel_list_position(s) == 1
+        if menu || s.sift.side { assert s.sel == behind }
+        if down == 110 {
+            panel_list_press(mut w, mut s, ctrl_letter(107u32))
+            assert panel_list_position(s) == 1
+        }
+        panel_list_press(mut w, mut s, Chord { key: ui.engine.mac_key(up), mods })
+        assert panel_list_position(s) == 0
+        // Only a host event can carry the repeat flag.
+        let sh = ui.Window.headless(.Dark)
+        for (code, want) in [(down, 1u64), (up, 0)] {
+            let ev = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.mac_mod_bits(mods) | ui.engine.MOD_REPEAT, a: code, b: 0, t_ns: 5 }
+            let _ = sh.route_event_with(ev, mut w, mut s, draw_panel, sent_on)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            assert panel_list_position(s) == want
+            if menu || s.sift.side { assert s.sel == behind }
+        }
+        assert s.menu.open == menu && s.menu.typed == "" && s.query == query && !s.done
+        assert w.focused() == id
+    }
+}
+
+fn check_panel_list(mut s: State) needs { ui.WindowHost } {
+    let w = panel_list_scene(mut s)
+    panel_list_pairs(mut w, mut s)
+    s.keys = default_chords()
+    if s.menu.open { return }
+    let copy = s.clone()
+    let cover = panel_list_scene(mut copy)
+    panel_list_press(mut cover, mut copy, Chord { key: char_key(107u32), mods: ui.Mods { cmd: true } })
+    if copy.menu.open && menu_rows(copy).len() > 1 {
+        assert cover.focused() == find_id()
+        panel_list_pairs(mut cover, mut copy)
+    }
+}
+
+test "every list follows the user’s Down and Up keys" {
+    provide { ui.WindowHost } {
+        // Settings, start and floating notes have their own windows. Controls, uninstall, chores
+        // and extension/function forms and choices have their own input tests.
+        for view in every_view() {
+            let s = test_state(["Atlas", "Bee", "Cedar"])
+            match view {
+                .Open | .News | .Import | .System => open_view(mut s, view)
+                .Monitor => {
+                    s.monitor.usage = [Usage { app: 0 }, Usage { app: 1 }]
+                    open_view(mut s, view)
+                }
+                .Clipboard => s = risky_state(Action.Forget)
+                .Links => s = risky_state(Action.DeleteLink)
+                .Snippets => {
+                    s.snips.list = [Snippet { id: 1, name: "Tea", text: "Green" }, Snippet { id: 2, name: "Coffee", text: "Black" }]
+                    open_view(mut s, view)
+                }
+                .Notes => s = notes_state()
+                .Extensions | .Store => { s = store_state(); open_view(mut s, view) }
+                .Functions => { s = fn_state(); open_view(mut s, view) }
+                .Files => s = sift_state()
+                .Emoji => {
+                    open_view(mut s, view)
+                    s.emoji.fields = emoji_display_fields(["🌱\tplants\t\tseedling\t\tcây\t\t1.0", "🍵\tfood\t\ttea\t\ttrà\t\t1.0"])
+                    s.emoji.lines = [[0], [1]]
+                }
+                .Improve => {
+                    s = chat_state()
+                    open_view(mut s, view)
+                    s.improve.newcomer = false
+                    s.improve.old = std.text.repeat("one line\n", 60)
+                    s.improve.step = Step.Ready
+                }
+                .Ask => {
+                    s = chat_state()
+                    s.chat.turns = [Turn { question: "How many?", answer: std.text.repeat("one line\n", 60) }]
+                    s.chat.typed = s.chat.turns[0].answer.len()
+                    s.chat.sticks = false
+                    assert lay_chat(mut s)
+                }
+                .Translate => {
+                    open_view(mut s, view)
+                    read_translation_languages(mut s.translate, "vi\tVietnamese\nen\tEnglish")
+                    on(mut s, .Act(.Translate(3)), mut ui.Cmds.new<Msg>())
+                    assert s.menu.open && s.menu.language == 3
+                }
+                .Storage => { s = told(); on_disk(mut s, .Switch); assert s.disk.list }
+                .Settings => continue
+            }
+            assert s.view == view
+            check_panel_list(mut s)
+        }
+    }
+}
+
+test "panel list keys reach file filters, the folder question and import preview" {
+    provide { ui.WindowHost } {
+        let s = sift_state()
+        on(mut s, .Files(.Key), mut ui.Cmds.new<Msg>())
+        assert s.sift.side
+        check_panel_list(mut s)
+        assert s.sift.side && s.sel == 0
+        s.choices[FILES_ASKED] = UNASKED_NEW
+        ask_where(mut s)
+        s.sift.early = .None
+        check_panel_list(mut s)
+        assert asks_files(s) && asks_where(s)
+        open_view(mut s, View.Import)
+        hear_import(mut s, ImportWork { batch: Batch { path: "/demo/links.json", items: [Incoming { name: "one" }, Incoming { name: "two" }] } }, 1)
+        check_panel_list(mut s)
+        assert coming(s.bring.batch) == 2
+        s.bring.batch.done = true
+        show_import(mut s)
+        check_panel_list(mut s)
+    }
+}
+
+test "panel list keys move between link and snippet fields" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        new_form(mut s, QuickLink {})
+        check_panel_list(mut s)
+        assert s.links.form is .Some(f) && f.sel == 0
+        open_snippet_form(mut s, Snippet {})
+        check_panel_list(mut s)
+        assert s.snips.form is .Some(f) && f.sel == 0
+    }
+}
+
+test "panel list keys move down and up one column of the storage map" {
+    provide { ui.WindowHost } {
+        let s = told()
+        // A live scan keeps its strips. Three stacked tiles make both directions unambiguous.
+        s.disk.scanning = true
+        s.disk.tiles.truncate(3)
+        s.disk.strips = [DiskStrip { n: 3, col: true }]
+        let tiles = map_tiles(s)
+        assert tiles[0].at.y < tiles[1].at.y && tiles[1].at.y < tiles[2].at.y
+        check_panel_list(mut s)
+        assert !s.disk.list
+    }
+}
+
+test "panel list keys navigate storage folders, filters and review" {
+    provide { ui.WindowHost } {
+        let s = told()
+        open_told(mut s, ["Code", "shop-app"])
+        check_panel_list(mut s)
+        on_disk(mut s, .Filter)
+        assert s.disk.filtering
+        check_panel_list(mut s)
+        assert s.disk.filtering && s.disk.sel == 0
+        s = told()
+        start_review(mut s)
+        assert s.disk.step == DiskStep.Review && s.disk.picks.len() > 1
+        check_panel_list(mut s)
+    }
+}
+
+test "panel list keys stay in ⌘K and return to the list on Escape" {
+    provide { ui.WindowHost } {
+        let s = test_state(["Atlas", "Bee", "Cedar"])
+        open_view(mut s, View.Open)
+        let w = panel_list_scene(mut s)
+        panel_list_press(mut w, mut s, ctrl_letter(106u32))
+        assert s.sel == 1
+        panel_list_press(mut w, mut s, Chord { key: char_key(107u32), mods: ui.Mods { cmd: true } })
+        assert s.menu.open && w.focused() == find_id()
+        panel_list_pairs(mut w, mut s)
+        assert s.sel == 1 && w.focused() == find_id()
+        panel_list_press(mut w, mut s, Chord { key: ui.KeyIn.Escape, mods: NO_KEYS })
+        assert !s.menu.open && w.focused() == field_id()
+        panel_list_press(mut w, mut s, ctrl_letter(110u32))
+        assert s.sel == 2
+        panel_list_press(mut w, mut s, ctrl_letter(112u32))
+        assert s.sel == 1
+    }
+}
+
+test "panel list keys follow slash results and the translation target picker" {
+    provide { ui.WindowHost } {
+        let s = chat_state()
+        set_query(mut s, "/", mut ui.Cmds.new<Msg>())
+        assert s.rows.len() > 1 && !shows_chat(s)
+        check_panel_list(mut s)
+        open_view(mut s, View.Translate)
+        read_translation_languages(mut s.translate, "vi\tVietnamese\nen\tEnglish")
+        let w = panel_list_scene(mut s)
+        panel_list_press(mut w, mut s, Chord { key: char_key(50u32), mods: ui.Mods { cmd: true } })
+        assert s.menu.language == 4 && w.focused() == find_id()
+        panel_list_pairs(mut w, mut s)
+        panel_list_press(mut w, mut s, Chord { key: ui.KeyIn.Escape, mods: NO_KEYS })
+        assert !s.menu.open && w.focused() == translate_id()
+    }
+}

@@ -1,0 +1,200 @@
+/// What the map divides into tiles: the folders as Finder has them, the largest first. The disk is measured in several
+/// roots, and here a root that lies in another one is a part of it again.
+namespace muoi
+
+/// Less than this part of the whole has no tile of its own.
+const PART_LEAST: f32 = 0.018
+/// So many tiles of their own at most.
+const PARTS_MOST: u64 = 12
+
+/// The root around each root, or `NO_NODE`. What lies in home belongs to nothing above home.
+fn root_holders(roots: Vec<DiskRoot>, home: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for r in roots {
+        let up = NO_NODE
+        for q in 0..roots.len() {
+            let x = roots[q]
+            if x.loose || x.dots || !r.path.starts_with("${x.path}/") || r.path.starts_with("$home/") && !x.path.starts_with("$home/") { continue }
+            if up == NO_NODE || x.path.len() < roots[up.to_u64()].path.len() { up = q.to_u32() }
+        }
+        out.push(if r.path == home { NO_NODE } else { up })
+    }
+    out
+}
+
+/// Root `r` and what lies in it.
+fn roots_in(s: State, r: u32) -> Vec<u32> {
+    let out: Vec<u32> = [r]
+    for q in 0..s.disk.holders.len() { if s.disk.holders[q] == r { out.push(q.to_u32()) } }
+    out
+}
+
+fn top_root(s: State, r: u32) -> u32 { let up = s.disk.holders[r.to_u64()]; if up == NO_NODE { r } else { up } }
+
+/// The same for a folder in every scan and in every place it is shown, so its tile keeps its colour and the keys.
+fn node_id(t: DiskTree, i: u64) -> u64 { if i == 0 { path_id(node_name(t, 0)) } else { name_id(node_id(t, t.up[i].to_u64()), t.names.view_range(t.at[i].to_u64(), t.at[i + 1].to_u64())) } }
+
+fn spot_id(s: State, spot: DiskSpot) -> u64 {
+    match spot { .Node(r, i) => node_id(s.disk.trees[r.to_u64()], i.to_u64()), .Disk => 0, .Few(_) => 1, .Small(_, _) => 2, .Closed => 3, .Bin => 4, .Access => 5, .Group(g) => 16 + g }
+}
+
+/// What is right in folder `i` of root `r`, and last what is grouped there.
+fn node_items(s: State, r: u32, i: u32) -> Vec<DiskItem> {
+    let t = s.disk.trees[r.to_u64()]
+    let (up, out): (u64, Vec<DiskItem>) = (node_id(t, i.to_u64()), [])
+    for k in node_children(t, i.to_u64()) { let n = k.to_u64(); out.push(DiskItem { spot: .Node(r, k), bytes: t.bytes[n], id: name_id(up, t.names.view_range(t.at[n].to_u64(), t.at[n + 1].to_u64())) }) }
+    if i == 0u32 { for q in roots_in(s, r) { if q != r && root_bytes(s, q.to_u64()) > 0 { out.push(DiskItem { spot: .Node(q, 0u32), bytes: root_bytes(s, q.to_u64()), id: path_id(s.disk.roots[q.to_u64()].path) }) } } }
+    let (bytes, _) = grouped_in(t, i.to_u64())
+    if bytes > 0 { out.push(DiskItem { spot: .Small(r, i), bytes, id: spot_id(s, .Small(r, i)) }) }
+    out
+}
+
+/// What is in home, and beside it the rest of the disk.
+fn first_items(s: State) -> Vec<DiskItem> {
+    let out: Vec<DiskItem> = []
+    for r in 0..s.disk.roots.len() {
+        let root = s.disk.roots[r]
+        if s.disk.holders[r] != NO_NODE { continue }
+        if root.dots || root.loose || root.path == DATA_DISK { for x in node_items(s, r.to_u32(), 0u32) { if x.bytes > 0 { out.push(x) } } } else { let bytes = spot_bytes(s, .Node(r.to_u32(), 0u32)); if bytes > 0 { out.push(DiskItem { spot: .Node(r.to_u32(), 0u32), bytes, id: path_id(root.path) }) } }
+    }
+    out
+}
+
+fn spot_items(s: State, spot: DiskSpot) -> Vec<DiskItem> {
+    match spot {
+        .Disk => first_items(s)
+        .Node(r, i) => node_items(s, r, i)
+        .Few(_) => few_items(s)
+        .Group(g) => {
+            let out: Vec<DiskItem> = []
+            for (r, i) in s.disk.groups[g] { let t = s.disk.trees[r.to_u64()]; if !has(t, i.to_u64(), IS_GONE) { out.push(DiskItem { spot: .Node(r, i), bytes: t.bytes[i.to_u64()], id: node_id(t, i.to_u64()) }) } }
+            out
+        }
+        _ => []
+    }
+}
+
+/// What the tile for small items stands for. Opened, it is still about the folder that was left for it.
+fn few_items(s: State) -> Vec<DiskItem> {
+    let n = s.disk.back.len()
+    let list = if s.disk.spot is .Few(_) && n > 0 { s.disk.back[n - 1].few } else { s.disk.few }
+    let out: Vec<DiskItem> = []
+    for x in list { let bytes = spot_bytes(s, x.spot); if bytes > 0 && !spot_gone(s, x.spot) { let y = x; y.bytes = bytes; out.push(y) } }
+    out
+}
+
+fn spot_gone(s: State, spot: DiskSpot) -> bool { if spot is .Node(r, i) { marked_above(s.disk.trees[r.to_u64()], i.to_u64(), IS_GONE) is .Some(_) } else { false } }
+
+/// How many files or folders an item is.
+fn items_in(s: State, list: Vec<DiskItem>) -> u64 {
+    let n: u64 = 0
+    for x in list { n += if x.spot is .Small(r, i) { grouped_in(s.disk.trees[r.to_u64()], i.to_u64()).1 } else { 1 } }
+    n
+}
+
+/// Which items get a tile, the largest first, and which share the last one. `was`: the tiles there were a moment ago
+/// while the disk is read. They keep their places unless one is clearly larger than the one before it, and only two
+/// change places at a time.
+fn divide_items(s: State, move all: Vec<DiskItem>, was: Vec<DiskItem>, live: bool) -> (Vec<DiskItem>, Vec<DiskItem>) {
+    by_size(mut all)
+    let sum: f32 = 0.0
+    for x in all { sum += x.bytes.to_f32() }
+    let (big, rest): (Vec<DiskItem>, Vec<DiskItem>) = ([], [])
+    for x in all {
+        let least = PART_LEAST * (if !live { 1.0 } else if was.any(|w| w.id == x.id) { 0.8 } else { 1.2 })
+        if !(x.spot is .Small(_, _)) && big.len() < PARTS_MOST && (big.len() == 0 || x.bytes.to_f32() >= least * sum) { big.push(x) } else { rest.push(x) }
+    }
+    if live {
+        let list: Vec<DiskItem> = []
+        for w in was { if big.find(|x| x.id == w.id) is .Some(x) { list.push(x) } }
+        for x in big {
+            if was.any(|w| w.id == x.id) { continue }
+            let at = list.find_index(|y| y.bytes < x.bytes) ?? list.len()
+            list.insert(at, x) catch { std.NotFound { .. } => {} }
+        }
+        for i in 1..list.len() { if list[i].bytes.to_f32() > list[i - 1].bytes.to_f32() * 1.1 { let x = list[i]; list[i] = list[i - 1]; list[i - 1] = x; break } }
+        big = move list
+    }
+    if rest.len() < 2 { for x in rest { big.push(x) }; return (move big, []) }
+    let bytes: u64 = 0
+    for x in rest { bytes += x.bytes }
+    let spot = DiskSpot.Few(items_in(s, rest).to_u32())
+    big.push(DiskItem { spot, bytes, id: spot_id(s, spot) })
+    (move big, move rest)
+}
+
+/// Whole parts of a hundred that add up to it.
+fn whole_shares(list: Vec<DiskItem>) -> Vec<u64> {
+    let (all, out, over): (u64, Vec<u64>, Vec<(u64, u64)>) = (0, [], [])
+    for x in list { all += x.bytes }
+    if all == 0 { for _ in list { out.push(0) }; return out }
+    let left: u64 = 100
+    for i in 0..list.len() { let n = list[i].bytes * 100; out.push(n / all); left -= n / all; over.push((n % all, i)) }
+    over.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    for k in 0..std.num.min<u64>(left, over.len()) { out[over[k].1] += 1 }
+    out
+}
+
+/// How much of a spot is ticked. `marks`: every ticked node, with what the ones before it hold.
+fn ticked_in(s: State, spot: DiskSpot) -> u64 {
+    match spot_state(s, spot) { .Never | .No => return 0, .Yes => return spot_bytes(s, spot), .Part => {} }
+    let n: u64 = 0
+    for (r, i) in spot_nodes(s, spot) {
+        if tick_state(s.disk.trees[r.to_u64()], i.to_u64()) == Ticked.Yes { n += s.disk.trees[r.to_u64()].bytes[i.to_u64()]; continue }
+        n += marks_before(s, r, s.disk.trees[r.to_u64()].end[i.to_u64()]) - marks_before(s, r, i)
+    }
+    n
+}
+
+fn marks_before(s: State, r: u32, i: u32) -> u64 {
+    let key = r.to_u64() << 32 | i.to_u64()
+    let (low, high): (u64, u64) = (0, s.disk.marks.len())
+    while low < high { let mid = (low + high) / 2; if s.disk.marks[mid].0 < key { low = mid + 1 } else { high = mid } }
+    if low < s.disk.marks.len() { s.disk.marks[low].1 } else { s.disk.ticked.1 }
+}
+
+/// The line at the lower edge of each tile says how much of it is ticked.
+fn mark_tiles(mut s: State) {
+    for i in 0..s.disk.tiles.len() { s.disk.tiles[i].ticked = ticked_in(s, s.disk.tiles[i].spot) }
+}
+
+/// Fills the first map while the disk is read. `tiles` are the ones of the last time.
+fn arrange_live(mut s: State) {
+    let was = s.disk.first.clone()
+    let (list, _) = divide_items(s, first_items(s), was, true)
+    // Until the first bytes are counted, the first folder has the whole map.
+    if list.len() == 0 && s.disk.roots.len() > 0 { let spot = DiskSpot.Node(top_root(s, 0u32), 0u32); list.push(DiskItem { spot, id: spot_id(s, spot) }) }
+    s.disk.strips = live_strips(s, was, list)
+    s.disk.first = list.clone()
+    s.disk.tiles = move list
+    s.disk.few = []
+    s.disk.stale = false
+    mark_tiles(mut s)
+}
+
+/// Works out the tiles of a folder that is not being read.
+fn arrange_still(mut s: State) {
+    let (first, few) = divide_items(s, first_items(s), [], s.disk.scanning)
+    if !s.disk.scanning && disk_unread(s) > 0 { first.push(DiskItem { spot: .Closed, bytes: disk_unread(s), id: spot_id(s, .Closed) }) }
+    s.disk.first = move first
+    let spot = s.disk.spot
+    if spot == DiskSpot.Disk { s.disk.tiles = s.disk.first.clone(); s.disk.few = move few; mark_tiles(mut s); return }
+    let all = spot_items(s, spot)
+    if spot is .Few(_) || spot is .Group(_) { by_size(mut all); s.disk.tiles = move all; s.disk.few = [] } else {
+        let (tiles, few) = divide_items(s, move all, [], false)
+        s.disk.tiles = move tiles
+        s.disk.few = move few
+    }
+    mark_tiles(mut s)
+}
+
+/// Another tree of root `r` came, so its folders have other numbers.
+fn renumber(mut s: State, r: u64) {
+    let now = node_items(s, r.to_u32(), 0u32)
+    let old = std.mem.take<Vec<DiskItem>>(mut s.disk.first)
+    for x in old {
+        if !(x.spot is .Node(q, i) && q.to_u64() == r && i > 0u32) { s.disk.first.push(x); continue }
+        if now.find(|y| y.id == x.id) is .Some(y) { let z = x; z.spot = y.spot; s.disk.first.push(z) }
+    }
+    if at_disk(s) { s.disk.tiles = s.disk.first.clone() }
+}

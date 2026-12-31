@@ -1,0 +1,317 @@
+/// The scan over invented files in a temporary folder, with one thread and with many, and what the page gets of it.
+namespace muoi
+
+/// All that a tree says, so that two can be compared.
+fn tree_words(t: DiskTree) -> str {
+    let out: Vec<str> = ["${t.unread.denied} ${t.unread.failed} ${t.unread.deep} ${t.unread.access}"]
+    for i in 0..nodes(t) { out.push("${t.up[i]} ${t.end[i]} ${if i == 0 { "" } else { node_name(t, i) }} ${t.bytes[i]} ${t.files[i]} ${t.day[i]} ${t.mark[i]}") }
+    std.text.join(out, "\n")
+}
+
+/// Folders with builds, histories, a bundle, links, a file with four names in two roots, and one that is closed.
+fn put_forest(made: str) needs { std.sys.Fs, std.sys.FsSys } {
+    let list: Vec<str> = []
+    for k in 0..12u64 {
+        for name in ["package.json=1", "node_modules/kit$k/a.js=1100", "node_modules/kit$k/deep/b.js=600", "src/film$k.mov=1300", "src/small/x=3"] { list.push("a/shop$k/$name") }
+        list.push("b/group$k/one/two/three/four.zip=1200")
+        list.push("b/group$k/Tool.app/Contents/part=${900 + k * 40}")
+    }
+    list.push("b/plan/.git/pack=1100")
+    list.push("b/closed/hidden=1100")
+    list.push("far/big.zip=4096")
+    list.push("a/film.mov=2048")
+    put_disk(made, list)
+    std.sys.Fs.symlink("$made/far", "$made/a/link") catch { std.sys.IoError { .. } => {} }
+    for name in ["b/group3/one/same.mov", "a/shop7/src/same.mov", "b/again.mov"] { let _ = std.sys.FsSys.link("$made/a/film.mov", "$made/$name") catch { std.os.Errno { .. } => 0i32 } }
+}
+
+test "one thread and eight find the same, and a file with more names counts once in all roots" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("same")
+        put_forest(made)
+        let shut = std.os.DirFd.open_dir_nofollow("$made/b/closed")?
+        std.os.fchmod(shut.raw_fd(), 0u32) catch { std.os.Errno { .. } => {} }
+        let words: Vec<str> = []
+        let sums: Vec<(u64, u64)> = []
+        for workers in [1u64, 8, 2, 8, 5, 8, 8] {
+            let (trees, lost, _) = test_scan_with([DiskRoot { path: "$made/b" }, DiskRoot { path: "$made/a" }], workers, FAR_AWAY, [])
+            assert lost == [false, false]
+            words.push("${tree_words(trees[0])}\n${tree_words(trees[1])}")
+            sums.push((trees[0].bytes[0] + trees[1].bytes[0], trees[0].files[0].to_u64() + trees[1].files[0].to_u64()))
+        }
+        // `du` counts by itself. It counts the folders too, so only their files are asked for here.
+        let told = run_tool(["/bin/sh", "-c", "find \"$1\" \"$2\" -type f -exec stat -f '%i %b' {} + 2>/dev/null | sort -u | awk '{ n += $2 } END { printf \"%.0f\", n * 512 }'", "sh", "$made/a", "$made/b"]) ?? ""
+        let names = run_tool(["/bin/sh", "-c", "find \"$1\" \"$2\" ! -type d 2>/dev/null | wc -l | tr -d ' \\n'", "sh", "$made/a", "$made/b"]) ?? ""
+        std.os.fchmod(shut.raw_fd(), 0o700) catch { std.os.Errno { .. } => {} }
+        shut.close_quiet()
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        for w in words { assert w == words[0] }
+        assert "${sums[0].0}" == std.text.trim(told) && "${sums[0].1}" == std.text.trim(names)
+        // It counts in the first root, under the name that is the highest there.
+        assert std.text.contains(words[0], "again.mov") && !std.text.contains(words[0], "same.mov") && !std.text.contains(words[0], " film.mov")
+        assert words[0].starts_with("1 0 0 0\n")
+    }
+}
+
+test "a folder below a very long path is read, and one that is too deep is told as not read" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("deep")
+        put_disk(made, ["top.zip=1100"])
+        // Steps of their own, as no path to the end of it is short enough for macOS.
+        assert run_tool(["/bin/sh", "-c", "cd \"$1\" && for i in $(seq 1 300); do mkdir folder && cd -P folder 2>/dev/null || exit 1; [ $$i = 200 ] && printf %4000000s x > far.zip; done; exit 0", "sh", made.clone()]) is .Some(_)
+        let (one, _, _) = test_scan_with([DiskRoot { path: made.clone() }], 1, FAR_AWAY, [])
+        let (many, _, _) = test_scan_with([DiskRoot { path: made.clone() }], 8, FAR_AWAY, [])
+        let _ = run_tool(["/bin/rm", "-rf", made])
+        let t = one[0].clone()
+        assert tree_words(t) == tree_words(many[0]) && node_called(t, "far.zip") < 9999
+        assert t.unread == DiskUnread { deep: 1 } && has(t, 0, IS_HELD)
+    }
+}
+
+/// The next news that is not about what is still read.
+fn next_news(news: std.sync.Channel<DiskNews>) -> Option<DiskNews> {
+    loop {
+        let n = news.recv() catch { std.sync.ChannelClosed => return .None }
+        if n is .Reading { .. } { continue }
+        return .Some(move n)
+    }
+}
+
+test "a folder that macOS asks about keeps no thread and no place waiting, and a no counts as not read" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("door")
+        put_disk(made, ["Downloads/a.zip=1100", "Desktop/b.zip=1100", "code/c.zip=1100"])
+        let roots: Vec<DiskRoot> = [DiskRoot { path: "$made/Downloads", guarded: true }, DiskRoot { path: "$made/Desktop", guarded: true }, DiskRoot { path: "$made/code" }]
+        let told: Vec<str> = []
+        let (asks, news) = (std.sync.Channel.new<DiskAsk>(8), std.sync.Channel.unbounded<DiskNews>())
+        let (doors, opened) = (std.sync.Channel.new<str>(8), std.sync.Channel.new<(str, bool)>(8))
+        let (ask, tell, door, say) = (asks.sink(), news.sink(), doors.sink(), opened.sink())
+        scope {
+            let run = fork { let _ = scan_alone(1, roots, false, 4, FAR_AWAY, asks, tell, door, opened) }
+            // The user has not answered yet, and all else is done.
+            if next_news(news) is .Some(.Read { root, tree, .. }) { told.push("$root ${tree.files[0]}") }
+            for _ in 0..2u64 { let path = doors.recv() catch { std.sync.ChannelClosed => "" }; let _ = say.send((path, path.ends_with("Desktop"))) }
+            for _ in 0..2u64 { if next_news(news) is .Some(.Read { root, tree, shut, .. }) { told.push("$root ${tree.files[0]} $shut ${tree.unread.denied}") } }
+            if next_news(news) is .Some(.Over { stopped, .. }) { told.push("$stopped") }
+            run.join_ok()
+        }
+        ask.release(); tell.release(); door.release(); say.release(); asks.release(); news.release(); doors.release(); opened.release()
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        told.sort()
+        assert told == ["0 0 true 1", "1 1 false 0", "2 1", "false"]
+    }
+}
+
+test "a pause holds all threads, a stop ends it at once, and a scan that goes on after a pause finds everything" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("hold")
+        put_forest(made)
+        let whole = test_scan([DiskRoot { path: made.clone() }], []).0[0].clone()
+        for goes_on in [true, false] {
+            let said: Vec<str> = []
+            let (asks, news) = (std.sync.Channel.new<DiskAsk>(8), std.sync.Channel.unbounded<DiskNews>())
+            // The pause is there before the first thread starts.
+            let (doors, opened) = (std.sync.Channel.new<str>(1), std.sync.Channel.new<(str, bool)>(1))
+            let (ask, tell, door) = (asks.sink(), news.sink(), doors.sink())
+            let _ = ask.send(.Pause)
+            scope {
+                let run = fork { let _ = scan_alone(1, [DiskRoot { path: made.clone() }], false, 6, FAR_AWAY, asks, tell, door, opened) }
+                std.sys.Clock.sleep(std.time.millis(150))
+                let most: u64 = 0
+                while news.try_recv() is .Ok(n) { match move n { .Reading { trees, .. } => for (_, t) in trees { most = t.bytes[0] }, .Read { .. } => said.push("read"), _ => {} } }
+                std.sys.Clock.sleep(std.time.millis(250))
+                while news.try_recv() is .Ok(n) { if n is .Reading { trees, .. } && trees[0].1.bytes[0] != most { said.push("grew") } }
+                let _ = ask.send(if goes_on { DiskAsk.Resume } else { DiskAsk.Stop })
+                while next_news(news) is .Some(n) { match move n { .Read { tree, .. } => said.push(if tree_words(tree) == tree_words(whole) { "all" } else { "less" }), .Over { stopped, .. } => { said.push(if stopped { "stopped" } else { "over" }); break }, _ => {} } }
+                run.join_ok()
+            }
+            ask.release(); tell.release(); door.release(); asks.release(); news.release(); doors.release(); opened.release()
+            // A thread may have ended before the pause reached it only when all of it was read, which these files are too many for.
+            assert !said.contains("grew") && !said.contains("less")
+            if goes_on { assert said.contains("all") && said[said.len() - 1] == "over" } else { assert said[said.len() - 1] == "stopped" || said.contains("read") }
+        }
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+test "a drive that is removed during a scan is told as lost, and Muỗi can quit in the middle" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        for quits in [false, true] {
+            let made = test_place("off")
+            put_forest(made)
+            let (asks, news) = (std.sync.Channel.new<DiskAsk>(8), std.sync.Channel.unbounded<DiskNews>())
+            let (doors, opened) = (std.sync.Channel.new<str>(1), std.sync.Channel.new<(str, bool)>(1))
+            let (ask, tell, door) = (asks.sink(), news.sink(), doors.sink())
+            let _ = ask.send(.Pause)
+            let lost = false
+            scope {
+                let run = fork { let _ = scan_alone(1, [DiskRoot { path: "$made/a" }, DiskRoot { path: "$made/none" }], false, 6, FAR_AWAY, asks, tell, door, opened) }
+                std.sys.Clock.sleep(std.time.millis(30))
+                if quits { ask.close() } else {
+                    std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+                    let _ = ask.send(.Resume)
+                    while next_news(news) is .Some(n) { match move n { .Read { root, lost: off, .. } => if root == 0 { lost = off }, .Over { .. } => break, _ => {} } }
+                }
+                // It comes back from both, or this test never ends.
+                run.join_ok()
+            }
+            ask.release(); tell.release(); door.release(); asks.release(); news.release(); doors.release(); opened.release()
+            assert quits || lost
+            std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        }
+    }
+}
+
+test "what is new to Storage is only looked at: nothing in it can be ticked" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("look")
+        put_disk(made, ["Library/Application Support/Sketch Pad/old.zip=1200", "Library/Application Support/Sketch Pad/node_modules/a.js=1200", "Library/Fonts/film.mov=1200", "Library/Containers/app/a=1200", "shop/package.json=1", "shop/target/x=1200", "tool.zip=1100"])
+        let rest = disk_roots(made).find(|r| r.path == "$made/Library")
+        assert rest is .Some(_)
+        // The same files, read as ~/Library, and as each place outside home is.
+        let roots: Vec<DiskRoot> = [DiskRoot { path: "$made/Library", rule: DiskRule.Kept, place: DiskPlace.Kept }]
+        for r in disk_roots(made) { if !r.path.starts_with(made) && r.rule != DiskRule.Apps { roots.push(DiskRoot { path: made.clone(), rule: r.rule, kind: r.kind, place: r.place }) } }
+        assert roots.len() >= 5
+        let (trees, _, _) = test_scan(roots, [])
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        for r in 0..trees.len() {
+            let t = trees[r].clone()
+            assert nodes(t) > 3 && r > 0 || t.unread.access == 1
+            for i in 1..nodes(t) { assert has(t, i, IS_LOCKED) && tick_state(t, i) == Ticked.Never; tick_node(mut t, i) }
+            tick_node(mut t, 0)
+            assert ticked_nodes(t).len() == 0
+        }
+    }
+    let home = "/Users/a"
+    for path in ["/Library", "/opt", "/usr/local", "/private", "/Users", "/Users/b", "/System/Volumes/Data", "$home/Library", "$home/Library/Application Support"] { assert root_at(path, home).rule == DiskRule.Kept }
+}
+
+test "without Full Disk Access nothing is opened that macOS would ask about" {
+    for name in ["Containers", "Group Containers", "Mobile Documents", "CloudStorage", "Mail", "Messages", "Photos", "Calendars", "Reminders"] { assert asks_first(.Kept, "/Users/a/Library", name) && !asks_first(.Own, "/Users/a/Code/Library", name) && !asks_first(.Kept, "/Library", name) }
+    assert asks_first(.Kept, "/Users/a/Library/Application Support", "AddressBook") && asks_first(.Kept, "/Users/a/Library/Application Support", "MobileSync") && !asks_first(.Kept, "/Users/a/Library/Application Support", "Sketch Pad")
+    assert asks_first(.Own, "/Users/a/Pictures", "Mine.photoslibrary") && asks_first(.Own, "/Users/a/Music", "Music") && asks_first(.Own, "/Users/a/Movies", "TV")
+    assert why_unread(std.os.EPERM, false) == Unread.Access && why_unread(std.os.EPERM, true) == Unread.Denied && why_unread(std.os.EACCES, false) == Unread.Denied && why_unread(std.os.ENOENT, false) == Unread.Failed
+}
+
+test "a part that was measured again takes the place of the old one, and all around it count it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        let made = test_place("graft")
+        put_disk(made, ["a/keep.zip=1100", "a/shop/one.zip=1200", "a/shop/in/two.zip=1300", "a/shop/in/three.zip=1400", "z.zip=1500"])
+        let t = test_scan([DiskRoot { path: made.clone() }], []).0[0].clone()
+        let _ = run_tool(["/bin/rm", "-rf", "$made/a/shop/in/two.zip", "$made/a/shop/one.zip"])
+        put_disk(made, ["a/shop/new/four.zip=1600", "a/shop/new/five.zip=1700"])
+        let shop = node_called(t, "shop")
+        let part = again_alone(DiskRoot { path: "$made/a/shop" })
+        let fresh = test_scan([DiskRoot { path: made.clone() }], []).0[0].clone()
+        let none = again_alone(DiskRoot { path: "$made/a/gone" })
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        assert none is .None
+        let .Some(p) = part else { assert false; return }
+        let (whole, went) = grafted_tree(t, shop, p)
+        assert tree_words(whole) == tree_words(fresh)
+        assert went[node_called(t, "one.zip")] == NO_NODE && went[node_called(t, "z.zip")].to_u64() == node_called(whole, "z.zip") && went[node_called(t, "keep.zip")].to_u64() == node_called(whole, "keep.zip")
+    }
+}
+
+fn again_alone(root: DiskRoot) -> Option<DiskTree> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    let (crew, busy, asks) = (std.sync.Channel.unbounded<DiskPool>(), std.sync.Shared.new(std.sync.Atomic.new<u64>(0)), std.sync.Channel.new<DiskAsk>(1))
+    let found: Option<DiskTree> = .None
+    scope {
+        let (one, two) = (fork { read_on(crew, busy) }, fork { read_on(crew, busy) })
+        found = scan_again(root, false, crew, busy, asks, mut []).0
+        crew.close()
+        one.join_ok()
+        two.join_ok()
+    }
+    crew.close_drain { move p => p.release() }; busy.release()
+    asks.release()
+    found
+}
+
+/// Keeps a thread in an open that does not come back, as macOS does while it asks the user, for each file `fifo-N` it can
+/// take away. `fifo` has no writer until the test lets them go.
+priv layer StuckDoor(fifo: str): DiskDoor needs { std.os.Libc } {
+    fn open(root: str, path: str) -> i32 fails { std.os.Errno } {
+        let keeps = false
+        // Two threads are only kept at the same time in the two folders of part.
+        if !path.ends_with("/part") && !path.ends_with("/small") { for k in 0..60u64 { if took_file("$fifo-$k") { keeps = true; break } } }
+        if keeps { let f = std.os.open(fifo, 0i32, 0u32)?; std.os.close(move f) catch { std.os.Errno { .. } => {} } }
+        open_below(root, path)?.into_raw()
+    }
+}
+
+fn took_file(path: str) -> bool needs { std.os.Libc } { std.os.unlink(path) catch { std.os.Errno { .. } => return false }; true }
+
+/// What the page hears next that is not about how far a scan is. Nothing after two seconds, which is a test that failed.
+fn heard_next(news: std.sync.Channel<DiskNews>) -> str needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + 2_000_000_000
+    while std.sys.Clock.now() < end {
+        match news.recv_timeout(20_000_000) {
+            .Ok(n) => match move n {
+                .Reading { .. } | .Planned { .. } => {}
+                .Space { .. } => return "space"
+                .Read { root, .. } => return "read $root"
+                .Again { serial, tree, .. } => return if serial == 0 { "cut" } else if tree is .Some(t) { "again ${t.files[0]}" } else { "gone" }
+                .Over { stopped, .. } => return if stopped { "stopped" } else { "over" }
+            }
+            .Err(_) => {}
+        }
+    }
+    "nothing"
+}
+
+test "a thread that macOS keeps in a folder holds up no stop, no new scan, no pause and no quit" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+        // One thread, all that read one part, and all of a scan with the one that asks about the guarded folders.
+        for kept in [1u64, 2, 60] {
+            let made = test_place("stuck")
+            put_disk(made, ["home/Downloads/a.zip=1100", "home/Desktop/b.zip=1100", "part/a/x.zip=1100", "part/b/y.zip=1100", "small/z.zip=1100"])
+            let fifo = "$made/fifo"
+            assert run_tool(["/usr/bin/mkfifo", fifo.clone()]) is .Some(_)
+            for k in 0..kept { put_disk(made, ["fifo-$k=0"]) }
+            let ended = std.sync.WaitFlag.new()
+            let (asks, news) = (std.sync.Channel.new<DiskAsk>(16), std.sync.Channel.unbounded<DiskNews>())
+            let (ask, tell) = (asks.sink(), news.sink())
+            provide { StuckDoor(fifo.clone()) } {
+                scope {
+                    let worker = fork { scan_worker(asks, tell); ended.notify_all() }
+                    if kept == 60 {
+                        let _ = ask.send(.Scan { serial: 3, home: "$made/home" })
+                        assert heard_next(news) == "space"
+                        std.sys.Clock.sleep(std.time.millis(100))
+                        // The clean-up takes the disk, and the scan goes on after it. The questions of the page are answered.
+                        for a in [DiskAsk.Pause, DiskAsk.Space { home: "$made/home" }, DiskAsk.Resume] { let _ = ask.send(a.clone()) }
+                        assert heard_next(news) == "space"
+                    } else {
+                        let _ = ask.send(.Again { serial: 3, parts: [(0, DiskRoot { path: "$made/part" })], full: true })
+                        std.sys.Clock.sleep(std.time.millis(100))
+                    }
+                    let began = std.sys.Clock.now()
+                    let _ = ask.send(.Stop)
+                    assert heard_next(news) == (if kept == 60 { "stopped" } else { "cut" }) && std.sys.Clock.now() - began < 500_000_000
+                    // Another one reads, with threads that are free.
+                    if kept < 60 {
+                        let _ = ask.send(.Again { serial: 4, parts: [(0, DiskRoot { path: "$made/small" })], full: true })
+                        assert heard_next(news) == "again 1"
+                    } else {
+                        let _ = ask.send(.Scan { serial: 5, home: "$made/home" })
+                        assert heard_next(news) == "space"
+                    }
+                    // Quitting, an update and the end of the process wait only for this.
+                    let leaves = std.sys.Clock.now()
+                    ask.close()
+                    asks.close()
+                    assert !ended.wait_timeout(SCAN_END_NS)
+                    assert std.sys.Clock.now() - leaves < 1_000_000_000
+                    // The user answers at last. Every thread comes back and finds that nobody waits.
+                    let open = try { std.os.into_raw(std.os.open(fifo, 2i32, 0u32)?) } catch { std.os.Errno { .. } => -1i32 }
+                    worker.join_ok()
+                    if open >= 0i32 { std.os.close(std.os.from_raw(open)) catch { std.os.Errno { .. } => {} } }
+                }
+            }
+            assert ended.wait_timeout(0)
+            ask.release(); tell.release(); asks.release(); news.release()
+            std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        }
+    }
+}

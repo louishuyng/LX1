@@ -2,7 +2,9 @@
 from pathlib import Path
 import sys,json,subprocess as sp,wave,array,hashlib,re
 raw,sounds,out=map(Path,sys.argv[1:4])
-SIZES={3379200:'960x880',4608000:'1200x960',1138464:'1062x268',1372800:'660x520',10897920:'1892x1440',6336000:'1200x1320'}
+SIZES={5177344:'1264x1024',3866624:'1024x944',11291456:'1892x1492',6998400:'1200x1458',3379200:'960x880',4608000:'1200x960',1138464:'1062x268',1372800:'660x520',10897920:'1892x1440',6336000:'1200x1320'}
+# The `background` of a picture in site.css. The launcher is as dark as the page, and the Mask reaches out of it.
+BACK='0x2a2831'
 def run(*cmd,**kw):
     return sp.run([str(x) for x in cmd],check=True,stdout=sp.PIPE,**kw).stdout
 def loadcue(name):
@@ -49,7 +51,7 @@ def movie(clip,ids,frames,size,dest):
     with wave.open(str(wav),'wb') as f:
         f.setparams((1,2,44100,0,'NONE','not compressed'))
         f.writeframes(mix)
-    args=['ffmpeg','-v','error','-n','-f','rawvideo','-pix_fmt','bgra','-s',size,'-r','60','-i','-','-i',str(wav),'-vf','scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv','-c:v','libx264','-threads','4','-preset','fast','-tune','animation','-crf','15','-c:a','aac','-b:a','128k','-movflags','+faststart',str(dest)]
+    args=['ffmpeg','-v','error','-n','-f','rawvideo','-pix_fmt','bgra','-s',size,'-r','60','-i','-','-i',str(wav),'-filter_complex','color='+BACK+':s='+size+':r=60[b];[b][0:v]overlay=alpha=premultiplied:format=rgb:shortest=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]','-map','[v]','-map','1:a','-c:v','libx264','-threads','4','-preset','fast','-tune','animation','-crf','15','-c:a','aac','-b:a','128k','-movflags','+faststart',str(dest)]
     with sp.Popen(args,stdin=sp.PIPE) as p:
         last=None
         for frame in frames:
@@ -68,7 +70,7 @@ def readme(suffix):
     from itertools import groupby
     name='open-demo'+suffix
     ids=(raw/(name+'.txt')).read_text().split()
-    size='960x880' if suffix else '1200x960'
+    size='1024x944' if suffix else '1264x1024'
     base=out/'docs/media'/('readme-app'+suffix)
     args=['webpmux']
     durations=[]

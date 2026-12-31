@@ -1,0 +1,265 @@
+/// What the main list shows of the chores: one row under it for all of them, and the list that the row opens.
+namespace muoi
+
+/// A chore is often over within this time. The row waits for it, so that the list above does not jump for nothing.
+const ROW_AFTER_NS: u64 = 1_000_000_000
+const CHORES_KEY: Chord = Chord { key: ui.KeyIn.Char { ch: 98u32 }, mods: ui.Mods { cmd: true } }
+const CHORES_W: f32 = 460.0
+/// The stickers that the row has room for.
+const MOST_STICKERS: u64 = 4
+
+/// `Strip`: the strip was clicked, which also works while the panel is hidden.
+@derive(Copy, Eq) pub enum ChoreMsg { Show, Pick(ChoreId), Stop, Strip }
+
+/// `open`: the list is. `id` is selected there, and `at` is where it stood, for when it goes. `now`: the clock of this
+/// turn. `h`: what the rows under the main list took last. `lands`: opens as soon as the panel shows.
+pub struct Background {
+    open: bool = false
+    id: Option<ChoreId> = .None
+    at: u64 = 0
+    slide: Slide = Slide {}
+    now: u64 = 0
+    h: f32 = 0.0
+    lands: Option<ChoreId> = .None
+    strip: Option<Strip> = .None
+    notices: Notices = Notices {}
+}
+
+/// The chores that the row tells about, none while there is no row. While something is typed, and with the search bar
+/// alone, the face beside the search tells instead. A page of a system command and the size editor stand over the list.
+fn row_chores(s: State) -> Vec<Chore> {
+    if s.view != View.Open || s.query.len() > 0 || s.rolled || s.controls.page.owner.is_some() || s.dimensions.open { return [] }
+    let out = chores(s)
+    let now = s.background.now
+    out.retain(|c| c.state != ChoreState.Running || c.began > 0 && now >= c.began + ROW_AFTER_NS)
+    out
+}
+
+fn chores_h(s: State) -> f32 { if row_chores(s).len() > 0 { list_row_h(s) + 1.0 } else { 0.0 } }
+
+/// ⌘B, unless the user gave it to something else.
+fn chores_key(s: State) -> Option<Chord> {
+    if s.menu.open || row_chores(s).len() == 0 || s.keys.any(|k| k == .Some(CHORES_KEY)) || saved_shortcut_taken(s, CHORES_KEY) { .None } else { .Some(CHORES_KEY) }
+}
+
+fn shows_chores(s: State) -> bool { s.background.open && row_chores(s).len() > 0 }
+
+fn close_chores(mut s: State) {
+    s.background.open = false
+    s.background.id = .None
+    s.background.at = 0
+}
+
+fn chore_at(s: State, list: Vec<Chore>) -> u64 {
+    if s.background.id is .Some(id) && list.find_index(|c| c.id == id) is .Some(i) { return i }
+    std.num.min<u64>(s.background.at, std.num.max<u64>(list.len(), 1) - 1)
+}
+
+fn point_at(mut s: State, list: Vec<Chore>, i: u64) {
+    if i >= list.len() { return }
+    s.background.at = i
+    s.background.id = .Some(list[i].id)
+    let lay = chores_lay(s, list.len())
+    reveal_row(mut s.background.slide, lay, i)
+}
+
+/// One opens at once. Several open their list, and a second press closes it.
+fn show_chores(mut s: State) {
+    let list = row_chores(s)
+    if s.background.open || list.len() == 0 { close_chores(mut s); return }
+    if list.len() == 1 { open_chore(mut s, list[0].id); return }
+    s.menu = Menu {}
+    s.background.open = true
+    s.background.slide = new_slide(s.background.slide)
+    point_at(mut s, list, 0)
+}
+
+fn on_chores(mut s: State, m: ChoreMsg, mut cmds: ui.Cmds<Msg>) {
+    match m {
+        .Show => show_chores(mut s)
+        .Pick(id) => { close_chores(mut s); open_chore(mut s, id) }
+        .Stop => {}
+        .Strip => { click_strip(mut s); return }
+    }
+    focus_view(s, mut cmds)
+}
+
+fn can_stop(c: Chore) -> bool { c.state == ChoreState.Running || c.state == ChoreState.On }
+
+/// The keys while the list is open. False leaves `msg` to the panel.
+fn in_chores(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let list = row_chores(s)
+    if list.len() == 0 { close_chores(mut s); return false }
+    let at = chore_at(s, list)
+    match msg {
+        .Down => point_at(mut s, list, std.num.min<u64>(at + 1, list.len() - 1))
+        .Up => point_at(mut s, list, at - std.num.min<u64>(at, 1))
+        .Open => on_chores(mut s, .Pick(list[at].id), mut cmds)
+        .Escape => close_chores(mut s)
+        // The selected row of the main list may be a function with a stop of its own.
+        .Chore(.Stop) | .Act(.StopFn) => if can_stop(list[at]) { stop_chore(mut s, list[at].id) }
+        .Wheel(_, by, notched) => {
+            let lay = chores_lay(s, list.len())
+            turn(mut s.background.slide, lay, by, notched)
+        }
+        .Settle(_) => {}
+        .Query(_) | .Menu | .Select(_) | .OpenNth(_) => { close_chores(mut s); return false }
+        _ => return false
+    }
+    true
+}
+
+/// Keeps the row up to clock time `now`, and what is selected above it in sight. True when it has to be drawn again.
+fn move_background(mut s: State, now: u64) -> bool {
+    s.background.now = now
+    let h = chores_h(s) + offer_h(s)
+    if h == 0.0 && s.background.open { close_chores(mut s) }
+    if h == s.background.h { return false }
+    s.background.h = h
+    if s.view == View.Open { let lay = list_lay(s); reveal_row(mut s.slide, lay, s.sel) }
+    true
+}
+
+/// What was ticked in Storage lasts until it is cleared or let go. Nothing about it is on or off.
+fn is_ticked(c: Chore) -> bool { c.id is .Disk(_) && c.state == ChoreState.On }
+
+/// `Backup Photos is running`
+fn chore_news(c: Chore) -> str {
+    if is_ticked(c) { return "Storage waits for you" }
+    let way = match c.state { .Failed => "failed", .Done => "is done", .Running => "is running", .On => "is on" }
+    "${cut(c.title, 28)} $way"
+}
+
+fn state_word(state: ChoreState) -> str { match state { .Failed => "Failed", .Done => "Done", .Running => "Running", .On => "On" } }
+
+/// `1 failed · 2 running`
+fn chores_sum(list: Vec<Chore>) -> str {
+    let parts: Vec<str> = []
+    for state in [ChoreState.Failed, ChoreState.Done, ChoreState.Running, ChoreState.On] {
+        let n = list.count(|c| c.state == state)
+        if n > 0 { parts.push("$n ${std.text.lower(state_word(state))}") }
+    }
+    std.text.join(parts, " · ")
+}
+
+/// The words of a state in its own colour of the theme, or in ink where that colour would be hard to read.
+fn state_style(s: State, state: ChoreState, lk: Look, mut v: ui.View<Msg>) -> ui.StyleId {
+    let kind: u64 = match state { .Running => 0, .Done => 1, .Failed => 2, .On => return lk.muted }
+    let own = BADGE_COLOURS[lk.theme][kind]
+    let ink = if contrast(own, lk.p.bg) >= 4.5 { own } else if state == ChoreState.Failed { lk.p.danger } else { lk.p.ink }
+    v.style(ui.Style { color: .Some(c(ink)), font: ui.Font.sized(text_pt(s), FONT) })
+}
+
+/// The sticker of a chore. A function has one that shows how its run goes.
+fn chore_sticker(s: State, c: Chore, lk: Look, mut v: ui.View<Msg>) {
+    let face: Option<ui.ImageId> = match c.id { .Function(serial) => if run_with(s, serial) is .Some(k) { fn_picture(s, Win.Panel, s.fns.runs[k].face, true) } else { .None }, .Disk(_) | .Awake => .None }
+    if face is .Some(image) { v.image("face", ui.Size { w: s.icons.large, h: s.icons.large }, image) } else { draw_icon(s, c.icon, true, false, lk, mut v) }
+}
+
+/// The row under the main list.
+fn draw_chores_row(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let list = row_chores(s)
+    if list.len() == 0 { return }
+    let (h, side, one) = (list_row_h(s), s.icons.large, list.len() == 1)
+    let name = if one { chore_news(list[0]) } else { chores_sum(list) }
+    let titles: Vec<str> = []
+    for chore in list { titles.push(chore.title.clone()) }
+    let about = if one { list[0].said.clone() } else { std.text.join(titles, ", ") }
+    let n = std.num.min<u64>(list.len(), MOST_STICKERS)
+    let pile = side + (n - 1).to_f32() * std.f32.round(side * 0.6)
+    let keys = if chores_key(s) is .Some(k) { chord_text(k, s.leader) } else { "" }
+    // Between the stickers and the keys. A narrow window drops the word before the keys to keep the news whole.
+    let free = inner_w(s) - ROW_LEFT - 10.0 - pile - caps_w(keys, lk) - 36.0
+    let wordy = columns(name).to_f32() * lk.em <= free - 4.0 * lk.em - 12.0 || keys.len() == 0
+    if wordy { free -= 4.0 * lk.em + 12.0 }
+    let cols = std.num.max<f32>(8.0, free / lk.em).to_u64()
+    let ground = if shows_chores(s) { v.style(ui.Style { bg: .Some(c(lk.mix(lk.p.ink, QUIET_TINT))) }) } else { ui.StyleId.none() }
+    hairline(lk, mut v, "h4")
+    v.stack("chores", ui.Box { w: .Fill, h: .Fixed(h), style: ground }) { mut v =>
+        v.row("row", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
+            v.on_click(.Chore(.Show))
+            v.describe(ui.SELECTABLE, if one { "Open $name" } else { "Show $name" })
+            v.stack("pile", ui.Box { w: .Fixed(pile), h: .Fixed(side) }) { mut v =>
+                for i in 0..n { placed("s$i", i.to_f32() * std.f32.round(side * 0.6), 0.0, mut v) { mut v => chore_sticker(s, list[i], lk, mut v) } }
+            }
+            let shown = cut(name, cols)
+            v.text("name", shown, lk.heading)
+            let left = std.num.max<f32>(0.0, (free - 12.0) / lk.em - columns(shown).to_f32()).to_u64()
+            if about.len() > 0 && left >= 12 { v.text("about", cut(about, left), lk.about) }
+            v.spacer("gap", .Fill, .Fixed(1.0))
+            if wordy { v.text("do", if one { "Open" } else { "Show" }, lk.heading) }
+            if keys.len() > 0 { key_caps("keys", keys, NO_KEYS, false, lk, mut v) }
+        }
+        if one && list[0].part is .Some(part) {
+            v.col("part", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.decorative()
+                v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }), w: .Fixed(inner_w(s) * ui.clamp01(part)), h: .Fixed(2.0) })
+            }
+        }
+    }
+}
+
+/// The rows that fit between the top of the panel and the row that opened them, at least one.
+fn chores_lay(s: State, n: u64) -> Lay {
+    let row = list_row_h(s)
+    let most = std.num.max<f32>(1.0, (win_h(s) - foot_h(s) - 18.0 - chores_h(s) - 24.0 * zoom(s) - find_row_h(s) - 31.0) / row).to_u64()
+    let heads: Vec<str> = []
+    for _ in 0..n { heads.push("") }
+    lay_out(heads, row, 0.0, 0.0, std.num.max<u64>(1, std.num.min<u64>(n, most)).to_f32() * row)
+}
+
+/// The list that the row opens, over it and at its right end.
+fn draw_chores(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let list = row_chores(s)
+    if !s.background.open || list.len() == 0 { return }
+    let lk = lk
+    lk.row = list_row_h(s)
+    let box_st = v.style(ui.Style {
+        bg: .Some(lk.tint(lk.p.ink, 0.05)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: CORNER
+        pad: ui.Insets.xy(6.0, 6.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
+    })
+    let at = chore_at(s, list)
+    let lay = chores_lay(s, list.len())
+    let h = lay.h
+    let shown = window("chores", lay, s.background.slide, mut v)
+    let w = std.num.min<f32>(CHORES_W * lk.k, inner_w(s))
+    v.col("choresw", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets { right: PAD, bottom: foot_h(s) + 15.0 + chores_h(s) } }) { mut v =>
+        v.col("chores", ui.Box { style: box_st, w: .Fixed(w), h: .Hug }) { mut v =>
+            v.row("title", ui.Box { w: .Fill, h: .Fixed(24.0 * lk.k), align: .Center, pad: ui.Insets { left: ROW_LEFT } }) { mut v => v.text("t", "Background", lk.heading) }
+            v.stack("items", strip(h)) { mut v =>
+                v.list("over", strip(h), slid(shown)) { mut v =>
+                    v.stack("in", strip(h + shown.shift)) { mut v =>
+                        selection("chores", shown, at, ui.Size { w: w - 12.0, h: h + shown.shift }, false, lk, mut v)
+                        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { chore_row(s, list[seat.i], seat.i, seat.i == at, w - 12.0, lk.on_row(seat.i == at), mut v) } }
+                    }
+                }
+            }
+            v.spacer("gap", .Fill, .Fixed(6.0))
+            hairline(lk, mut v, "rule")
+            v.row("tools", ui.Box { w: .Fill, h: .Fixed(find_row_h(s)), align: .Center, gap: 16.0, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
+                v.spacer("fill", .Fill, .Fixed(1.0))
+                if can_stop(list[at]) { menu_tool("stop", if is_ticked(list[at]) { "untick" } else if list[at].state == ChoreState.On { "turn off" } else { "stop" }, key_of(s, STOP_FUNCTION), Msg.Chore(.Stop), lk, mut v) }
+                menu_tool("open", "open", "↵", Msg.Chore(.Pick(list[at].id)), lk, mut v)
+                menu_tool("close", "close", "esc", Msg.Chore(.Show), lk, mut v)
+            }
+        }
+    }
+}
+
+fn chore_row(s: State, chore: Chore, i: u64, selected: bool, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let word = if is_ticked(chore) { "Ticked" } else { state_word(chore.state) }
+    let word_st = if selected { lk.text } else { state_style(s, chore.state, lk, mut v) }
+    v.row("c$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, gap: 12.0, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
+        v.on_click(.Chore(.Pick(chore.id)))
+        v.describe(if selected { ui.SELECTED } else { ui.SELECTABLE }, "${chore.title}, $word")
+        chore_sticker(s, chore, lk, mut v)
+        // Five things with four gaps between them.
+        let cols = std.num.max<f32>(6.0, (w - ROW_LEFT - 10.0 - 48.0 - s.icons.large) / lk.em - columns(word).to_f32()).to_u64()
+        let name = cut(chore.title, std.num.min<u64>(cols, 28))
+        v.text("name", name, lk.name)
+        let left = cols - std.num.min<u64>(cols, columns(name))
+        if chore.said.len() > 0 && left >= 8 { v.text("about", cut(chore.said, left), lk.about) }
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        v.text("state", word, word_st)
+    }
+}

@@ -1,0 +1,72 @@
+/// Window bounds only. Use the screen height supplied by the UI thread.
+namespace muoi
+
+/// What macOS says about System Settings. `window` is in AppKit's points.
+@derive(Copy)
+pub struct SysPane { running: bool = false, front: bool = false, window: Option<ui.Rect> = .None }
+
+const PANE_APP: str = "com.apple.systempreferences"
+
+shareable extern service PaneReader {
+    @objc("isActive") fn active(app: Obj) -> bool
+    @objc_class("NSRunningApplication") fn running_class() -> Obj
+    @objc("runningApplicationsWithBundleIdentifier:") fn running_as(class: Obj, id: Obj) -> Obj
+    @objc("processIdentifier") fn pid(app: Obj) -> i32
+    /// The bounds and the owner of a window need no permission; its title would.
+    fn windows(option: u32, relative: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    @objc("objectForKey:") fn value(about: Obj, key: Obj) -> Option<Obj>
+    @objc("integerValue") fn number(value: Obj) -> i64
+    fn read_rect(about: Obj, @ptr mut out: [f64]) -> bool = "CGRectMakeWithDictionaryRepresentation"
+}
+
+/// The largest window of System Settings on this Space, and whether that app is in front. `far` looks for the
+/// window also when it is not.
+fn find_pane(far: bool, top: f32) -> SysPane needs { ControlMac, PaneReader } {
+    let .Some(id) = control_ns(PANE_APP) else { return SysPane {} }
+    defer ControlMac.release(id)
+    let apps = PaneReader.running_as(PaneReader.running_class(), id)
+    if ControlMac.count(apps) == 0 { return SysPane {} }
+    let pid = PaneReader.pid(ControlMac.at(apps, 0))
+    let front = PaneReader.active(ControlMac.at(apps, 0))
+    if !front && !far { return SysPane { running: true } }
+    let .Some(owner) = control_ns("kCGWindowOwnerPID") else { return SysPane { running: true, front } }
+    defer ControlMac.release(owner)
+    let .Some(bounds) = control_ns("kCGWindowBounds") else { return SysPane { running: true, front } }
+    defer ControlMac.release(bounds)
+    // On screen, and no part of the desktop.
+    let .Some(list) = PaneReader.windows(17u32, 0u32) else { return SysPane { running: true, front } }
+    defer ControlMac.release(list)
+    let best: Option<ui.Rect> = .None
+    for i in 0..ControlMac.count(list) {
+        let about = ControlMac.at(list, i)
+        if !(PaneReader.value(about, owner) is .Some(who) && PaneReader.number(who) == pid.to_i64()) { continue }
+        let .Some(place) = PaneReader.value(about, bounds) else { continue }
+        let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        if !PaneReader.read_rect(place, mut out) { continue }
+        let r = ui.Rect { x: out[0].to_f32(), y: out[1].to_f32(), w: out[2].to_f32(), h: out[3].to_f32() }
+        // Its menus and sheets are windows too.
+        if r.w < 300.0 || r.h < 200.0 || best is .Some(b) && b.w * b.h >= r.w * r.h { continue }
+        best = .Some(r)
+    }
+    let .Some(r) = best else { return SysPane { running: true, front } }
+    SysPane { running: true, front, window: .Some(ui.Rect { x: r.x, y: top - r.y - r.h, w: r.w, h: r.h }) }
+}
+
+fn permission_work(dir: str, order: ControlRequest) -> ControlNews needs { Brush, ControlMac, PaneReader, std.sys.Fs, std.sys.Clock } {
+    let reply = ControlNews { id: order.id.clone(), op: order.op.clone(), round: order.round }
+    if order.op == "clear" { clear_permission_return_in(dir); return reply }
+    let pool = ControlMac.push_pool()
+    defer ControlMac.pop_pool(pool)
+    if order.op == "guide" {
+        if !save_permission_return_in(dir, order.page, permission_return_now()) { clear_permission_return_in(dir) }
+        return read_control_reply(order)
+    }
+    if order.op == "tile" {
+        reply.pixels = file_icon_rgba(order.token, 72)
+        return reply
+    }
+    let pane = find_pane(true, order.top)
+    if order.op == "allowed" && pane.front && pane.window.is_some() { reply = read_control_reply(order) }
+    reply.pane = .Some(pane)
+    reply
+}

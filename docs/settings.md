@@ -44,6 +44,8 @@ Under *Window* → *Layout*, choose *Compact* to start with just the search bar.
 
 Under *Size*, choose small, medium or large for the window, icons and text together, or [resize the launcher](look-and-sound.md#size-the-window). *Custom…* opens the launcher so that you can drag its edges. Press <kbd>↵</kbd> to save or <kbd>Esc</kbd> to cancel, and you are back in Settings.
 
+*Mascot* sets where your mascot sits at the search: on the *Corner* of the launcher (the default), *In bar* or *Hidden*. *Mascot size* makes it small, medium or large. See [Choose where the mascot sits](look-and-sound.md#choose-where-the-mascot-sits).
+
 ![Compact is selected under layout. The preview at the bottom shows only the search bar.](media/steps/look-compact.webp "Move down to the icon controls to see how results will look once you type.")
 
 Under *Icons*, [change app icon colour and size](look-and-sound.md#change-app-icons).
@@ -59,6 +61,12 @@ Muỗi must be in your Applications folder. If macOS asks, allow Muỗi in *Syst
 Muỗi needs this permission to paste for you and to read selected text. In *General* → *macOS*, press *Allow*. System Settings opens with a card under it. Drag Muỗi from the card into the list and turn it on. On macOS 27.3 or later, press **+** in the list and pick Muỗi, as the card says.
 
 Once it is allowed, the same row opens System Settings for you to check. [Privacy](privacy.md) says what Muỗi does with the permission.
+
+Some system commands and Storage need a permission of their own: *Location*, *Bluetooth*, *Automation* or *Full Disk Access*. Muỗi asks for each one when you use what needs it, and a card under System Settings shows what to turn on. See [Wi-Fi and Bluetooth](system-commands.md#wi-fi-and-bluetooth) and [The part that is not read](storage.md#the-part-that-is-not-read).
+
+## Allow notifications
+
+Muỗi can tell you in Notification Center that a function, a disk scan or a clean-up ended [in the background](functions.md#leave-it-in-the-background). macOS asks you once, the first time it matters. To change your answer later, open *General* → *macOS* → *Notifications*, which leads to the switch in System Settings.
 
 ## Change a shortcut
 
@@ -81,5 +89,7 @@ To change the shortcut that brings up Muỗi, use *General* → *Open Muỗi*. T
 ## Turn a feature on or off
 
 Open the *Features* tab and click the switch of the feature, or select its row and press <kbd>↵</kbd>. Click its name for its options. A feature’s shortcut cannot open it while it is off.
+
+Under *Features*, open [System commands](system-commands.md) to hide individual commands or set a *From any app* shortcut for each one. Turning a command off releases its shortcut.
 
 See [Every shortcut](shortcuts.md) for the defaults and [Privacy](privacy.md) for what Muỗi saves.

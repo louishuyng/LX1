@@ -1,0 +1,307 @@
+/// What the threads of a scan have found so far. One of them at a time adds to it, and what comes out is the same
+/// however many there are and whichever is first.
+namespace muoi
+
+/// A folder, or a file that is large enough for a place of its own. `id` is made from its path, so it stays the same.
+@derive(Copy)
+struct DiskSlot {
+    id: u64
+    /// On the disk, with all that was found below so far.
+    bytes: u64 = 0
+    up: u32 = 0u32
+    at: u32 = 0u32
+    files: u32 = 0u32
+    /// Folders in it that are not read to their end, and one for itself.
+    open: u32 = 1u32
+    len: u16 = 0u16
+    root: u16 = NO_ROOT
+    deep: u16 = 0u16
+    mark: u16 = 0u16
+    day: u16 = 0u16
+    kind: DiskKind = DiskKind.Plain
+    /// Finder shows it as one file, or it lies inside of one. What is in it is only counted.
+    whole: bool = false
+    /// A file in it has more names, and which of them counts is not known before the end.
+    tied: bool = false
+}
+
+const NO_ROOT: u16 = 0xffffu16
+/// The deepest folder that is read.
+const DISK_DEPTH: u16 = 256u16
+
+/// A folder that waits to be read.
+struct DiskJob { slot: u32, path: str }
+
+/// Where the scan of one root stands.
+struct RootState { slot: u32 = NO_NODE, disk: u32 = 0u32, open: bool = true, told: bool = false, waits: bool = false, projects: bool = false, unread: DiskUnread = DiskUnread {}, jobs: Vec<DiskJob> = [] }
+
+/// Files with more than one name, by number. Each counts under one of them: the one whose `key` is the lowest, which
+/// is the first root, then the highest folder.
+struct TieSet { ids: Vec<u64> = [], keys: Vec<u64> = [], slots: Vec<u32> = [], blocks: Vec<u32> = [], used: u64 = 0 }
+
+struct DiskTable {
+    slots: Vec<DiskSlot> = []
+    free: Vec<u32> = []
+    names: std.bytes.Bytes
+    /// Letters in `names` that nothing points to any more.
+    spilt: u64 = 0
+    ties: TieSet = TieSet {}
+    roots: Vec<RootState>
+    left: u64
+    /// The scan ended. A thread that comes back late adds nothing.
+    over: bool = false
+    /// What is smaller will not get a node in the end either.
+    floor: u64 = DISK_FLOOR
+    /// Memory of the nodes that are sure to come, by how many times `DISK_FLOOR` was doubled to get to their size.
+    sure: Vec<u64>
+}
+
+fn new_disk_table(roots: u64) -> DiskTable {
+    let list: Vec<RootState> = []
+    for _ in 0..roots { list.push(RootState {}) }
+    DiskTable { names: std.bytes.Bytes.new(), roots: move list, left: roots, sure: Vec.filled<u64>(44, 0) }
+}
+
+@overflow(wrap)
+fn name_id(up: u64, name: [u8]) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325 ^ up
+    for b in name { h = (h ^ b.to_u64()) * 0x100_0000_01b3 }
+    h = (h ^ h >> 32) * 0x9e37_79b9_7f4a_7c15
+    h ^ h >> 29
+}
+
+/// The id of the folder at `path`, which starts with a slash.
+fn path_id(path: str) -> u64 {
+    let id: u64 = 0
+    let all: [u8] = std.bytes.of_str(path)
+    let from: u64 = 1
+    while from < all.len {
+        let end = from
+        while end < all.len && all[end] != 47u8 { end += 1 }
+        if end > from { id = name_id(id, all[from..end]) }
+        from = end + 1
+    }
+    id
+}
+
+/// The first root wins, then the highest folder, then the id, which is the same on every run.
+fn tie_key(root: u16, deep: u16, id: u64) -> u64 { root.to_u64() << 48 | std.num.min<u64>(deep.to_u64(), 255) << 40 | id >> 24 }
+
+@overflow(wrap)
+fn tie_at(ids: Vec<u64>, id: u64) -> u64 {
+    let mask = ids.len() - 1
+    let at = (id * 0x9e37_79b9_7f4a_7c15) >> 20 & mask
+    while ids[at] != 0 && ids[at] != id { at = at + 1 & mask }
+    at
+}
+
+fn TieSet.grow(mut l: TieSet) {
+    let n = std.num.max<u64>(1024, l.ids.len() * 2)
+    let wide = TieSet { ids: Vec.filled<u64>(n, 0), keys: Vec.filled<u64>(n, 0), slots: Vec.filled<u32>(n, 0u32), blocks: Vec.filled<u32>(n, 0u32), used: l.used }
+    for k in 0..l.ids.len() { if l.ids[k] != 0 { let at = tie_at(wide.ids, l.ids[k]); wide.ids[at] = l.ids[k]; wide.keys[at] = l.keys[k]; wide.slots[at] = l.slots[k]; wide.blocks[at] = l.blocks[k] } }
+    l = move wide
+}
+
+fn slot_name(t: DiskTable, i: u32) -> [u8] from { t } { let s = t.slots[i.to_u64()]; t.names.view_range(s.at.to_u64(), s.at.to_u64() + s.len.to_u64()) }
+
+fn add_slot(mut t: DiskTable, move slot: DiskSlot, name: [u8]) -> u32 {
+    slot.at = t.names.len().to_u32()
+    slot.len = name.len.to_u16()
+    t.names.push_bytes(name)
+    if t.free.len() > 0 { let i = t.free.pop() catch { std.NotFound { .. } => NO_NODE }; t.slots[i.to_u64()] = slot; return i }
+    t.slots.push(slot)
+    (t.slots.len() - 1).to_u32()
+}
+
+fn free_slot(mut t: DiskTable, i: u32) {
+    t.spilt += t.slots[i.to_u64()].len.to_u64()
+    t.slots[i.to_u64()].root = NO_ROOT
+    t.free.push(i)
+    if t.spilt < 1_048_576 || t.spilt * 2 < t.names.len() { return }
+    let kept = std.bytes.Bytes.new()
+    for k in 0..t.slots.len() {
+        if t.slots[k].root == NO_ROOT { continue }
+        let at = kept.len().to_u32()
+        kept.push_bytes(slot_name(t, k.to_u32()))
+        t.slots[k].at = at
+    }
+    t.names = move kept
+    t.spilt = 0
+}
+
+/// Folder `i` and all around it count this.
+fn lift_slot(mut t: DiskTable, i: u32, bytes: u64, files: u32, day: u16) {
+    let k = i.to_u64()
+    while true {
+        t.slots[k].bytes += bytes
+        t.slots[k].files += files
+        if day > t.slots[k].day { t.slots[k].day = day }
+        if t.slots[k].deep == 0u16 { return }
+        k = t.slots[k].up.to_u64()
+    }
+}
+
+fn unlift(mut t: DiskTable, i: u32, bytes: u64) {
+    let k = i.to_u64()
+    while true { t.slots[k].bytes -= bytes; if t.slots[k].deep == 0u16 { return }; k = t.slots[k].up.to_u64() }
+}
+
+/// The one that is shown for `i`: itself, or the file that Finder makes of the folders around it.
+fn shown_slot(t: DiskTable, i: u32) -> u32 {
+    let k = i
+    while t.slots[k.to_u64()].whole && t.slots[k.to_u64()].deep > 0u16 && t.slots[t.slots[k.to_u64()].up.to_u64()].whole { k = t.slots[k.to_u64()].up }
+    k
+}
+
+/// Counts a file with more than one name in `slot`, or leaves it where it counts already.
+fn tie(mut t: DiskTable, id: u64, key: u64, slot: u32, bytes: u64) {
+    if t.ties.used * 3 >= t.ties.ids.len() * 2 { t.ties.grow() }
+    let at = tie_at(t.ties.ids, id)
+    if t.ties.ids[at] == id {
+        if t.ties.keys[at] <= key { return }
+        let (was, held) = (t.ties.slots[at], t.ties.blocks[at].to_u64() * 512)
+        unlift(mut t, was, held)
+    } else { t.ties.ids[at] = id; t.ties.used += 1 }
+    t.ties.keys[at] = key
+    t.ties.slots[at] = slot
+    // The file may still move to another name of it, so this place is not given to anything else before the end.
+    t.slots[slot.to_u64()].tied = true
+    t.ties.blocks[at] = (bytes / 512).to_u32()
+    lift_slot(mut t, slot, bytes, 0u32, 0u16)
+}
+
+fn mark_slot(mut t: DiskTable, i: u32, mark: u16) { let k = shown_slot(t, i).to_u64(); t.slots[k].mark = t.slots[k].mark | mark }
+
+/// Folder `i` has a history in it. A build makes its own again and can go, but not with what is around the build.
+fn hold_history(mut t: DiskTable, rule: DiskRule, i: u32) {
+    let k = shown_slot(t, i).to_u64()
+    while rule == DiskRule.Own && t.slots[k].deep > 0u16 && comes_back(t.slots[k].kind) { k = t.slots[k].up.to_u64() }
+    if !comes_back(t.slots[k].kind) { t.slots[k].mark = t.slots[k].mark | IS_HELD }
+}
+
+/// A folder that could not be read stays as a whole, as nobody knows what is in it.
+fn shut_slot(mut t: DiskTable, i: u32, why: Unread) {
+    let r = t.slots[i.to_u64()].root.to_u64()
+    t.roots[r].unread.add(why)
+    mark_slot(mut t, i, IS_CLOSED | IS_HELD)
+}
+
+fn size_step(bytes: u64) -> u64 { let (n, b): (u64, u64) = (0, bytes / DISK_FLOOR); while b > 1 { b = b / 2; n += 1 }; std.num.min<u64>(n, 43) }
+
+/// Something in folder `i`, or the folder itself, was read. When nothing is left in it, the folder is done, and a small
+/// one gives up its place.
+fn close_slot(mut t: DiskTable, i: u32) {
+    let k = i
+    while true {
+        let n = k.to_u64()
+        t.slots[n].open -= 1u32
+        if t.slots[n].open > 0u32 { return }
+        let s = t.slots[n]
+        if s.deep == 0u16 { t.roots[s.root.to_u64()].open = false; t.left -= 1; return }
+        // A folder with something locked is remembered by the ones around it, also when it is too small to be listed.
+        if s.mark & (IS_LOCKED | IS_HELD) != 0u16 { mark_slot(mut t, s.up, IS_HELD) }
+        if s.tied { t.slots[s.up.to_u64()].tied = true } else if s.bytes < t.floor || s.whole && t.slots[s.up.to_u64()].whole { free_slot(mut t, k) } else { count_sure(mut t, s) }
+        k = s.up
+    }
+}
+
+/// A node that will be there in the end, if the floor is not higher then. While those alone are too many, it will be.
+fn count_sure(mut t: DiskTable, s: DiskSlot) {
+    let step = size_step(s.bytes)
+    t.sure[step] = t.sure[step] + NODE_BYTES + s.len.to_u64()
+    let all: u64 = 0
+    for k in size_step(t.floor)..t.sure.len() { all += t.sure[k] }
+    if all <= DISK_MOST { return }
+    t.floor *= 2
+    for k in 0..t.slots.len() { let x = t.slots[k]; if x.root != NO_ROOT && x.open == 0u32 && !x.tied && x.deep > 0u16 && x.bytes < t.floor { free_slot(mut t, k.to_u32()) } }
+}
+
+// --- what comes out ---
+
+/// Some of the slots with their names, for a tree. `up` is a place in this list.
+struct DiskPart { slots: Vec<DiskSlot> = [], names: std.bytes.Bytes }
+
+fn copy_slots(t: DiskTable, list: Vec<u32>) -> DiskPart {
+    let out = DiskPart { names: std.bytes.Bytes.new() }
+    out.slots.reserve(list.len())
+    let to = Map.new<u32, u32>()
+    for i in list { to.insert(i, out.slots.len().to_u32()); let s = t.slots[i.to_u64()]; s.at = out.names.len().to_u32(); out.names.push_bytes(slot_name(t, i)); out.slots.push(s) }
+    for k in 0..out.slots.len() { out.slots[k].up = to.lookup(out.slots[k].up) ?? 0u32 }
+    out
+}
+
+/// Takes all of root `r` out of the table, which is read to its end.
+fn take_root(mut t: DiskTable, r: u64) -> DiskPart {
+    let list: Vec<u32> = []
+    for k in 0..t.slots.len() { if t.slots[k].root.to_u64() == r { list.push(k.to_u32()) } }
+    let part = copy_slots(t, list)
+    for i in list { free_slot(mut t, i) }
+    t.roots[r].told = true
+    part
+}
+
+/// The top of each root that is not done, as it is now.
+fn peek_roots(t: DiskTable) -> Vec<(u64, DiskPart)> {
+    let lists: Vec<Vec<u32>> = []
+    for _ in 0..t.roots.len() { lists.push([]) }
+    for k in 0..t.slots.len() {
+        let s = t.slots[k]
+        if s.root == NO_ROOT || s.deep > 1u16 || s.deep > 0u16 && s.bytes < t.floor { continue }
+        lists[s.root.to_u64()].push(k.to_u32())
+    }
+    let out: Vec<(u64, DiskPart)> = []
+    for r in 0..lists.len() { if !t.roots[r].told && lists[r].len() > 0 { out.push((r, copy_slots(t, lists[r]))) } }
+    out
+}
+
+/// The roots that were read to their end and are not told yet. A file with more names may still move to a root before
+/// its own, so one that holds such files waits for those.
+fn ready_roots(t: DiskTable) -> Vec<u64> {
+    let (out, before): (Vec<u64>, bool) = ([], true)
+    for r in 0..t.roots.len() {
+        let x = t.roots[r]
+        if !x.open && !x.told && (before || !t.slots[x.slot.to_u64()].tied) { out.push(r) }
+        before = before && !x.open
+    }
+    out
+}
+
+/// The tree of these, each folder before what is in it: files first, then folders, both by name.
+fn part_tree(p: DiskPart, floor: u64, unread: DiskUnread, projects: bool) -> DiskTree {
+    let n = p.slots.len()
+    let (below, top): (Vec<Vec<u32>>, u32) = ([], 0u32)
+    below.reserve(n)
+    for _ in 0..n { below.push([]) }
+    let (left, letters): (u64, u64) = (0, 0)
+    for k in 0..n {
+        let s = p.slots[k]
+        if s.deep == 0u16 { top = k.to_u32() } else if s.bytes >= floor && !(s.whole && p.slots[s.up.to_u64()].whole) { below[s.up.to_u64()].push(k.to_u32()) } else { continue }
+        left += 1
+        letters += s.len.to_u64()
+    }
+    let out = roomy_tree(left, letters, floor)
+    out.unread = unread
+    out.projects = projects
+    if n > 0 { place_part(p, mut below, top, 0u32, mut out) }
+    out
+}
+
+fn part_name(p: DiskPart, i: u32) -> [u8] from { p } { let s = p.slots[i.to_u64()]; p.names.view_range(s.at.to_u64(), s.at.to_u64() + s.len.to_u64()) }
+
+fn place_part(p: DiskPart, mut below: Vec<Vec<u32>>, i: u32, up: u32, mut out: DiskTree) {
+    let s = p.slots[i.to_u64()]
+    let k = add_node(mut out, up, part_name(p, i), s.kind, if s.open > 0u32 { s.mark | IS_OPEN } else { s.mark & ~IS_OPEN })
+    count_in(mut out, k, s.bytes, s.files, s.day)
+    let list = std.mem.take<Vec<u32>>(mut below[i.to_u64()])
+    list.sort_by { a, b =>
+        let (one, two) = (p.slots[a.to_u64()].mark & IS_FOLDER, p.slots[b.to_u64()].mark & IS_FOLDER)
+        if one != two { if one < two { .Less } else { .Greater } } else { by_bytes(part_name(p, a), part_name(p, b)) }
+    }
+    for x in list { place_part(p, mut below, x, k, mut out) }
+    out.end[k.to_u64()] = nodes(out).to_u32()
+}
+
+fn by_bytes(a: [u8], b: [u8]) -> std.Ordering {
+    for i in 0..std.num.min<u64>(a.len, b.len) { if a[i] != b[i] { return if a[i] < b[i] { .Less } else { .Greater } } }
+    if a.len < b.len { .Less } else if a.len > b.len { .Greater } else { .Equal }
+}

@@ -9,11 +9,13 @@ Show the result of a key press in the first frame. Return acts on the new select
 - The [emoji grid](../src/emoji/emoji_motion.blood) and [search tabs](../src/panel/tabs.blood) mark the current choice without a trail. Switching views replaces the contents directly.
 - In [compact layout](look-and-sound.md#use-the-compact-bar), typing shows results immediately. Clearing the search collapses the list. Keep the top edge fixed.
 
+- The [map of Storage](../src/storage/disk_map.blood) is the one place where opening something moves. The tile goes down like a key (70 ms), grows to fill the map (230 ms), and what is in it appears from small to large (190 ms each). Going back takes 220 ms. The next key acts at once, also in the middle of it. While a scan counts, the tiles get new sizes at most every 400 ms and move there in one calm step. Two change places only when one is over 10% larger, and a new division of the map has to be worth each tile that travels for it. The map has no gap in any frame, because the new one lies under the tiles on their way. Reduce Motion skips all of this, and the map is as full.
+
 Use the theme’s accent. Stop requesting frames when motion settles. Check macOS Reduce Motion when the panel opens and skip the glide when it’s on.
 
 ## Feedback
 
-[Running functions](../src/functions/fn_face.blood) show it on their icon. It goes down like a key for a third of a second when a run starts or ends. In between, one of its three lights is lit and moves on every 330 ms. After the end it holds still. The strip on a closed panel shows the same icon. [File filters](../src/look/controls.blood) show the new selection immediately.
+[Running functions](../src/functions/fn_face.blood) show it on their icon. It goes down like a key for a third of a second when a run starts or ends. In between, one of its three lights is lit and moves on every 330 ms. After the end it holds still. The [strip](../src/panel/strip.blood) on a closed panel shows the same icon, which comes up once. The row and the list of what is in the background use these icons too and have no motion of their own. [File filters](../src/look/controls.blood) show the new selection immediately.
 
 [Notes](../src/notes/note_view.blood) display the text immediately, including in floating windows. A fixed line marks the editing position. Saving changes the status without moving the text.
 

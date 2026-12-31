@@ -32,7 +32,8 @@ def trial(root, solid, compact, monitor):
         ["/bin/sh", "-c", 'export TRIAL_PID=$$; exec "$@"', "trial", str(app),
          "trial", "0", "hide", "-start", "(over)", "-keys",
          "(" + ",".join(keys) + ")",
-         "-features", '("clipboard=off","files=off")'],
+         "-features", '("clipboard=off","files=off")',
+         "-lookPlus", f'("schema=1","mascot-place={args.mascot}","mascot-size={args.size}")'],
         env=env, stderr=subprocess.PIPE, text=True, timeout=300 if monitor or args.spaces else 120)
     if result.returncode:
         raise RuntimeError(f"{name} failed ({result.returncode})")
@@ -157,6 +158,8 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--monitor", action="store_true", help="send process-local Carbon shortcuts with only the launcher")
 mode.add_argument("--monitor-focus", action="store_true", help="repeat the Monitor trial with a second panel taking focus")
 mode.add_argument("--spaces", action="store_true", help="record timings during manual Space changes for two minutes")
+parser.add_argument("--mascot", default="corner", choices=("corner", "in bar", "hidden"), help="where the mascot is")
+parser.add_argument("--size", default="medium", choices=("small", "medium", "large"), help="how big the mascot is")
 args = parser.parse_args()
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -167,7 +170,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (root / icon.parent).mkdir(parents=True)
         shutil.copy(icon, root / icon)
     (root / "tools").mkdir()
-    for path in ("package.blood", "package.lock", "Makefile", "tools/build-panel.sh", "tools/blood-0.0.22.patch"):
+    for path in ("package.blood", "package.lock", "Makefile", "tools/build-panel.sh", "tools/blood-0.0.22.patch", "tools/test-entitlements.py"):
         shutil.copy(path, root / path)
     subprocess.run(["git", "apply", str(Path("tools/panel-trial.patch").resolve())], cwd=root, check=True)
     subprocess.run(["make", "app", "SIGN_AS=-"], cwd=root, check=True)

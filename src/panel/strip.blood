@@ -1,0 +1,181 @@
+/// Tells that a chore ended while the launcher was closed: first in a strip where the search bar would be, and when
+/// nobody clicks that, in a notification of macOS.
+namespace muoi
+
+const STRIP_NS: u64 = 6_000_000_000
+const STRIP_H: f32 = 44.0
+/// With the pointer on it the strip stays this much longer each time.
+const STRIP_MORE_NS: u64 = 500_000_000
+/// Who started a chore this short is still at the Mac, so the strip is enough when it went well.
+const BRIEF_NS: u64 = 10_000_000_000
+
+/// `secret`: what it said stays out of Notification Center. `since` and `until`: when it shows, 0 until it does.
+pub struct Strip { chore: Chore, secret: bool = false, since: u64 = 0, until: u64 = 0 }
+
+/// `asks`: macOS should ask the user whether Muỗi may notify. `news`: to send. `sent`: what stands in Notification
+/// Center, and whether the row of chores tells it too. `gone`: to take out of there. `clicked`: when the last one was. `pane`: opens their page in System Settings.
+pub struct Notices { asks: bool = false, asked: bool = false, news: Vec<Strip> = [], sent: Vec<(ChoreId, bool)> = [], gone: Vec<ChoreId> = [], clicked: u64 = 0, pane: bool = false }
+
+/// The owner of a chore calls this once when it ended by itself and the launcher is closed. Not for one that the user
+/// stopped, and not for one that was only on. `secret`: it knows a password, so its words go nowhere but to Muỗi.
+fn tell_ended(mut s: State, ended: Chore, secret: bool) {
+    if s.background.strip is .Some(before) { hand_over(mut s, before.clone()) }
+    s.background.strip = .Some(Strip { chore: ended.clone(), secret })
+    if ended.state == ChoreState.Failed { s.cue = .Some(Cue.No) }
+}
+
+/// Whether what a chore said is still needed after its page was left: the strip or a notification leads to it.
+fn is_told(s: State, id: ChoreId) -> bool { s.background.lands == .Some(id) || s.background.strip is .Some(t) && t.chore.id == id }
+
+fn hand_over(mut s: State, move t: Strip) {
+    let took = t.chore.ended - std.num.min<u64>(t.chore.began, t.chore.ended)
+    if t.chore.state == ChoreState.Failed || t.chore.began > 0 && took >= BRIEF_NS { s.background.notices.news.push(t) }
+}
+
+fn click_strip(mut s: State) { if s.background.strip is .Some(t) { let id = t.chore.id; s.background.strip = .None; land_on(mut s, id) } }
+
+/// Opens the launcher on a chore. When it is not there any more, the launcher opens as always.
+fn land_on(mut s: State, id: ChoreId) {
+    s.background.lands = .Some(id)
+    if s.shown && !s.done { return }
+    s.wanted = true
+    s.next = View.Open
+}
+
+/// Once the panel shows. True when a page opened.
+fn land_chore(mut s: State) -> bool {
+    let .Some(id) = s.background.lands else { return false }
+    if !s.shown || s.done { return false }
+    let was = s.view
+    open_chore(mut s, id)
+    s.background.lands = .None
+    s.view != was
+}
+
+/// Moves the strip to clock time `now`. `over`: the pointer is on it. Returns the milliseconds until its next change.
+fn move_strip(mut s: State, now: u64, over: bool) -> u64 {
+    let .Some(seen) = s.background.strip else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let t = seen.clone()
+    // While the launcher closes, nobody can read its row any more.
+    if s.shown && !s.done { s.background.strip = .None; return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if t.until == 0 { t.since = now; t.until = now + STRIP_NS }
+    if now >= t.until {
+        if !over { s.background.strip = .None; hand_over(mut s, move t); return 0 }
+        t.until = now + STRIP_MORE_NS
+    }
+    let wait = (t.until - now) / MS + 1
+    s.background.strip = .Some(t)
+    wait
+}
+
+/// Decides what macOS should ask, and which notifications have nothing left to say: a result that was looked at, in
+/// whatever way.
+fn move_notices(mut s: State, now: u64) {
+    if !s.background.notices.asked && !s.shown && chores(s).any(|c| c.state == ChoreState.Running && c.began > 0 && now >= c.began + ROW_AFTER_NS) {
+        s.background.notices.asked = true
+        s.background.notices.asks = true
+    }
+    if s.background.notices.sent.len() == 0 { return }
+    let waits: Vec<ChoreId> = []
+    for c in chores(s) { if c.ended > 0 { waits.push(c.id) } }
+    let kept: Vec<(ChoreId, bool)> = []
+    for (id, listed) in s.background.notices.sent {
+        if (if listed { waits.contains(id) } else { !s.shown }) { kept.push((id, listed)) } else { s.background.notices.gone.push(id) }
+    }
+    s.background.notices.sent = kept
+}
+
+/// A click on a notification opens Muỗi in two ways at once, and the second must not close what the first opened.
+const CLICK_NS: u64 = 1_500_000_000
+
+fn just_clicked(s: State, now: u64) -> bool { s.background.notices.clicked > 0 && now < s.background.notices.clicked + CLICK_NS }
+
+/// The user clicked the notification called `name`.
+fn hear_click(mut s: State, name: str, now: u64) {
+    s.background.notices.clicked = now
+    for (id, _) in s.background.notices.sent { if chore_key(id) == name { land_on(mut s, id); return } }
+    if !s.shown || s.done { want_plain_panel(mut s) }
+}
+
+/// What macOS calls the notification of a chore.
+fn chore_key(id: ChoreId) -> str { match id { .Function(serial) => "function-$serial", .Disk(n) => "disk-$n", .Awake => "awake" } }
+
+/// `3 min`
+fn time_text(ns: u64) -> str {
+    let s = (ns + 500_000_000) / 1_000_000_000
+    if s < 60 { seconds(ns) } else if s < 3600 { "${s / 60} min" } else if s % 3600 < 60 { "${s / 3600} h" } else { "${s / 3600} h ${s % 3600 / 60} min" }
+}
+
+/// The two parts of a notification.
+fn notice_words(t: Strip) -> (str, str) {
+    let ran = t.chore.began > 0 && t.chore.ended > t.chore.began
+    let took = if ran { "It took ${time_text(t.chore.ended - t.chore.began)}." } else { "" }
+    let said = if t.secret { "" } else { cased(cut(t.chore.said, 120)) }
+    (chore_news(t.chore), if said.len() > 0 && took.len() > 0 { "$said\n$took" } else { "$said$took" })
+}
+
+fn strip_text(t: Strip) -> str {
+    let said = t.chore.said
+    if t.chore.state == ChoreState.Failed { if said.len() > 0 { "Failed. ${cased(said)}" } else { "Failed" } } else if said.len() > 0 { said.clone() } else { "Done" }
+}
+
+/// As wide as its words, up to the width of the panel.
+fn strip_w(s: State) -> f32 {
+    let .Some(t) = s.background.strip else { return 200.0 }
+    let em = text_pt(s) * 0.605
+    std.num.min<f32>(win_w(s), 62.0 + s.icons.large + (columns(cut(t.chore.title, 32)) + std.num.min<u64>(columns(strip_text(t)), 80) + 6).to_f32() * em)
+}
+
+/// At the place of the search bar, in the middle.
+fn strip_at(s: State) -> ui.app.Point { ui.app.Point { x: s.origin.x + (win_w(s) - strip_w(s)) / 2.0, y: s.origin.y + win_h(s) - STRIP_H } }
+
+fn is_on_strip(s: State, p: ui.app.Point) -> bool {
+    let at = strip_at(s)
+    p.x >= at.x && p.x <= at.x + strip_w(s) && p.y >= at.y && p.y <= at.y + STRIP_H
+}
+
+fn draw_strip(s: State, mut v: ui.View<Msg>) {
+    let .Some(t) = s.background.strip else { return }
+    let lk = look(s, mut v)
+    let title = cut(t.chore.title, 32)
+    let room = std.num.max<f32>(6.0, (strip_w(s) - 62.0 - s.icons.large) / lk.em - 5.0).to_u64()
+    let box_st = v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: STRIP_H / 2.0, border: .Some(lk.tint(lk.p.ink, 0.12)), border_w: 1.0 })
+    let say_st = state_style(s, t.chore.state, lk, mut v)
+    v.row("strip", ui.Box { style: box_st, w: .Fill, h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+        v.on_click(.Chore(.Strip))
+        v.describe(ui.SELECTABLE, "Open ${chore_news(t.chore)}")
+        if fn_picture(s, Win.Strip, s.fns.faces.strip, true) is .Some(image) { v.image("face", ui.Size { w: s.icons.large, h: s.icons.large }, image) } else { v.spacer("face", .Fixed(s.icons.large), .Fixed(1.0)) }
+        v.text("title", title, lk.muted)
+        v.text("say", cut(strip_text(t), if room > columns(title) + 6 { room - columns(title) - 1 } else { 5 }), say_st)
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        v.text("do", "Open", lk.heading)
+    }
+}
+
+/// Does all of the above for one turn of the main loop. Returns the milliseconds until it wants another.
+fn run_background(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, Notify, ui.WindowHost } {
+    if move_background(mut s, now) && s.shown { r.invalidate(Win.Panel) }
+    if land_chore(mut s) { s.refocus = true; r.invalidate(Win.Panel) }
+    let had = s.background.strip is .Some(t) && t.until > 0
+    let over = s.background.strip is .Some(t) && !s.shown && t.until > 0 && now >= t.until && is_on_strip(s, mouse())
+    let wait = move_strip(mut s, now, over)
+    // The panel's turn opens and closes the windows.
+    let has = s.background.strip is .Some(_)
+    if had != has { r.invalidate(Win.Panel) }
+    move_notices(mut s, now)
+    if s.background.notices.asks { s.background.notices.asks = false; ask_for_notices() }
+    for t in std.mem.take<Vec<Strip>>(mut s.background.notices.news) {
+        let (title, body) = notice_words(t)
+        let art = if t.chore.id is .Disk(_) { icon_art(t.chore.icon) } else { fn_art((if t.chore.state == ChoreState.Failed { FN_FAILED } else { FN_DONE }) * 4) }
+        let rgba = art_picture(art, NOTICE_PX, paint(s))
+        send_notice(chore_key(t.chore.id), title, body, rgba, NOTICE_PX)
+        let listed = chores(s).any(|c| c.id == t.chore.id)
+        s.background.notices.sent.push((t.chore.id, listed))
+    }
+    for id in std.mem.take<Vec<ChoreId>>(mut s.background.notices.gone) { take_notice(chore_key(id)) }
+    if s.background.notices.pane { s.background.notices.pane = false; open_notice_pane() }
+    wait
+}
+
+/// The pixels on each side of the sticker in a notification, which macOS draws at up to 40 points.
+const NOTICE_PX: u64 = 120

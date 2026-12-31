@@ -1,0 +1,175 @@
+/// Which folders Storage measures, and as what. It reads names of folders only.
+namespace muoi
+
+/// The three that macOS asks about, in the order they are measured.
+const DISK_GUARDED: Vec<str> = ["Downloads", "Documents", "Desktop"]
+/// Folders in home that have a rule of their own.
+const HOME_KNOWN: Vec<str> = ["Library", "Applications", "Movies", "Music", "Pictures"]
+/// What stands in the folder of a project.
+const PROJECT_SIGNS: Vec<str> = [".git", "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "Package.swift"]
+/// How deep a project can lie in a folder, for the folder to count as one of a developer.
+const PEEK_LEVELS: u64 = 6
+/// The disk with all that is not macOS, and what of it has a path of its own.
+const DATA_DISK: str = "/System/Volumes/Data"
+const DATA_KNOWN: Vec<str> = ["Applications", "Library", "Users", "Volumes", "opt", "private", "usr"]
+
+fn is_plain_folder(path: str) -> bool needs { std.os.Libc } {
+    let st = std.os.lstat_bytes(std.bytes.of_str(path)) catch { std.os.Errno { .. } => return false }
+    std.sys.stat_mode(st) & 0o170000 == 0o040000
+}
+
+fn folder_names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(path) catch { std.sys.IoError { .. } => return [] }
+    let out: Vec<str> = []
+    for e in all { if e.kind == std.sys.FileKind.Dir { out.push(e.name.clone()) } }
+    out
+}
+
+/// Folder `path`, as its place in home says. It is not looked into: a scan finds out by itself what is in it.
+fn root_at(path: str, home: str) -> DiskRoot {
+    let library = "$home/Library"
+    let name = file_name(path)
+    let up = path[0..path.len() - name.len() - 1].clone()
+    let rule = if path == "$library/Logs" { DiskRule.Logs } else if path == "$library/Caches" { DiskRule.Caches } else if path == "$library/Developer" { DiskRule.Developer } else if path == "/Applications" || path == "$home/Applications" { DiskRule.Apps } else if up != home || path == library || LIBRARIES.any(|l| name.ends_with(l)) || keeps_media(up, name) { DiskRule.Kept } else { DiskRule.Own }
+    let place = match rule {
+        .Logs => DiskPlace.Logs
+        .Caches => DiskPlace.Caches
+        .Developer | .Hidden => DiskPlace.Developer
+        .Apps => DiskPlace.Apps
+        .Kept => DiskPlace.Kept
+        .Own => if name == "Downloads" { DiskPlace.Downloads } else if name == "Movies" || name == "Music" || name == "Pictures" { DiskPlace.Media } else { DiskPlace.Papers }
+    }
+    DiskRoot { path: path.clone(), rule, place, guarded: up == home && DISK_GUARDED.contains(name), shut: asks_first(rule, up, name) }
+}
+
+/// Everything there is to measure, in the order of the first screen: what is quick and safe comes first, and files with
+/// two names count where they are kept for all projects. Home is before the rest of the disk, which Muỗi only shows.
+fn disk_roots(home: str) -> Vec<DiskRoot> needs { std.sys.Fs, std.os.Libc } {
+    let out: Vec<DiskRoot> = []
+    let library = "$home/Library"
+    for path in ["$library/Logs", "$library/Caches"] { out.push(root_at(path, home)) }
+    for path in ["$library/pnpm", "$home/.pnpm-store"] { out.push(DiskRoot { path: path.clone(), rule: .Kept, place: .Developer }) }
+    out.push(DiskRoot { path: home.clone(), rule: .Hidden, skip: [".Trash", ".pnpm-store"], dots: true, place: .Developer })
+    out.push(root_at("$library/Developer", home))
+    for name in DISK_GUARDED { out.push(root_at("$home/$name", home)) }
+    for name in folder_names(home) {
+        if name.starts_with(".") || DISK_GUARDED.contains(name) || HOME_KNOWN.contains(name) { continue }
+        out.push(root_at("$home/$name", home))
+    }
+    out.push(DiskRoot { path: home.clone(), loose: true, place: .Papers })
+    for name in ["Movies", "Pictures", "Music", "Applications"] { out.push(root_at("$home/$name", home)) }
+    out.push(DiskRoot { path: library.clone(), rule: .Kept, skip: ["Logs", "Caches", "Developer", "pnpm"], place: .Kept })
+    out.push(DiskRoot { path: "$home/.Trash", rule: .Kept, place: .Kept, shut: true })
+    out.push(root_at("/Applications", home))
+    for path in ["/Library", "/opt", "/usr/local", "/private"] { out.push(root_at(path, home)) }
+    out.push(DiskRoot { path: "/Users", rule: .Kept, skip: if home.starts_with("/Users/") { [home["/Users/".len()..home.len()].clone()] } else { [] }, place: .Kept })
+    out.push(DiskRoot { path: DATA_DISK, rule: .Kept, skip: DATA_KNOWN.clone(), place: .Kept })
+    out.retain(|r| is_plain_folder(r.path))
+    out
+}
+
+/// Only an app with Full Disk Access may open this folder, and macOS asks nothing about it.
+fn has_full_access(home: str) -> bool needs { std.os.Libc } {
+    let dir = std.os.DirFd.open_dir_nofollow("$home/Library/Application Support/com.apple.TCC") catch { std.os.Errno { .. } => return false }
+    dir.close_quiet()
+    true
+}
+
+/// How large the disk of home is and how much of it is free.
+fn disk_room() -> (u64, u64) needs { DiskSys } {
+    let out: Vec<u8> = []
+    for _ in 0..256 { out.push(0u8) }
+    if DiskSys.room([47u8, 0u8], mut out) != 0i32 { return (0, 0) }
+    let b = out.view_of()
+    let unit = std.bytes.load_u64_le(b, 8)
+    (std.bytes.load_u32_le(b, 16).to_u64() * unit, std.bytes.load_u32_le(b, 24).to_u64() * unit)
+}
+
+fn tell_space(home: str, news: std.sync.Sink<DiskNews>) needs { DiskSys, std.os.Libc, std.sys.Clock } {
+    let (total, free) = disk_room()
+    let _ = news.send(.Space { total, free, today: (std.sys.Clock.wall().ns.to_u64() / 1_000_000_000 / DAY_S).to_u16(), full: has_full_access(home) })
+}
+
+/// More threads than this are never kept in folders at the same time.
+const CREW_MOST: u64 = 24
+
+/// The thread that measures. It ends only when macOS lets go of the last thread, so who quits does not wait for it.
+fn scan_worker(asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>) needs { DiskSys, DiskDoor, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+    let (doors, answers) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<(str, bool)>())
+    let (door, say, crew, busy) = (doors.sink(), answers.sink(), std.sync.Channel.unbounded<DiskPool>(), std.sync.Shared.new(std.sync.Atomic.new<u64>(0)))
+    // One thread for each processor runs at a time, and one that macOS keeps counts too. Two are left for all else.
+    let most = std.num.clamp<u64>(std.tasks.Tasks.width(), 4, CREW_MOST + 2) - 2
+    scope {
+        let keeper = fork { ask_doors(doors, say) }
+        let hands: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        let later: Vec<DiskAsk> = []
+        while !asks.is_closed() {
+            let ask = if later.len() > 0 { later.remove(0) catch { std.NotFound { .. } => break } } else { asks.recv() catch { std.sync.ChannelClosed => break } }
+            // The threads of the last scan are back in a moment. One that macOS keeps gets another in its place.
+            for _ in 0..20u64 { if (busy.with { b => b.load(.Acquire) }) == 0 { break }; std.sys.Clock.sleep(std.time.millis(1)) }
+            let need = if ask is .Scan { .. } { disk_workers() } else if ask is .Again { .. } { 2 } else { 0 }
+            while hands.len() < std.num.min<u64>(busy.with { b => b.load(.Acquire) } + need, most) { hands.push(fork { read_on(crew, busy) }) }
+            match move ask {
+                .Scan { serial, home } => {
+                    tell_space(home, news)
+                    let roots = disk_roots(home)
+                    let _ = news.send(.Planned { serial, roots: roots.clone() })
+                    later = scan_disk(serial, roots, has_full_access(home), crew, busy, need, FAR_AWAY, asks, news, door, answers)
+                }
+                .Again { serial, parts, full } => for (r, root) in parts {
+                    // What a new scan or a stop cuts short is told too, as the page waits for each answer.
+                    let (tree, whole) = if later.any(|a| a is .Scan { .. }) { (Option<DiskTree>.None, false) } else { scan_again(root, full, crew, busy, asks, mut later) }
+                    let _ = news.send(.Again { serial: if whole { serial } else { 0 }, root: r, path: root.path.clone(), tree: move tree })
+                }
+                .Space { home } => tell_space(home, news)
+                // Nothing is being measured.
+                .Pause | .Resume | .Stop => {}
+            }
+            // macOS asks about no folder that nobody waits for any more.
+            while doors.try_recv() is .Ok(_) {}
+        }
+        while doors.try_recv() is .Ok(_) {}
+        door.close()
+        crew.close()
+        keeper.join_ok()
+        for h in move hands { h.join_ok() }
+    }
+    door.release(); say.release(); doors.release(); answers.release()
+    crew.close_drain { move p => p.release() }; busy.release()
+}
+
+/// How long quitting waits for the scan. Its threads look every few milliseconds whether they should end.
+const SCAN_END_NS: u64 = 500_000_000
+
+fn disk_place_name(p: DiskPlace) -> str {
+    match p { .Media => "media", .Developer => "developer", .Apps => "apps", .Papers => "documents", .Downloads => "downloads", .Caches => "caches", .Logs => "logs", .Kept => "system and backups", .Drives => "drives" }
+}
+
+fn plan_words(home: str) -> str needs { std.sys.Fs, std.os.Libc } {
+    let words: Vec<str> = []
+    for r in disk_roots(home) { words.push("${if r.path == home { if r.loose { "loose" } else { "dots" } } else { spot_name(r.path, home) }}:${disk_place_name(r.place)}") }
+    std.text.join(words, " ")
+}
+
+test "all of home is measured once, as what it is, and then the rest of the disk only to look at" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys } {
+        let made = test_place("plan")
+        let home = "$made/home"
+        put_disk(made, ["home/Library/Caches/a=1", "home/Library/Logs/a=1", "home/Library/Developer/a=1", "home/Library/Mail/a=1", "home/Library/pnpm/a=1", "home/Downloads/a=1", "home/Documents/a=1", "home/Desktop/a=1", "home/code/shop/package.json=1", "home/Letters/a=1", "home/.npm/a=1", "home/.Trash/a=1", "home/Movies/a=1", "home/a=1", "far/a=1"])
+        std.sys.Fs.symlink("$made/far", "$home/link") catch { std.sys.IoError { .. } => {} }
+        let (words, roots) = (plan_words(home), disk_roots(home))
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        assert words.starts_with("~/Library/Logs:logs ~/Library/Caches:caches ~/Library/pnpm:developer dots:developer ~/Library/Developer:developer ~/Downloads:downloads ~/Documents:documents ~/Desktop:documents ~/Letters:documents ~/code:documents loose:documents ~/Movies:media ~/Library:system and backups ~/.Trash:system and backups /Applications:apps /Library:system and backups")
+        // Nothing outside home can be cleared, and what home has under a rule of its own is not counted again with the rest of it.
+        for r in roots { if !r.path.starts_with(home) { assert r.rule == DiskRule.Kept || r.rule == DiskRule.Apps } }
+        let .Some(rest) = roots.find(|r| r.path == "$home/Library") else { assert false; return }
+        assert rest.skip == ["Logs", "Caches", "Developer", "pnpm"] && rest.rule == DiskRule.Kept
+    }
+}
+
+test "the disk says how large it is" {
+    provide { std.os.Libc, DiskSys } {
+        let (total, free) = disk_room()
+        assert total > 1_000_000_000 && free < total
+    }
+}

@@ -2,6 +2,70 @@
 
 New features, improvements and fixes for Muỗi on Mac and the web.
 
+## 1.5.0
+
+- **In the background:** A function goes on when you leave its page or close Muỗi. After one second a row above the footer of the main list says how it goes. Press ⌘B to open it again. The row also tells about a disk scan, a clean-up and *Keep awake*. The words *Running*, *Done* and *Failed* now have the colour of your theme.
+
+  ![The row above the footer says that Backup Photos is running, with its last line and ⌘B.](docs/media/steps/release-1-5-0-background.webp "The row goes away as soon as you type.")
+
+- **When it ends:** What failed or is done waits in the list until you look at it. If Muỗi is closed, a strip tells you for six seconds, and a click opens the result. If you miss it, a macOS notification takes over when the work failed or took ten seconds or more. macOS asks you once whether Muỗi may notify you, the first time work goes on with Muỗi closed.
+
+  ![The Background list over the main list. Deploy Site failed, Sync Notes is done and Backup Photos is running.](docs/media/steps/release-1-5-0-background-list.webp "⌘B opens the list when there is more than one.")
+
+- **System commands:** Type `/sys` and press ↵ to see all 22 commands. Type there to filter them, or find them in the main list. Each row shows the current value when macOS provides it. Change the volume, hide the Dock or menu bar automatically, open AirDrop in Finder or eject a disk. Muỗi asks before restarting, shutting down or logging out.
+
+  ![The System commands page shows current values beside commands.](docs/media/steps/system-controls-page.webp "The value is at the right edge.")
+
+- **Wi-Fi, Bluetooth and sound:** Choose an open network and confirm to join it. Secured networks you’re not connected to point to the Wi-Fi menu of macOS. Connect a paired Bluetooth Classic device or choose a speaker or microphone. macOS asks for access when you open the network or device list, not before. Muỗi never asks for a network password.
+
+  ![Nearby networks with the current network marked.](docs/media/steps/system-controls-wifi.webp "The network you are on is marked.")
+
+- **Refresh in ⌘K:** *Scan again* looks for networks once more, and *Refresh* reads the devices or disks again. Both also work with ⌘R.
+
+  ![The actions for an open network: Join and Scan again.](docs/media/steps/system-controls-menu.webp "Each shortcut also works without the menu.")
+
+- **Keep awake:** Keep your Mac from going to sleep for 15 minutes to 2 hours, or until you stop it. The display can still sleep. Automatic updates wait until it ends.
+
+  ![Keep awake duration choices.](docs/media/steps/system-controls-awake.webp "Choose when it ends.")
+
+- **Your own set of commands:** In *Settings* → *Features*, open the *System commands* row to see every command below it. Turn off the ones you do not need, or give one a shortcut that works in any app. None has a shortcut until you set it.
+
+  ![The System commands row is open in Features, with a switch and a shortcut on the row of each command.](docs/media/steps/system-controls-settings.webp "A command that is off releases its shortcut.")
+
+- **Storage:** Type `/storage` to see your folders as a map of the disk. The larger the tile, the more it takes, and the tiles make room for each other while Muỗi counts. Caches, build output and logs that come back by themselves start ticked. The scan starts at once and does not ask where to look: it reads your home folder first and then the rest of the disk, never what is in a file. What macOS keeps from Muỗi shows as *Not read*. A home with 4 million files took less than half a minute in our tests.
+
+  ![Storage shows the folders on the disk as a map with Code as the largest tile, and a list of what is safe to clear.](docs/media/steps/storage-map.webp "Open a tile with ↵ to look inside.")
+
+- **Clear what you ticked:** Press ⌘⌫ to look at every item once more, then again to move them to the Trash. ⌥⌘⌫ deletes them for good after a second yes. An item that changed or is open in an app stays where it is.
+
+  ![The review lists each item with its folder and its size.](docs/media/steps/storage-review.webp "Nothing goes before you have seen this list.")
+
+- **A clean-up that was cut short:** If you quit Muỗi in the middle of a clean-up and the item it was at stayed in part, Muỗi says so the next time it starts, and where to look.
+
+  ![Muỗi says that the last clean-up was cut short, and where the item may be.](docs/media/steps/release-1-5-0-cut-short.webp "You see this once.")
+
+- **Uninstall without the Trash:** In the review of Uninstall Application, press ⌥⌘⌫ to delete the app and the files you chose for good. Muỗi asks once more, and there is no undo. An app that needs your password can still only go to the Trash.
+
+  ![Muỗi asks before it deletes Fieldnote for good.](docs/media/steps/uninstall-delete.webp "The second question says what cannot come back.")
+
+- **A bigger mascot:** The mascot of your theme sits over the corner of the launcher instead of in a small square beside the search. Its sign still says how a function, a scan or a clean-up goes, and a click on it opens the result.
+
+  ![The mascot looks over the top left corner of the launcher, beside the search.](docs/media/steps/release-1-5-0-mask.webp "It takes no room from the list.")
+
+- **Your mascot, your way:** Put it on the corner, whole inside the search bar, or hide it, and make it small, medium or large. Choose during setup or in *Settings* → *Look*, where the preview shows it at its real size. When it is hidden, its sign comes only when there is something to tell. It is the same on every screen: Ask, Uninstall Application and floating notes follow both settings, and the box of Improve Text shows it where you type.
+
+  ![Look with Mascot set to In bar and Mascot size to Medium. The preview shows the mascot inside the search bar.](docs/media/steps/look-mascot.webp "The line below each row says what you get.")
+
+- **Undo in notes:** If you closed a note by mistake, open it again and press ⌘Z. Muỗi keeps the last steps and the caret of 12 notes until you quit, in memory only.
+
+- **Missing icons:** With a few hundred apps, icons at the end of the list could stay empty. They now load as you come near them. The tick or cross of a function no longer goes missing on its page either.
+
+- **Permissions:** If a system command or Storage needs access that is off, Muỗi opens the right page of System Settings with a card under it. The card says what to turn on and follows the window. When access is on, you are back where you were. Muỗi never repeats a command by itself.
+
+  ![The card for Storage asks you to drag Muỗi into the Full Disk Access list.](docs/media/steps/permission-full-disk.webp "The card for Storage. Drag the tile into the list above it.")
+
+- **Questions from macOS:** The launcher stays open while macOS asks for a permission, such as whether Muỗi may control Finder. After your answer the same list has the keyboard again, with your selection and what you typed.
+
 ## 1.4.1
 
 - **Monitor:** Uses far less of your processor and memory while it is open. The bars under the apps no longer slide after each reading, which made Muỗi redraw at the full rate of your display. It now updates every 5 seconds, as Activity Monitor does. Choose 1 or 2 seconds in Settings → Features → Monitor.

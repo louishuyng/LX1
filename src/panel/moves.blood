@@ -23,7 +23,8 @@ fn list_rows(s: State) -> Vec<Row> {
         return rows
     }
     if s.view == View.Import { return import_rows(s.bring.batch) }
-    if is_slash(s.query) { place_rows(s.features, s.query) } else if s.view == View.Monitor { monitor_rows(s) } else if s.view == View.Clipboard { clip_rows(s) } else if s.view == View.Emoji { [] } else if s.view == View.Translate || s.view == View.Improve || s.view == View.Ask { [] } else if s.view == View.Notes { note_list(s) } else if s.view == View.Snippets { snippet_rows(s) } else if s.view == View.Links { link_rows(s) } else if s.view == View.Functions { fn_rows(s) } else if s.view == View.Extensions { ext_rows(s) } else if s.view == View.Store { store_rows(s) } else if s.view == View.News { news_rows(s) } else if s.view == View.Files { if s.sift.asking { where_rows() } else { all_file_rows(s) } } else {
+    if s.view == View.System && !is_slash(s.query) { return system_list_rows(s) }
+    if is_slash(s.query) { place_rows(s.features, s.query) } else if s.view == View.Monitor { monitor_rows(s) } else if s.view == View.Clipboard { clip_rows(s) } else if s.view == View.Emoji { [] } else if s.view == View.Translate || s.view == View.Improve || s.view == View.Ask || s.view == View.Storage { [] } else if s.view == View.Notes { note_list(s) } else if s.view == View.Snippets { snippet_rows(s) } else if s.view == View.Links { link_rows(s) } else if s.view == View.Functions { fn_rows(s) } else if s.view == View.Extensions { ext_rows(s) } else if s.view == View.Store { store_rows(s) } else if s.view == View.News { news_rows(s) } else if s.view == View.Files { if s.sift.asking { where_rows() } else { all_file_rows(s) } } else {
         let rows = filter(s, s.query)
         if s.query.len() > 0 { join_files(s, mut rows) } else { rows = lead_with_news(s, lead_with_waiting(s, move rows)) }
         for r in links_under(s, rows) { rows.push(r.clone()) }
@@ -39,7 +40,7 @@ fn counted(s: State) -> u64 {
         for r in s.rows { if app_of(r) is .Some(_) { n += 1 } }
         return n
     }
-    if shows_improve(s) { s.improve.marks.len() } else if shows_links(s) { count_links(s) } else if shows_files(s) { s.sift.counts.left } else { s.rows.count(|r| !r.under && r.target != Target.Sum) }
+    if shows_improve(s) { s.improve.marks.len() } else if shows_links(s) { count_links(s) } else if shows_files(s) { s.sift.counts.left } else if shows_disk(s) { disk_count(s) ?? 0 } else { s.rows.count(|r| !r.under && r.target != Target.Sum) }
 }
 
 fn answer_only(s: State, names: u64) -> bool {
@@ -58,6 +59,7 @@ fn count_to(mut s: State, names: u64, at_once: bool) {
 
 fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
     if is_tick(s, q) { tick(mut s, s.sift.sel); return }
+    if control_list(s) && q != s.query && (control_pending(s) || s.controls.busy || s.controls.values.len() > 0) { dismiss_control(mut s) }
     s.sift.stepped = false
     // In the box there is nothing to go to, only a wish to type.
     if is_box(s) && is_slash(q) { q = "" }
@@ -70,6 +72,7 @@ fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
     s.menu = Menu {}
     s.links.armed = .None
     s.note = ""
+    if s.view == View.Storage { fill_disk(mut s) }
     s.rows = list_rows(s)
     s.sel = first_sel(s)
     s.slide = new_slide(s.slide)
@@ -118,6 +121,7 @@ fn open_view(mut s: State, view: View) {
     if view == View.Notes { s.notes.looked = 0 }
     if view == View.Store { s.store.wants = true }
     if view == View.Emoji { s.emoji.group = 0; reset_emoji(mut s) }
+    if view == View.Storage { enter_disk(mut s) }
     s.store.sure = ""
     s.sift = Sift {}
     s.menu = Menu {}
@@ -146,12 +150,14 @@ fn go(mut s: State, view: View, mut cmds: ui.Cmds<Msg>) {
 fn select(mut s: State, i: u64) {
     let n = s.rows.len()
     if n == 0 { return }
-    s.sel = std.num.min<u64>(i, n - 1)
+    let next = std.num.min<u64>(i, n - 1)
+    if next != s.sel && control_pending(s) { dismiss_control(mut s) }
+    s.sel = next
     reveal_row(mut s.slide, list_lay(s), s.sel)
 }
 
-/// All the room, but for a new version under the list or what Monitor says above it.
-fn list_h(s: State) -> f32 { room(s) - (if shows_monitor(s) { SECTION_H * zoom(s) } else { offer_h(s) }) }
+/// All the room, but for a new version and the chores under the list or what Monitor says above it.
+fn list_h(s: State) -> f32 { room(s) - (if shows_monitor(s) { SECTION_H * zoom(s) } else { offer_h(s) + chores_h(s) }) }
 
 fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
     if i >= s.rows.len() { return }
@@ -179,7 +185,10 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
             s.done = true
         }
         .Knob(k) => open_knob(mut s, k, mut cmds)
-        .Deed(k) => do_deed(mut s, k, mut cmds)
+        .Deed(k) => {
+            if i != s.sel && system_deed(DEEDS, k).is_some() { select(mut s, i) }
+            do_deed(mut s, k, mut cmds)
+        }
         .Note(id) => {
             if s.view != View.Notes && !opens_floating(s) { go(mut s, View.Notes, mut cmds) }
             open_note(mut s, id, false)
@@ -195,7 +204,7 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
         .New(k) => {
             let things = new_things()
             if k < things.len() {
-                if !news_available(s, things[k].view) { return }
+                if !news_available(s, things[k]) { return }
                 go(mut s, things[k].view, mut cmds)
                 if things[k].query != "" { set_query(mut s, things[k].query.clone(), mut cmds) }
                 if things[k].page is .Some((page, item)) { show_folder(mut s, page, item) }
@@ -250,7 +259,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg is .Drag(_) && !s.dragging { return }
     if s.dimensions.open && edit_size(mut s, msg, mut cmds) { return }
-    let had_menu = s.menu.open
+    let (had_menu, had_page) = (s.menu.open, s.controls.page.owner.is_some())
     let was = picked(s)
     let turned = msg is .Wheel(_, _, _) || msg is .Settle(_)
     let stepped = msg is .Up || msg is .Down
@@ -260,7 +269,7 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     act(mut s, move msg, mut cmds)
     if !turned { follow(mut s, was) }
     if s.cue is .None && !turned && !typed { s.cue = cue_of(s, stands, stepped) }
-    if s.menu.open != had_menu || s.uninstall.open { focus_view(s, mut cmds) }
+    if s.menu.open != had_menu || s.uninstall.open || s.controls.page.owner.is_some() != had_page { focus_view(s, mut cmds) }
     roll(mut s)
     lay_notes(mut s)
 }
@@ -269,6 +278,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .Settings(m) { on_settings(mut s, m, mut cmds); return }
     if in_settings(s) && act_settings(mut s, msg, mut cmds) { return }
     if in_start(mut s, msg) { return }
+    if act_control(mut s, msg) { return }
     if act_trash(mut s, msg, mut cmds) { return }
     if on_access(mut s, msg) {
         if msg is .Escape && translating(s) { focus_view(s, mut cmds) }
@@ -289,11 +299,13 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         s.unrolled = true
         return
     }
+    if s.background.open && in_chores(mut s, msg, mut cmds) { return }
+    if shows_disk(s) && in_disk(mut s, msg, mut cmds) { return }
     if holds_note(s) && in_note(mut s, msg, mut cmds) { return }
     if holds_ext(s) && !is_slash(s.query) && in_ext(mut s, msg, mut cmds) { return }
     if holds_fn(s) && !is_slash(s.query) && in_fn(mut s, msg, mut cmds) { return }
     match move msg {
-        .Uninstall(_) | .EmptyTrash | .TrashReady(_) | .Size(_) => {}
+        .ControlPick(_, _) | .Uninstall(_) | .EmptyTrash | .TrashReady(_) | .Size(_) => {}
         .TrashCount(count, changed) => {
             if changed {
                 s.trash.deleting = 0
@@ -306,6 +318,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Query(q) => set_query(mut s, move q, mut cmds)
         .Signal => s.signalled = true
         .Update => press_update(mut s)
+        .Chore(m) => on_chores(mut s, m, mut cmds)
         .Start(_) => {}
         .Wheel(x, by, notched) => wheel(mut s, x, by, notched, mut cmds)
         .Settle(turns) => settle(mut s, turns)
@@ -318,6 +331,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.wanted = true
             s.start.plain_open = false
         }
+        .SystemShortcut(row) => if system_enabled(s, row) && !s.settings.recording { launch_system_shortcut(mut s, row) }
         .Record(chord) => record(mut s, chord, mut cmds)
         .Hold(mods) => hold(mut s, mods)
         .Left => if shows_emoji(s) && !s.menu.open { move_emoji(mut s, -1, 0) }
@@ -331,7 +345,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             select(mut s, i)
             cmds.focus(field_id())
         }
-        .Open => if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if translating(s) { translation_action(mut s.translate, 0) } else if shows_emoji(s) { ask_emoji_output(mut s, true) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_snippets(s) && s.rows.len() == 0 { open_snippet_form(mut s, Snippet {}); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else if shows_files(s) && s.sift.side { tick(mut s, s.sift.sel) } else { open_nth(mut s, s.sel, mut cmds) }
+        .Open => if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if s.view == View.System && s.rows.len() == 0 && s.query.len() == 0 { open_row_page(mut s, Page.Of(Feature.System), mut cmds) } else if translating(s) { translation_action(mut s.translate, 0) } else if shows_emoji(s) { ask_emoji_output(mut s, true) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_snippets(s) && s.rows.len() == 0 { open_snippet_form(mut s, Snippet {}); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else if shows_files(s) && s.sift.side { tick(mut s, s.sift.sel) } else { open_nth(mut s, s.sel, mut cmds) }
         .OpenNth(n) => if s.menu.open { s.menu = Menu {} } else { open_nth(mut s, n, mut cmds) }
         .Menu => if s.menu.apps.len() > 0 { s.menu = Menu {} } else if !is_box(s) { toggle_menu(mut s) }
         .Access(_) => {}
@@ -374,6 +388,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Flip(_) | .Field(_) | .Send | .Write(_) | .Rub(_) => {}
         }
         .Files(m) => { on_all_files(mut s, m); cmds.focus(field_id()) }
+        .Disk(_) => {}
         .Emoji(m) => { on_emoji(mut s, m); focus_view(s, mut cmds) }
         .Filter => {
             s.monitor.filter = (s.monitor.filter + 1) % FILTERS.len()
@@ -418,7 +433,23 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 fn shows_monitor(s: State) -> bool { s.view == View.Monitor && !is_slash(s.query) }
 
-fn focus_view(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if in_settings(s) { if s.settings.recording { settings_id() } else if s.menu.open { find_id() } else if s.settings.finding || s.fonts.picking { find_setting_id() } else { settings_id() } } else if s.uninstall.open { uninstall_id() } else if starts(s) { start_id() } else if s.trash.count.is_some() { trash_question_id() } else if s.menu.open { find_id() } else if translating(s) { translate_id() } else if holds_note(s) { pad_id(false) } else if shows_chat(s) && s.chat.connecting { key_field_id() } else if takes_keys(s) { type_id() } else { bar_id(s) }) }
+/// Drawn on every screen, so it can have the keys while what gets them next is not drawn yet.
+fn keys_id() -> ui.Id { ui.key("root").child("keys") }
+
+fn focus_view(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if s.refocus { keys_id() } else if in_settings(s) { if s.settings.recording { settings_id() } else if s.menu.open { find_id() } else if s.settings.finding || s.fonts.picking { find_setting_id() } else { settings_id() } } else if s.uninstall.open { uninstall_id() } else if starts(s) { start_id() } else if s.trash.count.is_some() { trash_question_id() } else if s.menu.open { find_id() } else if s.controls.page.owner.is_some() { control_page_id() } else if translating(s) { translate_id() } else if holds_note(s) { pad_id(false) } else if shows_chat(s) && s.chat.connecting { key_field_id() } else if takes_keys(s) { type_id() } else { bar_id(s) }) }
+
+/// What has the keys goes away in this turn of the main loop. Without them pkg/ui does not tell a held key from a new one.
+fn hold_keys(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    s.refocus = true
+    if s.shown { let _ = r.send(mut s, Win.Panel, .Boot, on) }
+}
+
+/// `Runner.send` draws nothing, so what a turn of the main loop opens can take the keys only in the next one.
+fn give_keys(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if !s.refocus { return }
+    s.refocus = false
+    if s.shown { let _ = r.send(mut s, Win.Panel, .Boot, on) }
+}
 
 test "the counter shows a thousand" {
     let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: [], choices: default_choices(), monitor: new_monitor(), keys: default_chords() }

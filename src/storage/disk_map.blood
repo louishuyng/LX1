@@ -1,0 +1,388 @@
+/// Where the tiles of Storage are, and how they move. At every moment they share the whole map: strips of tiles as close
+/// to square as they come (squarified treemap, Bruls, Huizing and van Wijk). At rest nothing is drawn again.
+namespace muoi
+
+@derive(Copy, Eq) pub enum DiskMove { Still, Open, Back, Slide }
+
+/// `at`: the tile it goes from or to. `began`: clock time, 0 until the first frame. `ms`: how far it is, and `lasts`.
+/// `was`: the tiles there were before. `plain`: none of them changes its place, so all edges move together. `goes`: the
+/// only ones that do.
+pub struct DiskMotion { kind: DiskMove = DiskMove.Still, at: ui.Rect = box_of(0.0, 0.0, 0.0, 0.0), ink: Option<u64> = .None, began: u64 = 0, ms: f32 = 0.0, lasts: f32 = 0.0, was: Vec<MapTile> = [], all: u64 = 0, plain: bool = false, goes: Vec<u64> = [] }
+
+/// A strip of `n` tiles, one below the other at the left of what is free, or side by side at its top.
+@derive(Copy, Eq) pub struct DiskStrip { n: u64, col: bool }
+
+/// `at`: in parts of the map, so that it fits every size. `dim`: how far it is from the largest. `part`: of a hundred.
+@derive(Copy) pub struct MapTile { item: DiskItem, i: u64, at: ui.Rect, dim: f32 = 0.0, part: u64 = 0 }
+
+/// More tiles than this are too small to be told apart. The list under the map has them all.
+const DISK_TILES: u64 = 28
+const TILE_GAP: f32 = 3.0
+const TILE_LIP: f32 = 3.0
+/// A tile as high as this has room for its name over its share.
+const TILE_TALL: f32 = 48.0
+const TILE_PIC: f32 = 16.0
+const TILE_NAME: f32 = 12.0
+const TILE_PRESS_MS: f32 = 70.0
+const GROW_MS: f32 = 230.0
+const APPEAR_MS: f32 = 190.0
+const DISK_BACK_MS: f32 = 220.0
+const DISK_SLIDE_MS: f32 = 360.0
+/// The time between two arrangements while the disk is read, which is as long as the way from one to the next.
+const MAP_BEAT_MS: f32 = 400.0
+
+fn map_h(s: State) -> f32 { std.f32.round(std.num.clamp<f32>(room(s) * 0.36, 96.0, 240.0)) }
+
+fn disk_left_w(s: State) -> f32 { if s.disk.filtering && is_split(s) { inner_w(s) - disk_side_w(s) - 2.0 * SPLIT_GAP - 1.0 } else { inner_w(s) } }
+
+fn disk_side_w(s: State) -> f32 { if is_split(s) { std.f32.round(inner_w(s) * 0.39) } else { inner_w(s) } }
+
+fn box_of(x: f32, y: f32, w: f32, h: f32) -> ui.Rect { ui.Rect { x, y, w, h } }
+
+/// The points that the tiles share, with the gap that each has at its left and top.
+fn map_area(s: State) -> (f32, f32) { (disk_left_w(s) - TILE_GAP, map_h(s) - TILE_GAP) }
+
+fn sized(s: State, b: ui.Rect) -> ui.Rect {
+    let (w, h) = map_area(s)
+    // A tile that only begins to open at the far edge is a line there.
+    box_of(std.num.min<f32>(b.x * w, w - 1.0) + TILE_GAP, std.num.min<f32>(b.y * h, h - 1.0) + TILE_GAP, std.num.max<f32>(1.0, b.w * w - TILE_GAP), std.num.max<f32>(1.0, b.h * h - TILE_GAP))
+}
+
+// --- where each tile is ---
+
+/// How long and thin the worst tile of a strip is. `a`: the size of all, `most` and `least`: of one.
+fn worst_of(a: f32, most: f32, least: f32, side: f32) -> f32 { let q = side * side / (a * a); std.num.max<f32>(most * q, 1.0 / (least * q)) }
+
+/// Cuts the sizes into strips. A large `lean` makes them for tiles that are wider than high, as names are.
+fn strips_of(sizes: Vec<f32>, w: f32, h: f32, lean: f32) -> Vec<DiskStrip> {
+    let out: Vec<DiskStrip> = []
+    let (i, wide, high): (u64, f32, f32) = (0, w / lean, h)
+    while i < sizes.len() {
+        let col = wide >= high
+        let side = std.num.max<f32>(if col { high } else { wide }, 0.01)
+        let (n, a, most, least) = (1u64, sizes[i] / lean, sizes[i] / lean, sizes[i] / lean)
+        // The largest stands at the left over the full height, unless that makes a thin pillar of it.
+        let alone = i == 0 && col && sizes[0] / high >= high * 0.62
+        while !alone && i + n < sizes.len() {
+            let x = sizes[i + n] / lean
+            let (up, low) = (std.num.max<f32>(most, x), std.num.min<f32>(least, x))
+            if worst_of(a + x, up, low, side) > worst_of(a, most, least, side) { break }
+            a += x; most = up; least = low; n += 1
+        }
+        if col { wide -= a / side } else { high -= a / side }
+        out.push(DiskStrip { n, col })
+        i += n
+    }
+    out
+}
+
+fn fill_strips(sizes: Vec<f32>, strips: Vec<DiskStrip>, w: f32, h: f32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    let (i, x, y, wide, high): (u64, f32, f32, f32, f32) = (0, 0.0, 0.0, w, h)
+    for k in 0..strips.len() {
+        let (n, col) = (strips[k].n, strips[k].col)
+        let all: f32 = 0.0
+        for z in i..i + n { all += sizes[z] }
+        let side = if col { high } else { wide }
+        // The last one takes what is left, so that no edge stays open.
+        let deep = if k + 1 == strips.len() { if col { wide } else { high } } else { std.num.min<f32>(if col { wide } else { high }, all / std.num.max<f32>(side, 0.01)) }
+        let at: f32 = 0.0
+        for z in i..i + n {
+            let long = if all > 0.0 { sizes[z] / all * side } else { 0.0 }
+            out.push(if col { box_of(x, y + at, deep, long) } else { box_of(x + at, y, long, deep) })
+            at += long
+        }
+        if col { x += deep; wide -= deep } else { y += deep; high -= deep }
+        i += n
+    }
+    out
+}
+
+/// The largest part of the map that a division gives to tiles with room for their name, less a little for tiles far from
+/// square and more for each thin one. `names`: how wide each name is.
+fn reads_well(sizes: Vec<f32>, names: Vec<f32>, boxes: Vec<ui.Rect>, k: f32) -> f32 {
+    let (all, out): (f32, f32) = (0.0, 0.0)
+    for a in sizes { all += a }
+    for i in 0..boxes.len() {
+        let (w, h) = (std.num.max<f32>(1.0, boxes[i].w - TILE_GAP), std.num.max<f32>(1.0, boxes[i].h - TILE_GAP))
+        let (part, long) = (sizes[i] / all, std.num.max<f32>(w / h, h / w))
+        if h - TILE_LIP >= TILE_TALL * k && names[i] <= w - 2.0 * tile_pad(w, k) { out += part + 0.5 / boxes.len().to_f32() }
+        out -= 0.04 * part * long + 0.06 * std.num.clamp<f32>(long - 3.0, 0.0, 6.0)
+    }
+    out
+}
+
+fn tile_pad(w: f32, k: f32) -> f32 { if w > 96.0 * k { 9.0 } else { 7.0 } }
+
+fn tile_name(s: State, item: DiskItem) -> str {
+    if item.spot == DiskSpot.Disk { return "${grouped_n(s.disk.tiles.len() + 1 - DISK_TILES)} smaller" }
+    let t = spot_title(s, item.spot)
+    if is_own_word(item.spot) { cased(t) } else { t }
+}
+
+const LEANS: [f32; 8] = [1.0, 1.2, 1.4, 1.65, 1.9, 2.2, 2.5, 3.0]
+
+/// The sizes of the tiles over a map of `w` and `h` points. None is too small to be seen and hit.
+fn tile_sizes(items: Vec<DiskItem>, w: f32, h: f32) -> Vec<f32> {
+    let (most, all, out): (f32, f32, Vec<f32>) = (1.0, 0.0, [])
+    for x in items { most = std.num.max<f32>(most, x.bytes.to_f32()) }
+    for x in items { out.push(std.num.max<f32>(x.bytes.to_f32(), most * 0.012)); all += out[out.len() - 1] }
+    for i in 0..out.len() { out[i] = out[i] / all * w * h }
+    out
+}
+
+/// The best way to cut the map for these. `kept`: divisions close to the one on the map, which has `was` in it. Each tile
+/// that would travel for a new division has to be worth it.
+fn best_strips(s: State, items: Vec<DiskItem>, w: f32, kept: Vec<Vec<DiskStrip>>, was: Vec<DiskItem>) -> Vec<DiskStrip> {
+    let (_, h) = map_area(s)
+    let k = zoom(s)
+    let (sizes, names): (Vec<f32>, Vec<f32>) = (tile_sizes(items, w, h), [])
+    for x in items { names.push((TILE_PIC + 6.0 + columns(tile_name(s, x)).to_f32() * TILE_NAME * 0.6) * k) }
+    let all = kept.clone()
+    for lean in LEANS { all.push(strips_of(sizes, w, h, lean)) }
+    let old: Vec<ui.Rect> = if kept.len() > 0 { fill_strips(tile_sizes(was, w, h), s.disk.strips, w, h) } else { [] }
+    let (best, top): (u64, f32) = (0, -1.0e9)
+    for c in 0..all.len() {
+        let boxes = fill_strips(sizes, all[c], w, h)
+        let mark = reads_well(sizes, names, boxes, k) - if c == 0 { 0.0 } else { 0.1 }
+        for i in 0..old.len() { if items.find_index(|x| x.id == was[i].id) is .Some(z) { if far_from(old[i], boxes[z]) { mark -= 0.16 } } }
+        if mark > top { top = mark; best = c }
+    }
+    all[best].clone()
+}
+
+fn far_from(a: ui.Rect, b: ui.Rect) -> bool { (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) > 576.0 }
+
+/// The division for the next moment of a scan. A folder that is new takes a place in a strip, and the ones around it only
+/// give way. When that makes them too thin, the strip is cut in two.
+fn live_strips(s: State, was: Vec<DiskItem>, list: Vec<DiskItem>) -> Vec<DiskStrip> {
+    let kept: Vec<Vec<DiskStrip>> = []
+    if s.disk.strips.len() > 0 {
+        let (row, i): (Vec<DiskStrip>, u64) = ([], 0)
+        for x in s.disk.strips {
+            let n: u64 = 0
+            for z in i..std.num.min<u64>(i + x.n, was.len()) { if list.any(|y| y.id == was[z].id) { n += 1 } }
+            row.push(DiskStrip { n, col: x.col })
+            i += x.n
+        }
+        for i in 0..list.len() {
+            if was.any(|w| w.id == list[i].id) { continue }
+            let (at, z): (u64, u64) = (0, row[0].n)
+            while at + 1 < row.len() && z < i { at += 1; z += row[at].n }
+            row[at].n += 1
+        }
+        row.retain(|x| x.n > 0)
+        kept.push(row.clone())
+        for k in 0..row.len() {
+            for n in 1..row[k].n {
+                for col in [true, false] {
+                    let more: Vec<DiskStrip> = []
+                    for z in 0..row.len() { if z == k { more.push(DiskStrip { n, col: row[k].col }); more.push(DiskStrip { n: row[k].n - n, col }) } else { more.push(row[z]) } }
+                    kept.push(move more)
+                }
+            }
+        }
+    }
+    best_strips(s, list, map_area(s).0, kept, was)
+}
+
+/// The tiles on the map at rest. What does not fit in `DISK_TILES` shares the last one, and what Muỗi could not read
+/// stands at the right.
+fn map_tiles(s: State) -> Vec<MapTile> {
+    let items: Vec<DiskItem> = []
+    let rest: u64 = 0
+    for i in 0..s.disk.tiles.len() { if i + 1 < DISK_TILES || s.disk.tiles.len() == DISK_TILES { items.push(s.disk.tiles[i]) } else { rest += s.disk.tiles[i].bytes } }
+    if s.disk.tiles.len() > DISK_TILES { items.push(DiskItem { spot: .Disk, bytes: rest }) }
+    let out: Vec<MapTile> = []
+    if items.len() == 0 { return out }
+    let (w, h) = map_area(s)
+    let parts = whole_shares(items)
+    let n = items.len()
+    let shut = if n > 1 && items[n - 1].spot == DiskSpot.Closed { items[n - 1] } else { DiskItem { spot: .Disk } }
+    if shut.spot == DiskSpot.Closed { let _ = items.pop() catch { std.NotFound { .. } => return out } }
+    let found: f32 = 0.0
+    for x in items { found += x.bytes.to_f32() }
+    // The part of the width that was read.
+    let left = if items.len() < n { 1.0 - std.num.clamp<f32>(shut.bytes.to_f32() / std.num.max<f32>(1.0, found + shut.bytes.to_f32()), 0.012, 0.9) } else { 1.0 }
+    let live = s.disk.scanning && at_disk(s)
+    let known: u64 = 0
+    if live { for x in s.disk.strips { known += x.n } }
+    let strips = if known == items.len() { s.disk.strips.clone() } else { best_strips(s, items, w * left, [], []) }
+    let boxes = fill_strips(tile_sizes(items, w * left, h), strips, w * left, h)
+    if items.len() < n { items.push(shut); boxes.push(box_of(w * left, 0.0, w * (1.0 - left), h)) }
+    for i in 0..n { let b = boxes[i]; out.push(MapTile { item: items[i], i, at: box_of(b.x / w, b.y / h, b.w / w, b.h / h), dim: i.to_f32() / std.num.max<u64>(1, s.disk.tiles.len()).to_f32(), part: parts[i] }) }
+    out
+}
+
+/// The tile next to tile `at` in one direction, or none at the edge.
+fn near_tile(all: Vec<MapTile>, at: u64, dx: f32, dy: f32) -> Option<u64> {
+    if at >= all.len() { return .None }
+    let a = all[at].at
+    let (cx, cy) = (a.x + a.w / 2.0, a.y + a.h / 2.0)
+    let best: Option<u64> = .None
+    let least: f32 = 1.0e9
+    for i in 0..all.len() {
+        if i == at || all[i].item.spot == DiskSpot.Disk { continue }
+        let b = all[i].at
+        let gap = if dx > 0.0 { b.x - (a.x + a.w) } else if dx < 0.0 { a.x - (b.x + b.w) } else if dy > 0.0 { b.y - (a.y + a.h) } else { a.y - (b.y + b.h) }
+        // Tile edges are fractions of the map. Allow only rounding at a shared edge.
+        if gap < -0.000001 { continue }
+        let off = if dx != 0.0 { std.num.max<f32>(0.0, std.num.max<f32>(b.y - cy, cy - (b.y + b.h))) } else { std.num.max<f32>(0.0, std.num.max<f32>(b.x - cx, cx - (b.x + b.w))) }
+        let side = if dx != 0.0 { b.y + b.h / 2.0 - cy } else { b.x + b.w / 2.0 - cx }
+        let far = gap + 2.0 * off + (if side < 0.0 { 0.0 - side } else { side }) * 0.1
+        if far < least { least = far; best = .Some(i) }
+    }
+    best
+}
+
+// --- motion ---
+
+fn out_cubic(t: f32) -> f32 { let u = 1.0 - ui.clamp01(t); 1.0 - u * u * u }
+
+fn appear_step(n: u64) -> f32 { std.num.min<f32>(26.0, 170.0 / std.num.clamp<u64>(n, 1, DISK_TILES).to_f32()) }
+
+fn move_disk(mut s: State, kind: DiskMove, at: ui.Rect, ink: Option<u64>, move was: Vec<MapTile>) {
+    let all = s.disk.tiles.len()
+    let lasts = match kind { .Still => 0.0, .Open => TILE_PRESS_MS + GROW_MS + APPEAR_MS + appear_step(all) * std.num.min<u64>(all, DISK_TILES).to_f32(), .Back => DISK_BACK_MS, .Slide => DISK_SLIDE_MS }
+    s.disk.motion = if s.reduced { DiskMotion {} } else { DiskMotion { kind, at, ink, was, all, lasts } }
+}
+
+/// The tiles go from where they were to where they are now.
+fn slide_disk(mut s: State, move was: Vec<MapTile>) { if was.len() > 0 && s.disk.tiles.len() > 0 { move_disk(mut s, .Slide, box_of(0.0, 0.0, 0.0, 0.0), .None, move was) } }
+
+/// Moves the map to clock time `now`. True while it still moves.
+fn run_disk_motion(mut s: State, now: u64) -> bool {
+    if s.disk.motion.kind == DiskMove.Still { return false }
+    if s.disk.motion.began == 0 { s.disk.motion.began = now; return true }
+    s.disk.motion.ms = (now - std.num.min<u64>(now, s.disk.motion.began)).to_f32() / 1_000_000.0
+    if s.disk.motion.ms < s.disk.motion.lasts && s.shown { return true }
+    s.disk.motion = DiskMotion {}
+    true
+}
+
+/// While the disk is read, the first map is arranged anew at most every `MAP_BEAT_MS`. True when it was.
+fn beat_disk(mut s: State, now: u64) -> bool {
+    if !s.disk.scanning || !s.disk.stale || !at_disk(s) || s.disk.tiles.len() == 0 || s.disk.motion.kind == DiskMove.Open || s.disk.motion.kind == DiskMove.Back { return false }
+    if now < s.disk.beat + (MAP_BEAT_MS * 1_000_000.0).to_u64() { return false }
+    s.disk.beat = now
+    let (chosen, was, items, strips) = (disk_chosen(s), shown_tiles(s), s.disk.first.clone(), s.disk.strips.clone())
+    arrange_live(mut s)
+    keep_chosen(mut s, chosen)
+    let list = s.disk.first
+    let plain = items.all(|x| list.any(|y| y.id == x.id)) && kept_strips(items, strips, items) == kept_strips(list, s.disk.strips, items)
+    // A folder that is new starts as a line between the ones around it, and opens from there.
+    if plain && list.len() > was.len() {
+        let sizes: Vec<f32> = []
+        let (w, h) = map_area(s)
+        for x in list { sizes.push(if was.find(|t| t.item.id == x.id) is .Some(t) { t.at.w * t.at.h * w * h } else { 0.000001 }) }
+        let boxes = fill_strips(sizes, s.disk.strips, w, h)
+        let from: Vec<MapTile> = []
+        for i in 0..list.len() { from.push(MapTile { item: list[i], i, at: box_of(boxes[i].x / w, boxes[i].y / h, boxes[i].w / w, boxes[i].h / h), dim: if was.find(|t| t.item.id == list[i].id) is .Some(t) { t.dim } else { i.to_f32() / list.len().to_f32() } }) }
+        was = move from
+    }
+    slide_disk(mut s, move was)
+    s.disk.motion.lasts = MAP_BEAT_MS
+    s.disk.motion.plain = plain
+    // Two that change places leave the edges of all the ones around them together.
+    if !plain && list.len() == items.len() && strips == s.disk.strips && items.all(|x| list.any(|y| y.id == x.id)) { for i in 0..list.len() { if list[i].id != items[i].id { s.disk.motion.goes.push(list[i].id) } } }
+    true
+}
+
+/// Which of the tiles `of` stand in each strip.
+fn kept_strips(items: Vec<DiskItem>, strips: Vec<DiskStrip>, of: Vec<DiskItem>) -> Vec<u64> {
+    let (out, i): (Vec<u64>, u64) = ([], 0)
+    for x in strips {
+        let n = out.len()
+        for z in i..std.num.min<u64>(items.len(), i + x.n) { if of.any(|y| y.id == items[z].id) { out.push(items[z].id) } }
+        if out.len() > n { out.push(if x.col { 1 } else { 0 }) }
+        i += x.n
+    }
+    out
+}
+
+/// One tile of one frame, in points. `fit`: the room its words have on the whole way. `words`: how much of them is seen.
+/// `under`: it only fills the map below the ones that change places. `old`: it is left for the next map.
+struct TileFrame { tile: MapTile, at: ui.Rect, fit: ui.Size, shown: f32 = 1.0, words: f32 = 1.0, down: bool = false, bare: bool = false, under: bool = false, old: bool = false, ink: Option<u64> = .None }
+
+fn between_boxes(a: ui.Rect, b: ui.Rect, t: f32) -> ui.Rect { box_of(between(a.x, b.x, t), between(a.y, b.y, t), between(a.w, b.w, t), between(a.h, b.h, t)) }
+
+fn frame_of(s: State, t: MapTile) -> TileFrame { let at = sized(s, t.at); TileFrame { tile: t, at, fit: ui.Size { w: at.w, h: at.h } } }
+
+/// A tile without words, in the colour of what is opened or closed.
+fn bare_frame(at: ui.Rect, ink: Option<u64>) -> TileFrame { TileFrame { tile: MapTile { item: DiskItem { spot: .Disk }, i: 999, at }, at, fit: ui.Size { w: 0.0, h: 0.0 }, bare: true, ink } }
+
+/// Each tile on its way: where it is, whether it goes far, and whether it was not there before.
+fn slid_tiles(s: State, all: Vec<MapTile>) -> Vec<(MapTile, bool, bool)> {
+    let m = s.disk.motion
+    let q = if m.plain { ui.clamp01(m.ms / m.lasts) } else { out_cubic(m.ms / m.lasts) }
+    let (w, h) = map_area(s)
+    let out: Vec<(MapTile, bool, bool)> = []
+    for t in all {
+        let .Some(a) = m.was.find(|x| x.item.id == t.item.id) else { out.push((t, false, true)); continue }
+        out.push((MapTile { item: t.item, i: t.i, at: between_boxes(a.at, t.at, q), dim: between(a.dim, t.dim, q), part: t.part }, !m.plain && far_from(box_of(a.at.x * w, a.at.y * h, 0.0, 0.0), box_of(t.at.x * w, t.at.y * h, 0.0, 0.0)) && (m.goes.len() == 0 || m.goes.any(|id| id == t.item.id)), false))
+    }
+    out
+}
+
+fn shown_tiles(s: State) -> Vec<MapTile> {
+    let all = map_tiles(s)
+    if s.disk.motion.kind != DiskMove.Slide { return all }
+    let out: Vec<MapTile> = []
+    for (t, _, _) in slid_tiles(s, all) { out.push(t) }
+    out
+}
+
+/// What the map shows now, from back to front. The first tiles always cover all of it.
+fn disk_frame(s: State) -> Vec<TileFrame> {
+    let all = map_tiles(s)
+    let m = s.disk.motion
+    let whole = box_of(0.0, 0.0, 1.0, 1.0)
+    let out: Vec<TileFrame> = []
+    match m.kind {
+        .Open => {
+            let t = m.ms - TILE_PRESS_MS - GROW_MS
+            if t < 0.0 {
+                for x in m.was { let f = frame_of(s, x); f.old = true; out.push(f) }
+                let f = bare_frame(between_boxes(sized(s, m.at), sized(s, whole), out_cubic((m.ms - TILE_PRESS_MS) / GROW_MS)), m.ink)
+                f.down = m.ms < TILE_PRESS_MS
+                if f.down { f.at = box_of(f.at.x, f.at.y + 2.0, f.at.w, std.num.max<f32>(1.0, f.at.h - 2.0)) }
+                out.push(f)
+                return out
+            }
+            // The opened tile stays below, until what is in it has covered it.
+            let ground = bare_frame(sized(s, whole), m.ink)
+            ground.down = true
+            out.push(ground)
+            for i in 0..all.len() {
+                // The order is from large to small, and the small ones appear first.
+                let q = ui.clamp01((t - (all.len() - 1 - i).to_f32() * appear_step(m.all)) / APPEAR_MS)
+                if q <= 0.0 { continue }
+                let f = frame_of(s, all[i])
+                let (b, k) = (f.at, between(0.12, 1.0, out_cubic(q)))
+                f.at = box_of(b.x + b.w * (1.0 - k) / 2.0, b.y + b.h * (1.0 - k) / 2.0, b.w * k, b.h * k)
+                f.words = ui.clamp01((q - 0.55) / 0.45)
+                out.push(f)
+            }
+        }
+        .Slide => {
+            let now = slid_tiles(s, all)
+            // The words of a tile that goes far wait until it is nearly there.
+            let late = ui.clamp01(m.ms / m.lasts * 2.0 - 1.0)
+            if !m.plain { for (t, _, new) in now { let f = frame_of(s, all[t.i]); f.under = true; f.words = if new { late } else { 0.0 }; out.push(f) } }
+            for layer in [true, false] {
+                for (t, far, new) in now {
+                    if new || far != layer { continue }
+                    let (f, end) = (frame_of(s, t), sized(s, all[t.i].at))
+                    f.fit = ui.Size { w: std.num.min<f32>(f.at.w, end.w), h: std.num.min<f32>(f.at.h, end.h) }
+                    if far { f.words = std.num.max<f32>(1.0 - m.ms / m.lasts * 4.0, late) }
+                    out.push(f)
+                }
+            }
+        }
+        _ => {
+            for t in all { out.push(frame_of(s, t)) }
+            if m.kind == DiskMove.Back { out.push(bare_frame(between_boxes(sized(s, whole), sized(s, m.at), out_cubic(m.ms / DISK_BACK_MS)), m.ink)) }
+        }
+    }
+    out
+}

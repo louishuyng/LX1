@@ -24,6 +24,12 @@ Two skills hold the steps. Read the one that fits before you start:
 
 `make rules` checks who may call whom between the folders of `src/`. When it stops you, move the function to the folder it belongs to.
 
+## Every list
+
+Every list, on every screen, moves with ↑ ↓ and with the user's Down and Up keys, ⌃J and ⌃K by default. Bind them with `list_keys` and add the screen to the list navigation tests in `src/panel/list_keys_tests.blood`, `nested_keys_tests.blood` or `window_keys_tests.blood`. A question from macOS never closes the launcher or takes these keys away after it is answered.
+
+Every launcher page uses the shared `footer`, and every action that is not a list choice belongs in ⌘K with its own shortcut. Only the cleanup review and result in Storage and the confirmation in Uninstall keep their own buttons.
+
 ## Leave no memory behind
 
 What a screen, function, extension, note or settings page loads goes when the user leaves it. Drop it in `leave_view` in `src/panel/leave.blood`, and give pictures to `loosen`. `src/panel/leave_tests.blood` proves this for every way through the screens, and a new screen does not compile until it says there what it holds. Never answer `0` in its `held_in` to get past it. [Memory](docs/architecture.md#memory) says what may stay, and why.

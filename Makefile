@@ -48,7 +48,7 @@ budget: build/budget
 
 # What Muỗi costs while hidden, on a Mac with a display.
 rest: app
-	python3 tools/rest-trial.py
+	for place in corner "in bar" hidden; do python3 tools/rest-trial.py --mascot "$$place" || exit 1; done
 	python3 tools/rest-trial.py --screens
 
 build/budget: tools/budget/src/budget.blood
@@ -62,10 +62,28 @@ check:
 	$(MAKE) rules
 	$(MAKE) proofs
 	$(MAKE) check-translate
+	$(MAKE) check-system
+	python3 tools/test-entitlements.py
 	python3 tools/test-uninstall.py
+	python3 tools/test-storage.py
 	clang -fobjc-arc -framework Cocoa -framework QuartzCore tools/panel-focus.m -o build/panel-focus
 	build/panel-focus
+	clang -fobjc-arc -framework Cocoa -framework QuartzCore tools/mask-window.m -o build/mask-window
+	build/mask-window
+	clang -fobjc-arc -framework AppKit -framework UserNotifications tools/test-notify.m -o build/test-notify
+	build/test-notify
 	$(BLOOD) test .
+
+.PHONY: check-system
+check-system:
+	@mkdir -p build
+	@set -e; for test in awake wireless muoi-sound muoi-desktop eject; do \
+		clang -std=c23 -fobjc-arc -Wall -Werror -framework AppKit -framework Foundation -framework CoreServices \
+			-framework CoreWLAN -framework CoreLocation -framework CoreBluetooth -framework IOBluetooth \
+			-framework CoreAudio -framework DiskArbitration -framework IOKit \
+			tools/test-$$test.m -o build/test-$$test; \
+		build/test-$$test; \
+	done
 
 .PHONY: check-translate
 check-translate:
@@ -79,7 +97,7 @@ ifeq ($(BLOOD_VERSION),0.0.22)
 else
 	$(BLOOD) build muoi.main -o $(APP)/Contents/MacOS/Muoi
 endif
-	xcrun swiftc -O -parse-as-library -Xlinker -x app/Uninstall.swift -o $(APP)/Contents/MacOS/MuoiUninstall
+	xcrun swiftc -O -parse-as-library -Xlinker -x app/Uninstall.swift app/Storage.swift -o $(APP)/Contents/MacOS/MuoiUninstall
 	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)/Contents/MacOS/MuoiUninstall
 	mkdir -p $(APP)/Contents/PlugIns/Translate.bundle/Contents/MacOS
 	cp app/Translate.plist $(APP)/Contents/PlugIns/Translate.bundle/Contents/Info.plist
@@ -87,7 +105,7 @@ endif
 	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)/Contents/PlugIns/Translate.bundle
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
-	cp art/icons/M[67]?-app.png art/punk/M[67]?-head.svg art/punk/M[67]?-body.svg $(APP)/Contents/Resources/
+	cp art/icons/M[67]?-app.png art/punk/M[67]?-body.svg art/punk/M[67]?-mask.svg $(APP)/Contents/Resources/
 	for id in blood-rush homebrew ports; do \
 		mkdir -p "$(APP)/Contents/Resources/extensions/$$id" && \
 		cp "extensions/$$id/icon.png" "$(APP)/Contents/Resources/extensions/$$id/" || exit 1; \
@@ -96,6 +114,7 @@ endif
 	rm -rf $(APP)/Contents/Resources/sounds
 	cp -R app/sounds $(APP)/Contents/Resources/sounds
 	codesign --force --options runtime --entitlements app/Entitlements.plist $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)
+	python3 tools/test-entitlements.py $(APP)
 
 install: app
 	-pkill -x Muoi

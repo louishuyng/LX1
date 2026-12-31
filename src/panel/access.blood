@@ -15,15 +15,12 @@ pub enum TranslationOrigin { None, Shortcut, Returning(i32) }
 /// `view` and `clip`: what to go back to, in the app at `app`. `later`: the user said not now, so ↵
 /// on a clip copies without asking again; `later_changed` asks to save it. `quit`: System Settings was closed
 /// without a yes. `lost`: macOS took the yes back. `check` asks for the list only.
-pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", translation: TranslationOrigin = TranslationOrigin.None, later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), dock: Dock = Dock {}, quit: bool = false, lost: bool = false, check: bool = false, began: u64 = 0, due: u64 = 0, lock: bool = false }
+pub struct Access { step: AccessStep = AccessStep.Idle, view: View = View.Open, clip: Option<u64> = .None, app: str = "", translation: TranslationOrigin = TranslationOrigin.None, later: bool = false, later_changed: bool = false, pull: bool = false, bundle: str = "", icon: ui.ImageId = ui.ImageId.none(), dock: Dock = Dock {}, quit: bool = false, lost: bool = false, check: bool = false, began: u64 = 0, due: u64 = 0, lock: bool = false, permission: str = "", fallback: bool = false, trip: PermissionTrip = PermissionTrip {}, serial: u64 = 0, clear_return: bool = false }
 
 /// The card that hangs under the window of System Settings. `seen`: that window was there once.
 @derive(Copy)
 pub struct Dock { at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, shown: bool = false, seen: bool = false }
 
-/// What macOS says about System Settings. `window` is in AppKit's points.
-@derive(Copy)
-pub struct SysPane { running: bool = false, front: bool = false, window: Option<ui.Rect> = .None }
 
 const CARD_LEAST: f32 = 460.0
 const CARD_MOST: f32 = 760.0
@@ -44,7 +41,6 @@ const SHOW_NS: u64 = 1_100_000_000
 const BACK_NS: u64 = 2_000_000_000
 const LEFT_DOWN: u64 = 1
 const LEFT_DRAGGED: u64 = 6
-const PANE_APP: str = "com.apple.systempreferences"
 const PANE: str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
 
 extern service Drag {
@@ -68,14 +64,6 @@ extern service Drag {
     @objc("beginDraggingSessionWithItems:event:source:") fn begin(view: Obj, items: Obj, event: Obj, source: Obj) -> Option<Obj>
     fn find_class(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass"
     fn add_mask(class: Obj, name: Obj, code: std.ffi.CFn<fn(Obj, Obj, Obj, i64) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
-    @objc_class("NSRunningApplication") fn running_class() -> Obj
-    @objc("runningApplicationsWithBundleIdentifier:") fn running_as(class: Obj, id: Obj) -> Obj
-    @objc("processIdentifier") fn pid(app: Obj) -> i32
-    /// The bounds and the owner of a window need no permission; its title would.
-    fn windows(option: u32, relative: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
-    @objc("objectForKey:") fn value(about: Obj, key: Obj) -> Option<Obj>
-    @objc("integerValue") fn number(value: Obj) -> i64
-    fn read_rect(about: Obj, @ptr mut out: [f64]) -> bool = "CGRectMakeWithDictionaryRepresentation"
     @c_symbol("muoi_drag_mask") fn mask_fn() -> std.ffi.CFn<fn(Obj, Obj, Obj, i64) -> u64>
 }
 
@@ -115,6 +103,7 @@ fn drag_out(path: str, event: Obj) -> bool needs { Mac, Drag } {
 fn picks_apps() -> bool needs { Board } { framework_text(c"kAXTrustedCheckTargetAllApplications") is .Some(_) }
 
 fn need_access(mut s: State, view: View, clip: Option<u64>) {
+    if s.access.permission.len() > 0 { end_permission(mut s, false) }
     if view == View.Translate {
         s.translate.access_checked = true
         // Only a shortcut capture has a source app to return to.
@@ -210,6 +199,10 @@ fn leave_access(mut s: State) {
 
 /// Takes the keys of the page that asks. True when `msg` was for it.
 fn on_access(mut s: State, msg: Msg) -> bool {
+    if s.access.permission.len() > 0 && (msg is .Escape || msg is .Access(.Stop) || msg is .Toggle) {
+        end_permission(mut s, false)
+        return true
+    }
     match msg {
         .Act(.Translate(_)) | .Translate(_) => s.access.step == AccessStep.Asking && s.access.view == View.Translate
         .Access(.Pull) => { s.access.pull = true; true }
@@ -241,44 +234,14 @@ fn clear_entry() needs { Mac, Board, Drag, std.sys.Process } {
     let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
 }
 
-fn open_pane() needs { Mac, Drag } {
-    let .Some(text) = ns(PANE) else { return }
+fn open_pane() needs { Mac, Drag } { open_settings_at(PANE) }
+
+fn open_settings_at(pane: str) needs { Mac, Drag } {
+    let .Some(text) = ns(pane) else { return }
     let .Some(url) = Mac.make_url(Drag.url_class(), text) else { return }
     let _ = Mac.open_url(Mac.workspace(Mac.workspace_class()), url)
 }
 
-/// The largest window of System Settings on this Space, and whether that app is in front. `far` looks for the
-/// window also when it is not.
-fn find_pane(far: bool) -> SysPane needs { Mac, Board, Drag } {
-    let .Some(id) = ns(PANE_APP) else { return SysPane {} }
-    defer Mac.release(id)
-    let apps = Drag.running_as(Drag.running_class(), id)
-    if Mac.count(apps) == 0 { return SysPane {} }
-    let pid = Drag.pid(Mac.at(apps, 0))
-    let front = Board.frontmost(Board.workspace(Board.workspace_class())) is .Some(app) && Drag.pid(app) == pid
-    if !front && !far { return SysPane { running: true } }
-    let .Some(owner) = ns("kCGWindowOwnerPID") else { return SysPane { running: true, front } }
-    defer Mac.release(owner)
-    let .Some(bounds) = ns("kCGWindowBounds") else { return SysPane { running: true, front } }
-    defer Mac.release(bounds)
-    // On screen, and no part of the desktop.
-    let .Some(list) = Drag.windows(17u32, 0u32) else { return SysPane { running: true, front } }
-    defer Mac.release(list)
-    let best: Option<ui.Rect> = .None
-    for i in 0..Mac.count(list) {
-        let about = Mac.at(list, i)
-        if !(Drag.value(about, owner) is .Some(who) && Drag.number(who) == pid.to_i64()) { continue }
-        let .Some(place) = Drag.value(about, bounds) else { continue }
-        let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
-        if !Drag.read_rect(place, mut out) { continue }
-        let r = ui.Rect { x: out[0].to_f32(), y: out[1].to_f32(), w: out[2].to_f32(), h: out[3].to_f32() }
-        // Its menus and sheets are windows too.
-        if r.w < 300.0 || r.h < 200.0 || best is .Some(b) && b.w * b.h >= r.w * r.h { continue }
-        best = .Some(r)
-    }
-    let .Some(r) = best else { return SysPane { running: true, front } }
-    SysPane { running: true, front, window: .Some(ui.Rect { x: r.x, y: screen_top() - r.y - r.h, w: r.w, h: r.h }) }
-}
 
 /// Under the window of System Settings. Without the room for that it lies over the window's lower edge, or,
 /// where the buttons there are needed (`edge`), above the window.
@@ -288,7 +251,7 @@ fn dock_at(window: ui.Rect, usable: ui.Rect, h: f32, edge: bool) -> ui.Rect {
     let y = window.y - CARD_SPACE - h
     if y < usable.y + 8.0 {
         let above = window.y + window.h + CARD_SPACE
-        y = if edge && above + h <= usable.y + usable.h { above } else { std.num.max<f32>(window.y + CARD_SPACE, usable.y + 8.0) }
+        y = if edge && above + h <= usable.y + usable.h { above } else { std.num.clamp<f32>(window.y + CARD_SPACE, usable.y + 8.0, usable.y + usable.h - h - 8.0) }
     }
     ui.Rect { x: std.f32.round(x), y: std.f32.round(y), w: std.f32.round(w), h }
 }
@@ -307,7 +270,7 @@ fn dock_shows(mut d: Dock, p: SysPane, waited: u64) -> (bool, bool) {
     (if d.seen { p.front && p.window.is_some() } else { waited >= ALONE_NS }, true)
 }
 
-fn card_h(s: State) -> f32 { std.f32.round((if s.picks_apps { CARD_SHORT_H } else { CARD_H }) * zoom(s)) }
+fn card_h(s: State) -> f32 { std.f32.round((if card_picks(s) { CARD_SHORT_H } else { CARD_H }) * zoom(s)) }
 
 /// A window manager parks a window by leaving a sliver of it on the screen, which is no place for a card.
 fn pane_in_reach(window: ui.Rect, usable: ui.Rect) -> bool {
@@ -317,8 +280,12 @@ fn pane_in_reach(window: ui.Rect, usable: ui.Rect) -> bool {
 }
 
 /// Moves the card with System Settings. False once that was closed.
-fn follow_pane(mut s: State, now: u64) -> (bool, bool) needs { Mac, Board, Drag } {
-    let p = find_pane(!s.access.dock.seen)
+fn follow_pane(mut s: State, now: u64) -> (bool, bool) needs { ControlMac, PaneReader, Mac, Board, Drag } {
+    place_card(mut s, find_pane(!s.access.dock.seen, screen_top()), now)
+}
+
+fn place_card(mut s: State, pane: SysPane, now: u64) -> (bool, bool) needs { Mac } {
+    let p = pane
     let was = s.access.dock
     let m = if p.window is .Some(w) { ui.app.Point { x: w.x + w.w / 2.0, y: w.y + w.h / 2.0 } } else { mouse() }
     let (_, usable) = screen_at(m.x, m.y)
@@ -326,7 +293,7 @@ fn follow_pane(mut s: State, now: u64) -> (bool, bool) needs { Mac, Board, Drag 
     let (shown, open) = dock_shows(mut s.access.dock, p, now - s.access.began)
     s.access.dock.shown = shown
     if !open || !shown { return (false, open) }
-    s.access.dock.at = if p.window is .Some(w) { dock_at(w, usable, card_h(s), s.picks_apps) } else { dock_alone(usable, card_h(s)) }
+    s.access.dock.at = if p.window is .Some(w) { dock_at(w, usable, card_h(s), s.picks_apps || s.access.permission.len() > 0) } else { dock_alone(usable, card_h(s)) }
     (was.at != s.access.dock.at, true)
 }
 
@@ -339,12 +306,13 @@ fn drop_card(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost
 }
 
 /// Follows the guide. Returns the milliseconds until it wants another turn.
-fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, Board, Drag, std.sys.Clock, std.sys.Process, ui.WindowHost } {
+fn run_access(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { ControlMac, PaneReader, Mac, Board, Drag, std.sys.Clock, std.sys.Process, ui.WindowHost } {
     let now = std.sys.Clock.now()
     if s.access.later_changed {
         s.access.later_changed = false
         write_list("access", if s.access.later { ["later=on"] } else { [] })
     }
+    if s.access.permission.len() > 0 { return run_permission(mut s, mut r, now) }
     match s.access.step {
         .Idle | .Asking => {
             drop_card(mut s, mut r)
@@ -468,18 +436,18 @@ fn draw_card(s: State, picks: bool, mut v: ui.View<Msg>) {
     v.stack("card", ui.Box { style: card, w: .Fill, h: .Fill }) { mut v =>
         v.col("body", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             v.row("say", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-                v.text("a", if picks { "Press +, pick Muỗi, then Add" } else { "↑ Drag Muỗi into the list" }, lk.text)
+                v.text("a", card_title(s, picks), lk.text)
                 v.spacer("fill", .Fill, .Fixed(1.0))
                 v.row("stop", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                     v.on_click(.Access(AccessMsg.Stop))
                     button("btn", "stop", Cap.Plain, lk, mut v)
                 }
             }
-            if picks { v.text("b", "Then Override System Protections", lk.muted) } else {
+            if picks { v.text("b", card_step(s), lk.muted) } else {
                 v.row("tile", ui.Box { style: tile, w: .Fill, h: .Fixed(std.f32.round(TILE_H * lk.k)), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     v.on_drag { ev => if ev.kind is .Start { .Some(Msg.Access(AccessMsg.Pull)) } else { .None } }
                     if !s.access.icon.is_none() { v.image_styled("i", ui.Size { w: 36.0, h: 36.0 }, s.access.icon, ui.StyleId.none()) }
-                    v.text("name", "Muỗi", lk.text)
+                    v.text("name", if s.access.fallback { "Full Disk Access: drag Muỗi or +" } else { "Muỗi" }, lk.text)
                     v.spacer("fill", .Fill, .Fixed(1.0))
                     draw_tile_grip(lk, mut v)
                 }

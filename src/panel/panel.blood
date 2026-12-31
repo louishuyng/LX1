@@ -76,12 +76,12 @@ fn shell(s: State, mut sh: ui.app.Shell<Win, Msg>) {
         sh.on_change(|info| Msg.Settings(.Seen(info.w, info.h, info.focused)))
         sh.on_close(.Settings(.Close))
     }
-    if s.fns.strip is .Some(_) && !s.shown {
+    if s.background.strip is .Some(_) && !s.shown {
         let strip = ui.app.WindowSpec {
-            kind: ui.app.WindowKind.OverlayHud { size: ui.app.Size.new(fn_strip_w(s), FN_STRIP_H), origin: .Some(fn_strip_at(s)), ignores_mouse: true, level: ui.WindowLevel.Floating }
+            kind: ui.app.WindowKind.OverlayHud { size: ui.app.Size.new(strip_w(s), STRIP_H), origin: .Some(strip_at(s)), level: ui.WindowLevel.Floating }
             motion: if s.reduced { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
         }
-        sh.window_with(Win.Strip, "Muỗi function", strip)
+        sh.window_with(Win.Strip, "Muỗi background", strip)
     }
 }
 
@@ -102,9 +102,9 @@ fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
     match w {
         .Panel => draw_panel(s, mut v)
         .Guides => draw_guides(s, mut v)
-        .Access => draw_card(s, s.picks_apps, mut v)
+        .Access => draw_card(s, card_picks(s), mut v)
         .Note => draw_note_window(s, mut v)
-        .Strip => draw_fn_strip(s, mut v)
+        .Strip => draw_strip(s, mut v)
         .Start => draw_start(s, mut v)
         .Settings => draw_settings(s, mut v)
     }
@@ -112,6 +112,7 @@ fn draw(w: Win, s: State, mut v: ui.View<Msg>) {
 
 fn draw_panel(s: State, mut v: ui.View<Msg>) {
     bind_registered(s, mut v, HOTKEY, .Toggle)
+    if permission_escape(s) { bind_registered(s, mut v, DOCK_ESCAPE, .Access(AccessMsg.Stop)) }
     v.key(ui.KeyIn.Enter, ui.Mods {}, .Open)
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Escape)
     if !s.uninstall.open && s.trash.count.is_none() { panel_keys(s, mut v) }
@@ -119,17 +120,28 @@ fn draw_panel(s: State, mut v: ui.View<Msg>) {
 }
 
 fn panel_keys(s: State, mut v: ui.View<Msg>) {
-    if trash_selected(s) { v.key(ui.KeyIn.Backspace, ui.Mods { cmd: true, shift: true }, .EmptyTrash) }
-    if s.dimensions.open { size_keys(mut v) } else {
-        v.key(ui.KeyIn.Down, ui.Mods {}, .Down)
-        v.key(ui.KeyIn.Up, ui.Mods {}, .Up)
+    if !s.settings.recording { bind_list_keys(list_keys(s), .Down, .Up, mut v) }
+    bind_registered(s, mut v, hotkey_id(DOWN), .Down)
+    bind_registered(s, mut v, hotkey_id(UP), .Up)
+    if s.controls.page.owner.is_some() {
+        if s.keys[ACTIONS] is .Some(k) { v.key(k.key, k.mods, .Menu) }
+        bind_registered(s, mut v, hotkey_id(ACTIONS), .Menu)
+        for a in control_actions(s) {
+            if chord_of(s, a) is .Some(k) { v.key(k.key, k.mods, .Act(a)) }
+        }
+        return
     }
+    if trash_selected(s) { v.key(ui.KeyIn.Backspace, ui.Mods { cmd: true, shift: true }, .EmptyTrash) }
+    if s.dimensions.open { size_keys(mut v) }
     let live = bindings(s)
     for (key, msg) in live {
-        if (!s.dimensions.open || key == DOWN || key == UP) && s.keys[key] is .Some(k) { v.key(k.key, k.mods, msg.clone()) }
+        if key == DOWN || key == UP { continue }
+        if !s.dimensions.open && s.keys[key] is .Some(k) { v.key(k.key, k.mods, msg.clone()) }
         bind_registered(s, mut v, hotkey_id(key), msg.clone())
     }
     if update_key(s) is .Some(k) { v.key(k.key, k.mods, .Update) }
+    if chores_key(s) is .Some(k) { v.key(k.key, k.mods, .Chore(.Show)) }
+    if shows_chores(s) && s.keys[STOP_FUNCTION] is .Some(k) { v.key(k.key, k.mods, .Chore(.Stop)) }
     for (k, msg) in emoji_side_keys(s, live) { v.key(k.key, k.mods, msg.clone()) }
     if s.view == View.Import {
         for a in bring_actions(s) {
@@ -166,10 +178,15 @@ fn panel_keys(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
+    bind_system_shortcuts(s, mut v)
     for (id, _) in s.links.chords { bind_registered(s, mut v, LINK_HOTKEY + id.to_u32(), .Link(.Run(id))) }
     for (k, _) in s.ext.chords { bind_registered(s, mut v, EXT_HOTKEY + k.to_u32(), .Ext(.Call(k))) }
     for (k, _) in s.fns.chords { bind_registered(s, mut v, FN_HOTKEY + k.to_u32(), .Fn(.Call(k))) }
     if s.dimensions.open { return }
+    if shows_disk(s) {
+        for (k, m) in disk_keys(s) { v.key(k.key, k.mods, .Disk(m)) }
+        if s.query.len() == 0 && !s.menu.open { v.key(ui.KeyIn.Left, ui.Mods {}, .Left); v.key(ui.KeyIn.Right, ui.Mods {}, .Right) }
+    }
     if translating(s) {
         for a in translation_actions(s.translate) {
             if a is .Translate(i) && i != 0 && translate_key(i) is .Some(k) { v.key(k.key, k.mods, .Act(a)) }
@@ -187,6 +204,7 @@ fn panel_glow(s: State) -> u32 {
 
 fn draw_panel_body(s: State, mut v: ui.View<Msg>) {
     let lk = glass_look(s, s.glass, pane_of(s.liquid).list, mut v)
+    lk.mark = mark_side(s)
     let hole = v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true })
     v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.rect("hole", ui.Box { style: hole, w: .Fill, h: .Fill })
@@ -194,11 +212,21 @@ fn draw_panel_body(s: State, mut v: ui.View<Msg>) {
         v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_pane(if s.rolled { bar_h(s) } else { win_h(s) }, lk, mut v) }
         backdrop(s, mut v)
         v.col("main", ui.Box { w: .Fill, h: .Fixed(win_h(s)) }) { mut v =>
-            v.col("in", ui.Box { w: .Fill, h: .Fixed(win_h(s)), pad: ui.Insets.xy(PAD, 10.0) }) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Fixed(win_h(s)), pad: ui.Insets { left: PAD, right: PAD, top: head_top(s), bottom: 10.0 } }) { mut v =>
                 if is_box(s) { draw_box(s, lk, mut v); return }
                 if s.dimensions.open { draw_size_editor(s, lk, mut v); return }
                 if s.uninstall.open { draw_uninstall(s, lk, mut v); return }
                 if s.trash.count.is_some() { draw_trash_question(s, lk, mut v); return }
+                if s.controls.page.owner is .Some(row) {
+                    v.col("control-page", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_control_page(s, row, lk, mut v) }
+                    // What a held ↵ opened must not be answered by it.
+                    let keys = list_keys(s)
+                    v.on_input { move ev => match ev.kind {
+                        .Key { key: .Enter, repeat: true } => if ev.mods != NO_KEYS && keys.any(|k| k.0 == Chord { key: ui.KeyIn.Enter, mods: ev.mods }) { .Pass } else { .Take }
+                        _ => .Pass
+                    } }
+                    return
+                }
                 header(s, lk, mut v)
                 if s.rolled { return }
                 head_line(lk, mut v, "h1")
@@ -206,7 +234,7 @@ fn draw_panel_body(s: State, mut v: ui.View<Msg>) {
                 if s.access.step == AccessStep.Asking {
                     if s.access.view == View.Emoji { draw_emoji_access(s, lk, mut v) } else { draw_access(s, lk, mut v) }
                 } else {
-                    if translating(s) { draw_translate(s, lk, mut v) } else if s.view == View.Import { draw_import(s, lk, mut v) } else if shows_clips(s) { draw_clips(s, lk, mut v) } else if shows_emoji(s) { draw_emoji(s, lk, mut v) } else if shows_improve(s) { draw_improve(s, lk, mut v) } else if shows_chat(s) { draw_chat(s, lk, mut v) } else if shows_monitor(s) { draw_monitor(s, lk, mut v) } else if shows_snippets(s) { draw_snippets(s, lk, mut v) } else if shows_links(s) { draw_links(s, lk, mut v) } else if holds_note(s) { draw_page_note(s, lk, mut v) } else if has_ext_page(s) { draw_ext(s, lk, mut v) } else if holds_fn(s) && !is_slash(s.query) { draw_fn(s, lk, mut v) } else if shows_news(s) { draw_news(s, lk, mut v) } else if shows_store(s) { draw_store(s, lk, mut v) } else if shows_files(s) { draw_all_files(s, lk, mut v) } else if asks_files(s) { draw_where(s, lk, mut v) } else { list(s, lk, mut v) }
+                    if translating(s) { draw_translate(s, lk, mut v) } else if s.view == View.Import { draw_import(s, lk, mut v) } else if shows_clips(s) { draw_clips(s, lk, mut v) } else if shows_emoji(s) { draw_emoji(s, lk, mut v) } else if shows_improve(s) { draw_improve(s, lk, mut v) } else if shows_chat(s) { draw_chat(s, lk, mut v) } else if shows_monitor(s) { draw_monitor(s, lk, mut v) } else if shows_snippets(s) { draw_snippets(s, lk, mut v) } else if shows_links(s) { draw_links(s, lk, mut v) } else if holds_note(s) { draw_page_note(s, lk, mut v) } else if has_ext_page(s) { draw_ext(s, lk, mut v) } else if holds_fn(s) && !is_slash(s.query) { draw_fn(s, lk, mut v) } else if shows_news(s) { draw_news(s, lk, mut v) } else if shows_store(s) { draw_store(s, lk, mut v) } else if shows_files(s) { draw_all_files(s, lk, mut v) } else if shows_disk(s) { draw_storage(s, lk, mut v) } else if asks_files(s) { draw_where(s, lk, mut v) } else { list(s, lk, mut v) }
                     v.spacer("s2", .Fill, .Fill)
                 }
                 hairline(lk, mut v, "h2")
@@ -214,13 +242,21 @@ fn draw_panel_body(s: State, mut v: ui.View<Msg>) {
                 footer(s, lk, mut v)
             }
         }
+        // pkg/ui gives the keys only to what has a size and nothing over it. No pointer finds one this small.
+        v.spacer("keys", .Fixed(0.1), .Fixed(0.1))
+        v.on_input { move ev => match ev.kind {
+            .Key { key: .Enter, repeat: true } => .Take
+            .Text { text } => .Send(Msg.Query("${s.query}$text"))
+            _ => .Pass
+        } }
+        draw_lone_badge(s, mut v)
+        draw_bar_mask(s, mut v)
+        if s.controls.page.owner.is_some() { draw_menu(s, lk, mut v); return }
         if s.uninstall.open { return }
         if s.dimensions.open { size_grips(s, lk, mut v) }
         draw_tab_blood(s, lk, mut v)
-        if is_box(s) { draw_biter(s, lk, mut v) }
-        if shows_chat(s) && !s.rolled { draw_drinker(s, lk, mut v) }
         if s.view == View.Import && s.bring.began != 0 { import_flow(s, lk, mut v) }
-        if !s.rolled && !in_settings(s) { draw_menu(s, look(s, mut v), mut v) }
+        if !s.rolled && !in_settings(s) { draw_chores(s, look(s, mut v), mut v); draw_menu(s, look(s, mut v), mut v) }
     }
     v.on_input { move ev =>
         match ev.kind {

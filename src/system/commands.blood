@@ -2,12 +2,13 @@
 namespace muoi
 
 pub enum SystemWork { Count, Empty(u64), Open(str), Sleep }
-pub enum SystemReply { Count(u64), Changed(u64), Deleted, Done, Failed(str) }
+/// `Late`: nobody waits any longer, but Finder may still be at it.
+pub enum SystemReply { Count(u64), Changed(u64), Deleted, Done, Late, Failed(str) }
 pub struct SystemRequest { epoch: u64, work: SystemWork }
 pub struct SystemNews { epoch: u64, finder: bool, reply: SystemReply }
 
 const TRASH_COUNT_SCRIPT: str = "try\n tell application id \"com.apple.finder\" to return count of items of trash\non error number n\n if n is -1743 then return \"denied\"\n error number n\nend try"
-const TRASH_EMPTY_SCRIPT: str = "on run argv\n set agreed to (item 1 of argv) as integer\n try\n  tell application id \"com.apple.finder\"\n   set actual to count of items of trash\n   if actual is not agreed then return actual\n   if actual > 0 then empty trash\n  end tell\n  return \"deleted\"\n on error number n\n  if n is -1743 then return \"denied\"\n  error number n\n end try\nend run"
+const TRASH_EMPTY_SCRIPT: str = "on run argv\n set agreed to (item 1 of argv) as integer\n try\n  tell application id \"com.apple.finder\"\n   set actual to count of items of trash\n   if actual is not agreed then return actual\n   if actual > 0 then empty trash\n  end tell\n  return \"deleted\"\n on error number n\n  if n is -1743 then return \"denied\"\n  if n is -1712 then return \"late\"\n  error number n\n end try\nend run"
 const SYSTEM_POLL_NS: u64 = 100_000_000
 
 shareable service SystemRunner {
@@ -51,13 +52,14 @@ fn run_system_work(work: SystemWork, stop: std.tasks.CancelSource) -> SystemRepl
         .Sleep => cmd.args = ["sleepnow"]
     }
     let out = SystemRunner.run(cmd, stop) catch {
-        std.sys.IoError { kind, .. } => return .Failed(if kind is .TimedOut && (work is .Count || work is .Empty(_)) { "Finder took too long" } else { "could not run the command" })
+        std.sys.IoError { kind, .. } => return if kind is .TimedOut && (work is .Count || work is .Empty(_)) { SystemReply.Late } else { SystemReply.Failed("could not run the command") }
     }
-    if out.timed_out && (work is .Count || work is .Empty(_)) { return .Failed("Finder took too long") }
+    if out.timed_out && (work is .Count || work is .Empty(_)) { return .Late }
     if !(out.status is .Code(0)) { return .Failed("could not run the command") }
     if work is .Open(_) || work is .Sleep { return .Done }
     let answer = out.stdout.trim()
     if answer == "denied" { return .Failed("not allowed. see System Settings") }
+    if answer == "late" { return .Late }
     if work is .Empty(_) && answer == "deleted" { return .Deleted }
     let count = std.num.parse_u64(answer) ?? std.u64.MAX
     if count == std.u64.MAX { return .Failed("Finder did not give an item count") }
@@ -105,6 +107,11 @@ test "system bridge accepts the stand-in deletion reply for an unchanged count o
     }
 }
 
+test "system bridge says that Finder may still empty the Trash when its own event timed out" {
+    provide { FakeSystemRunner("late\n", 0) } { assert run_fake_system_work(.Empty(12)) is .Late }
+    assert std.text.contains(TRASH_EMPTY_SCRIPT, "if n is -1712 then return \"late\"")
+}
+
 test "system bridge never mistakes empty unknown or failed output for deletion" {
     provide { FakeSystemRunner("", 0) } { assert run_fake_system_work(.Empty(12)) is .Failed(_) }
     provide { FakeSystemRunner("unknown\n", 0) } { assert run_fake_system_work(.Empty(12)) is .Failed(_) }
@@ -127,10 +134,7 @@ test "system bridge handles fake counts permission refusals and deadlines" {
         let .Failed(note) = run_fake_system_work(.Count) else { assert false; return }
         assert note == "not allowed. see System Settings"
     }
-    provide { FakeCountRunner(2) } {
-        let .Failed(note) = run_fake_system_work(.Count) else { assert false; return }
-        assert note == "Finder took too long"
-    }
+    provide { FakeCountRunner(2) } { assert run_fake_system_work(.Count) is .Late }
 }
 
 priv layer FakeLaunchRunner(program: str, arg: str): SystemRunner {

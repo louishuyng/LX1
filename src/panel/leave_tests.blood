@@ -18,9 +18,10 @@ fn next_view(view: View) -> Option<View> {
         .Open => .Some(.Monitor), .Monitor => .Some(.Clipboard), .Clipboard => .Some(.Emoji), .Emoji => .Some(.Improve)
         .Improve => .Some(.Ask), .Ask => .Some(.Notes), .Notes => .Some(.Links), .Links => .Some(.Snippets)
         .Snippets => .Some(.Functions), .Functions => .Some(.Extensions), .Extensions => .Some(.Store), .Store => .Some(.News)
-        .News => .Some(.Import), .Import => .Some(.Files), .Files => .Some(.Translate)
+        .News => .Some(.Import), .Import => .Some(.Files), .Files => .Some(.Storage), .Storage => .Some(.Translate)
         // The settings have a window of their own.
-        .Translate | .Settings => .None
+        .Translate => .Some(.System)
+        .System | .Settings => .None
     }
 }
 
@@ -34,7 +35,14 @@ fn every_view() -> Vec<View> {
 /// needs, a form that was changed and not saved, and output that the user has not seen.
 fn held_in(s: State, view: View) -> u64 {
     match view {
-        .Open => s.query.len()
+        .Open | .System => {
+            let held = if view == View.Open && s.background.open { 1u64 } else { 0u64 }
+            // Search and System share a field, command stickers, readings and pickers.
+            if !control_list(s) || s.view == view {
+                held += s.query.len() + s.controls.page.items.len() + s.controls.page.deeds.len() + s.controls.values.len() + s.icons.visible.len()
+            }
+            held
+        }
         .Monitor => s.monitor.usage.len() + s.monitor.trails.len()
         .Clipboard => s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 })
         .Emoji => s.emoji.fields.len() + s.emoji.lines.len() + s.emoji.pictures.len()
@@ -55,6 +63,8 @@ fn held_in(s: State, view: View) -> u64 {
         .Import => s.bring.batch.items.len()
         // The main list shows files with the same icons.
         .Files => s.sift.counts.all + (if s.view == View.Open { 0 } else { s.files.icons.len() })
+        // What was measured stays 15 minutes on purpose. The test below proves that it goes then.
+        .Storage => s.disk.tiles.len() + s.disk.first.len() + s.disk.few.len() + s.disk.strips.len() + s.disk.rows.len() + s.disk.boxes.len()
         .Translate => s.translate.pad.text.len() + s.translate.result.len()
     }
 }
@@ -118,12 +128,19 @@ fn LeaveApp.icon(mut a: LeaveApp) {
     a.s.files.icons = [FileIcon { kind: "pdf", image }]
 }
 
-fn pictures_in(s: State) -> u64 { s.loose.len() + s.store.pics.len() + s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 }) + s.emoji.pictures.len() + s.files.icons.len() }
+fn pictures_in(s: State) -> u64 { s.loose.len() + s.icons.visible.len() + s.store.pics.len() + s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 }) + s.emoji.pictures.len() + s.files.icons.len() }
 
 /// Loads what the open view would load while someone uses it.
 fn LeaveApp.fill(mut a: LeaveApp) {
     match a.s.view {
-        .Open => { a.s.query = "mail"; a.icon() }
+        .Open | .System => {
+            a.s.query = "audio"
+            if a.s.view == View.Open { a.s.background.open = true; a.icon() }
+            a.s.controls.page.items.push(ControlItem { title: "Studio" })
+            a.s.controls.page.deeds.push(ControlItem { title: "Refresh" })
+            a.s.controls.values.push(ControlValue { row: .AudioOutput, label: "Studio" })
+            if a.s.icons.visible.len() == 0 { let image = a.picture(); a.s.icons.visible.push((Icon.AudioOutput, image)) }
+        }
         .Monitor => { a.s.monitor.usage = [Usage { app: 0 }]; a.s.monitor.trails.insert(0, [1.0f32]) }
         .Clipboard => {
             let_go_clip_pictures(mut a.s)
@@ -157,6 +174,11 @@ fn LeaveApp.fill(mut a: LeaveApp) {
         .Store => if a.s.store.pics.len() == 0 { let image = a.picture(); a.s.store.pics.push(("ports", image)) }
         .Import => a.s.bring.batch.items = [Incoming { name: "a" }]
         .Files => { a.s.sift.counts = Tally { all: 3 }; a.icon() }
+        .Storage => {
+            a.s.disk = Storage { scanned: true, roots: [DiskRoot { path: "/x" }], holders: [NO_NODE], trees: [new_disk_tree("/x", 0u16, DISK_FLOOR)], done: [true], shut: [false] }
+            a.s.disk.boxes = [DiskBox { tick: DiskTick.Clear, head: "filters", name: "clear all" }]
+            fill_disk(mut a.s)
+        }
         .Translate => { a.s.translate.pad = new_pad("hello", 0); a.s.translate.result = "xin chào" }
         .News | .Settings => {}
     }
@@ -209,4 +231,135 @@ test "the proof notices a forgotten picture, a kept conversation and a wrong rul
         assert spec.try_conform(space, mut LeaveApp { s: test_state([]), skips }, .{ name: "leave" }) is verify.Proof.Violated { .. }
     }
     assert verify.spec<LeaveModel, Rest, Way>(LeaveModel { forgets_talk: false }).try_explore(.{ name: "leave" }).verdict is verify.Proof.Violated { .. }
+}
+
+test "what Storage measured stays 15 minutes after it was left, on every screen, and nothing of it stays after that" {
+    for view in every_view() {
+        if view == View.Storage { continue }
+        let app = LeaveApp { s: test_state([]) }
+        app.s.view = View.Storage
+        app.fill()
+        open_view(mut app.s, view)
+        assert held_in(app.s, View.Storage) == 0 && app.s.disk.trees.len() == 1
+        let _ = age_disk(mut app.s, 1)
+        let _ = age_disk(mut app.s, 1 + DISK_KEEP_NS)
+        assert app.s.disk.trees.len() == 1 && app.s.disk.roots.len() == 1
+        let _ = age_disk(mut app.s, 2 + DISK_KEEP_NS)
+        assert app.s.disk.trees.len() + app.s.disk.roots.len() + app.s.disk.done.len() + app.s.disk.near.len() == 0 && !app.s.disk.scanned
+    }
+}
+
+test "the Mask keeps nothing while the launcher is closed, and is never empty before it" {
+    for reduced in [false, true] {
+        let s = masked_state()
+        s.reduced = reduced
+        for view in every_view() {
+            s.shown = true
+            open_view(mut s, view)
+            s.fns.faces.badge = .Some(FnBadge { kind: 1, id: .Function(1) })
+            let _ = mask_turn(mut s)
+            assert (s.mask.face is .Some(_)) == wears_mask(s) && (s.mask.badge is .Some(_)) == s.mask.catches
+            let held = s.mask.face is .Some(_)
+            s.shown = false
+            rest_panel(mut s)
+            // This turn still shows the launcher.
+            assert mask_turn(mut s).len() == 0 && (s.mask.face is .Some(_)) == held
+            let after = mask_turn(mut s)
+            assert after.contains(MaskStep.NoFace) == held
+            assert s.mask.face is .None && s.mask.badge is .None && !s.mask.catches
+            assert mask_turn(mut s).len() == 0
+        }
+        // Closed and opened again in one turn: nothing to draw again.
+        s.shown = true
+        s.fns.faces.badge = .None
+        let _ = mask_turn(mut s)
+        s.shown = false
+        assert mask_turn(mut s).len() == 0
+        s.shown = true
+        assert mask_turn(mut s).len() == 0
+    }
+}
+
+test "the Mask and its window go with the choice of the corner, on every screen, and come back with it" {
+    for place in [IN_BAR, AWAY] {
+        for shown in [true, false] {
+            for view in every_view() {
+                let s = masked_state()
+                open_view(mut s, view)
+                s.fns.faces.badge = .Some(FnBadge { kind: 1, id: .Function(1) })
+                let _ = mask_turn(mut s)
+                let wore = s.mask.face is .Some(_)
+                assert wore == wears_mask(s) && s.mask.open == wore
+                if !shown { s.shown = false; rest_panel(mut s); let _ = mask_turn(mut s); let _ = mask_turn(mut s) }
+                set_taste(mut s.taste, MASCOT_PLACE, place)
+                let steps = mask_turn(mut s)
+                // The face in the bar is drawn first. Where nothing comes, the Mask is gone before the words move.
+                if wore && shown && place == IN_BAR { assert steps.len() == 0 && s.mask.face is .Some(_); steps = mask_turn(mut s) }
+                assert steps == (if wore { [MaskStep.Close] } else { [] })
+                assert !s.mask.open && s.mask.face is .None && s.mask.badge is .None && !s.mask.catches
+                assert mask_turn(mut s).len() == 0 && !wears_mask(s) && guide_gap(s, 10.0, false) == 8.0
+                s.shown = true
+                for next in every_view() { open_view(mut s, next); assert mask_turn(mut s).len() == 0 && !s.mask.open }
+                open_view(mut s, View.Open)
+                set_taste(mut s.taste, MASCOT_PLACE, AT_CORNER)
+                let back = mask_turn(mut s)
+                assert back.contains(MaskStep.Seat(mask_seat(s))) && s.mask.open && s.mask.face is .Some(_) && mask_turn(mut s).len() == 0
+                // Another size changes the Mask that is there, and an icon of another size only its place.
+                for size in [2u64, 0, 1] {
+                    set_taste(mut s.taste, MASCOT_SIZE, size)
+                    let steps = mask_turn(mut s)
+                    assert steps.contains(MaskStep.Seat(mask_seat(s))) && steps.any(|step| step is .Face(_, _, _)) && !steps.contains(MaskStep.Close) && mask_turn(mut s).len() == 0
+                }
+                set_taste(mut s.taste, ICON_SIZE, 0)
+                assert !mask_turn(mut s).any(|step| step is .Face(_, _, _))
+            }
+        }
+    }
+}
+
+test "a hidden mascot is gone from every page" {
+    provide { ui.WindowHost } {
+        let hdr = ui.key("root").child("main").child("in").child("hdr")
+        for view in every_view() {
+            let s = masked_state()
+            s.taste.mascot_place = AWAY
+            open_view(mut s, view)
+            if view == View.Improve { s.improve.ai.account = Account.In("you@example.com"); s.improve.newcomer = false }
+            assert hides_mascot(s) && mark_side(s) == 0.0 && bar_cut(s) is .None
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            if w.rect_of(hdr.child("mark")) is .Some(at) { assert at.w == 0.0 }
+            assert w.rect_of(ui.key("root").child("mask")) is .None
+        }
+    }
+}
+
+test "with the mascot in the bar every page has its search on one line with the Mask" {
+    provide { ui.WindowHost } {
+        let hdr = ui.key("root").child("main").child("in").child("hdr")
+        for size in 0..MASCOT_SIZES.len() {
+            for view in every_view() {
+                if view == View.Settings { continue }
+                let s = masked_state()
+                s.taste.mascot_place = IN_BAR
+                s.taste.mascot_size = size
+                s.bar_mask.image = ui.ImageId { raw: 7u32 }
+                open_view(mut s, view)
+                if view == View.Improve { s.improve.ai.account = Account.In("you@example.com"); s.improve.newcomer = false }
+                assert mask_in_bar(s) && mark_side(s) == bar_mark(row_mask(s))
+                let sh = ui.Window.headless(.Dark)
+                let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                assert w.rect_of(ui.key("root").child("mask")) is .Some(_)
+                // The box of Improve has no search bar at the top, and nothing of it gets higher.
+                if is_box(s) { assert head_h(s) == text_pt(s) + 27.0 && head_top(s) == 10.0; continue }
+                let .Some(at) = w.rect_of(hdr) else { assert false; return }
+                assert at.y == 0.0 && at.h == 10.0 + head_h(s) && at.h == bar_line(s.taste)
+                if w.rect_of(hdr.child("mark")) is .Some(mark) { assert mark.w == mark_side(s) }
+            }
+        }
+    }
 }

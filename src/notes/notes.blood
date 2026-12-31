@@ -54,9 +54,8 @@ fn note_tasks(text: str) -> NoteTasks {
 /// time to save at, 0 with nothing new.
 pub struct Sheet { id: u64 = 0, file: str = "", pad: Pad = Pad {}, base: str = "", seen: Option<(i64, u64)> = .None, fresh: bool = false, due: u64 = 0, view: SheetView = SheetView {}, vim: NoteVim = NoteVim {} }
 
-/// `all`: how many ids were given out. `closed`: sheets that wait to be saved and put away. `say`: what
-/// became of the last save.
-pub struct Shelf { dir: str = "", list: Vec<Note> = [], ids: u64 = 0, closed: Vec<Sheet> = [], say: str = "" }
+/// `closed` holds pending writes, never subject to eviction. Only saved pads enter `history`.
+pub struct Shelf { dir: str = "", list: Vec<Note> = [], ids: u64 = 0, closed: Vec<Sheet> = [], history: Vec<NoteHistory> = [], say: str = "" }
 
 @derive(Copy, Eq)
 pub enum Saved { Fine, Both, Failed }
@@ -131,6 +130,7 @@ fn Shelf.read(mut n: Shelf) -> bool needs { std.sys.Fs } {
     }
     if changed.len() == 0 && kept.len() == n.list.len() { return false }
     n.list.retain(|note| kept.contains(note.id))
+    n.history.retain(|item| kept.contains(item.id) || item.matches(changed))
     for note in move changed { n.list.push(move note) }
     n.list.sort_by { a, b => if a.stamp != b.stamp { if a.stamp > b.stamp { .Less } else { .Greater } } else { std.text.cmp(a.file, b.file) } }
     true
@@ -225,11 +225,10 @@ fn Shelf.sheet(mut n: Shelf, id: u64) -> Option<Sheet> {
 /// Saves the sheets that were closed. A new note that was emptied again leaves no file.
 fn Shelf.put_away(mut n: Shelf) -> bool needs { std.sys.Fs } {
     if n.closed.len() == 0 { return false }
-    let all = n.closed.clone()
-    n.closed = []
-    for one in all {
-        let sheet = one.clone()
+    let all = std.mem.take<Vec<Sheet>>(mut n.closed)
+    for sheet in move all {
         if sheet.fresh && sheet.file.len() > 0 && !has_words(sheet.pad.text, 0, sheet.pad.text.len()) {
+            if read_note(n.path(sheet.file)) != .Some(sheet.base) { continue }
             std.sys.Fs.remove(n.path(sheet.file)) catch { std.sys.IoError { .. } => {} }
             n.list.retain(|x| x.id != sheet.id)
             continue
@@ -237,7 +236,10 @@ fn Shelf.put_away(mut n: Shelf) -> bool needs { std.sys.Fs } {
         let done = n.save(mut sheet)
         n.tell(done, sheet)
         // The text stays here, to be saved once the folder can be written again.
-        if done == Saved.Failed { n.closed.push(sheet) }
+        if done == Saved.Failed {
+            sheet.due = 1
+            n.closed.push(sheet)
+        } else if sheet.file.len() > 0 { n.remember(sheet.id, sheet.pad) }
     }
     true
 }

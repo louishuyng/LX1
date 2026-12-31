@@ -3,32 +3,34 @@ import CryptoKit
 import Foundation
 import Security
 
-private let files = FileManager.default
+let files = FileManager.default
 #if UNINSTALL_TEST
-private let home = files.currentDirectoryPath
+let home = files.currentDirectoryPath
 private let roots = [home + "/Applications"]
-private let simulation = ProcessInfo.processInfo.environment["SIMULATE"]
-private let guarded = UInt32(simulation == "system" ? UF_HIDDEN : SF_RESTRICTED)
+let simulation = ProcessInfo.processInfo.environment["SIMULATE"]
+let guarded = UInt32(simulation == "system" ? UF_HIDDEN : SF_RESTRICTED)
 private var asked = false
 #else
-private let home = files.homeDirectoryForCurrentUser.path
+let home = files.homeDirectoryForCurrentUser.path
 private let roots = [home + "/Applications", "/Applications"]
-private let guarded = UInt32(SF_RESTRICTED)
+let guarded = UInt32(SF_RESTRICTED)
 #endif
 
-private struct MissingPath: Error {}
+struct MissingPath: Error {}
+// A part of the item is deleted for good. What is left stands where it was.
+struct Torn: Error {}
 
-private enum Stop: String, Error {
+enum Stop: String, Error {
     // `denied` is a check of ours, `blocked` is macOS refusing and `protected` is a part of macOS.
     case denied, blocked, protected, running, changed, cancelled, failed, recovery
 }
 
-private func refusal(_ rest: Stop = .denied) -> Stop {
+func refusal(_ rest: Stop = .denied) -> Stop {
     errno == EPERM || errno == EACCES ? .blocked : rest
 }
 
 // Reject aliases from case folding, path normalization and symlinks in any component.
-private func inspect<T>(_ path: String, read: Bool = false,
+func inspect<T>(_ path: String, read: Bool = false,
                         _ body: (Int32, stat) throws -> T) throws -> T {
     let fd = open(path, (read ? O_RDONLY : O_EVTONLY) | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
     if fd < 0 && errno == ENOENT { throw MissingPath() }
@@ -41,11 +43,11 @@ private func inspect<T>(_ path: String, read: Bool = false,
     return try body(fd, s)
 }
 
-private func identity(_ s: stat) -> String {
+func identity(_ s: stat) -> String {
     "\(s.st_dev):\(s.st_ino):\(s.st_birthtimespec.tv_sec):\(s.st_birthtimespec.tv_nsec)"
 }
 
-private func directory(_ path: String, allowRoot: Bool = false) throws -> stat {
+func directory(_ path: String, allowRoot: Bool = false) throws -> stat {
     try inspect(path) { _, s in
         guard s.st_mode & S_IFMT == S_IFDIR,
               s.st_uid == getuid() || (allowRoot && s.st_uid == 0),
@@ -245,21 +247,35 @@ private func checkDuplicates(_ app: String, _ id: String) throws -> (complete: B
     return (complete, twins)
 }
 
-private struct Item: Equatable {
+struct Item: Equatable {
+    /// What may be in it. `stored`: anything the user keeps on the disk.
+    enum Sort { case folder, file, app, stored }
+
     let path: String
+    let sort: Sort
     let bytes: Int64
     let parentID: String
     let objectID: String
     let change: String
     let tree: String
+    // Whether this user can delete all of it without a password.
+    let wipes: Bool
     var digest: String { "\(path):\(parentID):\(change):\(tree)" }
 
-    init(_ path: String, regular: Bool = false, application: Bool = false) throws {
+    func again(_ path: String) throws -> Item {
+        sort == .stored ? try Item(stored: path) : try Item(path, sort)
+    }
+
+    init(_ path: String, _ sort: Sort = .folder) throws {
+        let regular = sort == .file
+        let application = sort == .app
         let parent = try directory((path as NSString).deletingLastPathComponent, allowRoot: application)
         var hash = SHA256()
         var rootID = ""
         var rootChange = ""
         var total: Int64 = 0
+        var open = true
+        let locks = UInt32(UF_IMMUTABLE | UF_APPEND | SF_IMMUTABLE | SF_APPEND | SF_RESTRICTED | SF_NOUNLINK)
 
         func visit(_ child: String, depth: Int) throws {
             guard depth < 128 else { throw Stop.denied }
@@ -274,6 +290,9 @@ private struct Item: Equatable {
                     guard s.st_size >= 0, total <= Int64.max - s.st_size else { throw Stop.denied }
                     total += s.st_size
                 }
+                if s.st_flags & locks != 0 { open = false }
+                if folder && (access(child, R_OK | X_OK) != 0 ||
+                              s.st_uid != getuid() && (access(child, W_OK) != 0 || s.st_mode & S_ISVTX != 0)) { open = false }
                 // Renaming changes the root's ctime, not its contents or its descendants.
                 if depth == 0 {
                     rootID = identity(s)
@@ -302,10 +321,12 @@ private struct Item: Equatable {
 
         try visit(path, depth: 0)
         self.path = path
+        self.sort = sort
         bytes = total
         parentID = identity(parent)
         objectID = rootID
         change = rootChange
+        wipes = open
         tree = hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
@@ -316,7 +337,7 @@ private func related(_ id: String, _ index: Int) throws -> Item {
     let library = home + "/Library"
     _ = try directory(library)
     let path = library + "/" + folders[index] + "/" + id
-    return try Item(path + (index == 2 ? ".plist" : ""), regular: index == 2)
+    return try Item(path + (index == 2 ? ".plist" : ""), index == 2 ? .file : .folder)
 }
 
 private func sendToTrash(_ path: String, _ index: Int) throws -> String? {
@@ -393,7 +414,50 @@ private func trashWithFinder(_ item: Item) throws -> String? {
     return destination
 }
 
-private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> Void) throws -> String? {
+func names(_ folder: Int32) throws -> [[CChar]] {
+    let copy = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard copy >= 0 else { throw refusal(.failed) }
+    guard let stream = fdopendir(copy) else { close(copy); throw Stop.failed }
+    defer { closedir(stream) }
+    var found: [[CChar]] = []
+    while true {
+        errno = 0
+        guard let entry = readdir(stream) else {
+            guard errno == 0 else { throw refusal(.failed) }
+            return found
+        }
+        let length = Int(entry.pointee.d_namlen)
+        let name = withUnsafeBytes(of: entry.pointee.d_name) { $0.prefix(length).map { CChar(bitPattern: $0) } }
+        if name != [46] && name != [46, 46] { found.append(name + [0]) }
+    }
+}
+
+// Deletes only what hangs from this open folder, never through a link and never on a second disk.
+private func wipe(_ folder: Int32, _ name: [CChar], _ expected: stat, _ index: Int,
+                  depth: Int = 0, started: inout Bool) throws {
+    var s = stat()
+    guard depth < 130, fstatat(folder, name, &s, AT_SYMLINK_NOFOLLOW) == 0, s.st_dev == expected.st_dev,
+          depth > 0 || identity(s) == identity(expected) else { throw refusal(.failed) }
+    let holds = s.st_mode & S_IFMT == S_IFDIR
+    if holds {
+        let fd = openat(folder, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw refusal(.failed) }
+        defer { close(fd) }
+        var held = stat()
+        guard fstat(fd, &held) == 0, identity(held) == identity(s) else { throw Stop.failed }
+        if held.st_mode & 0o700 != 0o700 && held.st_uid == getuid() { _ = fchmod(fd, held.st_mode & 0o7777 | 0o700) }
+        for child in try names(fd) { try wipe(fd, child, expected, index, depth: depth + 1, started: &started) }
+    }
+    guard unlinkat(folder, name, holds ? AT_REMOVEDIR : 0) == 0 else { throw refusal(.failed) }
+    started = true
+    #if UNINSTALL_TEST
+    if simulation == "kill\(index)" { _exit(70) }
+    if simulation == "tear\(index)" && depth > 0 { throw Stop.failed }
+    #endif
+}
+
+// Holds the item beside its place, checks it there and only then sends it to the Trash or deletes it.
+func remove(_ item: Item, _ index: Int, wiping: Bool, before: (String) throws -> Void) throws -> String? {
     let parent = (item.path as NSString).deletingLastPathComponent
     let name = (item.path as NSString).lastPathComponent
     let folder = "Muoi Recovery " + UUID().uuidString
@@ -408,6 +472,7 @@ private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> V
             // Never recursively remove a staging folder. If interrupted, the original
             // name and its containing directory remain visible beside the old path.
             defer { _ = unlinkat(source, folder, AT_REMOVEDIR) }
+            var started = false
             return try inspect(stage) { target, dir in
                 guard dir.st_uid == getuid(), dir.st_mode & 0o777 == 0o700 else { throw Stop.denied }
                 #if UNINSTALL_TEST
@@ -421,28 +486,34 @@ private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> V
                 do {
                     #if UNINSTALL_TEST
                     if simulation == "interrupt\(index)" { _exit(70) }
-                    if simulation == "occupied\(index)" {
+                    if simulation == "occupied\(index)" || simulation == "pulled\(index)" {
                         try files.createDirectory(atPath: item.path, withIntermediateDirectories: false)
                         try Data().write(to: URL(fileURLWithPath: item.path + "/new"))
                         throw Stop.failed
                     }
                     if simulation == "mutate\(index)" { try Data().write(to: URL(fileURLWithPath: path + "/added")) }
                     #endif
-                    let held = try Item(path, regular: index == 3, application: index == 0)
+                    let held = try item.again(path)
                     guard held.parentID == identity(dir), held.tree == item.tree else { throw Stop.changed }
-                    try beforeTrash(path)
+                    try before(path)
                     #if UNINSTALL_TEST
                     if simulation == "lateMutation" && index == 2 {
                         try Data().write(to: URL(fileURLWithPath: path + "/added"))
                     }
                     #endif
-                    guard try Item(path, regular: index == 3, application: index == 0) == held else { throw Stop.changed }
+                    guard try item.again(path) == held else { throw Stop.changed }
                     return try inspect(path) { _, last in
                         guard identity(last) == item.objectID else { throw Stop.changed }
-                        return try sendToTrash(path, index)
+                        if !wiping { return try sendToTrash(path, index) }
+                        #if UNINSTALL_TEST
+                        if simulation == "fail\(index)" { throw Stop.failed }
+                        #endif
+                        try wipe(target, Array(name.utf8CString), last, index, started: &started)
+                        return path
                     }
                 } catch {
                     guard renameatx_np(target, name, source, name, flags) == 0 else { throw Stop.recovery }
+                    if started { throw Torn() }
                     throw error
                 }
             }
@@ -451,7 +522,8 @@ private func trash(_ item: Item, _ index: Int, beforeTrash: (String) throws -> V
 }
 
 private func run(_ args: [String]) throws -> String {
-    let moving = args.first == "move"
+    let wiping = args.first == "delete"
+    let moving = wiping || args.first == "move"
     guard moving ? args.count == 5 : args.count == 2 && ["scan", "quit"].contains(args.first)
     else { throw Stop.denied }
     let app = args[1]
@@ -466,28 +538,35 @@ private func run(_ args: [String]) throws -> String {
     let id = target.id
     if args.first == "quit" { try quit(app, id) }
     let complete = try checkUse(app, id)
-    let bundle = try Item(app, application: true)
+    let bundle = try Item(app, .app)
     let identity = target.sound ? signer(app, id) : nil
     let items = folders.indices.map { !complete || identity == nil ? nil : try? related(id, $0) }
     let review = [id, String(target.sound), identity ?? "-", bundle.digest] + items.map { $0?.digest ?? "-" }
     let token = SHA256.hash(data: Data(review.joined(separator: ":").utf8))
         .map { String(format: "%02x", $0) }.joined()
+    // An app that takes a password goes through Finder, which knows only the Trash.
+    let wipes = movable(app) && bundle.wipes && items.allSatisfy { $0?.wipes ?? true }
     if !moving {
-        return (["ok", token, String(bundle.bytes)] + items.map { String($0?.bytes ?? -1) } + [target.sound ? id : ""])
+        return (["ok", token, String(bundle.bytes)] + items.map { String($0?.bytes ?? -1) } + [target.sound ? id : "", wipes ? "1" : "0"])
             .joined(separator: "\t")
     }
 
     let selected = folders.indices.filter { mask & (1 << $0) != 0 }
     guard token == args[2], selected.allSatisfy({ items[$0] != nil }),
-          try validate(app) == target, try Item(app, application: true) == bundle
+          try validate(app) == target, try Item(app, .app) == bundle
     else { throw Stop.changed }
     guard try checkUse(app, id) || selected.isEmpty else { throw Stop.changed }
     guard try validate(app) == target, !target.sound || signer(app, id, rechecking: true) == identity
     else { throw Stop.changed }
+    guard !wiping || wipes else { throw Stop.denied }
+    // Bit 0 is the app, and the folders follow. The user has to know what cannot come back.
+    var gone = 0
+    var torn = 0
+    func partial() -> String { wiping ? "partial\t\(gone)\t\(torn)" : "partial" }
     let destination: String?
     do {
-        if movable(app) {
-            destination = try trash(bundle, 0) { staged in
+        if wiping || movable(app) {
+            destination = try remove(bundle, 0, wiping: wiping) { staged in
                 guard try checkUse(app, id, moved: true, original: staged) || selected.isEmpty else { throw Stop.changed }
             }
         } else {
@@ -501,23 +580,33 @@ private func run(_ args: [String]) throws -> String {
         #endif
     } catch Stop.recovery {
         throw Stop.recovery
+    } catch is Torn {
+        torn = 1
+        return partial()
     } catch {
         var s = stat()
-        guard lstat(app, &s) == 0 else { return "partial" }
+        guard lstat(app, &s) == 0 else { return partial() }
         throw error
     }
+    gone = 1
     do {
         for i in selected {
-            guard let item = items[i], try related(id, i) == item else { return "partial" }
-            guard try checkUse(app, id, moved: true, original: destination) else { return "partial" }
-            _ = try trash(item, i + 1) { _ in
-                guard try checkUse(app, id, moved: true, original: destination) else { throw Stop.changed }
+            guard let item = items[i], try related(id, i) == item else { return partial() }
+            guard try checkUse(app, id, moved: true, original: destination) else { return partial() }
+            do {
+                _ = try remove(item, i + 1, wiping: wiping) { _ in
+                    guard try checkUse(app, id, moved: true, original: destination) else { throw Stop.changed }
+                }
+            } catch is Torn {
+                torn = 1 << (i + 1)
+                return partial()
             }
+            gone |= 1 << (i + 1)
         }
     } catch Stop.recovery {
         throw Stop.recovery
     } catch {
-        return "partial"
+        return partial()
     }
     return "ok"
 }
@@ -526,7 +615,8 @@ private func run(_ args: [String]) throws -> String {
 struct MuoiUninstall {
     static func main() {
         do {
-            print(try run(Array(CommandLine.arguments.dropFirst())))
+            let args = Array(CommandLine.arguments.dropFirst())
+            print(try storage(args) ?? run(args))
         } catch is MissingPath {
             print(Stop.denied.rawValue)
         } catch let status as Stop {

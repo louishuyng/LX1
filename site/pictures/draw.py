@@ -27,7 +27,11 @@ FEATURES = {
     "emoji-still": (("emoji-search",), None, None),
     "emoji-demo": ((), "emoji-demo", "emoji"),
     "google": (("google-query",), None, None),
+    "storage": (("storage-map", "storage-inside", "storage-review"), "storage-demo", "storage"),
+    "uninstall": (("uninstall-confirm", "uninstall-delete"), None, None),
     "system-commands": (("system-commands-trash", "system-commands-confirm"), None, None),
+    "system-controls": (tuple("system-controls-" + step for step in ("list", "page", "wifi", "menu", "audio", "awake", "settings")), None, None),
+    "permission-dock": (tuple("permission-" + token for token in ("location", "automation", "full-disk")), None, None),
     "settings": (("settings-index", "settings-shortcuts", "updates-check"), None, None),
     "functions-still": (("make-your-own-choose", "function-make", "function-find"), None, None),
     "extension-reference": (("extension-list", "extension-page", "extension-form", "extension-type"), None, None),
@@ -40,7 +44,7 @@ FEATURES = {
     "first-function": ((), "first-function-demo", "first-function"),
     "ask-still": (("ask-answer",), None, None),
     "notes-float": (("notes-float",), None, None),
-    "release": (tuple("release-1-4-1-" + part for part in ("files", "functions", "empty", "update")), None, None),
+    "release": (tuple("release-1-4-1-" + part for part in ("files", "functions", "empty", "update")) + ("release-1-5-0-background", "release-1-5-0-background-list", "release-1-5-0-mask", "release-1-5-0-cut-short"), None, None),
     "snippets-still": (("snippets-form", "snippets-find"), None, None),
 }
 
@@ -85,21 +89,29 @@ def render(raw, name, out, *, video=False):
     frames = (raw / (name + ".txt")).read_text().splitlines()
     if not frames:
         raise ValueError("No frames for " + name)
-    size = "660x520" if name in ("notes-float", "notes-float-s") else "960x880" if name.endswith("-s") else "1200x960"
+    size = "724x584" if name in ("notes-float", "notes-float-s") else "1024x944" if name.endswith("-s") else "1264x1024"
+    if name in ("system-controls-settings", "system-controls-settings-s"):
+        size = "1200x1458" if name.endswith("-s") else "1892x1492"
+    if name.removesuffix("-s") in ("settings-index", "settings-shortcuts", "updates-check"):
+        size = "1200x1320" if name.endswith("-s") else "1892x1440"
     get = lambda n: (raw / (name + "-" + n + ".bgra")).read_bytes()
+    if name.startswith("permission-"):
+        # A card is as high as its words need.
+        wide = 920 if name.endswith("-s") else 1430
+        size = f"{wide}x{len(get(frames[-1])) // 4 // wide}"
     png = raw / (name + ".png")
     source = ["-f", "rawvideo", "-pix_fmt", "bgra", "-s", size]
     still_filter = "unpremultiply=inplace=1"
     if name == "ask-answer":
-        still_filter += ",crop=1200:200:0:110"
+        still_filter += ",crop=1200:200:32:142"
     elif name == "ask-answer-s":
-        still_filter += ",crop=960:245:0:108"
+        still_filter += ",crop=960:245:32:140"
     run(["ffmpeg", "-v", "error", "-y", *source, "-i", "-", "-vf", still_filter, "-pix_fmt", "rgba", "-frames:v", "1", png], input=get(frames[-1]))
     run(["cwebp", "-quiet", "-q", "86", "-m", "6", "-exact", png, "-o", out])
     if video:
         movie = raw / (name + ".mp4")
-        colour = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
-        p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", *source, "-r", "60", "-i", "-", "-vf", colour, "-c:v", "libx264", "-preset", "veryslow", "-tune", "animation", "-crf", "27", "-movflags", "+faststart", str(movie)], stdin=subprocess.PIPE)
+        colour = f"color=0x2a2831:s={size}:r=60[b];[b][0:v]overlay=alpha=premultiplied:format=rgb:shortest=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
+        p = subprocess.Popen(["ffmpeg", "-v", "error", "-y", *source, "-r", "60", "-i", "-", "-filter_complex", colour, "-c:v", "libx264", "-preset", "veryslow", "-tune", "animation", "-crf", "27", "-movflags", "+faststart", str(movie)], stdin=subprocess.PIPE)
         try:
             last = None
             for n in frames:
@@ -141,7 +153,7 @@ def main():
         (repo / "src").mkdir(parents=True)
         (repo / "art/punk").mkdir(parents=True)
         run(["cp", "-R", ROOT / "src", ROOT / "package.blood", ROOT / "package.lock", repo])
-        layers = [ROOT / f"art/punk/M{n}-{part}.svg" for n in range(66, 71) for part in ("head", "body")]
+        layers = [ROOT / f"art/punk/M{n}-{part}.svg" for n in range(66, 71) for part in ("body", "mask")]
         run(["cp", *layers, repo / "art/punk"])
         if feature == "extensions-demo":
             shots = repo / "extensions/blood-rush/shots"
@@ -150,6 +162,8 @@ def main():
             run(["tar", "-xf", raw / "shots.tar"], cwd=repo)
         stage = (PICTURES / "stage.blood").read_text().replace("__DRAW_OUTPUT__", str(raw))
         (repo / "src/show_stage.blood").write_text(stage)
+        if feature == "system-controls":
+            shutil.copyfile(PICTURES / "settings.blood", repo / "src/show_settings.blood")
         fixture = (PICTURES / (feature + ".blood")).read_text()
         if feature == "clipboard":
             sunset(raw / "sunset.png")

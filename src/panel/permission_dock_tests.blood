@@ -1,0 +1,146 @@
+namespace muoi
+
+test "permission dock restores the picker from search or System without asking again" {
+    provide { ui.WindowHost } {
+        for (row, token) in [(SystemRow.BluetoothDevices, "bluetooth-privacy"), (SystemRow.WifiNetworks, "location")] {
+            for view in [View.Open, View.System] {
+                let s = nested_command(row)
+                if view == View.System {
+                    open_view(mut s, view)
+                    set_query(mut s, if row == SystemRow.WifiNetworks { "netw" } else { "blue" }, mut ui.Cmds.new<Msg>())
+                    assert system_selected(s) == .Some(row)
+                }
+                let query = s.query.clone()
+                let sel = s.sel
+                let w = nested_scene(mut s, field_id())
+                nested_key(mut s, mut w, .Enter)
+                nested_reply(mut s, mut w, [], token)
+                assert s.access.step == AccessStep.Idle
+                nested_key(mut s, mut w, .Enter)
+                assert s.done && s.access.step == AccessStep.Leaving && s.access.permission == token && card_picks(s)
+                s.shown = false
+                rest_panel(mut s)
+                s.done = false
+                s.access.step = AccessStep.Waiting
+                s.access.began = 1
+                s.access.dock.shown = true
+                s.access.dock.seen = true
+                assert permission_escape(s)
+                let pane = SysPane { running: true, front: true, window: .Some(TEST_ROOM) }
+                hear_permission(mut s, ControlNews { id: "permission", op: "allowed", round: s.access.serial, value: "yes", pane: .Some(pane) }, 2)
+                assert s.access.step == AccessStep.Granted
+                end_permission(mut s, true)
+                assert !permission_escape(s) && s.wanted && s.next == view
+                assert next_control(s) is .Some(clear) && clear.op == "clear"
+                s.access.clear_return = false
+                open_view(mut s, view)
+                s.wanted = false
+                s.shown = true
+                land_permission(mut s)
+                assert s.query == query && s.sel == sel && system_selected(s) == .Some(row)
+                assert s.controls.next is .Some(read) && read.op == "refresh" && s.refocus
+                // The panel is drawn between the two Boot messages in hold_keys and give_keys.
+                ui.dispatch_with(mut w, mut s, .Boot, draw_panel, sent_on)
+                nested_frame(s, mut w)
+                s.refocus = false
+                ui.dispatch_with(mut w, mut s, .Boot, draw_panel, sent_on)
+                assert w.focused() == control_page_id()
+                nested_reply(mut s, mut w, [ControlItem { title: "Pond", action: "Current" }, ControlItem { title: "Desk", action: "Use" }])
+                walk_nested(mut s, mut w, |s| s.controls.page.sel)
+                nested_key(mut s, mut w, .Escape)
+                assert s.controls.page.owner.is_none() && s.query == query && s.sel == sel
+            }
+        }
+    }
+}
+
+test "permission dock checks only while up and rejects late replies" {
+    for stop in [Msg.Escape, Msg.Access(.Stop), Msg.Toggle] {
+        let s = nested_command(.DarkMode)
+        schedule_permission(mut s, 1, 0.0)
+        assert s.access.trip.next.is_none()
+        start_permission(mut s, "automation", .Some(.DarkMode))
+        s.access.began = 1
+        s.access.step = AccessStep.Waiting
+        let news = ControlNews { id: "permission", op: "allowed", round: s.access.serial, pane: .Some(SysPane { running: true, front: true, window: .Some(TEST_ROOM) }) }
+        hear_permission(mut s, ControlNews { id: "permission", op: "guide", round: s.access.serial, value: "fallback" }, 2)
+        assert s.access.fallback && card_picks(s)
+        schedule_permission(mut s, 3, 0.0)
+        assert s.access.trip.next is .Some(first) && first.op == "follow"
+        s.access.trip.next = .None
+        s.access.dock.shown = true
+        hear_permission(mut s, news, 4)
+        schedule_permission(mut s, 3 + PERMISSION_CHECK_NS, 0.0)
+        assert s.access.trip.next is .Some(early) && early.op == "follow"
+        s.access.trip.next = .None
+        schedule_permission(mut s, 4 + PERMISSION_CHECK_NS, 0.0)
+        assert s.access.trip.next is .Some(read) && read.op == "allowed"
+        s.access.trip.next = .None
+        schedule_permission(mut s, 1 + PERMISSION_NS, 0.0)
+        assert s.access.trip.next.is_none()
+        assert on_access(mut s, stop)
+        news.value = "yes"
+        hear_permission(mut s, news, PERMISSION_NS + 5)
+        assert s.access.step == AccessStep.Idle && s.access.trip.page == "" && s.access.clear_return
+    }
+}
+
+test "permission dock fits a nearly full-height Settings window at every size" {
+    let s = test_state([])
+    let usable = ui.Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 }
+    let window = ui.Rect { x: 645.0, y: 37.0, w: 723.0, h: 939.0 }
+    for size in SIZES {
+        s.taste.size = size
+        for theme in 0..THEMES.len() {
+            s.taste.theme = theme
+            for token in ["full-disk", "location", "automation", "bluetooth-privacy"] {
+                s.access.permission = token.clone()
+                s.access.dock.at = dock_at(window, usable, card_h(s), true)
+                let at = s.access.dock.at
+                assert at.w == window.w && at.x == window.x && at.y >= usable.y && at.y + at.h <= usable.h
+                assert at.y == window.y + CARD_SPACE
+                assert card_picks(s) == (token != "full-disk")
+                if token == "automation" { assert card_step(s) == "Open Muỗi in this list and turn on System Events." }
+            }
+        }
+    }
+}
+
+test "permission dock reopens a page once and never replays a write" {
+    let s = test_state([])
+    s.features = [Feature.Storage, Feature.System]
+    resume_permission(mut s, "system:restart")
+    assert s.wanted && s.next == View.System
+    open_view(mut s, .System)
+    land_permission(mut s)
+    assert system_selected(s) == .Some(SystemRow.Restart) && s.controls.next.is_none()
+    assert !s.access.trip.returning && s.access.trip.page == ""
+    s.wanted = false
+    resume_permission(mut s, "open:untrusted")
+    assert !s.wanted
+    resume_permission(mut s, "storage")
+    assert s.wanted && s.next == View.Storage
+    open_view(mut s, .Storage)
+    land_permission(mut s)
+    s.wanted = false
+    s.shown = true
+    s.query = "notes"
+    start_permission(mut s, "full-disk", .None)
+    assert !card_picks(s) && s.access.trip.page == "storage"
+    end_permission(mut s, true)
+    s.query = ""
+    land_permission(mut s)
+    assert s.query == "notes" && !s.access.trip.returning
+}
+
+test "permission dock hides while System Settings is on a different Space and ends when it quits" {
+    let s = test_state([])
+    start_permission(mut s, "full-disk", .None)
+    let here = SysPane { running: true, front: true, window: .Some(TEST_ROOM) }
+    let away = SysPane { running: true, front: false }
+    assert !permission_closed(s, SysPane {})
+    assert dock_shows(mut s.access.dock, here, 1) == (true, true) && !permission_closed(s, here)
+    assert dock_shows(mut s.access.dock, away, 2) == (false, true) && !permission_closed(s, away)
+    assert dock_shows(mut s.access.dock, here, 3) == (true, true)
+    assert permission_closed(s, SysPane {})
+}

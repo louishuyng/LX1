@@ -2,15 +2,17 @@
 from pathlib import Path
 import os
 import plistlib
+import shutil
 import stat
 import subprocess
 import tempfile
 
-source = Path(__file__).resolve().parents[1] / "app/Uninstall.swift"
+app_folder = Path(__file__).resolve().parents[1] / "app"
+source = [app_folder / "Uninstall.swift", app_folder / "Storage.swift"]
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
     binary = root / "fixture"
-    subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-DUNINSTALL_TEST", source, "-o", binary], check=True)
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", "-DUNINSTALL_TEST", *source, "-o", binary], check=True)
     apps = root / "Applications"
     apps.mkdir()
     app = apps / "Example.app"
@@ -28,22 +30,22 @@ with tempfile.TemporaryDirectory() as tmp:
                                              CFBundleIdentifier=name)))
 
     def call(*args, mode="", reviewed=None):
-        if args[0] == "move":
+        if args[0] in ("move", "delete"):
             args = (*args, args[3] if reviewed is None else reviewed)
         out = subprocess.check_output([binary, *args], cwd=root, env={"SIMULATE": mode})
         assert out.endswith(b"\n") and out.count(b"\n") == 1
         return out[:-1].decode()
 
     def scan(mode=""):
-        status, token, size, *sizes, bundle = call("scan", app, mode=mode).split("\t")
-        assert bundle == identifier
+        status, token, size, *sizes, bundle, wipes = call("scan", app, mode=mode).split("\t")
+        assert bundle == identifier and wipes in ("0", "1")
         assert status == "ok" and len(token) == 64
         assert int(size) == 4 + info.stat().st_size
         return token, list(map(int, sizes))
 
     def alone(mode=""):
         """Muỗi may move this app and offers none of its files."""
-        status, token, _, *sizes, bundle = call("scan", app, mode=mode).split("\t")
+        status, token, _, *sizes, bundle, _ = call("scan", app, mode=mode).split("\t")
         assert (status, sizes, bundle) == ("ok", ["-1"] * 5, "")
         return token
 
@@ -201,7 +203,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "sink2").rename(cache)
     assert scan()[1] == [0, 1, 2, 3, 4]
     def app_only():
-        status, review, _, *sizes, bundle = call("scan", app, mode="verify").split("\t")
+        status, review, _, *sizes, bundle, _ = call("scan", app, mode="verify").split("\t")
         assert bundle == identifier
         assert status == "ok" and sizes == ["-1"] * 5
         assert call("move", app, review, "1", mode="verify") == "changed"
@@ -294,4 +296,97 @@ with tempfile.TemporaryDirectory() as tmp:
     assert call("move", app, scan()[0], "0") == "ok"
     assert logs.exists()
     assert not list(root.rglob("Muoi Recovery *"))
+
+    # Deleting for good. The Trash of the fixture has to stay as it is.
+    (root / "sink0").rename(app)
+    trashed = sorted(root.glob("sink*"))
+    for item in (cache, container, support):
+        item.mkdir(parents=True, exist_ok=True)
+        (item / "data").write_bytes(b"x")
+    prefs.write_bytes(b"xx")
+    outside = root / "outside"
+    outside.mkdir()
+    (outside / "mine").write_bytes(b"keep")
+    (contents / "link").symlink_to(outside)
+    (contents / "\u1ed3 name").write_bytes(b"")
+    spare = root / "spare"
+    shutil.copytree(app, spare, symlinks=True)
+
+    def again():
+        if (contents / "still").exists():
+            (contents / "still").chmod(0o700)
+        if app.exists():
+            shutil.rmtree(app)
+        shutil.copytree(spare, app, symlinks=True)
+
+    def deletable():
+        return call("scan", app).split("\t")[-1]
+
+    def places():
+        return app.exists(), cache.exists(), prefs.exists()
+
+    assert deletable() == "1"
+    # A password, a lock or a folder that nobody has looked into leaves only the Trash.
+    app.chmod(0o500)
+    assert deletable() == "0" and call("delete", app, scan()[0], "0") == "denied"
+    app.chmod(0o700)
+    os.chflags(info, stat.UF_IMMUTABLE)
+    assert deletable() == "0" and call("delete", app, scan()[0], "0") == "denied"
+    os.chflags(info, 0)
+    (contents / "closed").mkdir(mode=0o000)
+    assert deletable() == "0" and call("delete", app, scan()[0], "0") == "denied"
+    (contents / "closed").rmdir()
+    assert places() == (True, True, True)
+    # A folder without the right to write is the user's own, so it can go.
+    (contents / "still").mkdir()
+    (contents / "still/file").write_bytes(b"")
+    (contents / "still").chmod(0o500)
+    token = scan()[0]
+    for mask in ("-1", "32", "1x"):
+        assert call("delete", app, token, mask) == "denied"
+    assert call("delete", app, token, "2", mode="running") == "running"
+    assert call("delete", app, "0" * 64, "2") == "changed"
+    # What was swapped or changed after the review goes back and stays whole.
+    assert call("delete", app, scan()[0], "0", mode="swap0") == "changed"
+    assert (app / "replacement").is_file()
+    app.rename(root / "swapped-app")
+    (root / "original0").rename(app)
+    assert call("delete", app, scan()[0], "0", mode="mutate0") == "changed"
+    assert (app / "added").is_file() and executable.is_file()
+    (app / "added").unlink()
+    assert call("delete", app, scan()[0], "0", mode="fail0") == "failed" and executable.is_file()
+    # Something new took the place, so both stay.
+    assert call("delete", app, scan()[0], "0", mode="occupied0") == "recovery"
+    recovery, = apps.glob("Muoi Recovery *")
+    assert (app / "new").is_file() and (recovery / app.name / "Contents/MacOS/Example").is_file()
+    app.rename(root / "occupied-app")
+    (recovery / app.name).rename(app)
+    recovery.rmdir()
+    # A failure in the middle says which part has gone and puts the rest where it was.
+    assert call("delete", app, scan()[0], "6", mode="tear0") == "partial\t0\t1"
+    assert places() == (True, True, True)
+    again()
+    assert call("delete", app, scan()[0], "6", mode="tear2") == "partial\t1\t4"
+    assert places() == (False, True, True)
+    (cache / "data").write_bytes(b"x")
+    again()
+    assert call("delete", app, scan()[0], "6", mode="swap2") == "partial\t1\t0"
+    assert (cache / "replacement").is_file()
+    shutil.rmtree(cache)
+    (root / "original2").rename(cache)
+    again()
+    assert call("delete", app, scan()[0], "6", mode="fail3") == "partial\t5\t0"
+    assert places() == (False, False, True)
+    # Killed in the middle, the rest waits in the holding folder.
+    again()
+    killed = subprocess.run([binary, "delete", app, scan()[0], "0", "0"], cwd=root, env={"SIMULATE": "kill0"})
+    assert killed.returncode == 70 and not app.exists()
+    recovery, = apps.glob("Muoi Recovery *")
+    assert (recovery / app.name).exists()
+    shutil.rmtree(recovery)
+    again()
+    assert call("delete", app, scan()[0], "4") == "ok"
+    assert places() == (False, False, False) and support.exists() and container.exists()
+    assert (outside / "mine").read_bytes() == b"keep"
+    assert sorted(root.glob("sink*")) == trashed and not list(root.rglob("Muoi Recovery *"))
     print("uninstall fixtures passed")

@@ -1,0 +1,360 @@
+/// A picker belongs to the open launcher. Only an explicit Keep awake session outlives it.
+namespace muoi
+
+pub struct ControlPage {
+    owner: Option<SystemRow> = .None
+    title: str = ""
+    explanation: str = ""
+    items: Vec<ControlItem> = []
+    deeds: Vec<ControlItem> = []
+    sel: u64 = 0
+    slide: Slide = Slide {}
+    access_until: u64 = 0
+    check_access: u64 = 0
+}
+
+pub struct ControlValue { row: SystemRow, label: str, token: str = "", settings: str = "", stale: bool = false }
+pub struct PendingControl {
+    row: Option<SystemRow> = .None
+    view: View = .Open
+    query: str = ""
+    sel: u64 = 0
+    show_at: u64 = 0
+    slow: bool = false
+}
+pub struct AwakeSession { began: u64 = 0, until: u64 = 0, said: str = "", stop: bool = false, retry_at: u64 = 0 }
+pub struct SystemControls {
+    hidden: Vec<str> = []
+    landing: Option<SystemRow> = .None
+    round: u64 = 0
+    page: ControlPage = ControlPage {}
+    asking: Option<SystemRow> = .None
+    next: Option<ControlRequest> = .None
+    pending: PendingControl = PendingControl {}
+    values: Vec<ControlValue> = []
+    busy: bool = false
+    awake: AwakeSession = AwakeSession {}
+}
+
+fn control_list(s: State) -> bool { s.view == View.Open || s.view == View.System }
+fn control_pending(s: State) -> bool { s.controls.pending.row.is_some() }
+fn control_slow(s: State) -> bool { s.controls.pending.slow }
+
+fn control_moved(s: State) -> bool {
+    let .Some(row) = s.controls.pending.row else { return false }
+    !s.shown || s.done || !system_enabled(s, row) || s.view != s.controls.pending.view ||
+        s.query != s.controls.pending.query || s.sel != s.controls.pending.sel || s.menu.open
+}
+
+fn fresh_control(s: State, row: SystemRow) -> Option<u64> {
+    s.controls.values.find_index(|v| v.row == row && !v.stale)
+}
+
+// Keep the labels under the picker while the worker reads them again, never the authority to write.
+fn stale_controls(mut s: State) {
+    for i in 0..s.controls.values.len() {
+        s.controls.values[i].stale = true
+        s.controls.values[i].token = ""
+    }
+}
+
+fn forget_controls(mut s: State) {
+    s.controls.values = []
+    dismiss_control(mut s)
+}
+
+fn dismiss_control(mut s: State) {
+    s.controls.round += 1
+    s.controls.page = ControlPage {}
+    stale_controls(mut s)
+    s.controls.next = .None
+    s.controls.pending = PendingControl {}
+}
+
+fn stop_awake(mut s: State) {
+    if s.controls.awake.began > 0 { s.controls.awake.stop = true }
+}
+
+fn awake_chores(s: State) -> Vec<Chore> {
+    if s.controls.awake.began == 0 { return [] }
+    [Chore { id: .Awake, title: "Keep awake", icon: Icon.KeepAwake, state: .On, holds: true, said: s.controls.awake.said.clone(), began: s.controls.awake.began }]
+}
+
+fn open_awake(mut s: State) {
+    if s.controls.awake.began == 0 { return }
+    open_view(mut s, .Open)
+    control_page(mut s, .KeepAwake, "Keep awake", s.controls.awake.said, [ControlItem { title: "Stop", action: "Stop", token: "stop" }])
+}
+
+fn launch_system_shortcut(mut s: State, row: SystemRow) {
+    if !system_enabled(s, row) || starts(s) || s.uninstall.open || s.trash.count.is_some() || s.dimensions.open || s.controls.page.owner.is_some() || control_pending(s) { return }
+    s.controls.landing = .Some(row)
+    if !s.shown || s.done { s.next = View.Open; want_plain_panel(mut s) }
+}
+
+fn land_system_shortcut(mut s: State) {
+    let .Some(row) = s.controls.landing else { return }
+    if !s.shown || s.done { return }
+    s.controls.landing = .None
+    if !system_enabled(s, row) || s.controls.page.owner.is_some() || control_pending(s) { return }
+    open_view(mut s, .Open)
+    s.query = system_row_name(row)
+    s.rows = list_rows(s)
+    s.sel = first_sel(s)
+    for i in 0..s.rows.len() {
+        if s.rows[i].target is .Deed(k) && system_deed(DEEDS, k) == .Some(row) { s.sel = i; break }
+    }
+    roll(mut s)
+    begin_control(mut s, row)
+    if s.controls.page.owner.is_some() { s.refocus = true }
+}
+
+fn control_page(mut s: State, row: SystemRow, title: str, explanation: str, items: Vec<ControlItem>) {
+    s.menu = Menu {}
+    s.note = ""
+    // An old click must not select the same index on a new confirmation page.
+    s.controls.round += 1
+    s.controls.page = ControlPage { owner: .Some(row), title: title.clone(), explanation: explanation.clone(), items: items.clone(), slide: new_slide(s.controls.page.slide) }
+    if items.len() == 1 && items[0].action == "Stop" {
+        s.controls.page.deeds = items.clone()
+        s.controls.page.items = []
+    }
+    s.rolled = false
+}
+
+
+fn control_toggle(row: SystemRow) -> bool {
+    match row { .WifiPower | .MuteInput | .MuteOutput | .DarkMode | .HideDock | .HideMenuBar => true, _ => false }
+}
+
+fn control_readable(row: SystemRow) -> bool {
+    if control_toggle(row) { return true }
+    match row { .Volume | .AudioInput | .AudioOutput => true, _ => false }
+}
+
+fn control_value(s: State, row: SystemRow) -> str {
+    if control_slow(s) && s.controls.pending.row == .Some(row) { return "…" }
+    control_setting(s, row)
+}
+
+fn control_setting(s: State, row: SystemRow) -> str {
+    if row == SystemRow.KeepAwake { return if s.controls.awake.began > 0 { s.controls.awake.said.clone() } else { "Off" } }
+    for v in s.controls.values { if v.row == row { return v.label.clone() } }
+    if control_readable(row) { return "…" }
+    ""
+}
+
+fn control_hint(s: State, row: SystemRow) -> str {
+    if row == SystemRow.Airdrop { return "open" }
+    if control_toggle(row) {
+        let .Some(i) = fresh_control(s, row) else { return "check" }
+        let v = s.controls.values[i].label
+        if v != "On" && v != "Off" { return "check" }
+        if row == SystemRow.MuteInput || row == SystemRow.MuteOutput { return if v == "On" { "unmute" } else { "mute" } }
+        return if v == "On" { "turn off" } else { "turn on" }
+    }
+    match row {
+        .KeepAwake => if s.controls.awake.began > 0 { "stop" } else { "set duration" }
+        .Restart | .ShutDown | .LogOut => "review"
+        .ScreenSaver => "start"
+        .SleepDisplays => "sleep displays"
+        .WifiNetworks => "view networks"
+        _ => "choose"
+    }
+}
+
+fn control_name(s: State, row: SystemRow) -> str {
+    let name = cased(system_row_name(row))
+    let more = match row {
+        .KeepAwake => s.controls.awake.began == 0
+        .WifiPower => control_setting(s, row) == "On"
+        .WifiNetworks | .BluetoothDevices | .AudioOutput | .AudioInput | .Volume | .Restart | .LogOut | .ShutDown | .EjectDisks => true
+        _ => false
+    }
+    if more { "$name…" } else { name }
+}
+
+fn wireless_picker(row: SystemRow) -> bool {
+    row == SystemRow.WifiNetworks || row == SystemRow.BluetoothDevices
+}
+
+fn ask_control(mut s: State, row: SystemRow, op: str, token: str) {
+    if row == SystemRow.KeepAwake && token == "stop" && s.controls.awake.stop { return }
+    s.menu = Menu {}
+    s.note = ""
+    s.controls.round += 1
+    s.controls.pending = PendingControl { row: .Some(row), view: s.view, query: s.query.clone(), sel: s.sel }
+    if s.controls.page.access_until > 0 {
+        s.controls.page.access_until = 0
+        s.controls.page.explanation = if row == SystemRow.WifiNetworks { "Looking for networks…" } else { "Looking for devices…" }
+    }
+    if row == SystemRow.KeepAwake && token == "stop" { stop_awake(mut s); return }
+    s.controls.next = .Some(ControlRequest { id: system_row_id(row), op: op.clone(), round: s.controls.round, token: token.clone() })
+}
+
+fn confirm_control(mut s: State, row: SystemRow, question: str, why: str, action: str, token: str) {
+    control_page(mut s, row, question, why, [
+        ControlItem { title: "Cancel", action: "Cancel" },
+        ControlItem { title: action.clone(), action: action.clone(), token: token.clone() }
+    ])
+}
+
+fn begin_control(mut s: State, row: SystemRow) {
+    if !system_enabled(s, row) || control_pending(s) { return }
+    if row == SystemRow.LockScreen || row == SystemRow.Trash || row == SystemRow.Sleep { s.system_request = .Some(row); return }
+    let name = cased(system_row_name(row))
+    if control_toggle(row) {
+        if fresh_control(s, row) is .Some(i) {
+            let v = s.controls.values[i]
+            if v.label == "On" || v.label == "Off" {
+                let token = if v.token.len() > 0 { v.token.clone() } else { v.label.clone() }
+                if row == SystemRow.WifiPower && v.label == "On" {
+                    confirm_control(mut s, row, "Turn off Wi-Fi?", "Calls, downloads and remote sessions may disconnect.", "Turn off", token)
+                } else { ask_control(mut s, row, "apply", token) }
+                return
+            }
+            if (row == SystemRow.DarkMode || row == SystemRow.HideDock || row == SystemRow.HideMenuBar) && v.label == "Allow access" {
+                ask_control(mut s, row, "open", "")
+                return
+            }
+        }
+        ask_control(mut s, row, "check", "")
+        return
+    }
+    match row {
+        .KeepAwake => {
+            if s.controls.awake.began > 0 { ask_control(mut s, row, "apply", "stop"); return }
+            let items: Vec<ControlItem> = []
+            for (title, token) in [("15 minutes", "15"), ("30 minutes", "30"), ("1 hour", "60"), ("2 hours", "120"), ("Until stopped", "0")] {
+                items.push(ControlItem { title: title.clone(), token: token.clone(), action: "Start" })
+            }
+            control_page(mut s, row, name, "Display can sleep. Updating Muỗi ends it.", items)
+        }
+        .Restart | .ShutDown | .LogOut => confirm_control(mut s, row, "$name?", "Save your work first. This closes your apps.", name, "")
+        .ScreenSaver | .SleepDisplays => ask_control(mut s, row, "apply", "")
+        _ => ask_control(mut s, row, "open", "")
+    }
+}
+
+fn control_pick(mut s: State, i: u64) {
+    let .Some(row) = s.controls.page.owner else { return }
+    if control_pending(s) || !system_enabled(s, row) { return }
+    let n = s.controls.page.items.len()
+    if i >= n + s.controls.page.deeds.len() { return }
+    let item = if i < n { s.controls.page.items[i].clone() } else { s.controls.page.deeds[i - n].clone() }
+    if item.action == "Cancel" || item.action == "Current" { dismiss_control(mut s); return }
+    if item.action == "Secured" { return }
+    if item.action == "Settings" {
+        if item.token == "automation" || item.token == "location" || item.token == "bluetooth-privacy" {
+            start_permission(mut s, item.token, .Some(row))
+        } else { ask_control(mut s, row, "settings", item.token) }
+        return
+    }
+    if item.action == "Refresh" { ask_control(mut s, row, if wireless_picker(row) { "refresh" } else { "open" }, ""); return }
+    if item.confirm.len() > 0 {
+        confirm_control(mut s, row, item.confirm, if row == SystemRow.EjectDisks { "Save your files before ejecting." } else { "Check the selection before continuing." }, item.action, item.token)
+        return
+    }
+    ask_control(mut s, row, "apply", item.token)
+}
+
+fn control_result_page(mut s: State, row: SystemRow, news: ControlNews) {
+    let deeds: Vec<ControlItem> = []
+    let why = news.error.clone()
+    if news.settings.len() > 0 {
+        deeds.push(ControlItem { title: "Open System Settings", action: "Settings", token: news.settings.clone() })
+    }
+    if (news.op == "open" || news.op == "refresh") && (wireless_picker(row) || row == SystemRow.EjectDisks || row == SystemRow.AudioInput || row == SystemRow.AudioOutput) {
+        if news.items.len() == 0 && why.len() == 0 {
+            why = match row {
+                .EjectDisks => "No eligible removable disks"
+                .WifiNetworks => "No networks nearby"
+                .BluetoothDevices => "No paired devices"
+                _ => "No audio devices"
+            }
+        }
+        deeds.push(ControlItem { title: if row == SystemRow.WifiNetworks { "Scan again" } else { "Refresh" }, action: "Refresh" })
+    }
+    if news.items.len() == 0 && deeds.len() == 0 { deeds.push(ControlItem { title: "Back", action: "Cancel" }) }
+    control_page(mut s, row, cased(system_row_name(row)), why, news.items)
+    s.controls.page.deeds = move deeds
+    if row == SystemRow.Volume && news.items.find_index(|item| item.action == "Current") is .Some(i) {
+        s.controls.page.sel = i
+        let lay = control_layout(s)
+        reveal_row(mut s.controls.page.slide, lay, i)
+    }
+}
+
+fn accept_control(mut s: State, news: ControlNews, now: u64) {
+    if news.op == "cancel" { return }
+    if news.id == "keep-awake" {
+        if news.error.len() == 0 {
+            if news.value == "Off" { s.controls.awake = AwakeSession {} } else {
+                let minutes = std.num.parse_u64(news.token) ?? 0
+                s.controls.awake = AwakeSession { began: now, said: news.value.clone(), until: if minutes > 0 { now + minutes * 60_000_000_000 } else { 0 }, stop: !system_enabled(s, .KeepAwake) }
+            }
+        } else {
+            s.controls.awake.stop = false
+            s.controls.awake.retry_at = now + 30_000_000_000
+        }
+        if s.controls.pending.row != .Some(SystemRow.KeepAwake) && s.controls.page.owner != .Some(SystemRow.KeepAwake) {
+            if news.round == s.controls.round && s.shown && !s.done && s.controls.page.owner.is_none() && news.error.len() > 0 { s.note = news.error.clone() }
+            return
+        }
+    }
+    if news.round != s.controls.round { return }
+    if control_moved(s) { dismiss_control(mut s); return }
+    if !s.shown || s.done || !control_list(s) { return }
+    let .Some(row) = control_by_id(news.id) else { return }
+    if !system_enabled(s, row) { return }
+    if news.op != "read" && s.controls.pending.row != .Some(row) && !(row == SystemRow.KeepAwake && s.controls.page.owner == .Some(row)) { return }
+    if news.pending && news.op == "open" && wireless_picker(row) && s.controls.page.access_until == 0 {
+        let why = if row == SystemRow.WifiNetworks { "Allow Location to list nearby Wi-Fi networks." } else { "Allow Bluetooth to list paired devices." }
+        s.controls.page = ControlPage { owner: .Some(row), title: cased(system_row_name(row)), explanation: why, access_until: now + 300_000_000_000 }
+        s.controls.pending.slow = false
+        s.rolled = false
+        return
+    }
+    if news.pending || news.op == "refresh" || news.op == "ask" || news.op == "waiting" {
+        if !wireless_picker(row) || s.controls.page.owner != .Some(row) { return }
+        if news.op == "ask" || news.op == "waiting" {
+            if s.controls.page.access_until == 0 || s.controls.asking != .Some(row) { return }
+            if news.pending { s.controls.page.check_access = now + 500_000_000 }
+            else { ask_control(mut s, row, "refresh", "") }
+            return
+        }
+        if news.pending { return }
+    }
+    let value = if news.value.len() > 0 { news.value.clone() } else if news.settings.len() > 0 { "Settings" } else { "Unavailable" }
+    if news.op == "apply" && !control_toggle(row) && row != SystemRow.KeepAwake { stale_controls(mut s) }
+    let picked = control_readable(row) && (news.op == "apply" || news.op == "open") && news.value.len() > 0
+    if news.op == "read" || news.op == "check" || control_toggle(row) && news.op != "settings" || picked {
+        s.controls.values.retain(|v| v.row != row)
+        s.controls.values.push(ControlValue { row, label: value, token: news.token.clone(), settings: news.settings.clone() })
+    }
+    if news.op == "read" { return }
+    s.controls.pending = PendingControl {}
+    let had_page = s.controls.page.owner.is_some()
+    s.controls.page = ControlPage {}
+    if !had_page && news.error.len() > 0 && news.settings.len() == 0 && control_readable(row) {
+        s.note = news.error.clone()
+        return
+    }
+    if news.error.len() > 0 || news.settings.len() > 0 || news.op == "refresh" || news.op == "open" && !control_toggle(row) && row != SystemRow.Airdrop {
+        control_result_page(mut s, row, news)
+        return
+    }
+    if news.op == "check" {
+        if news.value == "On" || news.value == "Off" || news.value == "Allow access" { begin_control(mut s, row) }
+        else { s.note = "Could not read the current setting" }
+        return
+    }
+    if !had_page { return }
+    s.note = if news.op == "settings" { news.value.clone() } else if news.value.len() > 0 { "${system_row_name(row)}: ${news.value}" } else { "done" }
+    roll(mut s)
+}
+
+fn control_by_id(id: str) -> Option<SystemRow> {
+    for row in system_rows() { if system_row_id(row) == id { return .Some(row) } }
+    .None
+}

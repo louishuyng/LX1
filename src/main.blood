@@ -5,9 +5,6 @@ namespace muoi
 test "application icons match the three row sizes at display resolution" {
     for (size, points) in [(0u64, 24u64), (1, 32), (2, 40)] { assert app_icon_pixels(size, 1.0) == points && app_icon_pixels(size, 2.0) == 2 * points }
 }
-const ICONS_PER_TURN: u64 = 12
-/// A hidden panel can reopen on the next turn. One icon takes about 1.2 ms.
-const ICON_BATCH: u64 = 3
 /// pkg/ui holds 256 images per window, so only recently selected apps keep a colour icon.
 const COLOUR_ICONS: u64 = 16
 
@@ -17,10 +14,11 @@ fn take_system_row(mut s: State) -> Option<SystemRow> {
     if !system_session_accepts(s, s.trash.epoch) { return .None }
     let row = s.system_request
     s.system_request = .None
+    if row is .Some(k) && !system_enabled(s, k) { return .None }
     row
 }
 
-fn run_system_commands(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: SystemWire, mut finder_busy: bool, mut quick_pending: u64) needs { Board, ui.WindowHost } {
+fn run_system_commands(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: SystemWire, mut finder_busy: bool, mut quick_pending: u64, now: u64) needs { Board, ui.WindowHost } {
     let chosen = take_system_row(mut s)
     if chosen == .Some(SystemRow.LockScreen) {
         if lock_or_ask(mut s, can_paste()) { press_lock(); s.done = true }
@@ -28,42 +26,110 @@ fn run_system_commands(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: Syste
         return
     }
     if wire.news.try_recv() is .Ok(news) {
-        if news.finder { finder_busy = false } else if quick_pending > 0 { quick_pending -= 1 }
+        if news.finder { finder_busy = false; settle_trash(mut s, news.reply, now) } else if quick_pending > 0 { quick_pending -= 1 }
         if system_session_accepts(s, news.epoch) {
             match news.reply {
                 .Count(n) => { let _ = r.send(mut s, Win.Panel, .TrashCount(n, false), on) }
                 .Changed(n) => { let _ = r.send(mut s, Win.Panel, .TrashCount(n, true), on) }
                 .Deleted => finish_trash(mut s, .Deleted)
                 .Done => s.done = true
-                .Failed(note) => {
-                    if news.finder {
-                        s.trash.request_count = false
-                        s.trash.request_empty = false
-                        s.trash.deleting = 0
-                    }
-                    s.note = note.clone()
-                }
+                .Late => fail_trash(mut s, "Finder took too long")
+                .Failed(note) => if news.finder { fail_trash(mut s, note) } else { s.note = note.clone() }
             }
             r.invalidate(Win.Panel)
         }
+        // Nobody may be left to hear how it ended. An order that still waits is a newer one.
+        if news.finder && !s.trash.request_empty { s.trash.deleting = 0 }
     }
-    if chosen is .Some(row) && system_session_accepts(s, s.trash.epoch) {
+    if chosen is .Some(row) && (row == SystemRow.Sleep || row == SystemRow.Trash) && system_session_accepts(s, s.trash.epoch) {
         let work = if row == SystemRow.Sleep { SystemWork.Sleep } else { SystemWork.Open("${s.home}/.Trash") }
         if wire.quick.try_send(SystemRequest { epoch: s.trash.epoch, work: move work }) is .Ok(_) { quick_pending += 1 } else {
             s.note = "could not run the command"
             r.invalidate(Win.Panel)
         }
     }
-    if finder_busy || !system_session_accepts(s, s.trash.epoch) { return }
-    let work = if s.trash.request_empty {
+    if finder_busy { return }
+    let open = system_session_accepts(s, s.trash.epoch)
+    let empties = open && s.trash.request_empty
+    let work = if empties {
         s.trash.request_empty = false
         SystemWork.Empty(s.trash.deleting)
-    } else if s.trash.request_count { SystemWork.Count } else { return }
-    if wire.finder.try_send(SystemRequest { epoch: s.trash.epoch, work: move work }) is .Ok(_) { finder_busy = true } else {
+    } else if open && s.trash.request_count || s.trash.ask_at > 0 && now >= s.trash.ask_at { SystemWork.Count } else { return }
+    if wire.finder.try_send(SystemRequest { epoch: s.trash.epoch, work: move work }) is .Ok(_) {
+        finder_busy = true
+        if empties { s.trash.sent = true; s.trash.ask_at = 0; s.trash.left = .None }
+    } else if open {
         s.trash.request_count = false
         s.trash.deleting = 0
         s.note = "could not run the command"
         r.invalidate(Win.Panel)
+    }
+}
+
+/// One turn for system commands with an answer of Finder. Returns what Finder is asked next.
+fn finder_turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, reply: Option<SystemReply>, mut busy: bool, now: u64) -> Option<SystemWork> needs { Board, ui.WindowHost } {
+    let (finder, quick, news) = (std.sync.Channel.new<SystemRequest>(1), std.sync.Channel.new<SystemRequest>(1), std.sync.Channel.new<SystemNews>(1))
+    let say = news.sink()
+    if reply is .Some(x) { let _ = say.send(SystemNews { epoch: s.trash.epoch, finder: true, reply: x.clone() }) }
+    let wire = SystemWire { finder: finder.sink(), quick: quick.sink(), news: move news }
+    let pending = 0u64
+    run_system_commands(mut s, mut r, wire, mut busy, mut pending, now)
+    let asked: Option<SystemWork> = if finder.try_recv() is .Ok(order) { .Some(order.work.clone()) } else { .None }
+    let SystemWire { finder: a, quick: b, news: c } = move wire
+    a.release(); b.release(); c.release(); say.release(); finder.release(); quick.release()
+    asked
+}
+
+test "nothing moves to the Trash until Finder says that a slow emptying is over, and every last answer frees it" {
+    provide { ui.WindowHost, Board } {
+        let sec: u64 = 1_000_000_000
+        for watched in [true, false] {
+            // `gone`: Finder ends with an empty Trash, or stops with items that it cannot delete.
+            for gone in [true, false] {
+                let s = test_state([])
+                s.shown = true
+                let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+                defer r.close()
+                s.trash.deleting = 9
+                s.trash.request_empty = true
+                let busy = false
+                assert finder_turn(mut s, mut r, .None, mut busy, sec) is .Some(.Empty(9)) && busy && s.trash.sent
+                if !watched { s.features = [] }
+                let now = 121 * sec
+                assert finder_turn(mut s, mut r, .Some(.Late), mut busy, now) is .None
+                assert s.trash.sent && s.trash.deleting == 0 && !busy && (s.note == "Finder took too long") == watched
+                // The launcher closes, and Finder is asked again and again, never more than one question at a time.
+                hide_system_commands(mut s)
+                s.shown = false
+                s.note = ""
+                for reply in [SystemReply.Late, .Count(8), .Count(8), .Count(3), .Count(3)] {
+                    assert finder_turn(mut s, mut r, .None, mut busy, now + sec) is .None
+                    now += BIN_ASKS_NS
+                    assert finder_turn(mut s, mut r, .None, mut busy, now) is .Some(.Count) && busy
+                    assert finder_turn(mut s, mut r, .None, mut busy, now + 60 * sec) is .None
+                    assert finder_turn(mut s, mut r, .Some(reply.clone()), mut busy, now) is .None
+                    assert s.trash.sent && s.note == "" && s.trash.count.is_none()
+                }
+                now += if gone { BIN_ASKS_NS } else { BIN_RESTS_NS }
+                assert finder_turn(mut s, mut r, .None, mut busy, now) is .Some(.Count)
+                assert finder_turn(mut s, mut r, .Some(.Count(if gone { 0 } else { 3 })), mut busy, now) is .None
+                assert !s.trash.sent && s.trash.ask_at == 0
+                assert finder_turn(mut s, mut r, .None, mut busy, now + 900 * sec) is .None && !busy
+            }
+            // A refusal and a command that did not run end it at once, also with nobody there to hear it.
+            for reply in [SystemReply.Failed("not allowed. see System Settings"), .Failed("could not run the command"), .Deleted, .Changed(4)] {
+                let s = test_state([])
+                s.shown = true
+                let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+                defer r.close()
+                if !watched { s.features = [] }
+                s.trash.deleting = 9
+                s.trash.sent = true
+                let busy = true
+                assert finder_turn(mut s, mut r, .Some(reply.clone()), mut busy, sec) is .None
+                assert !s.trash.sent && s.trash.deleting == 0 && s.trash.ask_at == 0 && !busy
+            }
+        }
     }
 }
 
@@ -157,25 +223,26 @@ fn write_result(mut s: State, board: Obj, answer: str) needs { Board } {
 }
 
 /// Loads the colour icon of the selected app, or of the app a clip came from, and drops the oldest one past `COLOUR_ICONS`.
-fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>, px: u64) needs { ui.WindowHost, Mac } {
+fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64>, px: u64) needs { ui.WindowHost, Mac, std.sys.Clock } {
     let .Some(a) = shown_app(s) else { return }
-    if !s.apps[a].icon.is_none() || loaded.contains(a) { return }
+    if !s.apps[a].icon.is_none() || loaded.contains(a) || std.sys.Clock.now() < s.picture_retry { return }
     if loaded.len() >= COLOUR_ICONS {
         let old = loaded.remove(0) catch { std.NotFound { .. } => return }
         release(mut r, s.apps[old].icon)
         s.apps[old].icon = ui.ImageId.none()
     }
-    loaded.push(a)
     let rgba = icon_rgba(s.apps[a].path, px)
-    if rgba.len() == 0 { return }
+    if rgba.len() == 0 { loaded.push(a); return }
     s.apps[a].icon = upload(mut r, rgba, px)
+    if s.apps[a].icon.is_none() { s.picture_retry = std.sys.Clock.now() + PICTURE_RETRY; return }
+    loaded.push(a)
     r.invalidate(Win.Panel)
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
     if std.sys.Env.arg(0) == .Some(ALONE_FLAG) { provide { Alone, std.sys.ProcSys } { return run_alone() } }
     if std.sys.Env.arg(0) == .Some(TRADE_FLAG) { provide { Trade, std.sys.FsSys } { return trade_update() } }
-    provide { Speaker, Threads, Near, Keys, Ender.Live, Flags, LoginItem, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, Mac, Brush, Type, Board, Ax, Files, Proc, ui.WindowHost, LiveSystemRunner } {
+    provide { Speaker, Threads, Near, Keys, Ender.Live, Flags, LoginItem, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, Mac, Notify, ControlMac, PaneReader, Brush, Type, Board, Ax, Files, Proc, ui.WindowHost, LiveSystemRunner, DiskSys, DiskDoor.Live } {
         let home = std.sys.Env.var("HOME") ?? ""
         scope {
             let (wire, worker) = ai_wire("$home/Library/Application Support/dev.louishuyng.muoi-chatgpt.lock")
@@ -228,6 +295,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let standing_there = stands.sink()
             let reader = fork { look_near(looks_near, standing_there) }
             let near = NearWire { ask: move look_there, news: move stands }
+            let controls = std.sync.Channel.new<ControlRequest>(1)
+            let control_news = std.sync.Channel.new<ControlNews>(1)
+            let control_send = controls.sink()
+            let control_reply = control_news.sink()
             let system_orders = std.sync.Channel.new<SystemRequest>(1)
             let quick_orders = std.sync.Channel.new<SystemRequest>(4)
             let system_news = std.sync.Channel.new<SystemNews>(8)
@@ -243,6 +314,21 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let uninstall_dir = own_dir("uninstall")
             let uninstaller = fork { uninstall_worker(helper, uninstall_dir, uninstall_orders, uninstall_reply, system_stop) }
             let uninstall = UninstallWire { ask: move uninstall_send, news: move uninstall_news }
+            let permission_dir = own_dir("permissions")
+            let controller = fork { control_worker(permission_dir, controls, control_reply, system_stop) }
+            let disk_asks = std.sync.Channel.new<DiskAsk>(16)
+            let disk_news = std.sync.Channel.new<DiskNews>(16)
+            let disk_orders = std.sync.Channel.new<DiskOrder>(64)
+            let disk_replies = std.sync.Channel.new<DiskReply>(16)
+            let disk_ask = disk_asks.sink()
+            let disk_say = disk_news.sink()
+            let disk_order = disk_orders.sink()
+            let disk_reply = disk_replies.sink()
+            let disk_dir = own_dir("storage")
+            let disk_ended = std.sync.WaitFlag.new()
+            let disk_scanner = fork { scan_worker(disk_asks, disk_say); disk_ended.notify_all() }
+            let disk_clearer = fork { clear_worker(helper, disk_dir, disk_orders, disk_reply, system_stop) }
+            let disk = DiskWire { asks: move disk_ask, news: move disk_news, orders: move disk_order, replies: move disk_replies }
             let system_thread = fork { system_worker(system_orders, system_reply, system_stop, true) }
             let quick_thread = fork { system_worker(quick_orders, system_reply, system_stop, false) }
             let system = SystemWire { finder: move system_send, quick: move quick_send, news: move system_news }
@@ -258,12 +344,25 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let icon_reply = icon_news.sink()
             let icon_drawer = fork { draw_file_icons(icon_asks, icon_reply) }
             let file_icons = IconWire { ask: move icon_ask, news: move icon_news }
-            let code = run(mut current, files, programs, functions, updates, store, near, system, uninstall, emoji_ask, emoji_replies, file_icons)
+            let code = run(mut current, files, programs, functions, updates, store, near, system, control_send, control_news, uninstall, disk, emoji_ask, emoji_replies, file_icons)
             close_icon_wire(move file_icons)
             icon_drawer.join_ok()
             icon_reply.release()
             icon_asks.release()
             system_stop.cancel()
+            control_send.close()
+            end_controls()
+            controller.join_ok()
+            control_news.close()
+            control_news.release()
+            control_send.release()
+            control_reply.release()
+            controls.release()
+            // A thing that is on its way to the Trash still gets there, or back to its place.
+            close_disk_wire(move disk)
+            disk_clearer.join_ok()
+            disk_reply.release()
+            disk_orders.release()
             let UninstallWire { ask: end_uninstall, news: results } = move uninstall
             end_uninstall.close()
             uninstaller.join_ok()
@@ -321,18 +420,24 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             if move current is .Some(w) { close_ai_wire(move w) }
             job.join_ok()
             release_ai_worker(move worker)
+            // macOS can keep a thread of the scan in a folder until the user answers a question. All that writes has ended
+            // by now, and the scan only reads, so Muỗi ends without it.
+            if !disk_ended.wait_timeout(SCAN_END_NS) { std.os.exit(code) }
+            disk_scanner.join_ok()
+            disk_say.release()
+            disk_asks.release()
             code
         }
     }
 }
 
 /// Reads the signals that arrived; true when one of them asks the process to quit.
-fn take_signals(mut s: State, watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+fn take_signals(mut s: State, watcher: std.sys.SignalWatcher, now: u64) -> bool needs { std.sys.Signals } {
     if !s.signalled { return false }
     s.signalled = false
     let quit = false
     while (std.sys.Signals.try_recv(watcher) catch { std.sys.IoError { .. } => .None }) is .Some(signal) {
-        if signal is .Term { quit = true } else if s.shown { s.done = true } else { want_plain_panel(mut s) }
+        if signal is .Term { quit = true } else if just_clicked(s, now) { continue } else if s.shown { s.done = true } else { want_plain_panel(mut s) }
     }
     quit
 }
@@ -363,6 +468,7 @@ fn refresh(mut s: State) needs { Mac, Board, std.sys.Clock } {
 fn rescan(mut s: State, home: str, mut icons: Vec<u64>) -> bool needs { std.sys.Fs, Mac } {
     if !merge_apps(mut s.apps, scan_apps(home), mut icons) { return false }
     mark_apps(mut s)
+    let_go_gone_apps(mut s)
     s.rows = list_rows(s)
     s.sel = std.num.min<u64>(s.sel, std.num.max<u64>(s.rows.len(), 1) - 1)
     count_to(mut s, counted(s), true)
@@ -382,10 +488,6 @@ fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut pen
     }
 }
 
-/// Whether the icon `next` of `all` may load now. The first list has its icons at once. The others wait while the first
-/// page of the first start shows, because macOS keeps what it reads for each.
-fn wants_icons(s: State, next: u64, all: u64) -> bool { next < all && (next < ICONS_PER_TURN || s.shown && s.start.step != StartStep.Intro) }
-
 /// Applies the theme and its pictures, keeping the window centred and the selection visible.
 fn change_look(mut s: State, mut icons: Vec<u64>, mut next_icon: u64) {
     let was = (win_w(s), win_h(s))
@@ -400,6 +502,7 @@ fn change_look(mut s: State, mut icons: Vec<u64>, mut next_icon: u64) {
     icons.clear()
     for row in filter(s, "") { if app_of(row) is .Some(a) { icons.push(a) } }
     next_icon = 0
+    s.app_pictures.look += 1
 }
 
 fn first_choices(mut s: State, saved: Vec<Vec<str>>, notes: Vec<str>, start: Vec<str>) {
@@ -457,10 +560,11 @@ fn save_prefs(name: str, mut before: Vec<str>, after: Vec<str>) needs { Mac } {
 }
 
 fn editing_shortcut(s: State) -> bool {
-    s.previous_keys.is_some() || s.previous_fn_keys.is_some() || s.previous_owned.is_some() || s.previous_links.is_some()
+    s.shortcuts.system_edit.is_some() || s.previous_keys.is_some() || s.previous_fn_keys.is_some() || s.previous_owned.is_some() || s.previous_links.is_some()
 }
 
 fn finish_shortcut_edit(mut s: State, commit: bool) {
+    finish_system_edit(mut s, commit)
     if !commit {
         if s.previous_keys is .Some(old) {
             s.keys = old.keys.clone()
@@ -528,7 +632,16 @@ fn save_shortcut_list(name: str, lines: Vec<str>) -> bool needs { Mac } {
     false
 }
 
-fn save_shortcut_edit(mut s: State, mut saved: Vec<str>, dir: str) -> bool needs { Mac, std.sys.Fs, std.os.Libc } {
+fn save_shortcut_edit(mut s: State, mut saved: Vec<str>, mut features: Vec<str>, dir: str) -> bool needs { Mac, std.sys.Fs, std.os.Libc } {
+    if s.shortcuts.system_edit is .Some(edit) {
+        if edit is .Master(_) {
+            let lines = feature_lines(s.features)
+            save_prefs("features", mut features, lines)
+            return lines == features
+        }
+        let .Some(lines) = system_edit_lines(s, read_list(SYSTEM_PREFS)) else { return false }
+        return save_shortcut_list(SYSTEM_PREFS, lines)
+    }
     if s.previous_keys.is_some() {
         let lines = key_prefs(s)
         save_prefs("keys", mut saved, lines)
@@ -551,12 +664,19 @@ fn save_shortcut_edit(mut s: State, mut saved: Vec<str>, dir: str) -> bool needs
 }
 
 /// An edit is all or nothing. At login a failed shortcut must not block independent ones.
-fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str>, dir: str, programs_changed: bool) needs { ui.WindowHost, Mac, std.sys.Fs, std.os.Libc } {
+fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str>, mut features: Vec<str>, dir: str, programs_changed: bool) needs { ui.WindowHost, Mac, std.sys.Fs, std.os.Libc } {
     let edit = editing_shortcut(s)
     if s.settings.recording && !edit && !programs_changed { return }
     let retry = s.shortcuts.missed && s.shown && !s.shortcuts.shown
     s.shortcuts.shown = s.shown
     check_translation_key(mut s, programs_changed || edit || retry)
+    if edit && shortcut_limit_exceeded(s) {
+        finish_shortcut_edit(mut s, false)
+        refuse(mut s, "${registration_error(2, "")}. Remove an unused shortcut.")
+        r.invalidate(Win.Panel)
+        r.invalidate(Win.Settings)
+        return
+    }
     let wanted = shortcut_requests(s)
     if !edit && !retry && wanted == s.shortcuts.requested && starts(s) == s.shortcuts.in_intro { return }
     if starts(s) != s.shortcuts.in_intro {
@@ -585,6 +705,7 @@ fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str
             let (slot, status) = reserve_shortcut(host, mut s.shortcuts, owner, chord)
             if status == 1 { draft.push(slot); continue }
             why = registration_error(status, chord_text(chord, s.leader))
+            if status == 2 { why = "$why. Remove an unused shortcut." }
         }
         failed = true
         if owner == hotkey_id(TRANSLATE) { s.translation_key_busy = true }
@@ -596,7 +717,7 @@ fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str
         }
     }
     let commit = !blocked
-    if edit && commit && !save_shortcut_edit(mut s, mut saved, dir) {
+    if edit && commit && !save_shortcut_edit(mut s, mut saved, mut features, dir) {
         why = "could not save shortcut"
         commit = false
     }
@@ -622,6 +743,7 @@ fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str
             }
         }
         finish_shortcut_edit(mut s, commit)
+        r.invalidate(Win.Settings)
     }
     let retiring = s.shortcuts.retiring.clone()
     for id in drop { retiring.push(id) }
@@ -631,7 +753,7 @@ fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str
     r.invalidate(Win.Panel)
 }
 
-fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, uninstall: UninstallWire, emoji_ask: std.sync.Sink<EmojiMail>, emoji_replies: std.sync.Channel<EmojiMail>, file_icons: IconWire) -> u8 needs { Speaker, Keys, Ender, Flags, LoginItem, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, control_send: std.sync.Sink<ControlRequest>, control_news: std.sync.Channel<ControlNews>, uninstall: UninstallWire, disk: DiskWire, emoji_ask: std.sync.Sink<EmojiMail>, emoji_replies: std.sync.Channel<EmojiMail>, file_icons: IconWire) -> u8 needs { Speaker, Keys, Ender, Flags, LoginItem, ControlMac, PaneReader, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Notify, Type, Board, Ax, Files, Proc, ui.WindowHost } {
     // What Muỗi writes is for this user alone.
     let _ = Mac.umask(0o077u16)
     stay_out_of_dock()
@@ -665,7 +787,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     read_start(mut s.update, start_flag, std.sys.Env.arg(1) ?? "")
     s.login.on = login_status() == LOGIN_ON
     let by_login = start_flag == "" && s.login.on && is_login_start(login_second(), std.sys.Clock.wall().ns.to_u64() / 1_000_000_000)
-    want_launch_panel(mut s, std.sys.Env.arg(2) == .Some("hide") || by_login, start_flag == RETURNED_FLAG)
+    want_launch_panel(mut s, std.sys.Env.arg(2) == .Some("hide") || by_login, start_flag == RETURNED_FLAG || start_flag == LATE_FLAG)
     s.clip.keeps = read_list("clipboard").contains("keep=on")
     s.clip.dir = clipboard_dir()
     close_dir(s.clip.dir)
@@ -691,6 +813,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let typing = Typing {}
     rechord(mut s)
     let added = s.added_keys.clone()
+    load_system_settings(mut s, read_list(SYSTEM_PREFS))
     apply_translate_fallback(mut s, added)
     let box_turns: u64 = 0
     let bring_turns: u64 = 0
@@ -701,8 +824,10 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     s.caps.ask = CapsAsk.Check
     run_caps(mut s)
     s.access.later = read_list("access").contains("later=on")
+    resume_permission(mut s, take_permission_return())
     s.picks_apps = picks_apps()
     s.liquid = has_liquid_glass()
+    s.mask.there = mask_window("MuoiMask") is .Some(_)
     s.improve.dir = improve_dir()
     s.improve.last = read_last(s.improve.dir)
     for saved in read_list("chatgpt") { s.improve.saved = saved.clone() }
@@ -744,6 +869,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let start_mouse = ui.app.Point { x: 0.0, y: 0.0 }
     let start_origin = s.origin
     restore_uninstall(mut s, own_dir("uninstall"))
+    restore_disk(mut s, own_dir("storage"), std.sys.Clock.now())
     let sounds = load_sounds(sounds_dir())
     let system_busy = false
     let uninstall_busy = false
@@ -752,7 +878,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     while r.next(mut s, shell, draw, on) {
         let pool = Mac.push_pool()
         defer Mac.pop_pool(pool)
-        let quitting = take_signals(mut s, signals)
+        give_keys(mut s, mut r)
+        if s.signalled && clicked_notice() is .Some(name) { hear_click(mut s, name, std.sys.Clock.now()) }
+        let quitting = take_signals(mut s, signals, std.sys.Clock.now())
         if quitting || s.start.quits { r.request_quit() }
         finish_ended_translation(mut s, r.should_exit())
         if s.drag_begin {
@@ -785,17 +913,13 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
                 center = save_center(s)
             }
         }
-        if ready && editing_shortcut(s) { sync_hotkeys(mut s, mut r, mut saved_keys, link_dir, true) }
+        if ready && editing_shortcut(s) { sync_hotkeys(mut s, mut r, mut saved_keys, mut saved_features, link_dir, true) }
         let emoji_output_wait = run_emoji_output(mut s, mut r)
         let clip_wait = run_clipboard(mut s, mut r)
         let emoji_wait = std.num.min<u64>(emoji_output_wait, run_emoji(mut s, mut r, emoji_ask, emoji_replies))
-        let icon_wait = run_file_icons(mut s, mut r, file_icons)
+        let icon_wait = run_file_icons(mut s, mut r, file_icons, std.sys.Clock.now())
         let account_wait = run_account(mut s, mut wire, std.sys.Clock.now())
         let improve_wait = std.num.min<u64>(account_wait, std.num.min<u64>(run_improve(mut s, mut r), run_chat(mut s, mut r)))
-        if s.chat.refocus {
-            s.chat.refocus = false
-            let _ = r.send(mut s, Win.Panel, .Boot, on)
-        }
         let access_wait = run_access(mut s, mut r)
         let drawing = false
         let asked = s.files.since
@@ -809,15 +933,17 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         let ext_wait = run_extensions(mut s, mut r, programs, std.sys.Clock.now())
         ext_wait = std.num.min<u64>(ext_wait, run_store_wire(mut s, mut r, store, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()))
         let fn_wait = run_fns(mut s, mut r, functions, std.sys.Clock.now())
+        fn_wait = std.num.min<u64>(fn_wait, run_background(mut s, mut r, std.sys.Clock.now()))
         if s.ext.shows_folder { s.ext.shows_folder = false; show_programs(mut s) }
         // An update restarts Muỗi, which ends every function and forgets what it printed.
+        if !quitting { ext_wait = std.num.min<u64>(ext_wait, run_controls(mut s, mut r, control_send, control_news, std.sys.Clock.now())) }
         hold_update(mut s, std.sys.Clock.now())
         if ready && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) {
             r.request_quit()
             finish_ended_translation(mut s, true)
         }
         sound(mut s, mut sounds)
-        if !quitting { run_system_commands(mut s, mut r, system, mut system_busy, mut quick_pending) }
+        if !quitting { run_system_commands(mut s, mut r, system, mut system_busy, mut quick_pending, std.sys.Clock.now()) }
         let closing_panel = s.done && s.shown
         if closing_panel {
             hide_system_commands(mut s)
@@ -851,7 +977,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             if s.uninstall.status == "ok" || s.uninstall.status == "partial" || s.uninstall.status == "recovery" { scan_due = true }
             r.invalidate(Win.Panel)
         }
+        if s.trash.ask_at > 0 { link_wait = std.num.min<u64>(link_wait, until(s.trash.ask_at)) }
         if uninstall_busy && s.shown { link_wait = std.num.min<u64>(link_wait, 30) }
+        link_wait = std.num.min<u64>(link_wait, run_disk(mut s, mut r, disk, std.sys.Clock.now()))
         let translate_wait = if allow_translation { run_translation(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         run_fill_page(mut s)
         if s.wanted && s.next == View.Settings { return_to_settings(mut s); land_fill(mut s) }
@@ -883,6 +1011,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             land_from_settings(mut s)
             // No fade: macOS can hold a window's alpha changes back for half a second.
             s.shown = true
+            let _ = land_chore(mut s)
+            land_system_shortcut(mut s)
+            land_permission(mut s)
             if s.features.contains(Feature.Extensions) { s.ext.asks.push(ExtAsk.Look) }
             if s.features.contains(Feature.Functions) { s.fns.asks.push(FnAsk.Look) }
             s.cue = .Some(Cue.Show)
@@ -917,7 +1048,8 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
                 ext_keys = s.ext.chords.clone()
                 fn_keys = s.fns.chords.clone()
             }
-            sync_hotkeys(mut s, mut r, mut saved_keys, link_dir, programs_changed)
+            sync_hotkeys(mut s, mut r, mut saved_keys, mut saved_features, link_dir, programs_changed)
+            fn_wait = std.num.min<u64>(fn_wait, retry_release(r.window_handle(Win.Panel), mut s.shortcuts, std.sys.Clock.now()))
         }
         if (s.shown || s.settings.open) && s.worn != worn_look(s.taste) {
             change_look(mut s, mut icons, mut next_icon)
@@ -934,7 +1066,10 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             }
         }
         let stage_wait = if ready && !s.resize.active { run_stage(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        run_mascot(mut s, mut r, mascot_side(s))
+        run_mascot(mut s, mut r, mascot_side(s), std.sys.Clock.now())
+        run_bar_mask(mut s, mut r, std.sys.Clock.now())
+        let mask_wait = if r.is_open(Win.Panel) { run_mask(mut s) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        run_note_mask(mut s)
         if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
         if s.taste_changed {
             s.taste_changed = false
@@ -963,8 +1098,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             save_prefs("translate", mut saved_translate, translate_pref_lines(s.translate_prefs))
         }
         if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter, mut monitor_round) } else { monitor_round = .None; if meter.at > 0 { meter = new_meter() } }
-        if ready { run_icons(mut s, mut r) }
+        if ready { run_icons(mut s, mut r, std.sys.Clock.now()) }
         free_loose(mut s, mut r)
+        if ready && load_control_sticker(mut s, mut r, std.sys.Clock.now()) { r.invalidate(Win.Panel); drawing = true }
         let px = if r.window(Win.Panel) is .Some(panel) { app_icon_pixels(s.taste.icon_size, panel.scale) } else { icon_px }
         if px != icon_px || icon_colour != s.taste.icon_colour {
             if px != icon_px {
@@ -983,43 +1119,34 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
                 let _ = icons.insert(0, a) catch { std.NotFound => continue }
             }
             next_icon = 0
+            s.app_pictures.look += 1
         }
         if ready && s.shown && (icon_colour == 1 || s.view == View.Clipboard) { load_colour(mut s, mut r, mut coloured, icon_px) }
         if ready { load_uninstall_icon(mut s, mut r) }
-        let picturing = ready && load_pic(mut s, mut r)
+        let picturing = ready && load_pic(mut s, mut r, std.sys.Clock.now())
+        let app_wait = ui.app.DEFAULT_IDLE_WAIT_MS
         if !ready && r.is_open(Win.Panel) {
             // The first panel is not one that turns to glass.
             let _ = s.glass.turn(wants_glass(s), is_light(paint(s)), std.sys.Clock.now(), true)
             dress_window(r, Win.Panel, s.glass)
             answer_macos()
+            start_notices()
             // The hidden panel is ready even while the intro still has to draw its own window.
             say_it_runs(mut s.update)
             let _ = r.send(mut s, Win.Panel, .Boot, on)
             ready = true
-        } else if ready && wants_icons(s, next_icon, icons.len()) {
-            {
-                let end = std.num.min<u64>(icons.len(), next_icon + ICON_BATCH)
-                for k in next_icon..end {
-                    let a = icons[k]
-                    let rgba = icon_rgba(s.apps[a].path, icon_px)
-                    if rgba.len() == 0 { continue }
-                    release(mut r, s.apps[a].dither)
-                    s.apps[a].dither = upload(mut r, list_icon_pixels(move rgba, icon_px, paint(s), icon_colour), icon_px)
-                }
-                next_icon = end
-            }
-            r.invalidate(Win.Panel)
-        }
+        } else if ready { app_wait = run_app_pictures(mut s, mut r, icons, mut next_icon, icon_px, std.sys.Clock.now()) }
         let settings_wait = if ready { run_settings(mut s, mut r) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         let reading = ready && wants_fonts(s)
         if reading { read_fonts(mut s) }
         let looking = ready && look_at_used(mut s, std.sys.Clock.wall().ns / 1_000_000_000)
-        let busy = scan_due || !ready || wants_icons(s, next_icon, icons.len()) || reading || looking || picturing
+        let busy = scan_due || !ready || reading || looking || picturing
         let watching = s.shown && s.view == View.Monitor
         if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
+        link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, mask_wait), std.num.min<u64>(app_wait, picture_wait(s, std.sys.Clock.now())))
         if monitor_round is .Some(_) { link_wait = std.num.min<u64>(link_wait, 1) }
         link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(settings_wait, std.num.min<u64>(ext_wait, fn_wait)))
-        let wait = if busy || drawing || s.done || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let wait = if busy || drawing || s.refocus || s.done || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, stage_wait), std.num.min<u64>(std.num.min<u64>(access_wait, std.num.min<u64>(file_wait, icon_wait)), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
     }
     finish_ended_translation(mut s, true)

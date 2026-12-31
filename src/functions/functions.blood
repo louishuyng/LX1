@@ -7,14 +7,11 @@ namespace muoi
 @derive(Copy, Eq) pub enum FnStep { List, Allow, Sure, Fill, Show, Make, Made }
 
 /// `fresh`: it ended and nobody has looked yet.
-/// `why`: it could not run. `took`: nanoseconds so far.
-pub struct FnRun { serial: u64, id: str, title: str, mode: FnMode, page: FnText = FnText {}, began: u64 = 0, took: u64 = 0, over: Option<FnEnd> = .None, why: str = "", fresh: bool = false, ended: u64 = 0, face: u64 = 0 }
+/// `why`: it could not run. `took`: nanoseconds so far. `secret`: it was given a password.
+pub struct FnRun { serial: u64, id: str, title: str, mode: FnMode, page: FnText = FnText {}, began: u64 = 0, took: u64 = 0, over: Option<FnEnd> = .None, why: str = "", fresh: bool = false, ended: u64 = 0, face: u64 = 0, secret: bool = false }
 
 /// The list that a page was opened from.
 pub struct FnBack { view: View = View.Open, query: str = "", sel: u64 = 0 }
-
-/// What the strip says after Muỗi closed, until clock time `until`.
-pub struct FnStrip { title: str, text: str, bad: bool, until: u64 = 0 }
 
 /// `allowed`: the hash of what may run, and the name of its file. `hash`: of the file on the page.
 /// `back`: where esc goes. `sure`: esc was pressed once on a changed form. `chords`: the place in
@@ -51,15 +48,12 @@ pub struct Functions {
     edits: str = ""
     drops: str = ""
     shows_folder: bool = false
-    strip: Option<FnStrip> = .None
     faces: FnFaces = FnFaces {}
 }
 
-@derive(Eq) pub enum FnMsg { Field(u64), Send, Stop, Copy, Edit, New, Hide, Drop, Call(u64), See(u64) }
+@derive(Eq) pub enum FnMsg { Field(u64), Send, Stop, Copy, Edit, New, Hide, Drop, Call(u64) }
 
 const LONGEST_ANSWER: u64 = 100_000
-const STRIP_NS: u64 = 2_400_000_000
-const BAD_STRIP_NS: u64 = 4_000_000_000
 /// How long a result that nobody saw keeps Muỗi from restarting for an update.
 const UNSEEN_NS: u64 = 43_200_000_000_000
 const SHOWS: [str; 3] = ["All of it", "Last line", "Nothing"]
@@ -77,20 +71,20 @@ fn shown_run(s: State) -> Option<u64> { if holds_fn(s) && s.fns.step == FnStep.S
 
 fn is_running(s: State) -> bool { for r in s.fns.runs { if r.over is .None { return true } }; false }
 
-/// Whether a restart would stop a function or an uninstall, or lose a result that the user has not seen.
+/// Whether a restart would stop a chore or an uninstall, or lose a result that the user has not seen.
 fn needs_muoi_up(s: State, now: u64) -> bool {
-    for r in s.fns.runs { if r.over is .None || r.fresh && now < r.ended + UNSEEN_NS { return true } }
-    s.fns.strip is .Some(_) || starts(s) || uninstall_waits(s.uninstall.status)
+    for c in chores(s) { if holds_update(c, now) { return true } }
+    s.background.strip is .Some(_) || starts(s) || uninstall_waits(s.uninstall.status)
 }
 
 /// Before each turn of the update: Muỗi goes on looking for new versions, but restarts for none while that
-/// would take something from the user. Who asks for the restart hears which function still runs.
+/// would take something from the user. Who asks for the restart hears what still runs.
 fn hold_update(mut s: State, now: u64) {
     if !needs_muoi_up(s, now) { return }
-    // To the update, a function at work is as good as the user at work.
+    // To the update, a chore at work is as good as the user at work.
     s.update.idle_since = now
     if !s.update.now { return }
-    for r in s.fns.runs { if r.over is .None { s.update.now = false; refuse(mut s, still_runs(r)); return } }
+    for c in chores(s) { if refuses_update(c) { s.update.now = false; refuse(mut s, still_runs(c.title)); return } }
 }
 
 fn is_allowed(s: State, f: Function) -> bool { f.hash.len() > 0 && s.fns.allowed.contains("${f.hash} ${f.id}") }
@@ -120,7 +114,7 @@ fn fn_rows(s: State) -> Vec<Row> {
 /// Forgets the page, and with it every answer that was typed.
 fn close_function(mut s: State) {
     // What a function printed stays while it runs, and until the user has looked at it.
-    for k in 0..s.fns.runs.len() { if s.fns.runs[k].over is .Some(_) && !s.fns.runs[k].fresh { s.fns.runs[k].page = FnText {} } }
+    for k in 0..s.fns.runs.len() { if s.fns.runs[k].over is .Some(_) && !s.fns.runs[k].fresh && !is_told(s, .Function(s.fns.runs[k].serial)) { s.fns.runs[k].page = FnText {} } }
     s.fns.step = FnStep.List
     s.fns.id = ""
     s.fns.hash = ""
@@ -151,10 +145,10 @@ fn turn_to(mut s: State, step: FnStep, id: str) {
     s.sel = 0
 }
 
-fn still_runs(run: FnRun) -> str { "${run.title} still runs" }
+fn still_runs(title: str) -> str { "$title still runs" }
 
 fn leave_fn(mut s: State) {
-    let left = if shown_run(s) is .Some(k) && s.fns.runs[k].over is .None { still_runs(s.fns.runs[k]) } else { "" }
+    let left = if shown_run(s) is .Some(k) && s.fns.runs[k].over is .None { still_runs(s.fns.runs[k].title) } else { "" }
     let back = s.fns.back.clone()
     open_view(mut s, back.view)
     s.query = back.query.clone()
@@ -220,7 +214,7 @@ fn start_run(mut s: State, f: Function) {
     }
     s.fns.serial += 1
     s.fns.runs.retain(|r| r.id != f.id)
-    s.fns.runs.push(FnRun { serial: s.fns.serial, id: f.id.clone(), title: f.title.clone(), mode: f.mode })
+    s.fns.runs.push(FnRun { serial: s.fns.serial, id: f.id.clone(), title: f.title.clone(), mode: f.mode, secret: f.fields.any(|field| field.kind == FnKind.Password) })
     s.fns.asks.push(FnAsk.Run { serial: s.fns.serial, script: f.clone(), known: f.hash.clone(), answers })
     s.fns.values = []
     if f.mode == FnMode.Page { turn_to(mut s, FnStep.Show, f.id); return }
@@ -363,7 +357,6 @@ fn on_fn(mut s: State, m: FnMsg, mut cmds: ui.Cmds<Msg>) {
         .Hide => if fn_in_hand(s) is .Some(i) { hide_function(mut s, s.fns.list[i].id) }
         .Drop => if fn_in_hand(s) is .Some(i) { s.fns.drops = s.fns.list[i].id.clone() }
         .Call(k) => if k < s.fns.keys.len() { call_function(mut s, s.fns.keys[k].0) }
-        .See(serial) => see_run(mut s, serial)
         .Field(_) | .Send => {}
     }
     focus_view(s, mut cmds)
@@ -453,9 +446,9 @@ fn end_run(mut s: State, k: u64, how: FnEnd, now: u64) {
     s.fns.runs[k].ended = now
     if s.fns.runs[k].began > 0 { s.fns.runs[k].took = now - s.fns.runs[k].began }
     let bad = failed(s.fns.runs[k])
-    let last = if s.fns.runs[k].why.len() > 0 { s.fns.runs[k].why.clone() } else { cut(s.fns.runs[k].page.said(), 200) }
+    let last = if s.fns.runs[k].why.len() > 0 { s.fns.runs[k].why.clone() } else { s.fns.runs[k].page.said(200) }
     let away = !s.shown || s.done
-    if s.note == still_runs(s.fns.runs[k]) { s.note = "" }
+    if s.note == still_runs(s.fns.runs[k].title) { s.note = "" }
     if !away && shown_run(s) == .Some(k) {
         if bad { s.cue = .Some(Cue.No) } else if how != FnEnd.Stopped { s.cue = .Some(Cue.Done) }
         return
@@ -464,8 +457,7 @@ fn end_run(mut s: State, k: u64, how: FnEnd, now: u64) {
     let mode = s.fns.runs[k].mode
     s.fns.runs[k].fresh = bad || mode != FnMode.Silent
     if away || mode == FnMode.Silent {
-        s.fns.strip = .Some(FnStrip { title: s.fns.runs[k].title.clone(), text: if bad { "failed. $last" } else if last.len() > 0 { last } else { "done" }, bad })
-        if bad { s.cue = .Some(Cue.No) }
+        tell_ended(mut s, run_chore(s.fns.runs[k]), s.fns.runs[k].secret)
         return
     }
     if mode != FnMode.Line { return }
@@ -525,11 +517,6 @@ fn run_fns(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, now: u64)
         if s.fns.runs[k].page.lay(prose_cols(s)) { s.fns.runs[k].page.rest(line, room(s)); r.invalidate(Win.Panel) }
     }
     if s.shown && s.fns.step == FnStep.Made && s.fns.made.lay(prose_cols(s)) { s.fns.made.rest(prose_line_h(s), room(s)); r.invalidate(Win.Panel) }
-    if s.fns.strip is .Some(seen) {
-        let strip = seen.clone()
-        if strip.until == 0 { strip.until = now + (if strip.bad { BAD_STRIP_NS } else { STRIP_NS }); s.fns.strip = .Some(strip.clone()); r.invalidate(Win.Panel) }
-        if now >= strip.until || s.shown { s.fns.strip = .None; r.invalidate(Win.Panel) } else { wait = std.num.min<u64>(wait, (strip.until - now) / 1_000_000 + 1) }
-    }
     std.num.min<u64>(wait, run_fn_faces(mut s, mut r, now))
 }
 
@@ -922,7 +909,7 @@ test "an update waits for a function that runs, and says so to who asks for it" 
     // After its end the time without the user starts anew, and who asks gets the restart at once.
     end_run(mut s, 0, .Code(0u8), late)
     s.shown = false
-    s.fns.strip = .None
+    s.background.strip = .None
     s.note = ""
     hold_update(mut s, late + 1)
     assert !is_quiet(s, late + 1) && is_quiet(s, late + QUIET_FOR_NS)
@@ -961,10 +948,10 @@ test "a silent function ends in the strip, and says when it failed" {
     assert s.done
     hear_function(mut s, .Said { serial: 1, text: "the Dock hides now\n" }, 5)
     hear_function(mut s, .Ended { serial: 1, how: .Code(0u8) }, 9)
-    assert s.fns.strip is .Some(good) && good.text == "the Dock hides now" && !good.bad && !s.fns.runs[0].fresh
+    assert s.background.strip is .Some(good) && strip_text(good) == "the Dock hides now" && good.chore.state == ChoreState.Done && !s.fns.runs[0].fresh
     open_function(mut s, 1)
     hear_function(mut s, .Refused { serial: 2, why: "it could not start" }, 9)
-    assert s.fns.strip is .Some(bad) && bad.text == "failed. it could not start" && bad.bad && s.fns.runs[0].fresh
+    assert s.background.strip is .Some(bad) && strip_text(bad) == "Failed. It could not start" && s.fns.runs[0].fresh
 }
 
 test "a new function opens as the script that was written, and needs no question until it changes" {

@@ -1,0 +1,368 @@
+/// What each key and click does in Storage. Nothing here calls macOS: it changes the state, and the loop acts on it.
+namespace muoi
+
+/// The keys of what Storage offers, which are the same with the ⌘K menu open and without it.
+fn disk_key(m: DiskMsg) -> Option<Chord> {
+    let cmd = ui.Mods { cmd: true }
+    match m {
+        .Filter => .Some(Chord { key: char_key(102u32), mods: cmd })
+        .Review | .Move => .Some(Chord { key: ui.KeyIn.Backspace, mods: cmd })
+        .Wipe => .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true, opt: true } })
+        .Bin => .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true, shift: true } })
+        .Untick => .Some(Chord { key: char_key(97u32), mods: ui.Mods { cmd: true, shift: true } })
+        .Stop => .Some(Chord { key: char_key(46u32), mods: cmd })
+        .Again => .Some(Chord { key: char_key(114u32), mods: cmd })
+        .Finder => .Some(Chord { key: ui.KeyIn.Enter, mods: cmd })
+        .Switch => .Some(Chord { key: ui.KeyIn.Tab, mods: ui.Mods {} })
+        _ => .None
+    }
+}
+
+fn disk_deed(m: DiskMsg) -> str {
+    match m {
+        .Pick(_, _) => "open"
+        .Tick(_, _) => "tick, or take it back"
+        .Filter => "filters"
+        .Review => "review what is ticked…"
+        .Move => "move to Trash"
+        .Wipe => "delete for good…"
+        .Bin => "empty the Trash…"
+        .Untick => "untick all"
+        .Stop => "stop"
+        .Again => "scan again"
+        .Finder => "show in Finder"
+        _ => ""
+    }
+}
+
+/// What ⌘K offers, in this order. ↵ does the first one.
+fn disk_deeds(s: State) -> Vec<DiskMsg> {
+    let out: Vec<DiskMsg> = []
+    if !shows_disk(s) { return out }
+    match s.disk.step {
+        .Map => {
+            if disk_chosen(s) is .Some(x) {
+                out.push(.Pick(s.disk.sel, s.disk.list || !at_disk(s)))
+                if x.spot is .Node(_, _) { out.push(.Finder) }
+            }
+            if !s.disk.scanning { out.push(.Filter) }
+            if s.disk.ticked.0 > 0 { out.push(.Review); out.push(.Untick) }
+            if s.disk.scanning { out.push(.Stop) } else { out.push(.Again) }
+        }
+        .Going => out.push(.Stop)
+        .Review => { out.push(.Move); out.push(.Wipe); out.push(.Untick) }
+        _ => {}
+    }
+    out
+}
+
+/// The keys of the step on screen.
+fn disk_keys(s: State) -> Vec<(Chord, DiskMsg)> {
+    let out: Vec<(Chord, DiskMsg)> = []
+    for m in disk_deeds(s) { if disk_key(m) is .Some(k) { out.push((k, m)) } }
+    if s.disk.step == DiskStep.Map && at_disk(s) && !s.disk.filtering { out.push((disk_key(.Switch) ?? ctrl_letter(106u32), .Switch)) }
+    if s.disk.step == DiskStep.Sure { for m in [DiskMsg.Move, DiskMsg.Wipe] { if disk_key(m) is .Some(k) { out.push((k, m)) } } }
+    out
+}
+
+/// Whether the bin is what the keys are on, so that the question about it may come.
+fn bin_chosen(s: State) -> bool { shows_disk(s) && (s.disk.step == DiskStep.Ended && ends_in_bin(s) || s.disk.step == DiskStep.Map && disk_chosen(s) is .Some(x) && x.spot == DiskSpot.Bin) }
+
+/// The page opens: where it was left, or with a new scan.
+fn enter_disk(mut s: State) {
+    s.disk.left = 0
+    if s.disk.scanned || s.disk.scanning || s.disk.step == DiskStep.Going || s.disk.step == DiskStep.Ended {
+        s.disk.fresh = false
+        s.disk.run.fresh = false
+        if s.disk.run.cut { s.disk.orders.push(.Seen) }
+        // Access may have been given since.
+        s.disk.asks.push(.Space { home: s.home.clone() })
+        fill_disk(mut s)
+        show_disk_sel(mut s)
+        return
+    }
+    ask_scan(mut s)
+}
+
+/// The page is left. What was measured stays for a while, see `age_disk`, and what draws it goes at once.
+fn leave_disk(mut s: State) {
+    s.disk.tiles = []
+    s.disk.first = []
+    s.disk.few = []
+    s.disk.strips = []
+    s.disk.rows = []
+    s.disk.boxes = []
+    s.disk.motion = DiskMotion {}
+    s.disk.filtering = false
+    if s.disk.step == DiskStep.Review || s.disk.step == DiskStep.Sure || s.disk.step == DiskStep.Allow { s.disk.step = DiskStep.Map; s.disk.picks = [] }
+    if s.disk.step == DiskStep.Ended { s.disk.step = DiskStep.Map; s.disk.run = DiskRun { serial: s.disk.run.serial } }
+}
+
+/// Whether Storage keeps something that the user has not finished with: ticks, or a clean-up that nobody has read about.
+fn disk_waits(s: State) -> bool { s.disk.run.fresh || s.disk.chosen && s.disk.ticked.0 > 0 }
+
+fn forget_disk(mut s: State) {
+    let spares = s.disk.spares
+    let (serial, run, asks, orders, asked, total, free, today, full) = (s.disk.serial + 1, s.disk.run.serial + 1, s.disk.asks.clone(), s.disk.orders.clone(), s.disk.asked, s.disk.total, s.disk.free, s.disk.today, s.disk.full)
+    if s.disk.scanning { asks.push(.Stop) }
+    s.disk = Storage { serial, asks, orders, asked, total, free, today, full, spares, run: DiskRun { serial: run } }
+}
+
+fn show_disk_sel(mut s: State) {
+    if disk_row(s) is .Some(i) { let l = disk_lay(s); reveal_row(mut s.disk.slide, l, i) }
+}
+
+/// The tile it opens from, or the lower edge of the map for a row of the list.
+fn tile_box(s: State, i: u64) -> ui.Rect { let all = map_tiles(s); if i < all.len() { all[i].at } else { box_of(0.0, 0.98, 1.0, 0.02) } }
+
+fn open_spot(mut s: State, i: u64, in_list: bool) {
+    let from_list = in_list && at_disk(s)
+    let all = if from_list { s.disk.rows } else { s.disk.tiles }
+    if i >= all.len() { return }
+    let spot = all[i].spot
+    if spot == DiskSpot.Access || spot == DiskSpot.Closed && !s.disk.scanning && !s.disk.full { s.disk.step = DiskStep.Allow; return }
+    if !spot_ready(s, spot) { s.note = if spot == DiskSpot.Closed { "not read yet" } else { "still counting. Open it when it is done" }; return }
+    let holds = match spot { .Node(r, k) => s.disk.trees[r.to_u64()].end[k.to_u64()].to_u64() > k.to_u64() + 1 || k == 0u32 && roots_in(s, r).len() > 1, .Few(_) | .Group(_) => true, _ => false }
+    if !holds {
+        let why = spot_about(s, spot)
+        s.note = if spot is .Node(r, k) && !has(s.disk.trees[r.to_u64()], k.to_u64(), IS_FOLDER) { "a file. ⌘↵ shows it in Finder" } else { why }
+        return
+    }
+    let at = tile_box(s, if from_list { std.u64.MAX } else { i })
+    let (was, ink) = (shown_tiles(s), spot_ink(s, spot))
+    s.disk.back.push(DiskStop { spot: s.disk.spot, few: s.disk.few.clone(), sel: s.disk.sel, list: s.disk.list, query: s.query.clone(), sieve: s.disk.sieve.clone() })
+    s.disk.spot = spot
+    s.disk.sieve = DiskSieve {}
+    s.disk.filtering = false
+    s.disk.list = false
+    s.query = ""
+    s.disk.sel = 0
+    s.disk.tiles = []
+    s.disk.rows = []
+    s.disk.slide = new_slide(s.disk.slide)
+    fill_disk(mut s)
+    s.disk.sel = 0
+    move_disk(mut s, .Open, at, ink, move was)
+}
+
+/// One step back, and `false` on the first screen.
+fn back_disk(mut s: State) -> bool {
+    if s.disk.back.len() == 0 { return false }
+    let b = s.disk.back.remove(s.disk.back.len() - 1) catch { std.NotFound { .. } => return false }
+    let (id, ink) = (spot_id(s, s.disk.spot), spot_ink(s, s.disk.spot))
+    s.disk.spot = b.spot
+    s.disk.sieve = b.sieve.clone()
+    s.disk.filtering = false
+    s.query = b.query.clone()
+    s.disk.list = b.list
+    s.disk.tiles = []
+    s.disk.rows = []
+    s.disk.sel = b.sel
+    s.disk.slide = new_slide(s.disk.slide)
+    fill_disk(mut s)
+    let tile = s.disk.tiles.find_index(|x| x.id == id) ?? std.u64.MAX
+    if !b.list && tile < s.disk.tiles.len() { s.disk.sel = tile }
+    move_disk(mut s, .Back, tile_box(s, tile), ink, [])
+    show_disk_sel(mut s)
+    true
+}
+
+fn flip_box(mut s: State, i: u64) {
+    if i >= s.disk.boxes.len() { return }
+    s.disk.box = i
+    let was = shown_tiles(s)
+    match s.disk.boxes[i].tick {
+        .Kind(k) => if s.disk.sieve.kinds.contains(k) { s.disk.sieve.kinds.retain(|x| x != k) } else { s.disk.sieve.kinds.push(k) }
+        .Size(k) => s.disk.sieve.size = if s.disk.sieve.size == k { 0 } else { k }
+        .Age(k) => s.disk.sieve.age = if s.disk.sieve.age == k { 0 } else { k }
+        .Root(r) => if s.disk.sieve.roots.contains(r) { s.disk.sieve.roots.retain(|x| x != r) } else { s.disk.sieve.roots.push(r) }
+        .Clear => s.disk.sieve = DiskSieve {}
+    }
+    let tick = s.disk.boxes[i].tick
+    sift_map(mut s, move was)
+    // A kind that nothing has any more leaves the list, so the keys follow what was ticked.
+    s.disk.box = s.disk.boxes.find_index(|b| b.tick == tick) ?? 0
+}
+
+/// Other files pass now, and the tiles go to their new places from where they were.
+fn sift_map(mut s: State, move was: Vec<MapTile>) {
+    s.disk.tiles = []
+    s.disk.rows = []
+    s.disk.sel = 0
+    s.disk.slide = new_slide(s.disk.slide)
+    fill_disk(mut s)
+    slide_disk(mut s, move was)
+}
+
+fn tick_at(mut s: State, i: u64, in_list: bool) {
+    if s.disk.step == DiskStep.Review {
+        if i >= s.disk.picks.len() || s.disk.picks[i].why.len() > 0 { return }
+        let (on, spot) = (!s.disk.picks[i].on, DiskSpot.Node(s.disk.picks[i].root, s.disk.picks[i].node))
+        s.disk.picks[i].on = on
+        // The map shows the same tick.
+        if s.disk.picks[i].node != NO_NODE && (spot_state(s, spot) == Ticked.Yes) != on { let _ = flip_spot(mut s, spot) }
+        return
+    }
+    let all = if in_list && at_disk(s) { s.disk.rows } else { s.disk.tiles }
+    if i >= all.len() { return }
+    let spot = all[i].spot
+    if spot == DiskSpot.Bin { s.note = "emptying the Trash is the last step"; return }
+    if !spot_ready(s, spot) { s.note = "still counting. Tick it when it is done"; return }
+    s.note = ""
+    if flip_spot(mut s, spot) { s.disk.chosen = true } else { s.note = if spot is .Node(r, k) { why_held(s, r, k) } else { spot_about(s, spot) } }
+}
+
+fn move_in_disk(mut s: State, dx: f32, dy: f32) {
+    if s.disk.filtering {
+        let n = s.disk.boxes.len()
+        if dy == 0.0 || n == 0 { return }
+        s.disk.box = if dy > 0.0 { (s.disk.box + 1) % n } else { (s.disk.box + n - 1) % n }
+        let l = disk_box_lay(s)
+        reveal_row(mut s.disk.box_slide, l, s.disk.box)
+        return
+    }
+    let first = s.disk.step == DiskStep.Map && at_disk(s)
+    if s.disk.step == DiskStep.Map && !(first && s.disk.list) && (first || dx != 0.0) {
+        if near_tile(map_tiles(s), s.disk.sel, dx, dy) is .Some(i) { s.disk.sel = i } else if first && dy > 0.0 && s.disk.rows.len() > 0 { s.disk.list = true; s.disk.sel = 0 }
+        show_disk_sel(mut s)
+        return
+    }
+    if dy == 0.0 { return }
+    if first && dy < 0.0 && s.disk.sel == 0 { s.disk.list = false; return }
+    let n = disk_heads(s).len()
+    if n == 0 { return }
+    s.disk.sel = if dy > 0.0 { if first { std.num.min<u64>(n - 1, s.disk.sel + 1) } else { (s.disk.sel + 1) % n } } else { (s.disk.sel + n - 1) % n }
+    show_disk_sel(mut s)
+}
+
+fn stop_disk(mut s: State) {
+    if s.disk.step == DiskStep.Going { s.disk.run.stopped = true; s.disk.halts = true; s.note = "stopping after this one"; return }
+    if !s.disk.scanning { return }
+    s.disk.asks.push(.Stop)
+    s.note = "stopped. The rest is not counted"
+    // It is still looking which folders there are, and may not begin with them after this.
+    if s.disk.roots.len() == 0 { s.disk.scanning = false; s.disk.scanned = true; s.disk.halted = true; fill_disk(mut s) }
+}
+
+fn on_disk(mut s: State, m: DiskMsg) {
+    // The map of a clean-up is there to look at. What it works through must stay as it was reviewed.
+    if s.disk.step == DiskStep.Going && m != DiskMsg.Stop { return }
+    match m {
+        .Pick(i, in_list) => {
+            if s.disk.step == DiskStep.Review { s.disk.sel = i; tick_at(mut s, i, true); return }
+            if s.disk.step == DiskStep.Ended { return }
+            if at_disk(s) { s.disk.list = in_list }
+            s.disk.sel = i
+            open_spot(mut s, i, in_list)
+        }
+        .Tick(i, in_list) => {
+            if at_disk(s) && s.disk.step == DiskStep.Map { s.disk.list = in_list }
+            s.disk.sel = i
+            tick_at(mut s, i, in_list)
+        }
+        .Switch => { s.disk.list = !s.disk.list && s.disk.rows.len() > 0; s.disk.sel = 0; show_disk_sel(mut s) }
+        .Filter => if !s.disk.scanning {
+            s.disk.filtering = !s.disk.filtering
+            s.disk.box = 0
+            s.disk.box_slide = new_slide(s.disk.box_slide)
+            fill_disk(mut s)
+        }
+        .Box(i) => flip_box(mut s, i)
+        .Review => start_review(mut s)
+        .Move => start_clear(mut s, false)
+        .Wipe => if s.disk.step == DiskStep.Review { if !s.disk.looking && going(s).len() > 0 { s.disk.step = DiskStep.Sure } } else if s.disk.step == DiskStep.Sure { start_clear(mut s, true) }
+        .Stop => stop_disk(mut s)
+        .Untick => { untick_all(mut s); if s.disk.step == DiskStep.Review { s.disk.step = DiskStep.Map; fill_disk(mut s) }; s.note = "nothing is ticked" }
+        .Crumb(i) => { while s.disk.back.len() > i { if !back_disk(mut s) { break } }; if disk_sifts(s) { s.query = ""; s.disk.sieve = DiskSieve {}; fill_disk(mut s) } }
+        .Grant => s.disk.asks_full = true
+        .Back => { let _ = escape_disk(mut s) }
+        .Again => ask_scan(mut s)
+        .Finder => if disk_chosen(s) is .Some(x) && x.spot is .Node(r, i) { s.job = Job.Reveal(node_path(s.disk.trees[r.to_u64()], i.to_u64())) }
+        .Bin => {}
+    }
+}
+
+/// esc takes back one thing at a time. False when the page has nothing left to take back.
+fn escape_disk(mut s: State) -> bool {
+    match s.disk.step {
+        .Going => return false
+        .Allow => s.disk.step = DiskStep.Map
+        .Sure => s.disk.step = DiskStep.Review
+        .Review => { s.disk.step = DiskStep.Map; s.disk.picks = []; s.disk.sel = 0; fill_disk(mut s) }
+        .Ended => {
+            s.disk.step = DiskStep.Map
+            s.disk.run = DiskRun { serial: s.disk.run.serial }
+            s.disk.sel = 0
+            // The clean-up was one of before Muỗi started, so nothing is measured yet.
+            if s.disk.roots.len() == 0 && !s.disk.scanning { enter_disk(mut s) } else { fill_disk(mut s) }
+        }
+        .Map => {
+            if s.disk.filtering { s.disk.filtering = false; return true }
+            if disk_sifts(s) {
+                let was = shown_tiles(s)
+                if s.query.len() > 0 { s.query = "" } else { s.disk.sieve = DiskSieve {} }
+                sift_map(mut s, move was)
+                return true
+            }
+            return back_disk(mut s)
+        }
+    }
+    true
+}
+
+/// Takes what belongs to the page before the rest of the panel sees it.
+fn in_disk(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.menu.open && !(msg is .Disk(_)) { return false }
+    match msg {
+        .Disk(m) => {
+            if m == DiskMsg.Bin { return act_trash(mut s, .EmptyTrash, mut cmds) }
+            s.menu = Menu {}
+            on_disk(mut s, m)
+        }
+        .Query(q) => {
+            if is_slash(q) { return false }
+            if s.disk.step != DiskStep.Map && s.disk.step != DiskStep.Review { return true }
+            if q == " " && s.query.len() == 0 { if s.disk.filtering { flip_box(mut s, s.disk.box) } else { tick_at(mut s, s.disk.sel, disk_row(s) is .Some(_)) }; return true }
+            if s.disk.step == DiskStep.Review || s.disk.scanning { return true }
+            let was = shown_tiles(s)
+            s.query = q.clone()
+            s.note = ""
+            sift_map(mut s, move was)
+        }
+        .Up => move_in_disk(mut s, 0.0, -1.0)
+        .Down => move_in_disk(mut s, 0.0, 1.0)
+        .Left => move_in_disk(mut s, -1.0, 0.0)
+        .Right => move_in_disk(mut s, 1.0, 0.0)
+        .Open => {
+            if s.disk.filtering { flip_box(mut s, s.disk.box); return true }
+            match s.disk.step {
+                .Allow => s.disk.asks_full = true
+                .Review => tick_at(mut s, s.disk.sel, true)
+                .Ended => if ends_in_bin(s) { return act_trash(mut s, .EmptyTrash, mut cmds) } else { let _ = escape_disk(mut s) }
+                .Map => {
+                    if bin_chosen(s) { return act_trash(mut s, .EmptyTrash, mut cmds) }
+                    open_spot(mut s, s.disk.sel, disk_row(s) is .Some(_))
+                }
+                .Sure | .Going => {}
+            }
+        }
+        .Erase => { if s.disk.step == DiskStep.Map { let _ = back_disk(mut s) } }
+        .Escape => if !escape_disk(mut s) { if s.disk.step == DiskStep.Going { s.done = true; return true }; return false }
+        .OpenNth(_) | .Complete => {}
+        _ => return false
+    }
+    focus_view(s, mut cmds)
+    true
+}
+
+fn wheel_disk(mut s: State, x: f32, by: f32, notched: bool) {
+    if s.disk.filtering && (!is_split(s) || x > PAD + disk_left_w(s) + SPLIT_GAP) {
+        let l = disk_box_lay(s)
+        turn(mut s.disk.box_slide, l, by, notched)
+        s.disk.box = row_in_sight(s.disk.box_slide, l, s.disk.box)
+        return
+    }
+    let l = disk_lay(s)
+    turn(mut s.disk.slide, l, by, notched)
+    if disk_row(s) is .Some(i) { s.disk.sel = row_in_sight(s.disk.slide, l, i) }
+}

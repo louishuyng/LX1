@@ -1,0 +1,256 @@
+namespace muoi
+
+test "inline controls keep the list under the keyboard until a picker answers" {
+    for compact in [true, false] {
+        for row in [SystemRow.AudioOutput, SystemRow.Volume, SystemRow.WifiNetworks] {
+            let s = nested_command(row)
+            s.taste.compact = compact
+            let (sel, scroll, height) = (s.sel, s.slide.at, win_h(s))
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Open, mut cmds)
+            let .Some(order) = next_control(s) else { assert false; return }
+            assert order.op == "open" && s.controls.page.owner.is_none()
+            assert s.sel == sel && s.slide.at == scroll && win_h(s) == height && !s.rolled
+            s.controls.next = .None
+            accept_control(mut s, ControlNews { id: order.id, op: order.op, round: order.round, items: [
+                ControlItem { title: "Studio", action: "Current" },
+                ControlItem { title: "Desk", action: "Use", token: "desk" }
+            ] }, 1)
+            assert s.controls.page.owner == .Some(row)
+            on(mut s, .Down, mut cmds)
+            on(mut s, .Open, mut cmds)
+            let .Some(pick) = next_control(s) else { assert false; return }
+            assert pick.token == "desk" && s.controls.page.sel == 1 && s.controls.page.items[1].title == "Desk"
+            s.controls.next = .None
+            accept_control(mut s, ControlNews { id: pick.id, op: pick.op, round: pick.round, value: "Desk" }, 2)
+            assert s.controls.page.owner.is_none() && s.query == "system" && s.sel == sel
+            assert s.slide.at == scroll && win_h(s) == height && !s.rolled
+        }
+    }
+}
+
+test "inline controls leave the same row focused in search and in the full system list" {
+    for compact in [true, false] {
+        for view in [View.Open, View.System] {
+            for row in [SystemRow.MuteInput, SystemRow.MuteOutput, SystemRow.DarkMode, SystemRow.HideDock, SystemRow.HideMenuBar, SystemRow.Airdrop, SystemRow.WifiPower, SystemRow.ScreenSaver, SystemRow.SleepDisplays, SystemRow.KeepAwake] {
+                let s = nested_command(row)
+                s.taste.compact = compact
+                if view == View.System {
+                    open_view(mut s, view)
+                    assert s.query == "" && visible_system_rows(s).len() > 0
+                    for i in 0..s.rows.len() {
+                        if s.rows[i].target is .Deed(k) && system_deed(DEEDS, k) == .Some(row) { select(mut s, i); break }
+                    }
+                }
+                if control_toggle(row) { s.controls.values = [ControlValue { row, label: "Off", token: "off" }] }
+                s.controls.values.push(ControlValue { row: .Volume, label: "40%" })
+                if row == SystemRow.KeepAwake { s.controls.awake = AwakeSession { began: 1, said: "Until stopped" } }
+                let w = nested_scene(mut s, field_id())
+                let (sel, scroll, height, query, rolled) = (s.sel, s.slide.at, win_h(s), s.query.clone(), s.rolled)
+                nested_key(mut s, mut w, .Enter)
+                let .Some(order) = next_control(s) else { assert false; return }
+                let op = if row == SystemRow.Airdrop { "open" } else { "apply" }
+                assert order.id == system_row_id(row) && order.op == op
+                assert control_pending(s) && !control_slow(s) && s.controls.page.owner.is_none()
+                assert w.focused() == field_id() && !s.refocus && win_h(s) == height && s.rolled == rolled
+                assert s.sel == sel && s.slide.at == scroll && s.query == query
+                s.controls.next = .None
+                nested_key(mut s, mut w, .Enter)
+                assert s.controls.round == order.round && s.controls.next.is_none()
+                let value = if row == SystemRow.KeepAwake { "Off" } else if row == SystemRow.Airdrop { "" } else { "On" }
+                accept_control(mut s, ControlNews { id: order.id, round: order.round, op: order.op, value }, 2)
+                nested_frame(s, mut w)
+                assert !control_pending(s) && s.controls.page.owner.is_none() && s.controls.awake.began == 0
+                if control_toggle(row) { assert control_value(s, row) == "On" }
+                assert s.note == "" && control_value(s, .Volume) == "40%"
+                assert w.focused() == field_id() && !s.refocus && win_h(s) == height && s.rolled == rolled
+                assert s.sel == sel && s.slide.at == scroll && s.query == query && s.view == view
+            }
+        }
+    }
+}
+
+test "inline controls discard checks before they can apply to a stale row" {
+    for leave in ["move", "type", "hide", "disable", "view"] {
+        let s = nested_command(.MuteInput)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Open, mut cmds)
+        let .Some(order) = next_control(s) else { assert false; return }
+        assert order.op == "check"
+        if leave == "move" { on(mut s, .Down, mut cmds); on(mut s, .Up, mut cmds) }
+        if leave == "type" { on(mut s, .Query("audio"), mut cmds); on(mut s, .Query("system"), mut cmds) }
+        if leave == "hide" { s.shown = false }
+        if leave == "disable" { set_system_enabled(mut s, .MuteInput, false) }
+        if leave == "view" { open_view(mut s, .System) }
+        assert next_control(s).is_none() || next_control(s) is .Some(read) && read.op == "read"
+        accept_control(mut s, ControlNews { id: order.id, round: order.round, op: "check", value: "Off" }, 1)
+        assert !control_pending(s) && s.controls.next.is_none() && s.controls.page.owner.is_none()
+        assert s.controls.values.len() == 0
+    }
+}
+
+test "inline controls delay feedback until the worker is slow" {
+    provide { ui.WindowHost } {
+        let s = nested_command(.MuteOutput)
+        s.controls.values = [ControlValue { row: .MuteOutput, label: "On" }, ControlValue { row: .Volume, label: "40%" }]
+        let (orders, news) = (std.sync.Channel.new<ControlRequest>(1), std.sync.Channel.new<ControlNews>(1))
+        let (send, reply) = (orders.sink(), news.sink())
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        assert r.next(mut s, shell, draw, on)
+        on(mut s, .Open, mut ui.Cmds.new<Msg>())
+        let _ = run_controls(mut s, mut r, send, news, 1)
+        let .Ok(order) = orders.try_recv() else { assert false; return }
+        assert run_controls(mut s, mut r, send, news, 175_000_000) <= 6
+        assert control_value(s, .MuteOutput) == "On"
+        let _ = run_controls(mut s, mut r, send, news, 200_000_000)
+        assert control_value(s, .MuteOutput) == "…" && control_hint(s, .MuteOutput) == "unmute"
+        assert control_value(s, .Volume) == "40%" && !s.refocus && s.controls.page.owner.is_none()
+        let _ = reply.try_send(ControlNews { id: order.id, op: order.op, round: order.round, value: "Off" })
+        let _ = run_controls(mut s, mut r, send, news, 210_000_000)
+        assert control_value(s, .MuteOutput) == "Off" && !control_pending(s) && !s.refocus
+        r.close()
+        send.release(); reply.release(); orders.release(); news.release()
+    }
+}
+
+test "inline controls keep the picker through refresh and reject a second choice" {
+    let s = nested_command(.WifiNetworks)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    let .Some(order) = next_control(s) else { assert false; return }
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { id: order.id, op: "open", round: order.round, items: [
+        ControlItem { title: "Studio", action: "Current" },
+        ControlItem { title: "Desk", action: "Join", token: "desk" }
+    ] }, 1)
+    on(mut s, .Down, mut cmds)
+    on(mut s, .ControlPick(s.controls.round, 2), mut cmds)
+    let .Some(refresh) = next_control(s) else { assert false; return }
+    assert refresh.op == "refresh" && control_pending(s)
+    s.controls.next = .None
+    on(mut s, .Open, mut cmds)
+    assert s.controls.page.sel == 1 && s.controls.page.items[1].title == "Desk" && s.controls.next.is_none()
+    accept_control(mut s, ControlNews { id: refresh.id, op: refresh.op, round: refresh.round, error: "No access" }, 2)
+    assert !control_pending(s) && s.controls.page.explanation == "No access"
+}
+
+test "inline controls explain fixed volume without settings" {
+    let s = nested_command(.Volume)
+    begin_control(mut s, .Volume)
+    let .Some(order) = next_control(s) else { assert false; return }
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { id: order.id, op: order.op, round: order.round, value: "Fixed volume", error: "This output has no adjustable volume." }, 1)
+    assert control_value(s, .Volume) == "Fixed volume" && s.controls.page.owner.is_none() && s.note.len() > 0
+}
+
+test "inline controls keep secured Wi-Fi selected and offer only Scan again" {
+    let s = nested_command(.WifiNetworks)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    let .Some(order) = next_control(s) else { assert false; return }
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { id: order.id, op: order.op, round: order.round, items: [
+        ControlItem { title: "Studio", detail: "Secured", action: "Current" },
+        ControlItem { title: "Office", detail: "Secured · Join from the Wi-Fi menu", action: "Secured" }
+    ] }, 1)
+    assert footer_hint(s).contains("↵ Done")
+    on(mut s, .Down, mut cmds)
+    assert footer_hint(s) == "${hint(s, ACTIONS, "actions")}esc back"
+    on(mut s, .Open, mut cmds)
+    assert s.controls.page.owner == .Some(SystemRow.WifiNetworks) && s.controls.page.sel == 1
+    let item = s.controls.page.items[1]
+    assert item.title == "Office" && item.action == "Secured" && item.detail == "Secured · Join from the Wi-Fi menu"
+    assert s.controls.page.explanation == "" && !control_pending(s) && s.controls.next.is_none()
+    on(mut s, .Menu, mut cmds)
+    let rows = menu_rows(s)
+    assert s.menu.open && rows.len() == 1 && action_text(s, rows[0].0, false) == "Scan again"
+    assert chord_of(s, rows[0].0).is_some()
+    on(mut s, .Open, mut cmds)
+    assert next_control(s) is .Some(refresh) && refresh.op == "refresh"
+}
+
+test "inline controls keep labels through typing and recheck a displayed toggle" {
+    let s = nested_command(.MuteInput)
+    open_view(mut s, .System)
+    s.controls.values = [ControlValue { row: .MuteInput, label: "On", token: "previous" }, ControlValue { row: .MuteOutput, label: "Off" }]
+    let cmds = ui.Cmds.new<Msg>()
+    for q in ["m", "mu", "mut"] {
+        on(mut s, .Query(q.clone()), mut cmds)
+        assert control_value(s, .MuteInput) == "On" && control_value(s, .MuteOutput) == "Off"
+        assert control_hint(s, .MuteInput) == "check"
+    }
+    assert next_control(s) is .Some(read) && read.op == "read"
+    for i in 0..s.rows.len() {
+        select(mut s, i)
+        if system_selected(s) == .Some(SystemRow.MuteInput) { break }
+    }
+    on(mut s, .Open, mut cmds)
+    let .Some(check) = next_control(s) else { assert false; return }
+    assert check.id == "mute-input" && check.op == "check" && check.token == ""
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { round: check.round, id: check.id, op: "check", value: "Off", token: "new-device" }, 1)
+    assert next_control(s) is .Some(apply) && apply.op == "apply" && apply.token == "new-device"
+    assert control_value(s, .MuteInput) == "Off"
+    set_system_enabled(mut s, .MuteInput, false)
+    assert !s.controls.values.any(|v| v.row == SystemRow.MuteInput)
+    assert control_value(s, .MuteOutput) == "Off"
+    rest_panel(mut s)
+    assert s.controls.values.len() == 0
+}
+
+test "inline controls keep labels when moving away during a toggle" {
+    let s = nested_command(.MuteInput)
+    s.controls.values = [ControlValue { row: .MuteInput, label: "On", token: "old" }, ControlValue { row: .Volume, label: "35%" }]
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    let .Some(old) = next_control(s) else { assert false; return }
+    assert old.op == "apply" && old.token == "old"
+    s.controls.next = .None
+    on(mut s, .Down, mut cmds)
+    assert control_value(s, .MuteInput) == "On" && control_value(s, .Volume) == "35%"
+    on(mut s, .Up, mut cmds)
+    accept_control(mut s, ControlNews { id: old.id, round: old.round, op: old.op, value: "Off" }, 2)
+    assert control_value(s, .MuteInput) == "On" && control_hint(s, .MuteInput) == "check"
+    on(mut s, .Open, mut cmds)
+    assert next_control(s) is .Some(check) && check.op == "check" && check.token == ""
+}
+
+test "inline controls open Volume on Current and retain readings after Escape or Current" {
+    for msg in [Msg.Escape, Msg.Open] {
+        let s = nested_command(.Volume)
+        let cmds = ui.Cmds.new<Msg>()
+        s.controls.values = [ControlValue { row: .Volume, label: "40%" }, ControlValue { row: .WifiPower, label: "On" }]
+        on(mut s, .Open, mut cmds)
+        s.controls.next = .None
+        let items: Vec<ControlItem> = []
+        for i in 0..10 { items.push(ControlItem { title: "${i * 10}%", action: "Use" }) }
+        items.push(ControlItem { title: "95%", action: "Current" })
+        items.push(ControlItem { title: "100%", action: "Use" })
+        accept_control(mut s, ControlNews { id: "volume", round: s.controls.round, op: "open", items, value: "95%" }, 1)
+        assert s.controls.page.sel == 10 && row_in_sight(s.controls.page.slide, control_layout(s), 10) == 10
+        on(mut s, msg.clone(), mut cmds)
+        assert s.controls.page.owner.is_none() && s.controls.next.is_none()
+        assert control_value(s, .Volume) == "95%" && control_value(s, .WifiPower) == "On"
+        assert control_hint(s, .WifiPower) == "check"
+    }
+}
+
+test "inline controls show the chosen output as soon as the worker confirms it" {
+    let s = nested_command(.AudioOutput)
+    let cmds = ui.Cmds.new<Msg>()
+    s.controls.values = [ControlValue { row: .AudioOutput, label: "Desk" }, ControlValue { row: .Volume, label: "40%" }, ControlValue { row: .MuteOutput, label: "Off", token: "old" }]
+    on(mut s, .Open, mut cmds)
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { id: "audio-output", round: s.controls.round, op: "open", value: "Desk", items: [
+        ControlItem { title: "Desk", action: "Current" }, ControlItem { title: "Studio", action: "Use", token: "studio" }
+    ] }, 1)
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert control_value(s, .AudioOutput) == "Desk"
+    s.controls.next = .None
+    accept_control(mut s, ControlNews { id: "audio-output", round: s.controls.round, op: "apply", value: "Studio" }, 2)
+    assert control_value(s, .AudioOutput) == "Studio" && control_value(s, .Volume) == "40%"
+    assert control_value(s, .MuteOutput) == "Off" && control_hint(s, .MuteOutput) == "check"
+    accept_control(mut s, ControlNews { id: "volume", round: s.controls.round, op: "read", value: "64%" }, 3)
+    assert control_value(s, .Volume) == "64%" && control_value(s, .AudioOutput) == "Studio"
+}
