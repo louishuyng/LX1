@@ -32,7 +32,7 @@ New features, improvements and fixes for Muỗi on Mac and the web.
 
   ![The System commands row is open in Features, with a switch and a shortcut on the row of each command.](docs/media/steps/system-controls-settings.webp "A command that is off releases its shortcut.")
 
-- **Storage:** Type `/storage` to see your folders as a map of the disk. The larger the tile, the more it takes, and the tiles make room for each other while Muỗi counts. Caches, build output and logs that come back by themselves start ticked. The scan starts at once and does not ask where to look: it reads your home folder first and then the rest of the disk, never what is in a file. What macOS keeps from Muỗi shows as *Not read*. A home with 4 million files took less than half a minute in our tests.
+- **Storage:** Type `/storage` to see your folders as a map of the disk. The larger the tile, the more it takes, and the tiles make room for each other while Muỗi counts. Caches, build output and logs that come back by themselves start ticked. The scan starts at once and does not ask where to look: it reads your home folder first and then the rest of the disk, never what is in a file. What macOS keeps from Muỗi shows as *Not read*. In our test on one Mac this took about 35 seconds.
 
   ![Storage shows the folders on the disk as a map with Code as the largest tile, and a list of what is safe to clear.](docs/media/steps/storage-map.webp "Open a tile with ↵ to look inside.")
 

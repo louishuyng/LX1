@@ -10,7 +10,7 @@ Muỗi starts as soon as you open Storage. It reads your whole home folder first
 
 macOS asks once each for Desktop, Documents and Downloads. The scan goes on with everything else while you decide. A folder you decline counts as *Not read*, and you can change that later in System Settings → Privacy & Security → Files and Folders.
 
-The map is full from the first moment, and its tiles make room for each other while Muỗi counts. The percentages are of what it has found so far. In our tests a home with 4 million files took less than half a minute. A slow disk takes longer. You can open, tick and clear each place as soon as it is counted, or close the panel and come back. Press <kbd>⌘.</kbd> to stop it.
+The map is full from the first moment, and its tiles make room for each other while Muỗi counts. The percentages are of what it has found so far. In our test on one Mac the home folder and the rest of the disk took about 35 seconds. A slow disk takes longer. You can open, tick and clear each place as soon as it is counted, or close the panel and come back. Press <kbd>⌘.</kbd> to stop it.
 
 What Muỗi finds outside your home folder, and in `Library` beside caches, logs and developer files, is there to look at only. It cannot be ticked.
 
