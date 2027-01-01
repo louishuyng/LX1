@@ -11,6 +11,10 @@ pub struct ControlPage {
     slide: Slide = Slide {}
     access_until: u64 = 0
     check_access: u64 = 0
+    /// The network that wants a password, and the list to go back to.
+    joins: Option<ControlItem> = .None
+    secret: str = ""
+    back: Vec<ControlItem> = []
 }
 
 pub struct ControlValue { row: SystemRow, label: str, token: str = "", settings: str = "", stale: bool = false }
@@ -61,6 +65,35 @@ fn stale_controls(mut s: State) {
 fn forget_controls(mut s: State) {
     s.controls.values = []
     dismiss_control(mut s)
+}
+
+/// Whether the page has a field for the password of a network.
+fn asks_secret(s: State) -> bool { s.controls.page.joins.is_some() && !control_pending(s) }
+
+fn ask_secret(mut s: State, item: ControlItem) {
+    let back = s.controls.page.items.clone()
+    control_page(mut s, .WifiNetworks, item.title, "", [])
+    s.controls.page.joins = .Some(item.clone())
+    s.controls.page.back = move back
+    s.refocus = true
+}
+
+/// The password goes with the one request, and the page forgets it at once.
+fn send_secret(mut s: State) {
+    let .Some(item) = s.controls.page.joins else { return }
+    if s.controls.page.secret.len() == 0 { s.controls.page.explanation = "Type the password first."; return }
+    let secret = std.mem.take(mut s.controls.page.secret)
+    s.controls.page.explanation = ""
+    ask_control(mut s, .WifiNetworks, "apply", item.token)
+    if s.controls.next is .Some(order) { let order = order.clone(); order.secret = move secret; s.controls.next = .Some(move order) }
+}
+
+/// From the password back to the networks.
+fn leave_secret(mut s: State) {
+    let items = s.controls.page.back.clone()
+    control_page(mut s, .WifiNetworks, cased(system_row_name(SystemRow.WifiNetworks)), "", items)
+    s.controls.page.deeds = [ControlItem { title: "Scan again", action: "Refresh" }]
+    s.refocus = true
 }
 
 fn dismiss_control(mut s: State) {
@@ -243,7 +276,8 @@ fn control_pick(mut s: State, i: u64) {
     if i >= n + s.controls.page.deeds.len() { return }
     let item = if i < n { s.controls.page.items[i].clone() } else { s.controls.page.deeds[i - n].clone() }
     if item.action == "Cancel" || item.action == "Current" { dismiss_control(mut s); return }
-    if item.action == "Secured" { return }
+    if item.action == "Secured" { ask_control(mut s, row, "settings", "wifi"); return }
+    if item.action == "Connect" && row == SystemRow.WifiNetworks { ask_secret(mut s, item); return }
     if item.action == "Settings" {
         if item.token == "automation" || item.token == "location" || item.token == "bluetooth-privacy" {
             start_permission(mut s, item.token, .Some(row))
@@ -267,10 +301,10 @@ fn control_result_page(mut s: State, row: SystemRow, news: ControlNews) {
     if (news.op == "open" || news.op == "refresh") && (wireless_picker(row) || row == SystemRow.EjectDisks || row == SystemRow.AudioInput || row == SystemRow.AudioOutput) {
         if news.items.len() == 0 && why.len() == 0 {
             why = match row {
-                .EjectDisks => "No eligible removable disks"
-                .WifiNetworks => "No networks nearby"
-                .BluetoothDevices => "No paired devices"
-                _ => "No audio devices"
+                .EjectDisks => "Nothing to eject. Plug in a drive, a stick or a card, then refresh."
+                .WifiNetworks => "No networks nearby. Move closer to a router, then scan again."
+                .BluetoothDevices => "No paired devices. Pair one in System Settings first, then refresh."
+                _ => "No audio devices. Connect headphones or a speaker, then refresh."
             }
         }
         deeds.push(ControlItem { title: if row == SystemRow.WifiNetworks { "Scan again" } else { "Refresh" }, action: "Refresh" })
@@ -335,6 +369,12 @@ fn accept_control(mut s: State, news: ControlNews, now: u64) {
     if news.op == "read" { return }
     s.controls.pending = PendingControl {}
     let had_page = s.controls.page.owner.is_some()
+    if s.controls.page.joins.is_some() && news.op == "apply" && news.error.len() > 0 && news.settings.len() == 0 {
+        // The field is there again, so that a wrong letter does not cost a new scan.
+        s.controls.round += 1
+        s.controls.page.explanation = news.error.clone()
+        return
+    }
     s.controls.page = ControlPage {}
     if !had_page && news.error.len() > 0 && news.settings.len() == 0 && control_readable(row) {
         s.note = news.error.clone()

@@ -51,7 +51,7 @@ Run `python3 tools/panel-trial.py --spaces` only for a manual comparison with Sp
 | Command | What it does |
 |---|---|
 | `make check` | Checks types, ownership, the rules and the proof, then runs the tests |
-| `make rules` | Only the rules: who may call whom, unused names, tests that check nothing |
+| `make rules` | Only the rules: who may call whom, where buttons may stand, unused names, tests that check nothing |
 | `make budget` | Measures the size, the speed of search and the number of tests, and stops when they are over [the budget](docs/guarding-main.md#the-budget) |
 | `make app` | Builds `build/Muoi.app` |
 | `make install` | Builds, replaces `~/Applications/Muoi.app` and opens it |

@@ -26,7 +26,11 @@ Turn off a command’s switch to hide it from the launcher. Muỗi releases the 
 
 *Wi-Fi power* works without Location access. Press <kbd>↵</kbd> to turn Wi-Fi on. To turn it off, confirm first. This can disconnect calls and remote sessions. The row says *Unavailable* when macOS does not tell Muỗi whether Wi-Fi is on.
 
-*Wi-Fi networks* asks for Location access the first time you open it. Allow access to see nearby networks. Choose a network marked *Open* and confirm to join it. A secured network you’re not connected to says *Secured* and points to the *Wi-Fi menu* of macOS. Join it there. Pressing <kbd>↵</kbd> on that row keeps it selected. Muỗi never asks for a network password.
+*Wi-Fi networks* asks for Location access the first time you open it. Allow access to see nearby networks. Choose a network marked *Open* and confirm to join it. To join a secured one, press <kbd>↵</kbd> on it, type its password and press <kbd>↵</kbd> again. Muỗi gives the password to macOS once and does not save it. If it is wrong, you can type it again. <kbd>Esc</kbd> goes back to the list.
+
+![Muỗi asks for the password of the network Paper Garden.](media/steps/system-controls-password.webp "The password shows as dots.")
+
+A network for work or school also wants a name or a certificate. There <kbd>↵</kbd> opens the Wi-Fi settings of macOS, where you can join it.
 
 ![Nearby networks with the current network marked.](media/steps/system-controls-wifi.webp "The network you are on is marked.")
 

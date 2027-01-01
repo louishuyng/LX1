@@ -30,7 +30,7 @@ FEATURES = {
     "storage": (("storage-map", "storage-inside", "storage-review"), "storage-demo", "storage"),
     "uninstall": (("uninstall-confirm", "uninstall-delete"), None, None),
     "system-commands": (("system-commands-trash", "system-commands-confirm"), None, None),
-    "system-controls": (tuple("system-controls-" + step for step in ("list", "page", "wifi", "menu", "audio", "awake", "settings")), None, None),
+    "system-controls": (tuple("system-controls-" + step for step in ("list", "page", "wifi", "menu", "password", "audio", "awake", "settings")), None, None),
     "permission-dock": (tuple("permission-" + token for token in ("location", "automation", "full-disk")), None, None),
     "settings": (("settings-index", "settings-shortcuts", "updates-check"), None, None),
     "functions-still": (("make-your-own-choose", "function-make", "function-find"), None, None),
@@ -44,7 +44,7 @@ FEATURES = {
     "first-function": ((), "first-function-demo", "first-function"),
     "ask-still": (("ask-answer",), None, None),
     "notes-float": (("notes-float",), None, None),
-    "release": (tuple("release-1-4-1-" + part for part in ("files", "functions", "empty", "update")) + ("release-1-5-0-background", "release-1-5-0-background-list", "release-1-5-0-mask", "release-1-5-0-cut-short"), None, None),
+    "release": (tuple("release-1-4-1-" + part for part in ("files", "functions", "empty", "update")) + ("release-1-5-0-background", "release-1-5-0-background-list", "release-1-5-0-mask", "release-1-5-0-cut-short", "release-1-5-1-empty", "release-1-5-1-checking"), None, None),
     "snippets-still": (("snippets-form", "snippets-find"), None, None),
 }
 

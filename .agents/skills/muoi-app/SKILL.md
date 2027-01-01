@@ -12,6 +12,7 @@ Find the closest thing that exists and follow it. A second way to draw a list, s
 |---|---|
 | A feature with a screen | `src/monitor/monitor.blood` |
 | A feature without a screen | *Force quit* in `src/panel/menu.blood` |
+| A page that asks, waits, failed or is empty | `page_says` and `draw_says` in `src/panel/stage.blood`, and its keys in the footer |
 | A choice in settings | `choice_values` and what stands around it in `src/panel/features.blood` |
 | Work on a thread of its own | `src/files/watch.blood` |
 | A file with the user's own work | `Shelf.save` in `src/notes/notes.blood` |
@@ -42,6 +43,8 @@ Find the closest thing that exists and follow it. A second way to draw a list, s
 - **A test that touches files, the clock or a process needs its services.** Wrap its body in `provide { std.sys.Host } { … }`. Pure logic needs none.
 - **`Msg` and `State` grow by accident.** A feature keeps its state in its own struct and its messages in its own enum.
 - **Work while hidden.** A feature that is off, or a panel that is hidden, does nothing and holds no shortcut.
+- **A button in a page, or a page with only a line of text.** Keys go in the footer, and the state goes in `page_says`. Add it to `STATE_PAGES` in `src/panel/footer_tests.blood`.
+- **A hint that does nothing yet.** Offer a key only while it works, and say in the footer what it waits for.
 - **Fixed sizes and colours.** Take them from `Look`, or 18 pt text and light themes break.
 - **Bytes and letters.** A Vietnamese letter takes more than one byte. Cut text with `cut`, and measure it with `columns`.
 - **The user's files.** When a file cannot be read, keep it and write beside it. Then test the file that Muỗi itself wrote, too.

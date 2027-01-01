@@ -60,7 +60,7 @@ flowchart TD
 | `access.blood` | Asking for the Accessibility permission when something needs it, and going back after |
 | `caps.blood` | Making Caps Lock a second ⌥ |
 | `sound.blood` | Which action sounds, and playing it |
-| `stage.blood` | The mascot and the words of an empty list, and the row that offers a new version |
+| `stage.blood` | The mascot and the words of an empty list and of a page that waits or asks, and the row that offers a new version |
 | `compact.blood` | When the compact bar expands to show results |
 | `mask.blood` | The Mask over the corner of the launcher: when it is there, its place, picture, sign and hop. Its window is `app/MaskWindow.m`, a child of the launcher, so macOS shows, hides and moves both at once. It is there only while the mascot is on the corner. In the search bar the same drawing is a picture of the launcher’s own window. Also the sign that stands alone when the mascot is hidden, and `load_card`, the Mask fitted whole into the cards of the theme pickers |
 | `chores.blood` | What goes on in the background, as one list that is worked out each time and never stored. Each feature with such work adds a `ChoreId` and says how to open and stop it |

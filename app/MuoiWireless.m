@@ -66,21 +66,30 @@ static NSDictionary *MuoiWiFiPower(CWInterface *wifi, BOOL apply, NSString *toke
     return @{@"value": on ? @"Off" : @"On"};
 }
 
-static NSDictionary *MuoiJoinNetwork(CWInterface *wifi, CWNetwork *network, NSTimeInterval deadline) {
+// One password opens it. A network for work or school also wants a name or a certificate, which macOS asks for.
+static BOOL MuoiTakesPassword(CWNetwork *network) {
+    CWSecurity kinds[] = {kCWSecurityWEP, kCWSecurityWPAPersonal, kCWSecurityWPAPersonalMixed, kCWSecurityWPA2Personal,
+                          kCWSecurityPersonal, kCWSecurityWPA3Personal, kCWSecurityWPA3Transition};
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) if ([network supportsSecurity:kinds[i]]) return YES;
+    return NO;
+}
+
+// macOS gets `password` once. Nothing here keeps it or writes it anywhere.
+static NSDictionary *MuoiJoinNetwork(CWInterface *wifi, CWNetwork *network, NSString *password, NSTimeInterval deadline) {
     CWConfiguration *policy = wifi.configuration;
     if (!policy) return @{@"error": @"Could not check Wi-Fi permissions. Try again."};
     if (policy.requireAdministratorForAssociation)
         return @{@"error": @"Ask an administrator to join this network.", @"settings": @"wifi"};
     if (MuoiWirelessExpired(deadline)) return MuoiWirelessTimeout();
-    if (![wifi associateToNetwork:network password:nil error:NULL])
-        return @{@"error": @"Could not join this network. Scan again and retry."};
+    if (![wifi associateToNetwork:network password:password error:NULL])
+        return @{@"error": password ? @"Could not join. Check the password and try again." : @"Could not join this network. Scan again and retry."};
     if (![wifi.ssidData isEqual:network.ssidData])
         return @{@"error": @"Could not verify the connection. Scan again to check the current network."};
     return @{@"value": @"Connected"};
 }
 
 static NSDictionary *MuoiNetworks(CWInterface *wifi, NSSet<CWNetwork *> *scan, NSString *token,
-                                   NSTimeInterval deadline) {
+                                   NSString *password, NSTimeInterval deadline) {
     NSString *current = wifi.bssid.lowercaseString;
     NSMutableArray *items = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
@@ -100,21 +109,23 @@ static NSDictionary *MuoiNetworks(CWInterface *wifi, NSSet<CWNetwork *> *scan, N
         BOOL open = [network supportsSecurity:kCWSecurityNone] &&
                     ![network supportsSecurity:kCWSecurityOWETransition] &&
                     ![network supportsSecurity:kCWSecurityOWE];
-        NSString *action = active ? @"Current" : open ? @"Join" : @"Secured";
+        BOOL keyed = !open && MuoiTakesPassword(network);
+        NSString *action = active ? @"Current" : open ? @"Join" : keyed ? @"Connect" : @"Secured";
         if (token) {
-            if (active || !open || ![token isEqual:MuoiWirelessToken(address, ssid, action)]) continue;
-            return MuoiJoinNetwork(wifi, network, deadline);
+            if (active || !(open || keyed) || ![token isEqual:MuoiWirelessToken(address, ssid, action)]) continue;
+            if (keyed != (password.length > 0)) return @{@"error": @"Type the password of this network first."};
+            return MuoiJoinNetwork(wifi, network, password, deadline);
         }
         // Prefer the current access point, then the strongest signal per name and security.
-        NSArray *group = @[ssid, @(open)];
+        NSArray *group = @[ssid, @(open), @(keyed)];
         if ([seen containsObject:group]) continue;
         [seen addObject:group];
         NSMutableDictionary *row = [@{
-            @"title": name, @"detail": open ? @"Open" : active ? @"Secured" : @"Secured · Join from the Wi-Fi menu",
+            @"title": name, @"detail": open ? @"Open" : active || keyed ? @"Secured" : @"Secured · Join in Wi-Fi settings",
             @"value": [NSString stringWithFormat:@"%ld dBm", (long)network.rssiValue],
             @"action": action
         } mutableCopy];
-        if (open || active) row[@"token"] = MuoiWirelessToken(address, ssid, action);
+        if (open || keyed || active) row[@"token"] = MuoiWirelessToken(address, ssid, action);
         if (open && !active) row[@"confirm"] = [NSString stringWithFormat:@"Join the unsecured network “%@”?", name];
         [items addObject:row];
     }
@@ -218,7 +229,11 @@ static NSDictionary *MuoiLocationError(CLAuthorizationStatus access) {
     if (!scan) return @{@"error": @"Could not scan for networks. Check Wi-Fi power and scan again."};
     access = MuoiLocationAccess(0.5);
     if (access != kCLAuthorizationStatusAuthorized) return MuoiLocationError(access);
-    return MuoiNetworks(wifi, scan, apply ? token : nil, deadline);
+    // A token has no line break, so what comes after one is the password.
+    NSRange end = [token rangeOfString:@"\n"];
+    NSString *password = apply && end.location != NSNotFound ? [token substringFromIndex:NSMaxRange(end)] : nil;
+    if (password) token = [token substringToIndex:end.location];
+    return MuoiNetworks(wifi, scan, apply ? token : nil, password, deadline);
 }
 
 + (NSDictionary *)bluetooth:(NSString *)op token:(NSString *)token
@@ -270,7 +285,8 @@ static NSDictionary *MuoiLocationError(CLAuthorizationStatus access) {
     dispatch_semaphore_t idle = wifi ? wifiIdle : bluetoothIdle;
     if (dispatch_semaphore_wait(idle, DISPATCH_TIME_NOW))
         return @{@"error": @"A request is still in progress. Try again."};
-    int seconds = read || access ? 2 : 15;
+    // Joining scans first, and a router may take its time to check a password.
+    int seconds = read || access ? 2 : apply && [command isEqual:@"wifi-networks"] ? 30 : 15;
     NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + seconds;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     __block NSDictionary *result;

@@ -143,30 +143,71 @@ test "inline controls explain fixed volume without settings" {
     assert control_value(s, .Volume) == "Fixed volume" && s.controls.page.owner.is_none() && s.note.len() > 0
 }
 
-test "inline controls keep secured Wi-Fi selected and offer only Scan again" {
+/// The list of networks as macOS gives it: one that is on, one that wants a password, one that wants more than that.
+fn networks_shown() -> State {
     let s = nested_command(.WifiNetworks)
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Open, mut cmds)
-    let .Some(order) = next_control(s) else { assert false; return }
+    let .Some(order) = next_control(s) else { assert false; return s }
     s.controls.next = .None
     accept_control(mut s, ControlNews { id: order.id, op: order.op, round: order.round, items: [
         ControlItem { title: "Studio", detail: "Secured", action: "Current" },
-        ControlItem { title: "Office", detail: "Secured · Join from the Wi-Fi menu", action: "Secured" }
+        ControlItem { title: "Office", detail: "Secured", action: "Connect", token: "office" },
+        ControlItem { title: "Campus", detail: "Secured · Join in Wi-Fi settings", action: "Secured" }
     ] }, 1)
+    s
+}
+
+test "a network that wants more than a password opens the Wi-Fi settings, and ⌘K still scans again" {
+    let s = networks_shown()
+    let cmds = ui.Cmds.new<Msg>()
     assert footer_hint(s).contains("↵ Done")
     on(mut s, .Down, mut cmds)
-    assert footer_hint(s) == "${hint(s, ACTIONS, "actions")}esc back"
-    on(mut s, .Open, mut cmds)
-    assert s.controls.page.owner == .Some(SystemRow.WifiNetworks) && s.controls.page.sel == 1
-    let item = s.controls.page.items[1]
-    assert item.title == "Office" && item.action == "Secured" && item.detail == "Secured · Join from the Wi-Fi menu"
-    assert s.controls.page.explanation == "" && !control_pending(s) && s.controls.next.is_none()
+    on(mut s, .Down, mut cmds)
+    assert footer_hint(s) == "${hint(s, ACTIONS, "actions")}↵ open Wi-Fi settings"
     on(mut s, .Menu, mut cmds)
     let rows = menu_rows(s)
-    assert s.menu.open && rows.len() == 1 && action_text(s, rows[0].0, false) == "Scan again"
-    assert chord_of(s, rows[0].0).is_some()
+    assert s.menu.open && rows.any(|r| action_text(s, r.0, false) == "Scan again" && chord_of(s, r.0).is_some())
+    on(mut s, .Escape, mut cmds)
     on(mut s, .Open, mut cmds)
-    assert next_control(s) is .Some(refresh) && refresh.op == "refresh"
+    assert next_control(s) is .Some(order) && order.op == "settings" && order.token == "wifi"
+}
+
+test "a secured network asks for its password, which leaves with one request and stays nowhere" {
+    let s = networks_shown()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Down, mut cmds)
+    assert footer_hint(s) == "${hint(s, ACTIONS, "actions")}↵ Connect"
+    on(mut s, .Open, mut cmds)
+    assert asks_secret(s) && !control_pending(s) && s.controls.next.is_none()
+    // Nothing typed is nothing to send.
+    on(mut s, .Open, mut cmds)
+    assert asks_secret(s) && s.controls.next.is_none() && s.controls.page.explanation.len() > 0
+    on(mut s, .ControlSecret("invented words"), mut cmds)
+    assert s.controls.page.secret == "invented words" && s.controls.page.explanation == ""
+    on(mut s, .Open, mut cmds)
+    let .Some(order) = next_control(s) else { assert false; return }
+    s.controls.next = .None
+    assert order.op == "apply" && order.token == "office" && order.secret == "invented words"
+    assert control_pending(s) && s.controls.page.secret == ""
+    // A wrong one comes back to the empty field, with what macOS said.
+    accept_control(mut s, ControlNews { id: order.id, op: order.op, round: order.round, error: "Could not join. Check the password and try again." }, 2)
+    assert asks_secret(s) && s.controls.page.secret == "" && s.controls.page.explanation.starts_with("Could not join")
+    on(mut s, .ControlSecret("more invented words"), mut cmds)
+    on(mut s, .Escape, mut cmds)
+    assert !asks_secret(s) && s.controls.page.secret == "" && s.controls.page.items.len() == 3
+    on(mut s, .Escape, mut cmds)
+    assert s.controls.page.owner.is_none()
+}
+
+test "a password goes when the launcher closes" {
+    let s = networks_shown()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Open, mut cmds)
+    on(mut s, .ControlSecret("invented words"), mut cmds)
+    rest_panel(mut s)
+    assert s.controls.page.secret == "" && s.controls.page.joins.is_none()
 }
 
 test "inline controls keep labels through typing and recheck a displayed toggle" {
