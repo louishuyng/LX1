@@ -45,6 +45,7 @@ FEATURES = {
     "ask-still": (("ask-answer",), None, None),
     "notes-float": (("notes-float",), None, None),
     "release": (tuple("release-1-4-1-" + part for part in ("files", "functions", "empty", "update")) + ("release-1-5-0-background", "release-1-5-0-background-list", "release-1-5-0-mask", "release-1-5-0-cut-short", "release-1-5-1-empty", "release-1-5-1-checking"), None, None),
+    "logos": (("release-1-5-1-logos",), None, None),
     "snippets-still": (("snippets-form", "snippets-find"), None, None),
 }
 
@@ -94,6 +95,8 @@ def render(raw, name, out, *, video=False):
         size = "1200x1458" if name.endswith("-s") else "1892x1492"
     if name.removesuffix("-s") in ("settings-index", "settings-shortcuts", "updates-check"):
         size = "1200x1320" if name.endswith("-s") else "1892x1440"
+    if name.removesuffix("-s") == "release-1-5-1-logos":
+        size = "1024x320" if name.endswith("-s") else "1264x380"
     get = lambda n: (raw / (name + "-" + n + ".bgra")).read_bytes()
     if name.startswith("permission-"):
         # A card is as high as its words need.
@@ -153,7 +156,7 @@ def main():
         (repo / "src").mkdir(parents=True)
         (repo / "art/punk").mkdir(parents=True)
         run(["cp", "-R", ROOT / "src", ROOT / "package.blood", ROOT / "package.lock", repo])
-        layers = [ROOT / f"art/punk/M{n}-{part}.svg" for n in range(66, 71) for part in ("body", "mask")]
+        layers = [ROOT / f"art/punk/M{n}-{part}.svg" for n in range(66, 71) for part in ("body", "mask", "app")]
         run(["cp", *layers, repo / "art/punk"])
         if feature == "extensions-demo":
             shots = repo / "extensions/blood-rush/shots"

@@ -12,6 +12,10 @@ New features, improvements and fixes for Muỗi on Mac and the web.
 
   ![Muỗi asks for the password of the network Paper Garden.](docs/media/steps/system-controls-password.webp "The password shows as dots.")
 
+- **Your mascot is the logo:** Choose a mascot in *Settings* → *Look*, and Muỗi wears its Mask as the logo in Finder, on a dark background. It stays after a restart and an update. An icon that you gave the app yourself stays as it is.
+
+  ![The five logos of Muỗi: the Masks of Blood, Bone, Amber, Swamp and Vein, each on a dark tile.](docs/media/steps/release-1-5-1-logos.webp "The logo changes with your mascot.")
+
 - **No more blank pages:** When there is nothing to show, or Muỗi waits for you or for macOS, your mascot comes up and says what is missing and what to do next.
 
   ![Eject disks has nothing to eject. The mascot says to plug in a drive, and the footer has Refresh.](docs/media/steps/release-1-5-1-empty.webp "It says what to do next.")

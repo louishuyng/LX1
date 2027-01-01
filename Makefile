@@ -77,7 +77,7 @@ check:
 .PHONY: check-system
 check-system:
 	@mkdir -p build
-	@set -e; for test in awake wireless muoi-sound muoi-desktop eject; do \
+	@set -e; for test in awake wireless muoi-sound muoi-desktop eject logo; do \
 		clang -std=c23 -fobjc-arc -Wall -Werror -framework AppKit -framework Foundation -framework CoreServices \
 			-framework CoreWLAN -framework CoreLocation -framework CoreBluetooth -framework IOBluetooth \
 			-framework CoreAudio -framework DiskArbitration -framework IOKit \
@@ -105,7 +105,7 @@ endif
 	codesign --force --options runtime $(if $(filter -,$(SIGN_AS)),,--timestamp) --sign "$(SIGN_AS)" $(APP)/Contents/PlugIns/Translate.bundle
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	cp app/AppIcon.icns $(APP)/Contents/Resources/AppIcon.icns
-	cp art/icons/M[67]?-app.png art/punk/M[67]?-body.svg art/punk/M[67]?-mask.svg $(APP)/Contents/Resources/
+	cp art/punk/M[67]?-app.svg art/punk/M[67]?-body.svg art/punk/M[67]?-mask.svg $(APP)/Contents/Resources/
 	for id in blood-rush homebrew ports; do \
 		mkdir -p "$(APP)/Contents/Resources/extensions/$$id" && \
 		cp "extensions/$$id/icon.png" "$(APP)/Contents/Resources/extensions/$$id/" || exit 1; \

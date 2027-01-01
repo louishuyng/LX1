@@ -115,6 +115,8 @@ When the languages of *Translate* are installed, Muỗi has macOS translate the 
 
 *Files* asks once where it may look: in your home folder without Desktop, Documents and Downloads, in all of it, only in folders you choose, or nowhere. A new Muỗi reads no names before you answer. If you had 1.0.0, it goes on as before until you do. For Desktop, Documents and Downloads, macOS asks you too. Muỗi reads the names and when files changed, keeps them in memory, and sends them nowhere. A folder you chose is named in macOS defaults, `dev.louishuyng.muoi`. You can change the answer in settings. *Files* never needs Full Disk Access. The one place that can use it is *Storage*: it offers it when you open the part of the disk that macOS keeps closed, and shows how large Mail, Messages, iPhone backups and the data of apps are. Muỗi does not read what is in them and clears nothing there. Everything works without it, and you can turn it off in System Settings at any time. Turning *Files* off drops every name from memory.
 
+Choosing a mascot gives the app its logo in Finder. macOS keeps it in the folder of the app, with a mark that holds the name of the drawing and the version. Choosing *Blood* removes both.
+
 Turning *Use Caps Lock as ⌥* on in settings changes one key for the whole Mac until Muỗi quits. If another app already changes keys, Muỗi leaves them alone.
 
 To make Muỗi forget what it learned, press <kbd>⌘K</kbd> and choose *Reset all rankings*. Turning *Suggestions* off stops the learning and keeps the file.

@@ -37,7 +37,7 @@ cp "$root/app/PermissionFocus.m" pkg/ui/mac/
 cp "$root/app/SplitGlow.m" pkg/ui/mac/SplitGlow.inc
 cp "$root/app/RowGlass.m" pkg/ui/mac/RowGlass.inc
 cp "$root/app/MuoiQuit.h" "$root/app/MuoiLocation.h" pkg/ui/mac/
-for module in MuoiNotify MuoiAwake MuoiWireless MuoiSound MuoiDesktop MuoiEject; do
+for module in MuoiNotify MuoiAwake MuoiWireless MuoiSound MuoiDesktop MuoiEject MuoiLogo; do
     cp "$root/app/$module.m" "pkg/ui/mac/$module.inc"
     printf '\n#include "%s.inc"\n' "$module" >> pkg/ui/mac/RowGlass.inc
 done

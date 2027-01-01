@@ -6,6 +6,8 @@ The preview of the launcher stays at the bottom as you scroll. Change the size, 
 
 Under *Colour* → *Theme*, select a mascot’s face. *Blood* uses red, *Bone* keeps a light background, *Amber* uses gold, *Swamp* uses green and *Vein* uses violet. The ring marks the current theme.
 
+The logo of Muỗi changes with the mascot too: in Finder and in the list of apps, a moment after you choose. This needs Muỗi in an *Applications* folder that your account may change. After an update it is the logo of *Blood* until the new version starts. If you gave Muỗi an icon of your own in Finder, it stays.
+
 In *Colour style*, click a tile or press <kbd>←</kbd> or <kbd>→</kbd> to change the palette for all five mascots. *Graphite* starts with neutral greys. *Espresso* gives the window a warmer tint. *Carbon* uses the darkest background and brightest accents on dark themes. Your choice also applies when you switch mascots.
 
 ![Three colour style tiles over the launcher preview.](media/steps/look-style.webp "Compare styles in the launcher preview without changing the layout.")
