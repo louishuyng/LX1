@@ -57,15 +57,18 @@ static UiPanel *panel(NSString *title, int failures) {
     return p;
 }
 
-static void drain(void) {
-    // A busy WindowServer can hold one window call for 100 ms.
-    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.5];
-    while (until.timeIntervalSinceNow > 0) {
-        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
+// Half a second at least, and then until `done`: a shared runner can take seconds for what a Mac does at once.
+static void drainUntil(BOOL (^done)(void)) {
+    NSDate *least = [NSDate dateWithTimeIntervalSinceNow:0.5];
+    NSDate *most = [NSDate dateWithTimeIntervalSinceNow:30];
+    while (least.timeIntervalSinceNow > 0 || (!done() && most.timeIntervalSinceNow > 0)) {
+        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]
             inMode:NSDefaultRunLoopMode dequeue:YES];
         if (event) [NSApp sendEvent:event];
     }
 }
+static void drain(void) { drainUntil(^{ return YES; }); }
+static void drainLoss(void) { drainUntil(^BOOL { return !muoiLoss; }); }
 
 // What macOS does to a launcher with the key. `how` says what came before. Returns how often the app heard of the loss.
 typedef enum { Nothing, Space, SpaceLongAgo, SpaceThenNote, SpaceThenHide } How;
@@ -85,7 +88,7 @@ static int lose(UiPanel *p, How how) {
         [note makeKeyWindow];
     }
     if (how == SpaceThenHide) [p orderOut:nil];
-    drain();
+    drainLoss();
     [note orderOut:nil];
     return blurs;
 }
@@ -116,28 +119,30 @@ static void checkQuestions(void) {
         MuoiRevealPanel(p, p.contentView);
         p.simulatedKey = NO;
         MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertThenReturn);
-        drain();
+        // The question comes at the fifth look, however long that takes here.
+        muoiLoss.settle = muoiLoss.deadline;
+        drainLoss();
         assert(!muoiLoss && !blurs && p.keyWindow && p.firstResponder == p.contentView);
     }
     p.simulatedKey = NO;
     MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
-    drain();
+    drainUntil(^BOOL { return muoiLoss.sawQuestion; });
     assert(muoiLoss.sawQuestion && !blurs && !p.keyWindow);
     [muoiLoss received:MuoiSwitched];
-    drain();
+    drainLoss();
     assert(!muoiLoss && blurs == 1 && !p.keyWindow);
     MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
     muoiLoss.deadline = 0;
-    drain();
+    drainLoss();
     assert(!muoiLoss && blurs == 2 && !p.keyWindow);
     MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
     MuoiRevealPanel(p, p.contentView);
-    drain();
+    drainLoss();
     assert(!muoiLoss && blurs == 2 && p.keyWindow);
     p.simulatedKey = NO;
     MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
     [p orderOut:nil];
-    drain();
+    drainLoss();
     assert(!muoiLoss && blurs == 2 && !p.visible);
 }
 #endif
@@ -203,7 +208,7 @@ int main(void) {
         launcher.simulatedKey = NO;
         __block int blurs = 0;
         MuoiPanelResigned(launcher, launcher.contentView, ^{ ++blurs; });
-        drain();
+        drainLoss();
         assert(blurs == 1 && !launcher.keyWindow);
         assert(lose(launcher, Nothing) == 1 && !launcher.keyWindow);
         assert(lose(launcher, SpaceLongAgo) == 1 && !launcher.keyWindow);
