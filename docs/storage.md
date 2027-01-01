@@ -56,7 +56,7 @@ A folder that holds something kept only in iCloud does not go as a whole, becaus
 
 ## Clear what you ticked
 
-1. Press <kbd>⌘⌫</kbd>. Muỗi looks at every item once more and lists them.
+1. Press <kbd>⌘⌫</kbd>. Muỗi lists the items and looks at every file in them once more. Until that is done, the footer says *Checking…* and nothing can go. <kbd>Esc</kbd> stops it.
 2. Untick what you want to keep.
 3. Press <kbd>⌘⌫</kbd> again to move the rest to the Trash.
 

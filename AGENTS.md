@@ -28,7 +28,17 @@ Two skills hold the steps. Read the one that fits before you start:
 
 Every list, on every screen, moves with ↑ ↓ and with the user's Down and Up keys, ⌃J and ⌃K by default. Bind them with `list_keys` and add the screen to the list navigation tests in `src/panel/list_keys_tests.blood`, `nested_keys_tests.blood` or `window_keys_tests.blood`. A question from macOS never closes the launcher or takes these keys away after it is answered.
 
-Every launcher page uses the shared `footer`, and every action that is not a list choice belongs in ⌘K with its own shortcut. Only the cleanup review and result in Storage and the confirmation in Uninstall keep their own buttons.
+Every launcher page uses the shared `footer`, and every action that is not a list choice belongs in ⌘K with its own shortcut.
+
+## Every page
+
+1. No button in the content of a launcher page. What a key does is a hint in the footer, also for a question, an error and a deletion. `make rules` stops a `button(` outside the settings, the setup and the permission card.
+2. A hint is offered only while its key does something, and a click on it does the same. If a key must wait, the footer says for what.
+3. No page is empty or only a line of text. What waits, asks, failed or has nothing to show says so in `page_says`, or in `stage_words` for a list, with the mascot beside the words. Say what is missing and what to do next.
+4. Add each new state to `STATE_PAGES` in `src/panel/footer_tests.blood`. The tests there click every hint and check that no window hides one.
+5. Look at the page as a picture, in the smallest window too, before you say it is done.
+
+[Pages that wait or ask](docs/interface.md#pages-that-wait-or-ask) has the details.
 
 ## Leave no memory behind
 

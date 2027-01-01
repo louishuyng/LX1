@@ -94,6 +94,7 @@ fn leave_disk(mut s: State) {
     s.disk.boxes = []
     s.disk.motion = DiskMotion {}
     s.disk.filtering = false
+    if s.disk.looking { s.disk.halts = true }
     if s.disk.step == DiskStep.Review || s.disk.step == DiskStep.Sure || s.disk.step == DiskStep.Allow { s.disk.step = DiskStep.Map; s.disk.picks = [] }
     if s.disk.step == DiskStep.Ended { s.disk.step = DiskStep.Map; s.disk.run = DiskRun { serial: s.disk.run.serial } }
 }
@@ -270,14 +271,15 @@ fn on_disk(mut s: State, m: DiskMsg) {
         .Box(i) => flip_box(mut s, i)
         .Review => start_review(mut s)
         .Move => start_clear(mut s, false)
-        .Wipe => if s.disk.step == DiskStep.Review { if !s.disk.looking && going(s).len() > 0 { s.disk.step = DiskStep.Sure } } else if s.disk.step == DiskStep.Sure { start_clear(mut s, true) }
+        .Wipe => if s.disk.step == DiskStep.Review { if may_clear(mut s) { s.disk.step = DiskStep.Sure } } else if s.disk.step == DiskStep.Sure { start_clear(mut s, true) }
         .Stop => stop_disk(mut s)
-        .Untick => { untick_all(mut s); if s.disk.step == DiskStep.Review { s.disk.step = DiskStep.Map; fill_disk(mut s) }; s.note = "nothing is ticked" }
+        .Untick => { untick_all(mut s); if s.disk.step == DiskStep.Review { if s.disk.looking { s.disk.halts = true }; s.disk.step = DiskStep.Map; fill_disk(mut s) }; s.note = "nothing is ticked" }
         .Crumb(i) => { while s.disk.back.len() > i { if !back_disk(mut s) { break } }; if disk_sifts(s) { s.query = ""; s.disk.sieve = DiskSieve {}; fill_disk(mut s) } }
         .Grant => s.disk.asks_full = true
         .Back => { let _ = escape_disk(mut s) }
         .Again => ask_scan(mut s)
         .Finder => if disk_chosen(s) is .Some(x) && x.spot is .Node(r, i) { s.job = Job.Reveal(node_path(s.disk.trees[r.to_u64()], i.to_u64())) }
+        .Seen(n) => if n == s.disk.questions { s.disk.unseen = false }
         .Bin => {}
     }
 }
@@ -288,7 +290,8 @@ fn escape_disk(mut s: State) -> bool {
         .Going => return false
         .Allow => s.disk.step = DiskStep.Map
         .Sure => s.disk.step = DiskStep.Review
-        .Review => { s.disk.step = DiskStep.Map; s.disk.picks = []; s.disk.sel = 0; fill_disk(mut s) }
+        // What is still being checked is for nobody now, and the next review must not wait for it.
+        .Review => { if s.disk.looking { s.disk.halts = true }; s.disk.step = DiskStep.Map; s.disk.picks = []; s.disk.sel = 0; fill_disk(mut s) }
         .Ended => {
             s.disk.step = DiskStep.Map
             s.disk.run = DiskRun { serial: s.disk.run.serial }
@@ -316,8 +319,15 @@ fn in_disk(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
     match msg {
         .Disk(m) => {
             if m == DiskMsg.Bin { return act_trash(mut s, .EmptyTrash, mut cmds) }
+            if s.disk.unseen && (m == DiskMsg.Move || m == DiskMsg.Wipe) { return true }
             s.menu = Menu {}
+            let was = s.disk.step
             on_disk(mut s, m)
+            if s.disk.step != was && (s.disk.step == DiskStep.Review || s.disk.step == DiskStep.Sure) {
+                s.disk.unseen = true
+                s.disk.questions += 1
+                cmds.after(std.time.millis(400), .Disk(.Seen(s.disk.questions)))
+            }
         }
         .Query(q) => {
             if is_slash(q) { return false }

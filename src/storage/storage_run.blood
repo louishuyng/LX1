@@ -7,6 +7,8 @@ linear struct DiskWire { asks: std.sync.Sink<DiskAsk>, news: std.sync.Channel<Di
 const HELPER_PATHS: u64 = 300
 const HELPER_BYTES: u64 = 400_000
 const DISK_LOOK_NS: u64 = 600_000_000_000
+/// How often the thread that looks hears whether the look is still wanted.
+const DISK_HEAR_NS: u64 = 30_000_000
 /// Deleting many small files takes long, and stopping in the middle leaves a part.
 const CLEAR_NS: u64 = 3_600_000_000_000
 /// How long what was measured stays when nobody looks at it: 15 minutes, for a second look, and half a day when it waits
@@ -92,6 +94,25 @@ fn looks_at(program: str, paths: Vec<str>, stop: std.tasks.CancelSource) -> (Vec
     (move looks, together)
 }
 
+/// A look that ends early when the review was left, or when a newer one was ordered. It changed nothing yet.
+fn wanted_looks(program: str, paths: Vec<str>, inbox: std.sync.Channel<DiskOrder>, quits: std.tasks.CancelSource, mut later: Vec<DiskOrder>) -> (Vec<DiskLook>, u64) needs { SystemRunner, std.tasks.Tasks } {
+    if later.any(|o| o is .Look { .. }) { return ([], 0) }
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let over = std.sync.Atomic.new(false)
+    scope {
+        let task = fork { let got = looks_at(program, paths, stop); over.store(true, .Release); got }
+        while !over.load(.Acquire) {
+            if quits.is_cancelled() || inbox.is_closed() { stop.cancel(); break }
+            if inbox.recv_timeout(DISK_HEAR_NS) is .Ok(next) {
+                if next is .Halt || next is .Look { .. } { stop.cancel() }
+                if !(next is .Halt) { later.push(next.clone()) }
+            }
+        }
+        task.join_ok()
+    }
+}
+
 const CLEAR_STATUS: Vec<str> = ["ok", "missing", "torn", "far", "gone", "denied", "blocked", "changed", "failed", "recovery"]
 
 /// What came of one of them, and the app that keeps it.
@@ -104,7 +125,7 @@ fn cleared_from(lines: Vec<str>) -> (str, str) {
 }
 
 /// The thread that looks and clears. `quits` ends a look, which changed nothing yet. What is being cleared gets to its end.
-fn clear_worker(program: str, dir: str, inbox: std.sync.Channel<DiskOrder>, out: std.sync.Sink<DiskReply>, quits: std.tasks.CancelSource) needs { SystemRunner, DiskSys, std.sys.Fs } {
+fn clear_worker(program: str, dir: str, inbox: std.sync.Channel<DiskOrder>, out: std.sync.Sink<DiskReply>, quits: std.tasks.CancelSource) needs { SystemRunner, DiskSys, std.sys.Fs, std.tasks.Tasks } {
     let stop = std.tasks.CancelSource.new()
     defer stop.close()
     let later: Vec<DiskOrder> = []
@@ -127,10 +148,13 @@ fn restore_disk(mut s: State, dir: str, now: u64) needs { std.sys.Fs } {
 
 /// A clean-up ends after the one it is at when the panel says so or Muỗi quits. What else was ordered since goes to
 /// `later`. True when Muỗi quits and an item is neither gone nor where it was, which nobody hears any more.
-fn do_order(program: str, move order: DiskOrder, inbox: std.sync.Channel<DiskOrder>, out: std.sync.Sink<DiskReply>, stop: std.tasks.CancelSource, quits: std.tasks.CancelSource, mut later: Vec<DiskOrder>) -> bool needs { SystemRunner, DiskSys } {
+fn do_order(program: str, move order: DiskOrder, inbox: std.sync.Channel<DiskOrder>, out: std.sync.Sink<DiskReply>, stop: std.tasks.CancelSource, quits: std.tasks.CancelSource, mut later: Vec<DiskOrder>) -> bool needs { SystemRunner, DiskSys, std.tasks.Tasks } {
     match move order {
         .Uses { serial, paths } => { let apps = users_of(program, paths, quits); let _ = out.send(.Uses { serial, paths, apps }) }
-        .Look { serial, paths } => { let (looks, together) = looks_at(program, paths, quits); let _ = out.send(.Looked { serial, looks, together }) }
+        .Look { serial, paths } => {
+            let (looks, together) = wanted_looks(program, paths, inbox, quits, mut later)
+            let _ = out.send(.Looked { serial, looks, together })
+        }
         .Clear { serial, wipe, paths, tokens } => {
             let (halted, lost, torn) = (false, false, false)
             for at in 0..paths.len() {
@@ -261,7 +285,7 @@ priv layer FakeHelper(said: std.sync.Sink<str>): SystemRunner {
 }
 
 /// What the helper was asked for `order`, and what the panel hears. `since`: what came in during it.
-fn helped(move order: DiskOrder, since: Vec<DiskOrder>, quits: bool) -> (str, str, u64) needs { DiskSys } {
+fn helped(move order: DiskOrder, since: Vec<DiskOrder>, quits: bool) -> (str, str, u64) needs { DiskSys, std.tasks.Tasks } {
     let (inbox, said, replies) = (std.sync.Channel.new<DiskOrder>(16), std.sync.Channel.new<str>(64), std.sync.Channel.new<DiskReply>(64))
     let (ask, say, tell) = (inbox.sink(), said.sink(), replies.sink())
     for o in since { let _ = ask.send(o.clone()) }
@@ -326,10 +350,37 @@ test "quitting ends a look at the files, and lets the one that is being cleared 
     }
 }
 
+test "a look ends when the review was left, and a newer one does not wait for it" {
+    provide { std.sys.SystemFs, DiskSys, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        for next in [DiskOrder.Halt, DiskOrder.Look { serial: 2, paths: ["/a/new"] }] {
+            let (inbox, said, replies) = (std.sync.Channel.new<DiskOrder>(16), std.sync.Channel.new<str>(64), std.sync.Channel.new<DiskReply>(64))
+            let (ask, say, tell) = (inbox.sink(), said.sink(), replies.sink())
+            let stop = std.tasks.CancelSource.new()
+            provide { SlowHelper(say) } {
+                scope {
+                    let task = fork { clear_worker("/fixture/MuoiUninstall", "", inbox, tell, stop) }
+                    let _ = ask.send(.Look { serial: 1, paths: ["/a/old"] })
+                    assert said.recv_timeout(1_000_000_000) == .Ok("began")
+                    let at = std.sys.Clock.now()
+                    let _ = ask.send(next.clone())
+                    let first = replies.recv_timeout(1_500_000_000)
+                    assert first is .Ok(.Looked { serial: 1, .. }) && std.sys.Clock.now() - at < 1_500_000_000
+                    if next is .Look { .. } { assert said.recv_timeout(1_000_000_000) == .Ok("began") }
+                    stop.cancel()
+                    ask.close()
+                    task.join_ok()
+                }
+            }
+            stop.close()
+            ask.release(); say.release(); tell.release(); inbox.release(); said.release(); replies.release()
+        }
+    }
+}
+
 fn clear_order(wipe: bool, paths: Vec<str>) -> DiskOrder { DiskOrder.Clear { serial: 1, wipe, paths: paths.clone(), tokens: paths.clone() } }
 
 test "the helper is asked for one thing at a time, and what it cannot say counts as the worst" {
-    provide { DiskSys } {
+    provide { DiskSys, std.tasks.PoolTasks } {
         assert helped(.Uses { serial: 1, paths: ["/a/ok", "/a/open"] }, [], false) == ("uses 2", "uses |Reader", 0)
         // It ended early, so each of them may be open.
         assert helped(.Uses { serial: 1, paths: ["/a/ok", "/a/killed"] }, [], false) == ("uses 2", "uses an app|an app", 0)

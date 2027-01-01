@@ -60,7 +60,7 @@ flowchart TD
 | `access.blood` | Asking for the Accessibility permission when something needs it, and going back after |
 | `caps.blood` | Making Caps Lock a second ⌥ |
 | `sound.blood` | Which action sounds, and playing it |
-| `stage.blood` | The mascot and the words of an empty list, and the row that offers a new version |
+| `stage.blood` | The mascot and the words of an empty list and of a page that waits or asks, and the row that offers a new version |
 | `compact.blood` | When the compact bar expands to show results |
 | `mask.blood` | The Mask over the corner of the launcher: when it is there, its place, picture, sign and hop. Its window is `app/MaskWindow.m`, a child of the launcher, so macOS shows, hides and moves both at once. It is there only while the mascot is on the corner. In the search bar the same drawing is a picture of the launcher’s own window. Also the sign that stands alone when the mascot is hidden, and `load_card`, the Mask fitted whole into the cards of the theme pickers |
 | `chores.blood` | What goes on in the background, as one list that is worked out each time and never stored. Each feature with such work adds a `ChoreId` and says how to open and stop it |
@@ -90,7 +90,7 @@ flowchart TD
 | `keycaps.blood`, `controls.blood` | The one look of a key and of a button, and the switches and choices of settings |
 | `prose.blood` | Drawing Markdown: the lines of an answer and the boxes around code |
 | `icons.blood`, `icon_art.blood` | The sticker of each feature in its own colours, and the signs of keys |
-| `art.blood`, `mascot.blood`, `dock_brand.blood` | Pixel art, the half figure of the mascot and the mapping from saved theme to Dock icon |
+| `art.blood`, `mascot.blood`, `dock_brand.blood` | Pixel art, the half figure of the mascot and the mapping from saved theme to mascot |
 | `mesh.blood`, `pictures.blood` | Smooth shapes as triangles, and pictures on their way to the screen |
 
 ### `text/`: text without drawing
@@ -117,6 +117,7 @@ flowchart TD
 | `own_files.blood` | The folders Muỗi keeps its own files in, which only this user can open |
 | `web.blood`, `signed.blood` | Downloads through `curl`, and what a key of the maker signed |
 | `login.blood` | Whether macOS starts Muỗi at login, and whether this start came from it |
+| `logo.blood` | The logo in Finder, set by `app/MuoiLogo.m` when the theme changes and at each start. Only an installed app gets one, so a test or a build changes nothing |
 | `notify.blood` | Notifications of macOS, sent by `app/MuoiNotify.m`. Only the app holds that class, so a test sends nothing |
 | `heard_keys.blood` | The one file that hears keys pressed in other apps, only while filling in is on. It listens and cannot hold a key back |
 
@@ -197,6 +198,7 @@ flowchart TD
 - **Muỗi starts a program with a list of arguments, never through a shell.** From macOS, each by its full path: `open`, `curl`, `trash`, `defaults`, `hidutil`, `tccutil`, `ditto`, `sw_vers`, `codesign`, `spctl`, `pkill`, `pmset` and `osascript`. Apart from those, only Muỗi itself, and the extensions and functions that the user said yes to.
 - **Muỗi's own code calls native functions only from macOS.** `package.blood` lists each in `ffi`, and an `extern service` declares it where it is used. `ui` and `ui.app`, which come with Blood, call their own. None of it uses `std.Unsafe`: `image_rgba` in `system/mac.blood` copies the pixels that AppKit drew before it reads them.
 - **An update needs two signatures.** The release file is signed with Muỗi's own key, and the app with Apple's Developer ID. Muỗi checks both, then asks Gatekeeper, and checks the app again right before the trade.
+- **The logo of a mascot lies beside what the signature seals.** macOS keeps a custom icon in the folder of the app, next to `Contents`. `codesign --strict` refuses that, so the updater leaves the word out for the app that runs. What it downloaded is always held to it. Blood has no custom icon.
 - **The old version stays until the new one runs.** Muỗi starts itself with `--trade-update`, and that process trades the two apps in one step. It puts the old one back when the new one does not say within 15 seconds that it runs.
 - **The intro waits for a plain opening and depends only on the saved `start` line `over`.** An update acknowledges readiness before waiting for the intro window or showing its greeting. A rollback shows its note before offering an unseen intro.
 - **A quit from macOS is a SIGTERM.** `answer_macos` sees to it, because the answer of pkg/ui would stop a log out.

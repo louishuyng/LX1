@@ -53,7 +53,7 @@ fn stage_words(s: State) -> Option<(str, str)> {
     let said = if shows_files(s) {
         if s.files.since is .Some(_) || letters_typed(s.query) < MIN_FILE_QUERY { return .None }
         no_file(s)
-    } else if shows_notes(s) { no_note(s) } else if s.view == View.Extensions && !holds_ext(s) { if s.query.len() == 0 { "no extensions yet. ↵ opens their folder." } else { "no extension called “${cut(s.query, 20)}”" } } else if s.view == View.Functions && !holds_fn(s) { if s.query.len() == 0 { "no functions yet. ↵ makes one." } else { "no function called “${cut(s.query, 20)}”" } } else if shows_clips(s) && s.clip.keeps || shows_links(s) && s.links.form is .None || shows_snippets(s) && s.snips.form is .None && s.snips.off == "" { "" } else { return .None }
+    } else if shows_notes(s) { no_note(s) } else if s.view == View.Extensions && !holds_ext(s) { if s.query.len() == 0 { "no extensions yet. ↵ opens their folder." } else { "no extension called “${cut(s.query, 20)}”" } } else if s.view == View.Functions && !holds_fn(s) { if s.query.len() == 0 { "no functions yet. ↵ makes one." } else { "no function called “${cut(s.query, 20)}”" } } else if shows_clips(s) && s.clip.keeps { if s.query.len() == 0 && s.clip.kind == 0 { "nothing copied yet. What you copy from now on is here." } else { "nothing like this was copied. Try fewer letters, or all kinds." } } else if shows_links(s) && s.links.form is .None { "no link like this. Try fewer letters, or all tags." } else if shows_snippets(s) && s.snips.form is .None && !s.snips.question { if s.snips.off != "" { return .Some(("snippets could not be read", s.snips.off.clone())) } else if s.query.len() == 0 { "no snippets yet. ↵ saves one that you write often." } else { "no snippet called “${cut(s.query, 20)}”. Try fewer letters." } } else if holds_ext(s) && !has_ext_page(s) { if s.query.len() == 0 { "nothing here. There is nothing to show right now." } else { "no match. Try fewer letters." } } else if shows_monitor(s) && s.monitor.readings > 0 { "no app matches. Try fewer letters, or another filter." } else { return .None }
     let parts = std.text.split_once(said, ". ") catch { std.NotFound => return .Some((said, "")) }
     .Some((parts.before.clone(), parts.after.clone()))
 }
@@ -66,7 +66,81 @@ fn stage_room(s: State) -> f32 {
     h - (if n == 0 { 0.0 } else { lay.seats[n - 1].y + lay.seats[n - 1].h }) - 12.0
 }
 
+/// What a page says that has no list: a title, and lines that wrap beside the mosquito. Its keys are in the footer.
+pub struct Says { head: str, lines: Vec<str> }
+
+/// The side of the mosquito beside a question or a state, and what it must at least have to be worth drawing.
+const SAYS_SIDE: f32 = 300.0
+const SAYS_LEAST: f32 = 90.0
+const SAYS_GAP: f32 = 22.0
+
+/// Each page that asks, waits or has nothing to show. A new one belongs here, so that the mosquito comes up for it.
+fn page_says(s: State) -> Option<Says> {
+    if s.rolled || s.dimensions.open || s.uninstall.open { return .None }
+    if s.trash.count is .Some(n) { return .Some(Says { head: "Delete ${trash_items(n)} for good?", lines: ["${if n == 1 { "It leaves" } else { "They leave" }} the Trash and this Mac. There is no undo."] }) }
+    if s.controls.page.owner is .Some(row) { return control_says(s, row) }
+    if s.access.step == AccessStep.Asking { return .Some(says_of(access_words(s))) }
+    if is_slash(s.query) { return .None }
+    if shows_disk(s) { return disk_says(s) }
+    if shows_clips(s) { return if s.clip.keeps { .None } else { .Some(Says { head: "Save what you copy?", lines: ["Muỗi can keep text, links, colours and images, so that you find them again.", "They stay on this Mac. What a password manager marks as secret is never saved."] }) } }
+    if shows_improve(s) { return if is_box(s) { .None } else { .Some(if is_connected(s) { welcome_says(s) } else { connect_says(s) }) } }
+    if shows_chat(s) { return if s.chat.connecting { .None } else if wants_account(s) { .Some(connect_says(s)) } else if s.improve.newcomer && !s.chat.claude { .Some(welcome_says(s)) } else { .None } }
+    if shows_snippets(s) { return if s.snips.question { .Some(Says { head: "Fill in snippets while you type?", lines: [FILL_ABOUT] }) } else { .None } }
+    if has_ext_page(s) { return ext_says(s) }
+    if holds_fn(s) { return fn_says(s) }
+    if shows_store(s) { return if s.rows.len() == 0 { .Some(Says { head: "No extension called “${cut(s.query, 20)}”", lines: ["Try fewer letters."] }) } else { .None } }
+    if shows_emoji(s) { return emoji_says(s) }
+    .None
+}
+
+/// The first line is the title.
+fn says_of(words: Vec<str>) -> Says { Says { head: words[0].clone(), lines: words[1..words.len()].to_vec() } }
+
+fn says_w(s: State) -> f32 { if shows_disk(s) { disk_left_w(s) } else { inner_w(s) } }
+
+/// The height of the page that says it. Storage keeps its sums over it.
+fn says_room(s: State) -> f32 { if shows_disk(s) && s.disk.step == DiskStep.Map { room(s) - disk_sum_h(s) - crumbs_h(s) } else if s.controls.page.owner.is_some() && confirms_control(s) { room(s) - control_layout(s).h } else { room(s) } }
+
+fn says_head_pt(s: State) -> f32 { std.f32.round(text_pt(s) * 1.35) }
+
+/// The points that the words take beside a mosquito of `side`. Somewhat more than they need, as a line breaks between words.
+fn says_words_w(s: State, side: f32) -> f32 {
+    let w = says_w(s) - (if side > 0.0 { side + SAYS_GAP } else { 0.0 }) - 2.0 * ROW_LEFT
+    std.num.min<f32>(w, 62.0 * text_pt(s) * 0.605)
+}
+
+fn says_words_h(s: State, x: Says, side: f32) -> f32 {
+    let (w, em) = (says_words_w(s, side), text_pt(s) * 0.605)
+    let h = wrapped(x.head, std.num.max<f32>(4.0, w / (em * 1.35)).to_u64(), 9).len().to_f32() * says_head_pt(s) * 1.4
+    for line in x.lines { h += 6.0 + if line.len() == 0 { 4.0 } else { wrapped(line, std.num.max<f32>(4.0, w / em).to_u64(), 30).len().to_f32() * line_h(s) } }
+    h
+}
+
+/// As large as the page lets it be next to all of the words, or 0 when they need the whole page.
+fn says_side(s: State, x: Says) -> f32 {
+    let h = says_room(s) - 12.0
+    let side = std.f32.round(std.num.min<f32>(SAYS_SIDE, std.num.min<f32>(says_w(s) * 0.4, h * 0.85 / STAGE_SEEN)))
+    while side >= SAYS_LEAST && says_words_h(s, x, side) > h { side -= 20.0 }
+    if side < SAYS_LEAST { 0.0 } else { side }
+}
+
+/// The page of `page_says`. The words are there at once, and the mosquito comes up beside them.
+fn draw_says(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(x) = page_says(s) else { return }
+    let (side, h) = (says_side(s, x), says_room(s))
+    let tall = std.f32.round(side * STAGE_SEEN)
+    let head = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(says_head_pt(s), HEADING_FACE) })
+    v.row("says", ui.Box { w: .Fixed(says_w(s)), h: .Fixed(h), align: .End, gap: if side > 0.0 { SAYS_GAP } else { 0.0 }, pad: ui.Insets { left: if side > 0.0 { 0.0 } else { ROW_LEFT } } }) { mut v =>
+        if side > 0.0 { rising(side, tall, s.stage.up, lk, mut v) }
+        v.col("words", ui.Box { w: .Fixed(says_words_w(s, side)), h: .Fixed(if side > 0.0 { std.num.min<f32>(h, std.num.max<f32>(tall, says_words_h(s, x, side))) } else { h }), justify: .Center, gap: 6.0 }) { mut v =>
+            v.text_box("head", cased(x.head), .Fill, .Hug, head)
+            for i in 0..x.lines.len() { if x.lines[i].len() == 0 { v.spacer("g$i", .Fixed(1.0), .Fixed(4.0)) } else { v.text_box("l$i", x.lines[i], .Fill, .Hug, lk.muted) } }
+        }
+    }
+}
+
 fn stage_side(s: State) -> f32 {
+    if page_says(s) is .Some(x) { return says_side(s, x) }
     if stage_words(s) is .Some(_) {
         let side = std.f32.round(std.num.min<f32>(STAGE_SIDE, stage_room(s) / STAGE_SEEN))
         return if side < 60.0 { 0.0 } else { side }
@@ -87,7 +161,7 @@ fn move_stage(mut s: State, now: u64) -> u64 {
     let side = if s.shown { stage_side(s) } else { 0.0 }
     if side == 0.0 { s.stage = BugStage {}; return still }
     if s.stage.since == 0 || s.stage.view != .Some(s.view) { s.stage = BugStage { view: .Some(s.view), since: now } }
-    let hold = if offers_update(s) { 0 } else { STAGE_WAIT_MS }
+    let hold = if offers_update(s) || page_says(s) is .Some(_) { 0 } else { STAGE_WAIT_MS }
     let ms = (now - std.num.min<u64>(now, s.stage.since)) / MS
     if ms < hold { return hold - ms }
     // The one beside a new version and the one in an empty list are two pictures.
@@ -99,7 +173,7 @@ fn move_stage(mut s: State, now: u64) -> u64 {
 /// The points that the open view gives the mascot.
 fn mascot_side(s: State) -> f32 {
     match s.view {
-        .Monitor => if is_slash(s.query) { s.stage.side } else { BUG_SIDE }
+        .Monitor => if is_slash(s.query) || s.rows.len() == 0 { s.stage.side } else { BUG_SIDE }
         .News => DEMO_BUG
         _ => s.stage.side
     }
@@ -126,8 +200,8 @@ fn draw_stage(s: State, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
             let cols = ((w - side - 24.0) / lk.em).to_u64()
             if head.len() == 0 || cols < 12 { return }
             v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { opacity: s.stage.up }) }) { mut v =>
-                v.text("head", cut(cased(head), cols), lk.heading)
-                if line.len() > 0 { v.text("line", cut(cased(line), cols), lk.about) }
+                v.text_box("head", cased(head), .Fill, .Hug, lk.heading)
+                if line.len() > 0 { v.text_box("line", cased(line), .Fill, .Hug, lk.about) }
             }
         }
     }

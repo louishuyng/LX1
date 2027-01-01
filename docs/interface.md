@@ -63,7 +63,7 @@ Follow these rules when you add a row, a page or a message. A reader should know
 
 Every list, including menus and pickers, takes <kbd>↑</kbd> and <kbd>↓</kbd> as well as the user's Move down and Move up shortcuts (<kbd>⌃J</kbd> and <kbd>⌃K</kbd> by default). Bind both pairs with `list_keys`. Cover each new list in the [panel](../src/panel/list_keys_tests.blood), [nested list](../src/panel/nested_keys_tests.blood) or [window](../src/panel/window_keys_tests.blood) tests. A question from macOS keeps the launcher open. After either answer, the same list has the keyboard, with the same selection and text.
 
-Use the [shared footer](../src/panel/bars.blood) on every launcher page. Keep choices in the list and put actions such as *Refresh* in <kbd>⌘K</kbd>, each with a direct shortcut. When the list is empty, also show the most useful action in the middle of the page. The only exceptions are the cleanup review and result in Storage and the confirmation in Uninstall. Keep their dedicated buttons.
+Use the [shared footer](../src/panel/bars.blood) on every launcher page. Keep choices in the list and put actions such as *Refresh* in <kbd>⌘K</kbd>, each with a direct shortcut. A page has no buttons in its content. An empty list, a question, an error and a deletion have their keys in the footer too, as [below](#pages-that-wait-or-ask).
 
 | Place | Holds |
 |---|---|
@@ -86,7 +86,7 @@ The weight and slant of a word say what it is. Take them from [`Look`](../src/lo
 
 A font without an italic shows these words upright.
 
-An empty list says what is missing in one bold line and what to do in one italic line, with the mascot beside them. Write both in [`stage_words`](../src/panel/stage.blood).
+An empty list says what is missing in one bold line and what to do in italics under it, with the mascot beside them. Write both in [`stage_words`](../src/panel/stage.blood).
 
 Put no other state at the right edge. If every row would say the same, say it once in the title or the footer, or leave it out.
 
@@ -103,6 +103,30 @@ Keep each command’s name, switch and shortcut on one line in the table. Put th
 Settings search looks through page and section names, labels, descriptions, option names and the launcher's search words. For example, `sound`, `volume` and `âm thanh` lead to the same row in General. Press ↵ to show the match without changing it.
 
 Write a shortcut with `chord_text`. When it starts with the leader key, it shows the leader's sign and one letter: `⌥V` for a leader of one key, and a mosquito coil before the V for a leader of several. In code the sign is `LEADER_SIGN`; draw text that may hold it with `signed`, which puts the picture in its place. Only the *leader key* row in settings spells the keys out.
+
+## Pages that wait or ask
+
+A page without a list still says something: it asks for a yes, waits for macOS, tells what failed or has nothing to show. Write its title and lines in [`page_says`](../src/panel/stage.blood), and draw it with `draw_says`. The mascot of the theme comes up from the footer line, as large as the words leave room for. Never show a page that is blank or has only a line of grey text.
+
+| Part | Holds |
+|---|---|
+| Title | What is asked, what is missing or what happened: *Nothing to eject*, *Delete 5 items for good?* |
+| Lines | What to do next, or what the yes changes. Two or three short sentences |
+| Footer | Every key that answers, and nothing else |
+
+For the footer of these pages:
+
+1. Put what <kbd>↵</kbd> does last, at the right, and <kbd>Esc</kbd> before it. Name what happens: *Keep them*, *Open System Settings*. Uninstall puts what removes the app first, so that a second click never lands on it.
+2. Show a hint only while its key does something. While work must end first, leave the hint out and say so in the label: *Checking…*. If someone presses the key anyway, a note says what Muỗi waits for.
+3. A click on a hint does what its key does.
+4. The second click of a fast pair must not answer a question about a deletion. Give the question a moment before it takes a yes, or put the yes where nothing was clicked.
+5. No hint that answers the page may drop out, not even at 480 × 440 pt. Shorten the words until they fit. Only *Actions*, *Settings* and *Scan again* may go, because <kbd>⌘K</kbd> has them too.
+
+A message about one app in *Uninstall* shows the icon of that app instead of the mascot.
+
+Buttons are for the [settings](settings.md), the setup and the card under System Settings, where a page has many controls at once. `make rules` stops them anywhere else.
+
+Add each new state to `STATE_PAGES` in [`footer_tests.blood`](../src/panel/footer_tests.blood). The tests click every hint in every window and check that the words and the mascot fit.
 
 ## Colours
 

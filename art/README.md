@@ -2,13 +2,13 @@
 
 The [illustration gallery](readme/gallery.md) keeps the previous feature artwork separate from the live launcher preview in the main README.
 
-The [five SVG masters](punk/) supply the mascots. Blood uses M70, Bone M66, Amber M67, Swamp M69 and Vein M68. Use the full drawing for illustrations and the textless `-app.svg` for small marks.
+The [five SVG masters](punk/) supply the mascots. Blood uses M70, Bone M66, Amber M67, Swamp M69 and Vein M68. Use the full drawing for illustrations and the textless `-app.svg`, the Mask on black, for small marks. `make.py` draws it from `-mask.svg`.
 
 Run commands from the repository root. Use scratch folders for `WORK` and `OUT`. Check the results before copying them into the repository. The `site` command also writes directly into `site/`.
 
 | Command | Makes |
 |---|---|
-| `python3 art/app-icon/make.py OUT` | Five Dock icon PNGs for `art/icons/`, Finder’s `app/AppIcon.icns`, optional ICNS exports and `icon.png` |
+| `python3 art/app-icon/make.py OUT` | Five `-app.svg` for `art/punk/` and their PNGs for `art/icons/`, Finder’s `app/AppIcon.icns`, optional ICNS exports, `icon.png` for `docs/media/` and `site-icon.png` for `site/art/icon.png` |
 | `python3 art/icons/icons.py OUT/icons.json` | Twelve icons of `src/look/icon_art.blood`, pasted in by hand |
 | `python3 art/extensions/icons.py OUT` | `extensions/*/icon.png`, and `ART_STORE` in `src/look/icon_art.blood` |
 | `python3 art/sounds/export.py OUT` | `app/sounds/*.wav` |

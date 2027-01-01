@@ -56,45 +56,56 @@ private func isMedia(_ folder: String) -> Bool {
     return mediaSigns.contains { lstat(folder + "/" + $0, &s) == 0 }
 }
 
-// What is known about files that share their space with a copy.
+// What one thing takes on the disk. `alone`: what comes back when only it goes. `copies`: how many share `id`.
+private struct Space { var size: Int64, alone: Int64, id: UInt64, copies: UInt64, linked: Bool }
+
+// `folder` and `name`: where the file is, for what macOS says about its copies.
+private func space(_ s: stat, _ folder: Int32, _ name: [CChar]) -> Space {
+    let size = Int64(s.st_blocks) * 512
+    guard s.st_mode & S_IFMT == S_IFREG else { return Space(size: size, alone: size, id: 0, copies: 1, linked: false) }
+    if s.st_nlink > 1 { return Space(size: size, alone: 0, id: s.st_ino, copies: UInt64(s.st_nlink), linked: true) }
+    guard size > 0 else { return Space(size: size, alone: size, id: 0, copies: 1, linked: false) }
+    var wants = attrlist()
+    wants.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+    wants.forkattr = UInt32(ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT)
+    // Length, then own bytes, number of the clone and how many there are, without gaps.
+    var said = [UInt8](repeating: 0, count: 64)
+    guard getattrlistat(folder, name, &wants, &said, said.count, UInt(FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED)) == 0,
+          said.withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }) >= 24 else { return Space(size: size, alone: size, id: 0, copies: 1, linked: false) }
+    let (own, id, count) = said.withUnsafeBytes {
+        ($0.loadUnaligned(fromByteOffset: 4, as: Int64.self), $0.loadUnaligned(fromByteOffset: 12, as: UInt64.self), $0.loadUnaligned(fromByteOffset: 20, as: UInt32.self))
+    }
+    return Space(size: size, alone: min(max(own, 0), size), id: id, copies: UInt64(count), linked: false)
+}
+
+// What many things take together, when some share their space.
 private struct Shared {
-    var seen: Set<UInt64> = []
     var links: [UInt64: (left: UInt64, bytes: Int64)] = [:]
-    var clones: [UInt64: (left: UInt32, bytes: Int64)] = [:]
+    var clones: [UInt64: (left: UInt64, bytes: Int64)] = [:]
     var bytes: Int64 = 0
     var free: Int64 = 0
+    // Those that share with something, which may be in a folder that is looked at apart.
+    var common: [Space] = []
 
-    // `folder` and `name`: where the file is, for what macOS says about its copies.
-    mutating func add(_ s: stat, _ folder: Int32, _ name: [CChar]) {
-        let size = Int64(s.st_blocks) * 512
-        if s.st_mode & S_IFMT == S_IFREG && s.st_nlink > 1 {
+    mutating func add(_ x: Space) {
+        if x.linked {
+            common.append(x)
             // Its space comes back when the last of its names goes.
-            if let known = links[s.st_ino] {
-                links[s.st_ino]!.left = known.left - 1
+            if let known = links[x.id] {
+                links[x.id]!.left = known.left - 1
                 if known.left == 1 { free += known.bytes }
                 return
             }
-            links[s.st_ino] = (UInt64(s.st_nlink) - 1, size)
-            bytes += size
+            links[x.id] = (x.copies - 1, x.size)
+            bytes += x.size
             return
         }
-        bytes += size
-        guard s.st_mode & S_IFMT == S_IFREG, size > 0 else { free += size; return }
-        var wants = attrlist()
-        wants.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
-        wants.forkattr = UInt32(ATTR_CMNEXT_PRIVATESIZE | ATTR_CMNEXT_CLONEID | ATTR_CMNEXT_CLONE_REFCNT)
-        // Length, then own bytes, number of the clone and how many there are, without gaps.
-        var said = [UInt8](repeating: 0, count: 64)
-        guard getattrlistat(folder, name, &wants, &said, said.count, UInt(FSOPT_NOFOLLOW | FSOPT_ATTR_CMN_EXTENDED)) == 0,
-              said.withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }) >= 24 else { free += size; return }
-        let (own, id, count) = said.withUnsafeBytes {
-            ($0.loadUnaligned(fromByteOffset: 4, as: Int64.self), $0.loadUnaligned(fromByteOffset: 12, as: UInt64.self), $0.loadUnaligned(fromByteOffset: 20, as: UInt32.self))
-        }
-        let alone = min(max(own, 0), size)
-        free += alone
-        guard count > 1, alone < size else { return }
-        let known = clones[id] ?? (count, size - alone)
-        clones[id] = (known.left - 1, known.bytes)
+        bytes += x.size
+        free += x.alone
+        guard x.copies > 1, x.alone < x.size else { return }
+        common.append(x)
+        let known = clones[x.id] ?? (x.copies, x.size - x.alone)
+        clones[x.id] = (known.left - 1, known.bytes)
         if known.left == 1 { free += known.bytes }
     }
 }
@@ -249,19 +260,37 @@ private func status(_ error: Error, _ path: String) -> String {
     }
 }
 
+// Several folders at once: reading what is in them is nearly all of the work.
 private func look(_ paths: [String]) -> String {
-    var all = Shared()
-    var lines: [String] = []
-    for path in paths {
-        var own = Shared()
-        do {
-            let item = try Item(stored: path) { s, fd, name in own.add(s, fd, name); all.add(s, fd, name) }
-            lines.append("ok\t\(item.token)\t\(own.bytes)\t\(own.free)")
-        } catch { lines.append(status(error, path) + "\t-\t0\t0") }
+    var seen = [(line: String, own: Shared)](repeating: ("", Shared()), count: paths.count)
+    seen.withUnsafeMutableBufferPointer { slots in
+        nonisolated(unsafe) let slots = slots
+        DispatchQueue.concurrentPerform(iterations: paths.count) { i in
+            var own = Shared()
+            do {
+                let item = try Item(stored: paths[i]) { s, fd, name in own.add(space(s, fd, name)) }
+                slots[i] = ("ok\t\(item.token)\t\(own.bytes)\t\(own.free)", own)
+            } catch { slots[i].line = status(error, paths[i]) + "\t-\t0\t0" }
+        }
     }
+    var all = Shared()
+    for (_, own) in seen {
+        // What shares with nothing counts as it is, and the rest once more with what it shares with.
+        all.free += own.free
+        for x in own.common { all.add(x) }
+        all.free -= alone(own)
+    }
+    var lines = seen.map(\.line)
     let used = users(paths)
     for i in paths.indices where !used[i].isEmpty && lines[i].hasPrefix("ok") { lines[i] = "busy\t-\t0\t0" }
     return (lines + ["together\t\(all.free)"]).joined(separator: "\n")
+}
+
+// What the shared ones of a folder gave back when it was looked at by itself.
+private func alone(_ own: Shared) -> Int64 {
+    var again = Shared()
+    for x in own.common { again.add(x) }
+    return again.free
 }
 
 private func clear(_ path: String, _ token: String, wiping: Bool) -> String {

@@ -2,6 +2,30 @@
 
 New features, improvements and fixes for Muỗi on Mac and the web.
 
+## 1.5.1
+
+- **Keys in one place:** Every question, result and empty page now has its keys in the footer, also in Storage and *Uninstall Application*. A click on a key there does the same as pressing it, and a key shows only while it works.
+
+  ![The review in Storage with Back, Delete and Move to Trash in the footer.](docs/media/steps/storage-review.webp "Click a key or press it.")
+
+- **Join a secured Wi-Fi network:** In *Wi-Fi networks*, press ↵ on a secured network, type its password and press ↵ again. Muỗi gives the password to macOS once and does not save it. For a network of work or school, ↵ opens the Wi-Fi settings of macOS.
+
+  ![Muỗi asks for the password of the network Paper Garden.](docs/media/steps/system-controls-password.webp "The password shows as dots.")
+
+- **Your mascot is the logo:** Choose a mascot in *Settings* → *Look*, and Muỗi wears its Mask as the logo in Finder, on a dark background. It stays after a restart and an update. An icon that you gave the app yourself stays as it is.
+
+  ![The five logos of Muỗi: the Masks of Blood, Bone, Amber, Swamp and Vein, each on a dark tile.](docs/media/steps/release-1-5-1-logos.webp "The logo changes with your mascot.")
+
+- **No more blank pages:** When there is nothing to show, or Muỗi waits for you or for macOS, your mascot comes up and says what is missing and what to do next.
+
+  ![Eject disks has nothing to eject. The mascot says to plug in a drive, and the footer has Refresh.](docs/media/steps/release-1-5-1-empty.webp "It says what to do next.")
+
+- **Storage review:** *Move to Trash* and *Delete* did nothing while Muỗi still checked your files, and nothing said so. The footer now says *Checking…* until they work. The check is faster too: for 58 folders on one Mac it took 25 seconds instead of 98. You can go back while it runs.
+
+  ![The review says that Muỗi checks 12 items, and the footer says Checking.](docs/media/steps/release-1-5-1-checking.webp "The keys come when the check is done.")
+
+- **Fixed:** The *Tab* key in the footer of *Improve Text* could not be clicked. In Storage and *Quick links* the footer offered *Open* when nothing was selected.
+
 ## 1.5.0
 
 - **In the background:** A function goes on when you leave its page or close Muỗi. After one second a row above the footer of the main list says how it goes. Press ⌘B to open it again. The row also tells about a disk scan, a clean-up and *Keep awake*. The words *Running*, *Done* and *Failed* now have the colour of your theme.

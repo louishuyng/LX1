@@ -47,7 +47,7 @@ for feature, stills, clip in (
     ("first-function", (), "first-function"),
     ("ask-still", ("ask-answer",), None),
     ("notes-float", ("notes-float",), None),
-    ("release", ("release-1-4-1-files", "release-1-4-1-functions", "release-1-4-1-empty", "release-1-4-1-update", "release-1-5-0-background", "release-1-5-0-background-list", "release-1-5-0-mask", "release-1-5-0-cut-short"), None),
+    ("release", ("release-1-4-1-files", "release-1-4-1-functions", "release-1-4-1-empty", "release-1-4-1-update", "release-1-5-0-background", "release-1-5-0-background-list", "release-1-5-0-mask", "release-1-5-0-cut-short", "release-1-5-1-empty", "release-1-5-1-checking"), None),
     ("snippets-still", ("snippets-form", "snippets-find"), None),
 ):
     OUTPUTS[feature] = {f"docs/media/steps/{name}{suffix}.webp" for name in stills for suffix in ("", "-s")}

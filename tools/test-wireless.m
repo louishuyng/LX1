@@ -7,6 +7,8 @@
 @property BOOL requireAdministratorForPower, requireAdministratorForAssociation;
 @property BOOL joined, connected, paired, silent;
 @property BOOL failWrite, skipReadback;
+// What the network wants, or nil for an open one.
+@property NSString *wanted;
 // The next answers to `powerOn`, each with whether the radio answers at all. After the last one it is itself again.
 @property NSMutableArray<NSNumber *> *moods;
 @property NSInteger writes;
@@ -33,8 +35,8 @@
     return YES;
 }
 - (BOOL)associateToNetwork:(CWNetwork *)network password:(NSString *)password error:(NSError **)error {
-    assert(!password);
-    if (self.failWrite) return NO;
+    assert(!self.wanted == !password);
+    if (self.failWrite || (self.wanted && ![self.wanted isEqual:password])) return NO;
     self.joined = YES;
     if (self.skipReadback) return YES;
     self.ssidData = network.ssidData;
@@ -55,7 +57,7 @@
 @interface TestNetwork : NSObject
 @property NSString *ssid, *bssid;
 @property NSInteger rssiValue;
-@property BOOL secure, transition, owe, ibss;
+@property BOOL secure, work, transition, owe, ibss;
 @end
 
 @implementation TestNetwork
@@ -63,7 +65,7 @@
 - (BOOL)supportsSecurity:(CWSecurity)type {
     if (self.transition && type == kCWSecurityOWETransition) return YES;
     if (self.owe && type == kCWSecurityOWE) return YES;
-    return type == (self.secure ? kCWSecurityWPA2Personal : kCWSecurityNone);
+    return type == (self.work ? kCWSecurityWPA2Enterprise : self.secure ? kCWSecurityWPA2Personal : kCWSecurityNone);
 }
 @end
 
@@ -118,8 +120,8 @@ static void errorOnly(NSDictionary *answer) {
 }
 
 static void securedRow(TestRadio *radio, NSSet *scan) {
-    NSDictionary *row = MuoiNetworks((id)radio, scan, nil, INFINITY)[@"items"][0];
-    assert([row[@"action"] isEqual:@"Secured"] && [row[@"detail"] isEqual:@"Secured · Join from the Wi-Fi menu"]);
+    NSDictionary *row = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
+    assert([row[@"action"] isEqual:@"Secured"] && [row[@"detail"] isEqual:@"Secured · Join in Wi-Fi settings"]);
     assert(!row[@"confirm"] && !row[@"settings"] && !row[@"token"]);
 }
 
@@ -182,46 +184,64 @@ int main(void) {
         ap.bssid = @"02:00:00:00:00:01";
         ap.rssiValue = -46;
         NSSet *scan = [NSSet setWithObject:ap];
-        NSDictionary *open = MuoiNetworks((id)radio, scan, nil, INFINITY)[@"items"][0];
+        NSDictionary *open = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
         assert([open[@"action"] isEqual:@"Join"] && [open[@"confirm"] length]);
         assert([open[@"title"] isEqual:ap.ssid] && [open[@"detail"] containsString:@"Open"]);
         ap.transition = YES;
         securedRow(radio, scan);
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
         ap.transition = NO;
         ap.owe = YES;
         securedRow(radio, scan);
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
         ap.owe = NO;
-        ap.secure = YES;
+        ap.work = YES;
         securedRow(radio, scan);
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], @"invented words", INFINITY));
+        ap.work = NO;
+        ap.secure = YES;
+        NSDictionary *keyed = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
+        assert([keyed[@"action"] isEqual:@"Connect"] && [keyed[@"detail"] isEqual:@"Secured"] && [keyed[@"token"] length]);
+        assert(!keyed[@"confirm"] && ![keyed[@"token"] containsString:@"\n"]);
+        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
+        // Without a password nothing is asked of the radio, and a wrong one joins nothing.
+        errorOnly(MuoiNetworks((id)radio, scan, keyed[@"token"], nil, INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, keyed[@"token"], @"", INFINITY));
+        radio.wanted = @"invented words";
+        NSDictionary *wrong = MuoiNetworks((id)radio, scan, keyed[@"token"], @"more words", INFINITY);
+        errorOnly(wrong);
+        assert([wrong[@"error"] containsString:@"password"] && !radio.joined);
+        TestRadio *home = [TestRadio new];
+        home.wanted = @"invented words";
+        assert([MuoiNetworks((id)home, scan, keyed[@"token"], @"invented words", INFINITY)[@"value"] isEqual:@"Connected"]);
+        assert(home.joined);
+        radio.wanted = nil;
         NSString *old = MuoiWirelessToken(ap.bssid, ap.ssidData, @"Open settings");
-        errorOnly(MuoiNetworks((id)radio, scan, old, INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, old, nil, INFINITY));
         ap.secure = NO;
-        errorOnly(MuoiNetworks((id)radio, scan, old, INFINITY));
-        errorOnly(MuoiNetworks((id)radio, [NSSet setWithObject:[TestNetwork new]], nil, INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, old, nil, INFINITY));
+        errorOnly(MuoiNetworks((id)radio, [NSSet setWithObject:[TestNetwork new]], nil, nil, INFINITY));
         radio.requireAdministratorForAssociation = YES;
-        policy = MuoiNetworks((id)radio, scan, open[@"token"], INFINITY);
+        policy = MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY);
         assert([policy[@"error"] containsString:@"administrator"] && [policy[@"settings"] isEqual:@"wifi"]);
         radio.requireAdministratorForAssociation = NO;
         radio.silent = YES;
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
         radio.silent = NO;
-        assert(MuoiNetworks((id)radio, scan, open[@"token"], 0)[@"error"]);
+        assert(MuoiNetworks((id)radio, scan, open[@"token"], nil, 0)[@"error"]);
         assert(!radio.joined);
         radio.failWrite = YES;
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
         radio.failWrite = NO;
         radio.skipReadback = YES;
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], INFINITY));
+        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
         radio.skipReadback = NO;
-        assert([MuoiNetworks((id)radio, scan, open[@"token"], INFINITY)[@"value"] isEqual:@"Connected"]);
+        assert([MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY)[@"value"] isEqual:@"Connected"]);
         assert(radio.joined);
-        NSDictionary *current = MuoiNetworks((id)radio, scan, nil, INFINITY)[@"items"][0];
+        NSDictionary *current = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
         assert([current[@"action"] isEqual:@"Current"] && !current[@"confirm"]);
         ap.secure = YES;
-        current = MuoiNetworks((id)radio, scan, nil, INFINITY)[@"items"][0];
+        current = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
         assert([current[@"action"] isEqual:@"Current"] && [current[@"detail"] isEqual:@"Secured"]);
         ap.secure = NO;
         TestNetwork *stronger = [TestNetwork new];
@@ -229,11 +249,11 @@ int main(void) {
         stronger.bssid = @"02:00:00:00:00:03";
         stronger.rssiValue = -30;
         NSSet *mixed = [NSSet setWithObjects:ap, stronger, [TestNetwork new], nil];
-        NSArray *rows = MuoiNetworks((id)radio, mixed, nil, INFINITY)[@"items"];
+        NSArray *rows = MuoiNetworks((id)radio, mixed, nil, nil, INFINITY)[@"items"];
         assert(rows.count == 1 && [rows[0][@"action"] isEqual:@"Current"]);
-        assert(MuoiNetworks((id)radio, mixed, open[@"token"], INFINITY)[@"error"]);
+        assert(MuoiNetworks((id)radio, mixed, open[@"token"], nil, INFINITY)[@"error"]);
         stronger.secure = YES;
-        assert([MuoiNetworks((id)radio, mixed, nil, INFINITY)[@"items"] count] == 2);
+        assert([MuoiNetworks((id)radio, mixed, nil, nil, INFINITY)[@"items"] count] == 2);
 
         radio.name = @"Headphones";
         radio.addressString = @"02-00-00-00-00-02";
