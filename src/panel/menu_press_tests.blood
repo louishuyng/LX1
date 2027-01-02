@@ -1,0 +1,137 @@
+/// Pointer feedback paints the existing control. Only a second choice confirms an action.
+namespace lx1
+
+fn draw_press_menu(s: State, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_menu(s, lk, mut v) }
+}
+
+test "a second press warning covers the row immediately and only its left inset settles" {
+    for reduced in [false, true] {
+        let s = risky_state(.ForceQuit)
+        s.reduced = reduced
+        let sh = ui.FakeShell {}
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        w.prefer(if reduced { .Reduced } else { .Full })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_menu)
+        let cmds = ui.Cmds.new<Msg>()
+        assert arm_menu(mut s, .ForceQuit, mut cmds)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_menu)
+        let items = ui.key("root").child("menuw").child("menu").child("items").child("over").child("in")
+        let arm = items.child("armw").child("arm")
+        let row = items.child("list").child("m${s.menu.sel}")
+        let .Some(r) = w.rect_of(row) else { assert false; return }
+        let .Some(edge_node) = w.slab.v.decl.find(arm) else { assert false; return }
+        let .Some(tile_node) = w.slab.v.decl.find(arm.child("tile")) else { assert false; return }
+        let .Some(words) = w.slab.v.decl.find(row.child("warning").child("l")) else { assert false; return }
+        let p = paint(s)
+        assert w.slab.v.decl.style_of(edge_node.to_u64()).bg == .Some(c(p.roles.danger))
+        assert w.slab.v.decl.style_of(tile_node.to_u64()).bg == .Some(c(blend(p.bg, p.roles.danger, 0.16)))
+        assert w.slab.v.decl.style_of(words.to_u64()).color == .Some(c(p.ink))
+        for first in [true, false] {
+            if !first {
+                w.input_with(mut s, .Tick { now_ns: 1_000_000_000u64 }, draw_press_menu, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_menu)
+            }
+            let .Some(edge) = w.rect_of(arm) else { assert false; return }
+            let .Some(tile) = w.rect_of(arm.child("tile")) else { assert false; return }
+            assert edge.x == r.x && edge.y == r.y && edge.w == r.w && edge.h == r.h
+            assert tile.x - edge.x == (if first && !reduced { 8.0 } else { 4.0 })
+            assert tile.x + tile.w == edge.x + edge.w && tile.h == r.h
+            assert s.menu.armed && w.rect_of(row.child("warning")).is_some()
+        }
+        assert !w.slab.v.springs.moving
+        leave_menu(mut s)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_press_menu)
+        assert w.rect_of(arm).is_none() && s.menu.open && !s.menu.armed
+    }
+}
+
+test "list and menu pointer ink leaves the row and keyboard selection in place on drag out" {
+    for menu in [false, true] {
+        let s = risky_state(.ForceQuit)
+        s.menu.open = menu
+        let sh = ui.FakeShell {}
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let root = ui.key("root")
+        let id = if menu {
+            root.child("menuw").child("menu").child("items").child("over").child("in").child("list").child("m1")
+        } else {
+            root.child("main").child("in").child("list").child("over").child("in").child("rows").child("a1")
+        }
+        let .Some(r) = w.rect_of(id) else { assert false; return }
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        w.input_with(mut s, .Move { x, y }, draw_panel, sent_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Down { x, y }, draw_panel, sent_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let .Some(node) = w.slab.v.decl.find(id) else { assert false; return }
+        let ink = w.slab.v.decl.style_of(node.to_u64())
+        let p = paint(s)
+        assert ink.hover_bg == .Some(c(p.hover)) && ink.pressed_bg == .Some(c(p.selection))
+        assert ink.border_w == 1.0 && ink.pressed_border == .Some(c(p.muted)) && ink.radius == 8.0
+        let .Some(down) = w.rect_of(id) else { assert false; return }
+        assert r.x == down.x && r.y == down.y && r.w == down.w && r.h == down.h
+        w.input_with(mut s, .Move { x: -1.0, y }, draw_panel, sent_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let .Some(out) = w.slab.v.decl.find(id) else { assert false; return }
+        assert w.slab.v.decl.style_of(out.to_u64()).pressed_border.is_none()
+        w.input_with(mut s, .Up { x: -1.0, y }, draw_panel, sent_on)
+        assert s.sel == 0 && s.menu.sel == 0 && s.menu.open == menu && !s.menu.armed
+    }
+}
+
+fn draw_pointer_controls(s: State, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    v.row("bar", ui.Box { w: .Fill, h: .Fill, gap: 20.0, align: .Center }) { mut v =>
+        v.row("toggle", ui.Box { style: pointer_style("toggle", lk, mut v), w: .Fixed(64.0), h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
+            v.on_click(.Escape)
+            v.row("target", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.on_click(.Escape)
+                switch("track", false, lk, mut v)
+            }
+        }
+        hint_cell(s, "hint", "⌘K actions", .Some(.Escape), lk, mut v)
+    }
+}
+
+test "switch and footer lose pressed paint when dragged off without moving their targets" {
+    let s = test_state([])
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(1024, 480.0, 80.0)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_pointer_controls)
+    for name in ["toggle", "hint"] {
+        let id = ui.key("bar").child(name)
+        let .Some(r) = w.rect_of(id) else { assert false; return }
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        w.input_with(mut s, .Move { x, y }, draw_pointer_controls, sent_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_pointer_controls)
+        w.input_with(mut s, .Down { x, y }, draw_pointer_controls, sent_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_pointer_controls)
+        let .Some(at) = w.slab.v.decl.find(id) else { assert false; return }
+        assert w.slab.v.decl.style_of(at.to_u64()).pressed_border == .Some(c(paint(s).muted))
+        let .Some(held) = w.rect_of(id) else { assert false; return }
+        assert held.x == r.x && held.y == r.y && held.w == r.w && held.h == r.h
+        if name == "toggle" {
+            assert w.slab.v.decl.style_of(at.to_u64()).inherit_hover
+            assert w.rect_of(id.child("target").child("track").child("ring").child("down")).is_some()
+        } else {
+            let caps = id.child("c")
+            for i in 0..2u64 {
+                let .Some(face) = w.slab.v.decl.find(caps.child("k$i").child("face")) else { assert false; return }
+                assert w.slab.v.decl.style_of(face.to_u64()).pressed_bg.is_some() == (i == 1)
+            }
+        }
+        w.input_with(mut s, .Move { x: -1.0, y }, draw_pointer_controls, sent_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_pointer_controls)
+        let .Some(out) = w.slab.v.decl.find(id) else { assert false; return }
+        assert w.slab.v.decl.style_of(out.to_u64()).pressed_border.is_none()
+        w.input_with(mut s, .Up { x: -1.0, y }, draw_pointer_controls, sent_on)
+    }
+}

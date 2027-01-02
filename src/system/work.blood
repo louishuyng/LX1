@@ -1,0 +1,44 @@
+/// What a worker costs. It counts for itself, and it stops when the panel says so or a limit is passed.
+namespace lx1
+
+shareable extern service WorkHost {
+    fn spent(clock: i32) -> u64 = "clock_gettime_nsec_np"
+    /// The name that `tools/rest-trial.py` reads to tell the CPU of one feature from the next.
+    fn name(text: std.ffi.CStr) -> i32 = "pthread_setname_np"
+}
+
+/// CLOCK_THREAD_CPUTIME_ID
+const THREAD_CPU: i32 = 16
+const NO_STOP: u64 = 0xffff_ffff_ffff_ffff
+
+/// Shared by the panel and one worker. `most_cpu` counts from the first job, so the panel can lower it at any time.
+pub struct WorkCost {
+    priv cpu: std.sync.Atomic<u64>
+    priv most_cpu: std.sync.Atomic<u64>
+    priv bytes: std.sync.Atomic<u64>
+    most_bytes: u64
+}
+
+pub fn new_work(most_bytes: u64) -> WorkCost {
+    WorkCost { cpu: std.sync.Atomic.new(0u64), most_cpu: std.sync.Atomic.new(NO_STOP), bytes: std.sync.Atomic.new(0u64), most_bytes }
+}
+
+/// Adds the CPU since `mark` and says what the worker holds. False when it has to drop that and end its job.
+/// Call it in every loop of a worker, and in a helper thread with a mark of its own.
+pub fn WorkCost.goes_on(w: WorkCost, mut mark: u64, held: u64) -> bool needs { WorkHost } {
+    let now = WorkHost.spent(THREAD_CPU)
+    let cpu = w.cpu.fetch_add(now - mark, std.sync.Ordering.Relaxed) + now - mark
+    mark = now
+    w.bytes.store(held, std.sync.Ordering.Relaxed)
+    cpu <= w.most_cpu.load(std.sync.Ordering.Relaxed) && held <= w.most_bytes
+}
+
+pub fn work_mark() -> u64 needs { WorkHost } { WorkHost.spent(THREAD_CPU) }
+
+/// The feature was left: what still runs may take `spare` ns more. 0 ends it at its next look.
+pub fn WorkCost.rest(w: WorkCost, spare: u64) { w.most_cpu.store(w.cpu.load(std.sync.Ordering.Relaxed) + spare, std.sync.Ordering.Relaxed) }
+
+pub fn WorkCost.wake(w: WorkCost) { w.most_cpu.store(NO_STOP, std.sync.Ordering.Relaxed) }
+
+/// CPU in ns and bytes, as the worker last said.
+pub fn WorkCost.cost(w: WorkCost) -> (u64, u64) { (w.cpu.load(std.sync.Ordering.Relaxed), w.bytes.load(std.sync.Ordering.Relaxed)) }

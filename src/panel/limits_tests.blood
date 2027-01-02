@@ -1,0 +1,144 @@
+/// Faults planted in a feature and in a worker. The launcher has to answer the next key each time.
+namespace lx1
+
+fn launcher_answers(mut s: State) {
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("sam"), mut cmds)
+    assert s.view == View.Open && s.rows.any(|r| r.target == Target.App(0))
+    on(mut s, .Query(""), mut cmds)
+}
+
+fn many_readings(n: u64) -> lx1.monitor.Event {
+    let list: Vec<lx1.monitor.Usage> = []
+    for _ in 0..n { list.push(lx1.monitor.Usage { app: 0 }) }
+    lx1.monitor.Event.Reading(move list, lx1.monitor.Totals {})
+}
+
+test "a feature over its memory ends alone, says so once and opens again" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Monitor)
+    let _ = monitor_event(mut s, many_readings(200))
+    assert !guard_open(mut s) && s.view == View.Monitor
+    let _ = monitor_event(mut s, many_readings(4 * MIB / 32 + 1))
+    assert guard_open(mut s)
+    assert s.view == View.Open && lx1.monitor.held(s.monitor) == 0
+    assert s.note == "monitor took too much memory and was closed"
+    assert !guard_open(mut s)
+    launcher_answers(mut s)
+    open_view(mut s, View.Monitor)
+    assert s.view == View.Monitor && s.note == "" && !guard_open(mut s)
+
+    open_view(mut s, View.Translate)
+    s.translate.pad.paste(std.text.from_utf8_lossy(std.bytes.Bytes.zeroed(9 * MIB).view_of()))
+    assert guard_open(mut s)
+    assert s.view == View.Open && s.note == "translate took too much memory and was closed"
+    launcher_answers(mut s)
+}
+
+/// Nothing that a person can do brings a feature to its limit.
+test "the largest real data of Monitor stays under its limit" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Monitor)
+    s.monitor = lx1.monitor.fullest()
+    let .Some((held, most)) = owned_in(s, View.Monitor) else { assert false; return }
+    assert held > most / 2 && held < most
+    assert !guard_open(mut s) && s.view == View.Monitor
+}
+
+test "the largest real data of Translate stays under its limit" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Translate)
+    for name in 0..64 { s.translate.languages.push(lx1.translate.TranslationLanguage { code: "zh-Hant", name: "Chinese, Traditional $name", native: "繁體中文", search: "zh-hant chinese, traditional $name 繁體中文" }) }
+    // The longest text, put in place of another one until undo is full, and a reply three times as long.
+    for i in 0..MOST_STEPS + 1 {
+        s.translate.pad.select_all()
+        s.translate.pad.paste(std.text.repeat(if i % 2 == 0 { "a" } else { "b" }, 16384))
+    }
+    assert s.translate.pad.text.len() == 16384 && s.translate.pad.past.len() == MOST_STEPS
+    s.translate.result = std.text.repeat("ế", 16384)
+    s.translate.copy = s.translate.result.clone()
+    // Both letters at their largest, on a display with three pixels to a point.
+    let look = lx1.translate.LetterLook { ink: 0, soft: (0, 1.0), face: "", scale: 3.0 }
+    for right in [false, true] {
+        let sample = lx1.translate.Sample { text: "Aa", pt: 88.0, h: 124.0, low: 12.0 }
+        s.letters.drawn.push(lx1.translate.DrawnLetter { right, of: .Some((sample, look.clone())), size: ui.Size { w: 240.0, h: 124.0 } })
+    }
+    let .Some((held, most)) = owned_in(s, View.Translate) else { assert false; return }
+    assert held > most / 2 && held < most
+    assert !guard_open(mut s) && s.view == View.Translate
+}
+
+test "a feature that fails while it is not open says so when it opens, and no other page does" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    halt(mut s, View.Monitor, Fault.Failed)
+    assert s.view == View.Open && s.note == ""
+    open_view(mut s, View.Translate)
+    assert s.note == ""
+    open_view(mut s, View.Monitor)
+    assert s.note == "monitor failed and was closed. Open it to try again"
+    open_view(mut s, View.Open)
+    open_view(mut s, View.Monitor)
+    assert s.note == ""
+}
+
+/// A worker as in `main`: one job after another. 0 takes memory and 1 takes CPU, both for ever. 2 answers at once.
+fn faulty_worker(work: WorkCost, jobs: std.sync.Channel<u64>, news: std.sync.Sink<Option<Fault>>) needs { WorkHost } {
+    let mark = work_mark()
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed => return }
+        let held: Vec<u64> = []
+        let ended: Option<Fault> = .None
+        while job < 2 {
+            if job == 0 { for i in 0..1000u64 { held.push(i) } }
+            if !work.goes_on(mut mark, held.len() * 8) { ended = .Some(if job == 0 { Fault.Memory } else { Fault.Work }); break }
+        }
+        held = []
+        let _ = work.goes_on(mut mark, 0)
+        let _ = news.send(move ended)
+    }
+}
+
+test "a worker that runs away stops, drops what it holds and takes the next job" {
+    provide { WorkHost, std.tasks.PoolTasks } {
+        let work = new_work(MIB)
+        let jobs = std.sync.Channel.new<u64>(1)
+        let news = std.sync.Channel.new<Option<Fault>>(1)
+        let ask = jobs.sink()
+        let tell = news.sink()
+        let s = test_state(["Sample"])
+        s.shown = true
+        scope {
+            let worker = fork { faulty_worker(work, jobs, tell) }
+            for (job, fault) in [(0u64, Fault.Memory), (1u64, Fault.Work)] {
+                work.wake()
+                let _ = ask.send(job)
+                // Leaving the feature gives the worker 2 ms more, so that the second fault ends too.
+                if job == 1 { work.rest(2_000_000) }
+                // The panel goes on while the worker runs.
+                launcher_answers(mut s)
+                let said = news.recv() catch { std.sync.ChannelClosed => .None }
+                assert said == .Some(fault)
+                assert work.cost().1 == 0
+                halt(mut s, View.Monitor, fault)
+                launcher_answers(mut s)
+            }
+            work.wake()
+            let (before, _) = work.cost()
+            let _ = ask.send(2)
+            assert (news.recv() catch { std.sync.ChannelClosed => .Some(Fault.Failed) }) is .None
+            // It rests in `recv` now, so it takes no CPU.
+            let (cpu, _) = work.cost()
+            assert cpu - before < 1_000_000
+            ask.close()
+            worker.join_ok()
+        }
+        ask.release()
+        tell.release()
+        jobs.release()
+        news.release()
+    }
+}

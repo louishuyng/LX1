@@ -1,27 +1,47 @@
 /// The plain text of a page that grows while a script prints: its lines on screen, without laying out
 /// again what already stands.
-namespace muoi
+namespace lx1.functions
 
 const MOST_FN_TEXT: u64 = 1_048_576
 const MOST_FN_ROWS: u64 = 50_000
 
 /// `rows`: where each line on screen starts and ends in `text`, for `cols`. The first `kept` of them
 /// cannot change any more; the text from `from` on is laid out again. `at`: points scrolled. `follows`:
-/// the page stays at its end.
-pub struct FnText { text: str = "", rows: Vec<(u64, u64)> = [], cols: u64 = 0, kept: u64 = 0, from: u64 = 0, stale: bool = false, slide: Slide = Slide {}, follows: bool = true }
+/// the page stays at its end. `wrong`: where each piece that came as an error starts and ends in `text`. Pieces that
+/// touch are one, so plain text is between any two, and the limit of `text` is theirs too.
+pub struct FnText { wrong: Vec<(u64, u64)> = [], text: str = "", rows: Vec<(u64, u64)> = [], cols: u64 = 0, kept: u64 = 0, from: u64 = 0, stale: bool = false, slide: lx1.Slide = lx1.Slide {}, follows: bool = true }
 
 /// A carriage return takes the unfinished line back, as in a terminal.
-fn FnText.add(mut t: FnText, more: str) {
-    let parts = std.text.split(more, "\r")
-    for i in 0..parts.len() {
-        if i > 0 {
-            let start = line_start(t.text)
-            t.text = t.text[0..start].clone()
+pub fn FnText.add(mut t: FnText, more: str, wrong: bool = false) {
+    if !more.contains("\r") { t.put(more, wrong) } else {
+        // Collapse progress updates before copying a possibly long prefix of completed lines.
+        let parts = std.text.split(more, "\r")
+        for i in 0..parts.len() {
+            if i + 1 < parts.len() && !parts[i].contains("\n") { continue }
+            if i > 0 { t.take_back() }
+            t.put(parts[i], wrong)
         }
-        t.text.push(parts[i])
     }
     t.stale = true
-    if t.text.len() > MOST_FN_TEXT + 65_536 { t.drop_to(t.text.len() - MOST_FN_TEXT) } else if t.rows.len() > MOST_FN_ROWS + 5000 { t.drop_to(t.rows[t.rows.len() - MOST_FN_ROWS].0) }
+    if t.text.len() > MOST_FN_TEXT + 65_536 { t.drop_to(t.text.len() - MOST_FN_TEXT) } else if t.rows.len() > MOST_FN_ROWS + 5000 { t.drop_to(std.num.min<u64>(t.text.len(), t.rows[t.rows.len() - MOST_FN_ROWS].0)) }
+}
+
+fn FnText.put(mut t: FnText, part: str, wrong: bool) {
+    let from = t.text.len()
+    t.text.push(part)
+    if !wrong || t.text.len() == from { return }
+    let n = t.wrong.len()
+    if n > 0 && t.wrong[n - 1].1 == from { t.wrong[n - 1].1 = t.text.len() } else { t.wrong.push((from, t.text.len())) }
+}
+
+/// Drops the unfinished line, and the errors in it.
+fn FnText.take_back(mut t: FnText) {
+    let start = line_start(t.text)
+    t.text = t.text[0..start].clone()
+    while t.wrong.len() > 0 && t.wrong[t.wrong.len() - 1].1 > start {
+        let last = t.wrong.len() - 1
+        if t.wrong[last].0 >= start { t.wrong.truncate(last) } else { t.wrong[last].1 = start }
+    }
 }
 
 fn line_start(text: str) -> u64 { 1 + (std.text.rfind(text, "\n") catch { std.NotFound => return 0 }) }
@@ -29,8 +49,11 @@ fn line_start(text: str) -> u64 { 1 + (std.text.rfind(text, "\n") catch { std.No
 /// Forgets what is before byte `at`, up to the end of its line.
 fn FnText.drop_to(mut t: FnText, at: u64) {
     let cut = std.num.min<u64>(std.text.find_byte_in(t.text, at, t.text.len(), 10) + 1, t.text.len())
-    if cut == t.text.len() { cut = at; while splits_char(t.text, cut) { cut += 1 } }
+    if cut == t.text.len() { cut = at; while lx1.splits_char(t.text, cut) { cut += 1 } }
     t.text = t.text[cut..t.text.len()].clone()
+    let wrong: Vec<(u64, u64)> = []
+    for (a, b) in t.wrong { if b > cut { wrong.push((std.num.max<u64>(a, cut) - cut, b - cut)) } }
+    t.wrong = wrong
     // The lines that stay are the same ones, unless the cut went through one of them.
     let rows: Vec<(u64, u64)> = []
     let gone: u64 = 0
@@ -39,8 +62,18 @@ fn FnText.drop_to(mut t: FnText, at: u64) {
     if t.from < cut || t.kept < gone { t.rows = []; t.kept = 0; t.from = 0 } else { t.from -= cut; t.kept -= gone }
 }
 
+/// Lets go of the lines; `lay` makes them again from the text.
+fn FnText.unlay(mut t: FnText) {
+    if t.rows.len() == 0 { return }
+    t.rows = []
+    t.cols = 0
+    t.from = 0
+    t.kept = 0
+    t.stale = true
+}
+
 /// True when the lines changed.
-fn FnText.lay(mut t: FnText, cols: u64) -> bool {
+pub fn FnText.lay(mut t: FnText, cols: u64) -> bool {
     if cols == t.cols && !t.stale { return false }
     if cols != t.cols { t.cols = cols; t.kept = 0; t.from = 0 }
     t.stale = false
@@ -60,62 +93,80 @@ fn FnText.lay(mut t: FnText, cols: u64) -> bool {
     true
 }
 
-fn FnText.row(t: FnText, i: u64) -> str { t.text[t.rows[i].0..t.rows[i].1].clone() }
+pub fn FnText.row(t: FnText, i: u64) -> str {
+    if i >= t.rows.len() { return "" }
+    let (a, b) = t.rows[i]
+    if a > b || b > t.text.len() || lx1.splits_char(t.text, a) || lx1.splits_char(t.text, b) { return "" }
+    t.text[a..b].clone()
+}
 
 /// How far back `said` looks for the start of the last line.
 const LONGEST_LOOK: u64 = 65_536
 
 /// The last line that says something, in at most `cols` columns. The main loop asks for it, so it copies no more of
 /// the text than that takes.
-fn FnText.said(t: FnText, cols: u64) -> str {
-    let end = std.text.trim_end_view(t.text).len()
-    // The page of a function that prints no line break can be one line of a megabyte.
-    let near = end - std.num.min<u64>(end, LONGEST_LOOK)
-    while splits_char(t.text, near) { near += 1 }
-    let from = near + line_start(t.text[near..end])
+pub fn FnText.said(t: FnText, cols: u64) -> str {
+    let (from, end) = t.last()
     from += end - from - std.text.trim_start_view(t.text[from..end]).len()
     // A column is at most four bytes, and one more tells `cut` that the line goes on.
     let to = std.num.min<u64>(end, from + 4 * (cols + 1))
-    while to < end && splits_char(t.text, to) { to -= 1 }
-    cut(t.text[from..to].clone(), cols)
+    while to < end && lx1.splits_char(t.text, to) { to -= 1 }
+    lx1.cut(t.text[from..to].clone(), cols)
+}
+
+/// Where the last line that says something starts and ends.
+fn FnText.last(t: FnText) -> (u64, u64) {
+    let end = std.text.trim_end_view(t.text).len()
+    // The page of a function that prints no line break can be one line of a megabyte.
+    let near = end - std.num.min<u64>(end, LONGEST_LOOK)
+    while lx1.splits_char(t.text, near) { near += 1 }
+    (near + line_start(t.text[near..end]), end)
+}
+
+/// Whether any of the text from `a` to `b` came as an error.
+fn FnText.is_wrong(t: FnText, a: u64, b: u64) -> bool {
+    let (from, to) = (0u64, t.wrong.len())
+    while from < to { let mid = (from + to) / 2; if t.wrong[mid].1 > a { to = mid } else { from = mid + 1 } }
+    from < t.wrong.len() && t.wrong[from].0 < b
 }
 
 /// The furthest the page scrolls.
 fn FnText.end(t: FnText, line: f32, h: f32) -> f32 { std.num.max<f32>(0.0, t.rows.len().to_f32() * line - h) }
 
-fn FnText.turn(mut t: FnText, by: f32, step: ScrollStep, line: f32, h: f32) {
+pub fn FnText.turn(mut t: FnText, by: f32, step: lx1.ScrollStep, line: f32, h: f32) {
     let end = t.end(line, h)
     let at = std.num.max<f32>(0.0, std.num.min<f32>(end, t.slide.at + by))
-    if step != ScrollStep.Trackpad { at = std.num.min<f32>(end, std.f32.round(at / line + (if by > 0.0 { 0.45 } else { -0.45 })) * line) }
+    if step != lx1.ScrollStep.Trackpad { at = std.num.min<f32>(end, std.f32.round(at / line + (if by > 0.0 { 0.45 } else { -0.45 })) * line) }
     t.slide.at = std.num.max<f32>(0.0, at)
-    if step != ScrollStep.Key { t.slide.turns += 1 }
+    if step != lx1.ScrollStep.Key { t.slide.turns += 1 }
     t.follows = t.slide.at >= end - 0.5
 }
 
 /// After the page grew, or the wheel rests: at its end, or on a whole pixel.
-fn FnText.rest(mut t: FnText, line: f32, h: f32) {
+pub fn FnText.rest(mut t: FnText, line: f32, h: f32) {
     let end = t.end(line, h)
     t.slide.at = if t.follows { end } else { std.num.min<f32>(end, std.f32.round(t.slide.at * 2.0) / 2.0) }
 }
 
 /// `window` for lines of one height, of which there can be many thousands.
-fn text_window(key: str, t: FnText, line: f32, h: f32, mut v: ui.View<Msg>) -> Window {
-    let at = scroll_offset("${key}_at${t.slide.run}", t.slide.at, t.slide.turns, mut v)
+fn text_window(key: str, t: FnText, line: f32, h: f32, mut v: ui.View<lx1.Msg>) -> lx1.Window {
+    let at = lx1.scroll_offset("${key}_at${t.slide.run}", t.slide.at, t.slide.turns, mut v)
     let loose = v.spring("${key}_loose${t.slide.run}_${t.slide.turns}", if (at - t.slide.at).abs() > 0.5 { 1.0 } else { 0.0 }, ui.motion.SWIFT)
     text_rows(t.rows.len(), std.num.max<f32>(0.0, at), line, h, loose)
 }
 
-fn text_rows(n: u64, at: f32, line: f32, h: f32, loose: f32) -> Window {
+fn text_rows(n: u64, at: f32, line: f32, h: f32, loose: f32) -> lx1.Window {
     let first = std.num.min<u64>((at / line + 0.01).to_u64(), if n > 0 { n - 1 } else { 0 })
     let base = first.to_f32() * line
     let shift = std.num.max<f32>(0.0, at - base)
-    let seats: Vec<Seat> = []
+    let seats: Vec<lx1.Seat> = []
     for i in first..n {
         let y = (i - first).to_f32() * line
         if seats.len() > 0 && y >= h + shift { break }
-        seats.push(Seat { i, y, head: "" })
+        seats.push(lx1.Seat { i, y, head: "" })
     }
-    Window { seats, base, shift, loose }
+    let over = if seats.len() == 0 { 0.0 } else { std.num.max<f32>(0.0, seats[seats.len() - 1].y + line - shift - h) }
+    lx1.Window { seats, base, shift, loose, over }
 }
 
 fn rows_of(t: FnText) -> Vec<str> {
@@ -161,21 +212,80 @@ test "the page follows its end until the user scrolls away from it" {
     let _ = t.lay(20)
     t.rest(10.0, 35.0)
     assert t.slide.at == 25.0 && text_rows(6, t.slide.at, 10.0, 35.0, 0.0).seats.len() == 4
-    t.turn(-10.0, ScrollStep.Wheel, 10.0, 35.0)
+    t.turn(-10.0, lx1.ScrollStep.Wheel, 10.0, 35.0)
     assert t.slide.at == 10.0 && !t.follows
     t.add("\n7")
     let _ = t.lay(20)
     t.rest(10.0, 35.0)
     assert t.slide.at == 10.0
-    t.turn(500.0, ScrollStep.Trackpad, 10.0, 35.0)
+    t.turn(500.0, lx1.ScrollStep.Trackpad, 10.0, 35.0)
     assert t.follows && t.slide.at == 35.0
 }
 
 test "the last line is cut as a whole one would be, also when it is as long as the text" {
     let long = ""
     for _ in 0..4_000 { long.push("Muỗi 😀 ") }
-    for (text, want) in [("one\n  two \n\n", "two"), ("", ""), (" \n\n", ""), ("a\n\t ${long}\n", cut(std.text.trim(long), 200)), (long.clone(), cut(std.text.trim(long), 200)), ("one", "one")] {
+    for (text, want) in [("one\n  two \n\n", "two"), ("", ""), (" \n\n", ""), ("a\n\t ${long}\n", lx1.cut(std.text.trim(long), 200)), (long.clone(), lx1.cut(std.text.trim(long), 200)), ("one", "one")] {
         assert FnText { text: text.clone() }.said(200) == want
     }
-    assert FnText { text: "x\nMuỗi 😀😀" }.said(7) == cut("Muỗi 😀😀", 7)
+    assert FnText { text: "x\nMuỗi 😀😀" }.said(7) == lx1.cut("Muỗi 😀😀", 7)
+}
+
+test "the lines that came as an error keep their place when lines go back or the start is dropped" {
+    let t = FnText {}
+    t.add("one\ntwo\n")
+    t.add("bad\n", true)
+    t.add("more", true)
+    t.add(" words\n")
+    assert t.wrong == [(8u64, 16u64)] && t.is_wrong(8, 11) && t.is_wrong(12, 22) && !t.is_wrong(4, 7) && !t.is_wrong(17, 20)
+    t.add("10%", true)
+    t.add("\rdone")
+    assert t.wrong == [(8u64, 16u64)] && t.text.ends_with("words\ndone") && t.last() == (23u64, 27u64)
+    t.drop_to(4)
+    assert t.text.starts_with("bad") && t.wrong == [(0u64, 8u64)]
+}
+
+/// What `add` has to match: every carriage return is done on its own.
+fn add_in_steps(mut t: FnText, more: str, wrong: bool) {
+    let parts = std.text.split(more, "\r")
+    for i in 0..parts.len() {
+        if i > 0 {
+            let start = line_start(t.text)
+            t.text = t.text[0..start].clone()
+            while t.wrong.len() > 0 && t.wrong[t.wrong.len() - 1].1 > start {
+                let last = t.wrong.len() - 1
+                if t.wrong[last].0 >= start { t.wrong.truncate(last) } else { t.wrong[last].1 = start }
+            }
+        }
+        let from = t.text.len()
+        t.text.push(parts[i])
+        if !wrong || t.text.len() == from { continue }
+        let n = t.wrong.len()
+        if n > 0 && t.wrong[n - 1].1 == from { t.wrong[n - 1].1 = t.text.len() } else { t.wrong.push((from, t.text.len())) }
+    }
+}
+
+test "progress that is dropped before it is copied leaves the same text and the same errors" {
+    let t = FnText {}
+    t.add("go\n")
+    t.add("10%\r20%\rbad\n30%", true)
+    t.add("\rend")
+    assert t.text == "go\nbad\nend" && t.wrong == [(3u64, 7u64)]
+    // Every three of these after each other, each as plain output and as an error.
+    let pieces: Vec<str> = ["", "one\n", "10%", "\r20%", "30%\r", "a\nb\rc\rd", "\r", "5%\r6%\r7%", "x\n\ry\n"]
+    let ways = pieces.len() * 2
+    for n in 0..ways * ways * ways {
+        let got = FnText {}
+        let want = FnText {}
+        let rest = n
+        for _ in 0..3u64 {
+            let way = rest % ways
+            rest = rest / ways
+            got.add(pieces[way / 2], way % 2 == 1)
+            add_in_steps(mut want, pieces[way / 2], way % 2 == 1)
+            assert got.text == want.text && got.wrong == want.wrong
+        }
+        // Each has text in it and plain text before the next, which is what keeps the list short.
+        for i in 0..got.wrong.len() { assert got.wrong[i].0 < got.wrong[i].1 && (i == 0 || got.wrong[i - 1].1 < got.wrong[i].0) }
+    }
 }

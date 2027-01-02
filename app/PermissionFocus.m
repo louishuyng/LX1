@@ -1,39 +1,39 @@
 // Resolve a native key loss before the host turns it into a blur, for every launcher page.
-typedef enum { MuoiNoQuestion, MuoiQuestion, MuoiSwitched } MuoiFront;
+typedef enum { LX1NoQuestion, LX1Question, LX1Switched } LX1Front;
 
-static NSArray *MuoiAgents(void) {
+static NSArray *LX1Agents(void) {
     return @[@"com.apple.UserNotificationCenter", @"com.apple.CoreLocationAgent",
         @"com.apple.accessibility.universalAccessAuthWarn", @"com.apple.SecurityAgent"];
 }
 
-static BOOL MuoiQuestionAgent(NSString *identifier, NSString *path) {
-    return identifier && [MuoiAgents() containsObject:identifier] && [path hasPrefix:@"/System/Library/"];
+static BOOL LX1QuestionAgent(NSString *identifier, NSString *path) {
+    return identifier && [LX1Agents() containsObject:identifier] && [path hasPrefix:@"/System/Library/"];
 }
 
 // A nonactivating launcher can lose the key without changing the frontmost app.
 // Never use window titles, which may contain private text and are often unavailable.
-static MuoiFront MuoiReadFront(pid_t previous) {
+static LX1Front LX1ReadFront(pid_t previous) {
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     NSRunningApplication *front = workspace.frontmostApplication;
-    if (MuoiQuestionAgent(front.bundleIdentifier, front.bundleURL.path)) return MuoiQuestion;
-    if (front && front.processIdentifier != previous && front.processIdentifier != getpid()) return MuoiSwitched;
+    if (LX1QuestionAgent(front.bundleIdentifier, front.bundleURL.path)) return LX1Question;
+    if (front && front.processIdentifier != previous && front.processIdentifier != getpid()) return LX1Switched;
     NSMutableSet *agents = [NSMutableSet set];
-    for (NSString *identifier in MuoiAgents()) {
+    for (NSString *identifier in LX1Agents()) {
         for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier]) {
-            if (MuoiQuestionAgent(identifier, app.bundleURL.path)) [agents addObject:@(app.processIdentifier)];
+            if (LX1QuestionAgent(identifier, app.bundleURL.path)) [agents addObject:@(app.processIdentifier)];
         }
     }
-    if (!agents.count) return MuoiNoQuestion;
+    if (!agents.count) return LX1NoQuestion;
     NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
     for (NSDictionary *window in windows) {
         if ([agents containsObject:window[(__bridge id)kCGWindowOwnerPID]] &&
-            [window[(__bridge id)kCGWindowAlpha] doubleValue] > 0) return MuoiQuestion;
+            [window[(__bridge id)kCGWindowAlpha] doubleValue] > 0) return LX1Question;
     }
-    return MuoiNoQuestion;
+    return LX1NoQuestion;
 }
 
-@interface MuoiKeyLoss : NSObject
+@interface LX1KeyLoss : NSObject
 @property (weak) NSWindow *panel;
 @property (weak) NSView *view;
 @property (copy) void (^blur)(void);
@@ -43,21 +43,21 @@ static MuoiFront MuoiReadFront(pid_t previous) {
 @property BOOL sawQuestion;
 @property CFTimeInterval settle;
 @property BOOL space;
-@property MuoiFront (*readFront)(pid_t);
-- (void)received:(MuoiFront)answer;
+@property LX1Front (*readFront)(pid_t);
+- (void)received:(LX1Front)answer;
 @end
 
 // Only the most recent loss may return the key. All state except the snapshot lives on the main queue.
-static MuoiKeyLoss *muoiLoss;
-static pid_t muoiPrevious;
+static LX1KeyLoss *lx1Loss;
+static pid_t lx1Previous;
 
-@implementation MuoiKeyLoss
+@implementation LX1KeyLoss
 - (void)dealloc { [_timeout invalidate]; }
 
 - (BOOL)pending {
-    if (muoiLoss != self) return NO;
+    if (lx1Loss != self) return NO;
     if (!self.panel.visible || self.view.window != self.panel || self.panel.keyWindow) {
-        muoiLoss = nil;
+        lx1Loss = nil;
         return NO;
     }
     return YES;
@@ -68,7 +68,7 @@ static pid_t muoiPrevious;
     NSWindow *panel = self.panel;
     NSView *view = self.view;
     void (^blur)(void) = self.blur;
-    muoiLoss = nil;
+    lx1Loss = nil;
     if (recover && !NSApp.keyWindow) {
         [panel makeKeyWindow];
         if (panel.keyWindow) [panel makeFirstResponder:view];
@@ -83,25 +83,25 @@ static pid_t muoiPrevious;
         return;
     }
     pid_t previous = self.previous;
-    MuoiFront (*readFront)(pid_t) = self.readFront;
-    __weak MuoiKeyLoss *weak = self;
+    LX1Front (*readFront)(pid_t) = self.readFront;
+    __weak LX1KeyLoss *weak = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         @autoreleasepool {
-            MuoiFront answer = readFront(previous);
+            LX1Front answer = readFront(previous);
             dispatch_async(dispatch_get_main_queue(), ^{ [weak received:answer]; });
         }
     });
 }
 
-- (void)received:(MuoiFront)answer {
+- (void)received:(LX1Front)answer {
     if (![self pending]) return;
     // On a new Space macOS activates its last app without a user click.
     BOOL settlingSpace = self.space && !self.sawQuestion;
-    if ((answer == MuoiSwitched && !settlingSpace) || NSApp.keyWindow || CACurrentMediaTime() >= self.deadline) {
+    if ((answer == LX1Switched && !settlingSpace) || NSApp.keyWindow || CACurrentMediaTime() >= self.deadline) {
         [self finish:NO];
         return;
     }
-    if (answer == MuoiQuestion) self.sawQuestion = YES;
+    if (answer == LX1Question) self.sawQuestion = YES;
     else if (self.sawQuestion || self.space || CACurrentMediaTime() >= self.settle) {
         // Recheck after the async snapshot: an app switch must always win.
         pid_t front = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
@@ -109,25 +109,25 @@ static pid_t muoiPrevious;
         return;
     }
     // Resign can precede both agent activation and the alert's appearance.
-    __weak MuoiKeyLoss *weak = self;
+    __weak LX1KeyLoss *weak = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (self.sawQuestion ? 100 : 50) * NSEC_PER_MSEC),
         dispatch_get_main_queue(), ^{ [weak check]; });
 }
 @end
 
-static void MuoiWatchKeyLoss(NSWindow *panel, NSView *view, void (^blur)(void), BOOL space,
-                             MuoiFront (*readFront)(pid_t)) {
-    MuoiKeyLoss *loss = [MuoiKeyLoss new];
+static void LX1WatchKeyLoss(NSWindow *panel, NSView *view, void (^blur)(void), BOOL space,
+                             LX1Front (*readFront)(pid_t)) {
+    LX1KeyLoss *loss = [LX1KeyLoss new];
     loss.panel = panel;
     loss.view = view;
     loss.blur = blur;
     loss.space = space;
-    loss.previous = muoiPrevious;
+    loss.previous = lx1Previous;
     loss.settle = CACurrentMediaTime() + 0.35;
     loss.deadline = CACurrentMediaTime() + 300;
     loss.readFront = readFront;
-    muoiLoss = loss;
-    __weak MuoiKeyLoss *weak = loss;
+    lx1Loss = loss;
+    __weak LX1KeyLoss *weak = loss;
     loss.timeout = [NSTimer scheduledTimerWithTimeInterval:300 repeats:NO block:^(NSTimer *timer) {
         [weak finish:NO];
     }];

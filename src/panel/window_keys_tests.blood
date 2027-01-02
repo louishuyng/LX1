@@ -1,4 +1,4 @@
-namespace muoi
+namespace lx1
 
 // Arrows, Control-J/K, and their replacements Control-N/P.
 const WINDOW_PAIRS: [(i32, i32); 3] = [(ui.engine.HOST_KEY_DOWN, ui.engine.HOST_KEY_UP), (106, 107), (110, 112)]
@@ -27,7 +27,7 @@ test "window keys enter every settings tab, move a row and return to the tabs" {
         for (down, up) in WINDOW_PAIRS {
             let s = test_state([])
             window_bindings(mut s, down)
-            s.ext.list = [Extension { id: "a", title: "Lamps", dir: "/x/a" }, Extension { id: "b", title: "Tides", dir: "/x/b" }]
+            s.ext.list = [lx1.extensions.Extension { id: "a", title: "Lamps", dir: "/x/a" }, lx1.extensions.Extension { id: "b", title: "Tides", dir: "/x/b" }]
             open_view(mut s, View.Settings)
             for tab in 0..TABS.len {
                 open_tab(mut s, tab)
@@ -115,15 +115,15 @@ test "window keys move search hits and fonts without editing the field and Escap
 
 fn walk_start_lists(down: i32, up: i32) needs { ui.WindowHost } {
     let sh = ui.Window.headless(.Dark)
-    for step in [StartStep.Off, .Intro, .Key, .Dark, .Works, .Lost, .Leader, .Look, .Files, .Suggestions, .Ai, .Raycast, .Login] {
+    for step in [StartStep.Off, .Intro, .Key, .Dark, .Works, .Lost, .Leader, .Look, .Files, .Suggestions, .Ai, .Raycast, .Login, .Notify] {
         let s = new_start(["Raycast"])
         window_bindings(mut s, down)
         start_to(mut s, step)
         match step {
             .Off | .Intro | .Key | .Dark | .Works => { assert start_rows(s).len() == 0; continue }
-            // Look moves between the two mascot controls, not between setup pages.
-            .Look => adjust_setup(mut s, MASCOT_PLACE, true)
-            .Lost | .Leader | .Files | .Suggestions | .Ai | .Raycast | .Login => {
+            // Look moves between the two logo controls, not between setup pages.
+            .Look => adjust_setup(mut s, LOGO_PLACE, true)
+            .Lost | .Leader | .Files | .Suggestions | .Ai | .Raycast | .Login | .Notify => {
                 assert start_rows(s).len() >= 2
                 pick_start(mut s, 0)
             }
@@ -137,7 +137,7 @@ fn walk_start_lists(down: i32, up: i32) needs { ui.WindowHost } {
             for (code, row) in [(down, 1u64), (up, 0)] {
                 window_press(mut s, mut w, sh, draw_start, code, repeat)
                 assert s.start.step == step
-                if step == StartStep.Look { assert s.start.setup.pair == row }
+                if step == StartStep.Look { assert s.start.setup.pair == row && s.taste == Taste { logo_place: AWAY } }
                 else { assert start_row(s) == row }
             }
         }
@@ -155,6 +155,60 @@ test "window keys move every setup list with the configured shortcuts" {
     provide { ui.WindowHost } { walk_start_lists(110, 112) }
 }
 
+test "Notes paste a real PNG and Finder file through Command V and undo in both windows" {
+    provide { std.sys.Host, Board, Mac, lx1.notes.PasteHost, lx1.notes.MediaHost, ui.WindowHost } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("note-media") else { assert false; return }
+        defer Board.release_board(board)
+        let tmp = std.test.TempDir.with_prefix("lx1-paste")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let .Some(bitmap) = fixture_bitmap(48) else { assert false; return }
+        defer Board.release(bitmap)
+        let .Some(png) = Board.represent(bitmap, 4, Board.dict(Board.dict_class())) else { assert false; return }
+        let .Some(body) = board_bytes(png, BOARD_IMAGE_MAX) else { assert false; return }
+        let source = "${tmp.path()}/lake.png"
+        std.sys.Fs.write(source, body)?
+        for float in [false, true] {
+            let s = notes_state()
+            s.notes.shelf.dir = "${tmp.path()}/notes"
+            s.choices[NOTES_AS] = 0
+            on(mut s, .Note(.New(float)), mut ui.Cmds.new<Msg>())
+            s.shown = !float
+            lay_notes(mut s)
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, if float { s.notes.frame.w } else { win_w(s) }, if float { s.notes.frame.h } else { win_h(s) })
+            w.prefer(.Instant)
+            let _ = if float { w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window) } else { w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) }
+            note_step(mut s, mut w, mut sh, float, .Focus { id: lx1.notes.pad_id(float) })
+            for finder in [false, true] {
+                assert w.focused() == lx1.notes.pad_id(float)
+                if finder { write_values(board, [(BOARD_FILE, "file://$source")], .None) }
+                else { write_values(board, [(BOARD_TEXT, "https://example.com/lake.png")], .Some(png)) }
+                note_step(mut s, mut w, mut sh, float, .Key { key: char_key(118u32), mods: ui.Mods { cmd: true } })
+                assert s.notes.board == lx1.notes.NoteBoard.Paste(float)
+                use_note_board(mut s, board)
+                assert media_target(s, float)
+                let start = std.sys.Clock.now()
+                while s.notes.media_paste.job != 0 && std.sys.Clock.now() - start < 5_000_000_000 {
+                    let _ = run_media_paste(mut s)
+                    if s.notes.media_paste.job != 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+                }
+                assert s.notes.media_paste.job == 0 && s.notes.later == ""
+                let files = lx1.notes.media_in(note_paste_pad(s, float).text)
+                assert files.len() == 1 && std.sys.Fs.list("${s.notes.shelf.dir}/media")?.len() == 1
+                let frame = lx1.notes.media_answer(lx1.notes.MediaMail { dir: s.notes.shelf.dir.clone(), file: files[0].clone(), round: 0, float })
+                assert frame.w == 48 && frame.h == 48 && frame.rgba.len() == 48 * 48 * 4
+                lay_notes(mut s)
+                note_step(mut s, mut w, mut sh, float, .Key { key: char_key(122u32), mods: ui.Mods { cmd: true } })
+                assert note_paste_pad(s, float).text == ""
+                lay_notes(mut s)
+            }
+        }
+        assert std.sys.Fs.exists(source)?
+    }
+}
+
 test "window keys navigate floating Notes search and Escape returns typing to the note" {
     provide { ui.WindowHost } {
         let sh = ui.Window.headless(.Dark)
@@ -167,13 +221,13 @@ test "window keys navigate floating Notes search and Escape returns typing to th
             let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
             w.prefer(.Instant)
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
-            w.input_with(mut s, .Focus { id: pad_id(true) }, draw_note_window, sent_on)
+            w.input_with(mut s, .Focus { id: lx1.notes.pad_id(true) }, draw_note_window, sent_on)
             s.notes.boot = 0
             w.input_with(mut s, .Key { key: char_key(112u32), mods: CMD }, draw_note_window, sent_on)
-            assert s.notes.boot == AIMS
+            assert s.notes.boot == lx1.notes.AIMS
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
             ui.dispatch_with(mut w, mut s, .Note(.Boot), draw_note_window, sent_on)
-            assert w.focused() == find_note_id()
+            assert w.focused() == lx1.notes.find_note_id()
             for repeat in [false, true] {
                 for (code, row) in [(down, 1u64), (up, 0)] {
                     window_press(mut s, mut w, sh, draw_note_window, code, repeat)
@@ -182,13 +236,117 @@ test "window keys navigate floating Notes search and Escape returns typing to th
             }
             s.notes.boot = 0
             w.input_with(mut s, .Key { key: .Escape }, draw_note_window, sent_on)
-            assert s.notes.find.is_none() && s.notes.boot == AIMS
+            assert s.notes.find.is_none() && s.notes.boot == lx1.notes.AIMS
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
             ui.dispatch_with(mut w, mut s, .Note(.Boot), draw_note_window, sent_on)
-            assert w.focused() == pad_id(true)
+            assert w.focused() == lx1.notes.pad_id(true)
             let before = s.notes.float.pad.text.clone()
             w.input_with(mut s, .Commit { text: "!" }, draw_note_window, sent_on)
             assert s.notes.float.pad.text == "$before!"
+        }
+    }
+}
+
+test "window keys walk the templates under an empty floating note, and typing at once goes to the note" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            for vim in [0u64, 1] {
+                let s = notes_state()
+                window_bindings(mut s, down)
+                s.choices[NOTE_VIM] = vim
+                on(mut s, .Note(.New(true)), mut ui.Cmds.new<Msg>())
+                s.shown = false
+                lay_notes(mut s)
+                let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+                w.input_with(mut s, .Focus { id: lx1.notes.pad_id(true) }, draw_note_window, sent_on)
+                for (code, repeat, at) in [(down, false, Option<u64>.Some(0)), (down, true, Option<u64>.Some(1)), (up, false, Option<u64>.Some(0)), (up, true, Option<u64>.None)] {
+                    window_press(mut s, mut w, sh, draw_note_window, code, repeat)
+                    assert offered(s, true) == at && w.focused() == lx1.notes.pad_id(true) && s.notes.float.pad.text == ""
+                }
+                window_press(mut s, mut w, sh, draw_note_window, down, false)
+                w.input_with(mut s, .Key { key: .Escape }, draw_note_window, sent_on)
+                assert floats(s) && offered(s, true) is .None && offers_templates(s, true)
+                w.input_with(mut s, .Commit { text: "k" }, draw_note_window, sent_on)
+                w.input_with(mut s, .Commit { text: "h" }, draw_note_window, sent_on)
+                assert s.notes.float.pad.text == "kh" && !offers_templates(s, true)
+            }
+        }
+    }
+}
+
+test "window keys move through the store and keep the words of its search" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            for wide in [true, false] {
+                let s = store_state()
+                window_bindings(mut s, down)
+                open_store(mut s)
+                s.shop.w = if wide { 900.0 } else { 560.0 }
+                s.shop.h = 660.0
+                let w = ui.Scene.open<Msg>(2048, s.shop.w, s.shop.h)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+                for (code, repeat, row) in [(down, false, 1u64), (up, true, 0), (down, true, 1), (up, false, 0)] {
+                    window_press(mut s, mut w, sh, draw_shop, code, repeat)
+                    assert s.shop.sel == row && s.shop.query == "" && !s.shop.deep
+                }
+            }
+        }
+    }
+}
+
+test "window keys move Store filters and Actions without changing the offer" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            for action in [ALL_FILES, ACTIONS] {
+                let s = shop_state("get", 1080.0, 740.0)
+                window_bindings(mut s, down)
+                let w = shop_scene(s, mut sh)
+                w.input_with(mut s, .Focus { id: lx1.extensions.find_offer_id() }, draw_shop, sent_on)
+                let .Some(k) = s.keys[action] else { assert false; return }
+                w.input_with(mut s, .Key { key: k.key, mods: k.mods }, draw_shop, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+                for (code, repeat, row) in [(down, false, 1u64), (up, true, 0), (down, true, 1), (up, false, 0)] {
+                    window_press(mut s, mut w, sh, draw_shop, code, repeat)
+                    if action == ALL_FILES {
+                        assert s.shop.ticks && s.shop.tick == row && w.focused() == lx1.extensions.find_offer_id()
+                    } else {
+                        assert s.menu.open && s.menu.sel == row && w.focused() == find_id()
+                    }
+                    assert s.shop.sel == 0 && s.shop.query == "" && !s.shop.deep
+                }
+            }
+        }
+    }
+}
+
+test "window keys move the Settings language menu without choosing a language" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            for source in [true, false] {
+                let s = test_state([])
+                window_bindings(mut s, down)
+                open_view(mut s, View.Settings)
+                show_folder(mut s, Page.Of(Feature.Translate), Item.TranslateLanguage(source))
+                lx1.translate.read_translation_languages(mut s.translate, "vi\tVietnamese\nen\tEnglish\nja\tJapanese")
+                let at = s.settings.sel
+                let w = settings_scene(s, mut sh)
+                w.input_with(mut s, .Focus { id: settings_id() }, draw_settings, sent_on)
+                w.input_with(mut s, .Key { key: ui.KeyIn.Enter, mods: NO_KEYS }, draw_settings, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+                assert s.menu.language == (if source { 3 } else { 4 })
+                for (code, repeat, row) in [(down, false, 1u64), (up, true, 0), (down, true, 1), (up, false, 0)] {
+                    window_press(mut s, mut w, sh, draw_settings, code, repeat)
+                    assert s.menu.open && s.menu.sel == row && w.focused() == find_id()
+                    assert s.settings.sel == at && s.translate_prefs.source == "" && s.translate_prefs.target == "vi"
+                }
+            }
         }
     }
 }

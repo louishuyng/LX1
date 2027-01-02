@@ -1,0 +1,372 @@
+namespace lx1
+
+fn translating(s: State) -> bool { s.view == View.Translate && !is_slash(s.query) }
+
+fn take_ended_translation(mut s: State, quitting: bool) -> Option<Obj> {
+    let edits = s.shown && !s.done && translating(s)
+    if quitting || !edits && !translation_settings_open(s) {
+        if s.translator.is_none() && !quitting && !s.translate.languages_failed { return .None }
+        lx1.translate.leave(mut s.translate)
+    } else if s.translate.finish_previous {
+        // Two view changes can arrive in one turn. Keep the new edit, not the old selection.
+        s.translate.finish_previous = false
+    } else { return .None }
+    let old = s.translator
+    s.translator = .None
+    old
+}
+
+// A sheet taking key suppresses a second panel blur when the user switches apps.
+// Keep checking until the panel itself is key again.
+fn reconcile_translation_focus(mut s: State, focus: i64, ending: bool) {
+    s.translate.check_focus = !ending && focus == 2 && s.translate.work == lx1.translate.TranslationWork.Preparing
+    if focus == 1 { s.had_focus = true }
+    else if !s.translate.check_focus { s.done = true; lx1.translate.leave(mut s.translate) }
+}
+
+fn finish_ended_translation(mut s: State, quitting: bool) needs { Mac } {
+    if !quitting && s.translate.check_focus {
+        let focus = if s.translator is .Some(service) { Mac.preparation_focus(service) } else { 0 }
+        reconcile_translation_focus(mut s, focus, false)
+    }
+    if take_ended_translation(mut s, quitting) is .Some(service) { Mac.end_translation(service) }
+}
+
+fn translation_capture_pid(mut s: State, current: i32, own: i32, path: str, trusted: bool, now: u64) -> Option<i32> {
+    let origin = s.access.translation
+    s.access.translation = TranslationOrigin.None
+    if s.access.step != AccessStep.Idle || current == own || current <= 0 || path.len() == 0 { return .None }
+    if origin is .Returning(pid) {
+        // The same bundle path can belong to a relaunched app or a second instance.
+        if !trusted || current != pid || path != s.access.app || s.access.began == 0 || now >= s.access.began + BACK_NS { return .None }
+        return .Some(pid)
+    }
+    if origin != TranslationOrigin.Shortcut { return .None }
+    if trusted { return .Some(current) }
+    need_access(mut s, View.Translate, .None)
+    s.access.app = path.clone()
+    s.access.translation = TranslationOrigin.Returning(current)
+    .None
+}
+
+/// Asks for Accessibility when the shortcut needs it, or fills the editor before it is first drawn.
+fn capture_translation(mut s: State) needs { Board, Ax, Mac, std.sys.Clock } {
+    if s.translate.finish_previous { finish_ended_translation(mut s, false) }
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    if s.translate_prefs.selected && s.access.translation != TranslationOrigin.None {
+        let from = front_pid()
+        if translation_capture_pid(mut s, from, Ax.own_pid(), front_path(), can_paste(), std.sys.Clock.now()).is_none() { s.lifted = Selected.Hidden }
+    }
+    if s.access.step == AccessStep.Idle { fill_translation(mut s, Board.general(Board.class()), clipboard_time()) } else { s.lifted = Selected.Hidden }
+}
+
+/// Whether the shortcut may read the app `front`. After the permission page only the app it was called from counts.
+fn reads_selection(s: State, front: i32, trusted: bool) -> bool {
+    if !trusted || !s.translate_prefs.selected || s.access.step != AccessStep.Idle { return false }
+    match s.access.translation {
+        .None => false
+        .Shortcut => true
+        .Returning(pid) => pid == front
+    }
+}
+
+/// Reads the selection before the panel covers the app; false while it needs another turn.
+fn lift_translation(mut s: State, now: u64) -> bool needs { Board, Mac, Ax } {
+    // ⌘C may already be on its way, for Improve too. Its text is the same selection.
+    if s.improve.step != lx1.ai.Step.Copying && !reads_selection(s, front_pid(), can_paste()) { s.lifted = Selected.Hidden; return true }
+    let .Some(found) = lift(mut s, now) else { return false }
+    s.lifted = found
+    begin(mut s, "")
+    true
+}
+
+/// Fills a new editor with the selection or a recent, unused copy.
+fn fill_translation(mut s: State, board: Obj, now: u64) needs { Board } {
+    if !s.translate.fresh { return }
+    s.translate.fresh = false
+    let found = std.mem.replace<Selected>(mut s.lifted, Selected.Hidden)
+    if !s.translate_prefs.selected || s.translate.pad.text.len() > 0 { return }
+    match found {
+        .Secret => { s.translate.status = "password fields stay private"; return }
+        .Text(text) => if std.text.trim(text).len() > 0 { lx1.translate.take_text(mut s.translate, text, false); return }
+        .Hidden => {}
+    }
+    if improve_busy(s) || s.snips.lends { return }
+    let change = Board.change(board)
+    let polled = s.clip.polled_at
+    s.clip.recent.observe(change, if polled != 0 { polled } else { now })
+    if !s.clip.recent.ready(now) { return }
+    if copied_words(board) is .Some(text) && std.text.trim(text).len() > 0 && Board.change(board) == change {
+        s.clip.recent.at = .None
+        lx1.translate.take_text(mut s.translate, text, true)
+    }
+}
+
+/// Loads Apple's model once, because the first translation of a process takes about a second longer.
+fn warm_translation(mut s: State) needs { Mac, Drag, Keys } {
+    if s.translation_warm || !s.features.contains(Feature.Translate) { return }
+    s.translation_warm = true
+    let .Some(service) = lx1.translate.translation_service() else { return }
+    let target = s.translate_prefs.target.clone()
+    let .Some(from) = ns(if s.translate_prefs.source != "" { s.translate_prefs.source.clone() } else { lx1.translate.reverse_target(target, "") }) else { return }
+    defer Mac.release(from)
+    let .Some(to) = ns(target) else { return }
+    defer Mac.release(to)
+    Mac.warm_translation(service, from, to)
+}
+
+// Copy and Swap appear above the language actions when a reply arrives.
+fn accept_translation_reply(mut s: State, reply: str, language: str) {
+    if s.translate.work == lx1.translate.TranslationWork.Waiting && language != "" {
+        // The bridge reports detection before rejecting an identical pair.
+        if s.translate.source == "" && language == s.translate.target && s.translate.reversed_from == "" && reply == "#reverse" {
+            s.translate.reversed_from = language.clone()
+            s.translate.target = lx1.translate.reverse_target(language, s.last_translation_source)
+            s.translate.work = lx1.translate.TranslationWork.Delay
+            s.translate.due = 1
+            return
+        }
+        if reply.starts_with("=") && reply.len() > 1 && language != s.translate.target && s.translate.reversed_from == "" {
+            s.last_translation_source = language.clone()
+        }
+    }
+    let before = if s.menu.open { menu_rows(s) } else { [] }
+    lx1.translate.receive_translation(mut s.translate, reply, language)
+    if s.menu.sel >= before.len() { return }
+    let selected = before[s.menu.sel].0
+    let rows = menu_rows(s)
+    for i in 0..rows.len() {
+        if rows[i].0 == selected { s.menu.sel = i; return }
+    }
+}
+
+fn check_translation_access(mut s: State, trusted: bool) {
+    if s.translate.access_checked || !s.translate_prefs.selected || s.access.step != AccessStep.Idle { return }
+    s.translate.access_checked = true
+    if !trusted { need_access(mut s, View.Translate, .None) }
+}
+
+// The shortcut's Boot runs against the previous panel, before the editor has an input route.
+fn seat_translation(mut s: State) -> bool {
+    if s.translate.seated || s.access.step != AccessStep.Idle || s.menu.open { return false }
+    s.translate.seated = true
+    true
+}
+
+fn paste_into_translation(mut s: State, board: Obj) -> bool needs { Board } {
+    s.translate.paste = false
+    let remember = tracks_translate_copy(s)
+    let change = if remember { Board.change(board) } else { 0 }
+    if Board.items(board) is .Some(items) && text_on_board(items) is .Some(text) {
+        if text.len() > 16384 { s.translate.status = "use a shorter text"; return false }
+        s.translate.pad.paste(text)
+        lx1.translate.changed_translation(mut s.translate)
+        reveal_translation(mut s)
+        if remember && Board.change(board) == change { s.clip.recent.use_count(change) }
+    }
+    true
+}
+
+fn copy_from_translation(mut s: State, board: Obj) needs { Board } {
+    if lx1.translate.copy_translation(board, s.translate.copy) is .Some(change) {
+        s.clip.clips.last_change = .Some(change)
+        if tracks_translate_copy(s) { s.clip.recent.use_count(change) }
+        s.translate.status = "copied"
+    } else { s.translate.status = "could not copy" }
+    s.translate.copy = ""
+}
+
+fn run_translation(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Board, Mac, Drag, Keys, ui.WindowHost } {
+    finish_ended_translation(mut s, false)
+    warm_translation(mut s)
+    if translation_settings_open(s) && s.translate.languages.len() == 0 && !(s.shown && translating(s)) { return load_translation_languages(mut s, mut r, now) }
+    if !s.shown || s.done || !translating(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.translate_prefs.selected && !s.translate.access_checked && s.access.step == AccessStep.Idle {
+        check_translation_access(mut s, can_paste())
+        if s.access.step == AccessStep.Asking { r.invalidate(Win.Panel) }
+    }
+    if s.access.step != AccessStep.Idle { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if seat_translation(mut s) { let _ = r.send(mut s, Win.Panel, .Boot, on) }
+    if s.translate.fresh {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        fill_translation(mut s, Board.general(Board.class()), clipboard_time())
+        reveal_translation(mut s)
+        r.invalidate(Win.Panel)
+    }
+    if s.translate.paste {
+        let ok = paste_into_translation(mut s, Board.general(Board.class()))
+        r.invalidate(Win.Panel)
+        if !ok { return 1 }
+    }
+    if s.translate.copy.len() > 0 {
+        copy_from_translation(mut s, Board.general(Board.class()))
+        r.invalidate(Win.Panel)
+    }
+    let wait = load_translation_languages(mut s, mut r, now)
+    if lx1.translate.run(mut s.translate, s.translator, s.had_focus, now, wait) is .Some(delay) { return delay }
+    let work = s.translate.work
+    if s.translator.is_none() { s.translator = lx1.translate.translation_service() }
+    let .Some(service) = s.translator else {
+        s.translate.work = lx1.translate.TranslationWork.Idle
+        s.translate.status = "translation unavailable"
+        r.invalidate(Win.Panel)
+        return ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+    if work == lx1.translate.TranslationWork.Preparing && s.translate.due == 0 {
+        s.translate.due = now + 300_000_000_000
+        if !lx1.translate.send_translation(service, s.translate) { lx1.translate.receive_translation(mut s.translate, "#retry", "") }
+        r.invalidate(Win.Panel)
+    } else if work == lx1.translate.TranslationWork.Delay {
+        s.translate.due = now + 30_000_000_000
+        if lx1.translate.send_translation(service, s.translate) {
+            s.translate.work = lx1.translate.TranslationWork.Waiting
+            s.translate.status = "translating…"
+        } else { s.translate.work = lx1.translate.TranslationWork.Idle; s.translate.status = "translation unavailable" }
+        r.invalidate(Win.Panel)
+    } else if now >= s.translate.due {
+        if work == lx1.translate.TranslationWork.Preparing {
+            reconcile_translation_focus(mut s, Mac.preparation_focus(service), true)
+            if !s.done { accept_translation_reply(mut s, "#retry", "") }
+        } else {
+            s.translate.work = lx1.translate.TranslationWork.Idle
+            s.translate.status = "timed out · edit to retry"
+        }
+        Mac.cancel_translation(service)
+        r.invalidate(Win.Panel)
+    } else if Mac.translation_reply(service) is .Some(value) {
+        let reply = Mac.utf8(value) ?? ""
+        let language = Mac.utf8(Mac.detected_language(service)) ?? ""
+        if work == lx1.translate.TranslationWork.Preparing {
+            // A reply may precede AppKit's sheet dismissal. Keep it until focus settles or time runs out.
+            reconcile_translation_focus(mut s, Mac.preparation_focus(service), false)
+            if s.translate.check_focus { return 25 }
+        }
+        if !s.done { accept_translation_reply(mut s, reply, language) }
+        Mac.cancel_translation(service)
+        reveal_translation(mut s)
+        r.invalidate(Win.Panel)
+    }
+    25
+}
+
+fn load_translation_languages(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, Drag, Keys, ui.WindowHost } {
+    if s.access.step != AccessStep.Idle || s.translate.languages.len() > 0 || s.translate.languages_failed { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.translate.languages_due == 0 {
+        if s.translator.is_none() { s.translator = lx1.translate.translation_service() }
+        s.translate.languages_due = now + 10_000_000_000
+    }
+    if s.translator is .Some(service) && Mac.translation_languages(service) is .Some(rows) {
+        lx1.translate.read_translation_languages(mut s.translate, Mac.utf8(rows) ?? "")
+    } else if now >= s.translate.languages_due || s.translator.is_none() {
+        s.translate.languages_failed = true
+    } else { return 25 }
+    r.invalidate(Win.Panel)
+    ui.app.DEFAULT_IDLE_WAIT_MS
+}
+
+fn translation_frame(s: State) -> lx1.translate.Frame {
+    lx1.translate.Frame {
+        win_w: win_w(s), text_pt: text_pt(s), head_h: head_h(s), inner_w: inner_w(s), room: room(s),
+        zoom: zoom(s), head_row: head_row(s), line_h: line_h(s), row_h: row_h(s), foot_h: foot_h(s),
+        menu: s.menu.open, swap: s.signs.swap
+    }
+}
+
+fn draw_translate(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let frame = translation_frame(s)
+    let seat = lx1.translate.translation_seat(s.translate)
+    if seat.is_some() && sign_is_due(s, Win.Panel) && seat_in(s, Win.Panel) == seat { frame.sign = .Some(sign_since(s, .Running, 0)) }
+    lx1.translate.draw(s.translate, s.letters, s.settle.part, frame, lk, mut v)
+}
+
+fn edit_translation(mut s: State, m: lx1.translate.TranslateMsg) {
+    let frame = translation_frame(s)
+    lx1.translate.on(mut s.translate, frame, m)
+}
+
+fn language_bar(s: State) -> f32 {
+    lx1.translate.language_bar(s.translate, translation_frame(s))
+}
+
+fn language_top(s: State) -> f32 {
+    lx1.translate.language_top(s.translate, translation_frame(s))
+}
+
+fn reveal_translation(mut s: State) {
+    let frame = translation_frame(s)
+    lx1.translate.reveal_translation(mut s.translate, frame)
+}
+
+fn said_lines(s: State, right: bool) -> Vec<(u64, u64)> {
+    lx1.translate.said_lines(s.translate, translation_frame(s), right)
+}
+
+fn translate_cols(s: State, right: bool) -> u64 {
+    lx1.translate.translate_cols(s.translate, translation_frame(s), right)
+}
+
+fn translate_rows(s: State, right: bool) -> u64 {
+    lx1.translate.translate_rows(s.translate, translation_frame(s), right)
+}
+
+fn translation_footer(s: State, lk: Look, mut v: ui.View<Msg>) {
+    lx1.translate.translation_footer(s.translate, translation_frame(s), lk, mut v)
+}
+
+fn translation_header(s: State, lk: Look, mut v: ui.View<Msg>) {
+    lx1.translate.translation_header(s.translate, translation_frame(s), lk, mut v)
+}
+
+fn translation_line(s: State) -> f32 {
+    lx1.translate.translation_line(s.translate, translation_frame(s))
+}
+
+fn translation_pt(s: State) -> f32 {
+    lx1.translate.translation_pt(s.translate, translation_frame(s))
+}
+
+fn translation_stacked(s: State) -> bool {
+    lx1.translate.translation_stacked(s.translate, translation_frame(s))
+}
+
+fn words_end(s: State, right: bool) -> f32 { lx1.translate.words_end(s.translate, translation_frame(s), right) }
+
+fn sample_of(s: State, right: bool) -> Option<lx1.translate.Sample> {
+    if translating(s) { lx1.translate.sample_of(s.translate, translation_frame(s), right) } else { .None }
+}
+
+/// Draws the letter of one side again when it, its look or the display changed. True when the page has to follow.
+fn run_letter(mut a: lx1.translate.Letters, mut r: ui.app.Runner<Win, Msg>, right: bool, sample: Option<lx1.translate.Sample>, look: lx1.translate.LetterLook, now: u64) -> bool needs { Brush, ui.WindowHost } {
+    let of: Option<(lx1.translate.Sample, lx1.translate.LetterLook)> = if sample is .Some(one) { .Some((one.clone(), look.clone())) } else { .None }
+    let at = a.drawn.find_index(|d| d.right == right)
+    if of is .None && at is .None || at is .Some(i) && a.drawn[i].of == of || of is .Some(_) && now < a.retry { return false }
+    if at is .Some(i) {
+        release(mut r, a.drawn[i].image)
+        let _ = a.drawn.remove(i) catch { std.NotFound { .. } => return false }
+    }
+    let .Some(it) = sample else { return true }
+    let (rgb, alpha) = if it.hollow { (look.ink, 1.0f32) } else { look.soft }
+    let l = letter_pixels(it.text, look.face, it.pt.to_f64(), it.h.to_f64(), look.scale.to_f64(), it.hollow, rgb, alpha)
+    if l.w == 0 { return true }
+    let size = ui.Size { w: l.w.to_f32() / look.scale, h: l.h.to_f32() / look.scale }
+    let image = upload_sized(mut r, l.rgba, l.w, l.h)
+    if image.is_none() { a.retry = now + PICTURE_RETRY } else { a.drawn.push(lx1.translate.DrawnLetter { right, of, image, size }) }
+    true
+}
+
+/// Loads the letters in sight, and lets go of those that are not. `face`: the bold one of the font.
+fn run_samples(mut s: State, mut r: ui.app.Runner<Win, Msg>, face: str, now: u64) needs { Brush, ui.WindowHost } {
+    let p = paint(s)
+    let look = lx1.translate.LetterLook { ink: p.ink, soft: tone(page_ground(s, p), p.ink, 0.18), face: face.clone(), scale: display_scale(r, Win.Panel) }
+    for right in [false, true] {
+        let sample = sample_of(s, right)
+        if run_letter(mut s.letters, mut r, right, sample, look, now) { r.invalidate(Win.Panel) }
+    }
+}
+
+fn turn_translation(mut s: State, right: bool, by: f32, notched: bool) {
+    let frame = translation_frame(s)
+    lx1.translate.turn_translation(mut s.translate, frame, right, by, notched)
+}

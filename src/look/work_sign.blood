@@ -1,0 +1,345 @@
+/// The signs of work: two strokes that run while something goes on, then a tick or a cross. One clock moves them all.
+/// Nothing may clip a running sign: a cut stroke shows at the edge as a thin line.
+namespace lx1
+
+/// `Ready`: a new version waits. `On`: lasts until it is turned off.
+@derive(Copy, Eq) pub enum Sign { Running, Done, Failed, Ready, On }
+
+/// `at`: milliseconds since the work ended, or the clock while it runs. `still`: Reduce Motion, where the strokes of a
+/// running sign keep their place and fade in turn, and a result is whole at once. `rests`: it runs, but the one sign of
+/// the window that moves is elsewhere.
+@derive(Copy, Eq) pub struct WorkSign { sign: Sign, at: u64 = SIGN_DRAWN_MS, still: bool = false, rests: bool = false }
+
+/// One round of a stroke from the left to the right. The second is half a round ahead.
+const SIGN_LOOP_MS: u64 = 3000
+/// How long a tick or a cross takes to be drawn. Nothing moves after it.
+const SIGN_DRAWN_MS: u64 = 200
+/// Between two frames of a sign that moves. A stroke goes less than half a pixel in that time.
+const SIGN_STEP_MS: u64 = 33
+/// How long a wait goes on before its sign comes.
+const SIGN_AFTER_MS: u64 = 400
+
+/// The sign of work that ended at clock time `from`, or that runs.
+fn sign_since(s: State, sign: Sign, from: u64) -> WorkSign { WorkSign { sign, at: (s.signs.now - if sign == Sign.Running { 0 } else { std.num.min<u64>(s.signs.now, from) }) / 1_000_000, still: s.reduced } }
+
+/// On the grid of 24 units that icons have. The ends are round, unless it is `square`.
+@derive(Copy) struct SignLine { x: f32, y: f32, to_x: f32, to_y: f32, wide: f32, ink: u32, alpha: f32 = 1.0, square: bool = false }
+
+/// Where a sign stands on the grid of its icon, and how large it is and how wide its lines are while it runs and at the end.
+struct SignSeat { x: f32, y: f32, run: f32, end: f32, run_k: f32 = 1.0, end_k: f32 = 1.0 }
+
+/// A sign with no icon around it, which fills its box.
+const LONE_SIGN: SignSeat = SignSeat { x: 12.0, y: 12.0, run: 5.06, end: 5.06, run_k: 2.3, end_k: 2.3 }
+
+fn sign_ink(sign: Sign, p: Paint) -> u32 {
+    match sign { .Running => p.roles.info, .Done => p.roles.success, .Failed => p.roles.danger, .Ready => p.accent, .On => p.roles.warning }
+}
+
+/// The strokes of a result around its middle, and the milliseconds in which each is drawn, towards the last point.
+fn end_strokes(sign: Sign) -> Vec<(f32, f32, Vec<(f32, f32)>)> {
+    let first: Vec<(f32, f32)> = match sign { .Done => [(4.2, -4.0), (-1.0, 3.4)], .Failed => [(3.7, -3.8), (-3.7, 3.8)], _ => [(0.0, 4.0), (0.0, -4.0)] }
+    let second: Vec<(f32, f32)> = match sign { .Done => [(-4.2, 0.2), (-1.0, 3.4)], .Failed => [(-3.7, -3.8), (3.7, 3.8)], _ => [(-3.4, -0.6), (0.0, -4.0), (3.4, -0.6)] }
+    [(0.0, 100.0, first), (80.0, 200.0, second)]
+}
+
+/// How far to the side a running stroke is, and its strength. `k`: the first or the second.
+fn running_stroke(at: u64, k: u64, still: bool) -> (f32, f32) {
+    let part = ((at + k * SIGN_LOOP_MS / 2) % SIGN_LOOP_MS).to_f32() / SIGN_LOOP_MS.to_f32()
+    if still { return (if k == 0 { -2.0 } else { 2.0 }, 0.65 + 0.35 * std.f32.cos(6.2831853 * part)) }
+    (8.0 * part - 4.0, std.num.min<f32>(1.0, std.num.min<f32>(part, 1.0 - part) / 0.1125))
+}
+
+fn sign_lines(w: WorkSign, seat: SignSeat, p: Paint) -> Vec<SignLine> {
+    let out: Vec<SignLine> = []
+    let ink = sign_ink(w.sign, p)
+    let (x, y, k) = (seat.x, seat.y, if w.sign == Sign.Running { seat.run_k } else { seat.end_k })
+    if w.sign == Sign.On { return [SignLine { x, y, to_x: x + 0.01, to_y: y, wide: 6.4, ink }] }
+    if w.sign == Sign.Running {
+        for i in 0..2u64 {
+            let (side, alpha) = if w.rests { (if i == 0 { -2.0f32 } else { 2.0f32 }, 1.0f32) } else { running_stroke(w.at, i, w.still) }
+            out.push(SignLine { x: x + k * (side + 1.5), y: y - k * 3.9, to_x: x + k * (side - 1.5), to_y: y + k * 3.9, wide: seat.run, ink, alpha })
+        }
+        return out
+    }
+    for (from, end, points) in end_strokes(w.sign) {
+        let t = if w.still { 1.0 } else { ui.clamp01((w.at.to_f32() - from) / (end - from)) }
+        let drawn = (1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)) * (points.len() - 1).to_f32()
+        for i in 1..points.len() {
+            let part = ui.clamp01(drawn - (i - 1).to_f32())
+            if part <= 0.0 { break }
+            let (ax, ay) = points[i - 1]
+            let (bx, by) = points[i]
+            out.push(SignLine { x: x + k * ax, y: y + k * ay, to_x: x + k * (ax + (bx - ax) * part), to_y: y + k * (ay + (by - ay) * part), wide: seat.end, ink })
+        }
+    }
+    out
+}
+
+/// The three drawings of an icon, for 24, 32 and 40 points, as `icon_art` has them.
+fn drawing_of(side: f32) -> u64 { if side <= 24.0 { 0 } else if side <= 32.0 { 1 } else { 2 } }
+
+/// The line of an outline, for each of the three drawings.
+const SIGN_WIDE: [f32; 3] = [1.625, 1.125, 1.2]
+
+fn sign_seat(icon: Icon, k: u64) -> SignSeat {
+    let (run, end): (f32, f32) = if k == 0 { (2.2, 2.112) } else { (1.9, 1.848) }
+    if icon == Icon.Storage { return SignSeat { x: if k == 0 { 17.8 } else { 17.9 }, y: if k == 0 { 17.6 } else if k == 1 { 18.1 } else { 18.0 }, run, end: run } }
+    // In the corner, as on an icon in the Store.
+    if icon == Icon.Extensions { return SignSeat { x: 18.75, y: 18.75, run: 1.9, end: 1.9, run_k: CORNER_K, end_k: CORNER_K } }
+    SignSeat { x: 12.0, y: if k == 1 { 12.1875 } else { 12.0 }, run, end, end_k: 0.88 }
+}
+
+const CORNER_K: f32 = 0.8625
+/// What stays free on each side of the middle of a stroke in a corner.
+const CORNER_GAP: f32 = 2.56
+
+/// The cube of Extensions for each of the three drawings: its left, middle and right, then its heights from the top, and
+/// the band over it.
+const CUBE: [[f32; 13]; 3] = [
+    [3.03261, 12.0, 20.96739, 2.58424, 7.5163, 12.44837, 16.4837, 21.41576, 7.5163, 5.27446, 16.4837, 10.20652, 14.69022]
+    [2.73623, 12.17479, 21.26377, 2.21186, 7.10593, 12.34958, 16.54449, 21.78814, 7.28072, 5.00847, 16.71928, 9.90254, 14.79661]
+    [2.80236, 12.0, 21.19764, 2.24493, 7.26182, 12.55743, 16.73818, 21.75507, 7.26182, 5.03209, 16.73818, 10.04899, 14.78716]
+]
+
+fn off_line(x: f32, y: f32, l: SignLine) -> f32 {
+    let (w, h) = (l.to_x - l.x, l.to_y - l.y)
+    let t = ui.clamp01(((x - l.x) * w + (y - l.y) * h) / std.num.max<f32>(w * w + h * h, 0.0001))
+    let (dx, dy) = (x - l.x - t * w, y - l.y - t * h)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// What is left of `lines` at `gap` or more from the middle of each of `marks`.
+fn open_around(lines: Vec<SignLine>, marks: Vec<SignLine>, gap: f32) -> Vec<SignLine> {
+    let out: Vec<SignLine> = []
+    for l in lines {
+        let (w, h) = (l.to_x - l.x, l.to_y - l.y)
+        let steps = std.f32.ceil(std.f32.sqrt(w * w + h * h) / 0.05).to_u64()
+        let from: Option<f32> = .None
+        let last: f32 = 0.0
+        for i in 0..steps + 1 {
+            let t = i.to_f32() / std.num.max<u64>(steps, 1).to_f32()
+            // Its round end reaches half its width further.
+            let free = marks.all(|m| off_line(l.x + t * w, l.y + t * h, m) >= gap + l.wide / 2.0)
+            if free { if from is .None { from = .Some(t) }; last = t }
+            if (!free || i == steps) && from is .Some(a) {
+                if last > a { out.push(SignLine { x: l.x + a * w, y: l.y + a * h, to_x: l.x + last * w, to_y: l.y + last * h, ..l }) }
+                from = .None
+            }
+        }
+    }
+    out
+}
+
+fn add_path(mut out: Vec<SignLine>, points: Vec<(f32, f32)>, wide: f32, ink: u32) {
+    for i in 1..points.len() { out.push(SignLine { x: points[i - 1].0, y: points[i - 1].1, to_x: points[i].0, to_y: points[i].1, wide, ink }) }
+}
+
+/// A block of Storage, `w` wide. Small icons have round ones.
+fn storage_block(k: u64, y: f32, w: f32, ink: u32) -> SignLine {
+    if k == 0 { SignLine { x: 6.375, y, to_x: 5.156 + w - 1.219 + 0.01, to_y: y, wide: 2.438, ink } } else { SignLine { x: 5.0, y, to_x: 5.0 + w, to_y: y, wide: 2.5, ink, square: true } }
+}
+
+/// An icon whose mark tells how its work goes, without the strokes that move. `part`: how much is over, to 1, which Storage shows in its upper box.
+fn icon_lines(icon: Icon, side: f32, w: WorkSign, part: f32, p: Paint) -> Vec<SignLine> {
+    let k = drawing_of(side)
+    let ink = if p.tint { p.accent } else { p.ink }
+    let wide = SIGN_WIDE[k]
+    let out: Vec<SignLine> = []
+    if icon == Icon.Functions {
+        let (l, r, y, h, e) = if k == 0 { (1.5f32, 22.5f32, 12.0f32, 6.0f32, 5.5f32) } else if k == 1 { (1.6875f32, 22.6875f32, 12.1875f32, 6.0f32, 5.25f32) } else { (1.5f32, 22.5f32, 12.0f32, 6.0f32, 5.4f32) }
+        // The right one of the middle drawing is a little wider than the left one.
+        let back = if k == 1 { 5.625 } else { e }
+        add_path(mut out, [(l + e, y - h), (l, y), (l + e, y + h)], wide, ink)
+        add_path(mut out, [(r - back, y - h), (r, y), (r - back, y + h)], wide, ink)
+    }
+    if icon == Icon.Storage {
+        let (l, r, a, b) = if k == 0 { (2.625f32, 21.375f32, 3.5625f32, 10.125f32) } else if k == 1 { (2.4375f32, 21.9375f32, 2.4375f32, 9.9375f32) } else { (2.4f32, 21.6f32, 2.4f32, 9.6f32) }
+        let (top, end, open) = if k == 0 { (13.875f32, 20.4375f32, 10.4f32) } else if k == 1 { (14.4375f32, 21.9375f32, 10.6f32) } else { (14.4f32, 21.6f32, 10.6f32) }
+        add_path(mut out, [(l, a), (r, a), (r, b), (l, b), (l, a)], wide, ink)
+        add_path(mut out, [(open, top), (l, top), (l, end), (open, end)], wide, ink)
+        let (least, most) = if k == 0 { (2.438f32, 15.044f32) } else { (2.5f32, 14.4f32) }
+        out.push(storage_block(k, if k == 0 { 6.844 } else { 6.0 }, least + (most - least) * ui.clamp01(part), p.roles.info))
+        out.push(storage_block(k, if k == 0 { 17.157 } else { 18.0 }, least, p.roles.info))
+    }
+    if icon == Icon.Extensions {
+        let e = CUBE[k]
+        let (l, m, r, top, shoulder, middle, hip, foot) = (e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7])
+        add_path(mut out, [(m, top), (r, shoulder), (r, hip), (m, foot), (l, hip), (l, shoulder), (m, top)], wide, ink)
+        add_path(mut out, [(l, shoulder), (m, middle), (r, shoulder)], wide, ink)
+        add_path(mut out, [(m, middle), (m, foot)], wide, ink)
+        add_path(mut out, [(e[8], e[9]), (e[10], e[11]), (e[10], e[12])], wide, p.roles.secondary)
+        out = open_around(out, sign_lines(WorkSign { sign: w.sign, rests: true }, sign_seat(icon, k), p), CORNER_GAP)
+    }
+    if icon == Icon.KeepAwake {
+        for (x, y, to_x, to_y) in SUN_RAYS[k] { out.push(SignLine { x, y, to_x, to_y, wide, ink }) }
+        out.push(SignLine { x: 12.0, y: 12.0, to_x: 12.01, to_y: 12.0, wide: if k == 0 { 10.8 } else { 10.4 }, ink: p.roles.warning })
+        return out
+    }
+    if w.sign != Sign.Running || w.rests { for l in sign_lines(w, sign_seat(icon, k), p) { out.push(l) } }
+    out
+}
+
+/// The eight rays of Keep awake, for each of the three drawings.
+const SUN_RAYS: [[(f32, f32, f32, f32); 8]; 3] = [
+    [(12.0, 1.77717, 12.0, 4.56522), (12.0, 19.43478, 12.0, 22.22283), (1.77717, 12.0, 4.56522, 12.0), (19.43478, 12.0, 22.22283, 12.0), (4.56522, 4.56522, 6.42391, 6.42391), (17.57609, 17.57609, 19.43478, 19.43478), (4.56522, 19.43478, 6.42391, 17.57609), (17.57609, 6.42391, 19.43478, 4.56522)]
+    [(12.17238, 1.82964, 12.17238, 4.5877), (12.17238, 19.4123, 12.17238, 22.17036), (1.82964, 12.17238, 4.5877, 12.17238), (19.4123, 12.17238, 22.17036, 12.17238), (4.5877, 4.5877, 6.65625, 6.65625), (17.68851, 17.68851, 19.4123, 19.4123), (4.5877, 19.4123, 6.65625, 17.68851), (17.68851, 6.65625, 19.4123, 4.5877)]
+    [(12.0, 1.86058, 12.0, 4.60096), (12.0, 19.39904, 12.0, 22.13942), (1.86058, 12.0, 4.60096, 12.0), (19.39904, 12.0, 22.13942, 12.0), (4.60096, 4.60096, 6.51923, 6.51923), (17.48077, 17.48077, 19.39904, 19.39904), (4.60096, 19.39904, 6.51923, 17.48077), (17.48077, 6.51923, 19.39904, 4.60096)]
+]
+
+/// `k`: the points of a unit. The lines may reach over the edge of the canvas.
+fn sign_strokes(mut cx: ui.canvas.Ctx, lines: Vec<SignLine>, k: f32) {
+    for l in lines { cx.line(ui.canvas.Pt.new(l.x * k, l.y * k), ui.canvas.Pt.new(l.to_x * k, l.to_y * k), ui.canvas.StrokeStyle { width: l.wide * k, ink: ui.Color.from_rgb(l.ink, l.alpha), caps: if l.square { 0u32 } else { ui.CAP_ROUND } }) }
+}
+
+/// The strokes of a running sign in the middle of a box of `side` points, with `k` points to a unit. Only these are on a
+/// canvas with a clock, and by that `move_signs` knows them.
+fn running_strokes(key: str, side: f32, k: f32, w: WorkSign, seat: SignSeat, p: Paint, mut v: ui.View<Msg>) {
+    let lines = sign_lines(w, SignSeat { x: side / k / 2.0, y: side / k / 2.0, ..seat }, p)
+    // A canvas leaves out a stroke with no strength, and then `move_signs` would have only one to move.
+    for i in 0..lines.len() { lines[i].alpha = std.num.max<f32>(lines[i].alpha, 0.002) }
+    v.canvas(key, ui.Size { w: side, h: side }) { mut cx, _ => sign_strokes(mut cx, lines, k) }
+}
+
+/// The sign alone, as it stands beside the logo and before the version number.
+fn draw_work_sign(key: str, side: f32, w: WorkSign, p: Paint, mut v: ui.View<Msg>) {
+    let k = side / 24.0
+    if w.sign == Sign.Running && !w.rests { running_strokes(key, side, k, w, LONE_SIGN, p, mut v); return }
+    let lines = sign_lines(w, LONE_SIGN, p)
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut cx => sign_strokes(mut cx, lines, k) }
+}
+
+/// The icon of a feature with its state.
+fn draw_sign_icon(key: str, icon: Icon, side: f32, w: WorkSign, part: f32, p: Paint, mut v: ui.View<Msg>) {
+    let k = side / 24.0
+    let lines = icon_lines(icon, side, w, part, p)
+    v.stack(key, ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        v.decorative()
+        v.canvas_static("lines", ui.Size { w: side, h: side }) { mut cx => sign_strokes(mut cx, lines, k) }
+        if w.sign == Sign.Running && !w.rests && icon != Icon.KeepAwake {
+            let seat = sign_seat(icon, drawing_of(side))
+            placed("runs", (seat.x - 6.0) * k, (seat.y - 6.0) * k, mut v) { mut v => running_strokes("s", 12.0 * k, k, w, seat, p, mut v) }
+        }
+    }
+}
+
+/// Puts the two strokes of a running sign where they are at `at`, in the box that they were drawn in.
+fn moved_stroke(st: ui.engine.StrokeInst, k: u64, at: u64, still: bool, ink: u32) -> ui.engine.StrokeInst {
+    let (from, to) = (std.simd.f32x4.to_array(st.ctrl), std.simd.f32x4.to_array(st.end_w))
+    let (side, alpha) = running_stroke(at, k, still)
+    let middle = (from[1] + to[1]) / 2.0
+    let unit = (to[1] - from[1]) / 7.8
+    let next = ui.canvas.shifted(st, middle + side * unit - (from[0] + to[0]) / 2.0, 0.0)
+    next.ink = ui.engine.stroke_inst(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0u32, 0u32, 0u32, ui.Color.from_rgb(ink, alpha), 1.0, 0u32).ink
+    next
+}
+
+/// The same lines as a drawing, for what macOS shows and for pictures.
+fn lines_art(lines: Vec<SignLine>) -> str {
+    let out = ""
+    for l in lines {
+        let caps = if l.square { "butt" } else { "round" }
+        out.push("<path fill=\"none\" d=\"M${l.x} ${l.y}L${l.to_x} ${l.to_y}\" stroke=\"${hex(l.ink)}\" stroke-width=\"${l.wide}\" stroke-linecap=\"$caps\" stroke-opacity=\"${l.alpha}\"/>")
+    }
+    out
+}
+
+/// What is cut out of the logo for the sign on it. `top` and `k`: where it begins and its size, on the grid of the logo.
+@derive(Copy, Eq) pub struct LogoHole { sign: Sign, top: f32, k: f32 }
+
+fn logo_hole(sign: Sign, logo: ui.Rect, at: ui.Rect) -> LogoHole { LogoHole { sign, top: (at.y - logo.y) * 82.0 / logo.w, k: at.w * 82.0 / logo.w / 24.0 } }
+
+/// One hole serves the whole loop: a slanted box as wide as the way of the strokes. A result has its own shape, wider.
+fn hole_art(h: LogoHole) -> str {
+    let shape = if h.sign == Sign.Running { "<path d=\"M7.855 1.88L23.955 1.88L16.145 22.12L.045 22.12Z\" fill=\"black\" stroke=\"black\" stroke-width=\"7.82\" stroke-linejoin=\"round\"/>" } else {
+        let all = ""
+        for (_, _, points) in end_strokes(h.sign) {
+            let d = ""
+            for i in 0..points.len() { d.push("${if i == 0 { "M" } else { "L" }}${12.0 + 2.3 * points[i].0} ${12.0 + 2.3 * points[i].1}") }
+            all.push("<path d=\"$d\" fill=\"none\" stroke=\"black\" stroke-width=\"13.662\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+        }
+        all
+    }
+    "<g transform=\"translate(9 ${9.0 + h.top}) scale(${h.k})\">$shape</g>"
+}
+
+test "a running sign is two whole strokes at every moment, and its loop has no seam" {
+    let p = paint_of(0)
+    for still in [false, true] {
+        for at in 0..SIGN_LOOP_MS {
+            let lines = sign_lines(WorkSign { sign: .Running, at, still }, LONE_SIGN, p)
+            assert lines.len() == 2
+            let sum: f32 = 0.0
+            for l in lines {
+                assert (l.to_y - l.y - 17.94).abs() < 0.01 && (l.x - l.to_x - 6.9).abs() < 0.01 && l.alpha >= 0.0 && l.alpha <= 1.0
+                sum += l.alpha
+            }
+            if still { assert (sum - 1.3).abs() < 0.001 && lines[0].to_x < 12.0 && lines[1].to_x > 12.0 }
+            // A stroke is not seen when it jumps back to the left.
+            if !still && (at == 0 || at == SIGN_LOOP_MS / 2) { assert lines[if at == 0 { 0u64 } else { 1u64 }].alpha == 0.0 }
+        }
+    }
+}
+
+test "a result is drawn in 200 milliseconds and then stands still, and Reduce Motion shows it whole at once" {
+    let p = paint_of(0)
+    for sign in [Sign.Done, Sign.Failed, Sign.Ready] {
+        let whole = lines_art(sign_lines(WorkSign { sign }, LONE_SIGN, p))
+        assert sign_lines(WorkSign { sign, at: 0 }, LONE_SIGN, p).len() == 0
+        assert lines_art(sign_lines(WorkSign { sign, at: 120 }, LONE_SIGN, p)) != whole
+        assert lines_art(sign_lines(WorkSign { sign, at: 60_000 }, LONE_SIGN, p)) == whole
+        assert lines_art(sign_lines(WorkSign { sign, at: 0, still: true }, LONE_SIGN, p)) == whole
+    }
+}
+
+test "every sign is a shape of its own and reads on every ground of every theme" {
+    for theme in 0..THEMES.len() {
+        for side in [1u64, 2] {
+            let p = style_paint(theme, side)
+            let seen: Vec<str> = []
+            for sign in [Sign.Running, Sign.Done, Sign.Failed, Sign.Ready] {
+                let ink = sign_ink(sign, p)
+                assert contrast(ink, p.bg) >= 3.0 && contrast(ink, p.selection) >= 3.0
+                // Without its colour too.
+                let lines = sign_lines(WorkSign { sign }, LONE_SIGN, p)
+                for i in 0..lines.len() { lines[i].ink = 0u32 }
+                let art = lines_art(lines)
+                assert !seen.contains(art)
+                seen.push(art)
+            }
+        }
+    }
+}
+
+fn near(l: SignLine, x: f32, y: f32, to_x: f32, to_y: f32, wide: f32) -> bool { (l.x - x).abs() < 0.01 && (l.y - y).abs() < 0.01 && (l.to_x - to_x).abs() < 0.01 && (l.to_y - to_y).abs() < 0.01 && (l.wide - wide).abs() < 0.001 }
+
+test "the strokes of an icon stand where the approved drawing has them" {
+    let p = paint_of(0)
+    let seat = sign_seat(.Functions, 0)
+    let done = sign_lines(WorkSign { sign: .Done }, seat, p)
+    assert near(done[0], 15.696, 8.48, 11.12, 14.992, 2.112) && near(done[1], 8.304, 12.176, 11.12, 14.992, 2.112)
+    assert near(sign_lines(WorkSign { sign: .Failed }, seat, p)[0], 15.256, 8.656, 8.744, 15.344, 2.112)
+    assert near(sign_lines(WorkSign { sign: .Running, at: 750, still: true }, seat, p)[0], 11.5, 8.1, 8.5, 15.9, 2.2)
+    let store = sign_seat(.Storage, 1)
+    assert near(sign_lines(WorkSign { sign: .Done }, store, p)[0], 22.1, 14.1, 16.9, 21.5, 1.9)
+    assert near(sign_lines(WorkSign { sign: .Ready }, LONE_SIGN, p)[0], 12.0, 21.2, 12.0, 2.8, 5.06)
+}
+
+test "an extension that was stopped is its cube with a whole cross in the corner, and nothing touches the cross" {
+    for theme in 0..THEMES.len() { for (k, side) in [(0u64, 24.0f32), (1, 30.0), (2, 36.0)] {
+        let p = style_paint(theme, 2)
+        let lines = icon_lines(.Extensions, side, WorkSign { sign: .Failed }, 1.0, p)
+        let cross = sign_lines(WorkSign { sign: .Failed }, sign_seat(.Extensions, k), p)
+        let n = lines.len() - cross.len()
+        assert cross.len() == 2 && lines_art(lines[n..lines.len()].to_vec()) == lines_art(cross)
+        for c in cross { assert std.num.max<f32>(c.to_x, c.x) + c.wide / 2.0 < 24.0 && std.num.max<f32>(c.to_y, c.y) + c.wide / 2.0 < 24.0 }
+        let (ink, band): (u64, u64) = (0, 0)
+        for l in lines[0..n] {
+            if l.ink == p.ink { ink += 1 }
+            if l.ink == p.roles.secondary { band += 1 }
+            for c in cross { for (x, y) in [(l.x, l.y), (l.to_x, l.to_y)] { assert off_line(x, y, c) >= CORNER_GAP + l.wide / 2.0 - 0.01 } }
+        }
+        // The corner and the lower end of the middle line make room. The rest of the cube stays.
+        assert ink >= 8 && band == 2 && ink + band == n
+        assert lines[0].x == CUBE[k][1] && lines[0].y == CUBE[k][3]
+    } }
+}

@@ -1,20 +1,30 @@
 /// The frame a view with a list and a detail shares: sections of tall rows on the left, the
 /// selected item on the right, and facts about it at the bottom.
-namespace muoi
+namespace lx1
 
 const TALL_ROW: f32 = 36.0
 const SECTION_H: f32 = 26.0
 const FACT_H: f32 = 26.0
 const TILE: f32 = 24.0
+pub const SIGN_GAP: f32 = 12.0
+/// The column of a drawn icon or a tick in a list of tall rows, so that every name starts at 56.
+pub const MARK_COL: f32 = 30.0
 
-fn icon_tile(s: State) -> f32 { std.num.max<f32>(TILE * zoom(s), app_side(s)) }
-/// Between the list, the line and the detail.
+/// Whole points: the rows of a list are all as high as the next, at every text size.
+fn tall_row_h(k: f32) -> f32 { std.f32.round(TALL_ROW * k) }
+
+/// Half of the space between a list and its detail.
 const SPLIT_GAP: f32 = 12.0
+const FORM_NAMES: f32 = 180.0
+const SPLIT: f32 = 2.0 * SPLIT_GAP
 /// Between two hints in the footer.
 const HINT_GAP: f32 = 16.0
 
 /// One line of the information table.
-pub struct Fact { name: str, value: str, icon: ui.ImageId = ui.ImageId.none(), is_keys: bool = false }
+pub struct Fact { name: str, value: str, icon: ui.ImageId = ui.ImageId.none(), is_keys: bool = false, colour: Option<u32> = .None, behind: Option<u32> = .None, part: Option<f32> = .None, state: Option<ChoreState> = .None }
+
+/// The room of the names in a form that is `w` wide, so that all its fields start on one line.
+pub fn form_names_w(w: f32, k: f32) -> f32 { std.f32.round(std.num.min<f32>(FORM_NAMES * k, w * 0.36)) }
 
 fn inner_w(s: State) -> f32 { win_w(s) - 2.0 * PAD }
 
@@ -23,7 +33,7 @@ fn is_split(s: State) -> bool { inner_w(s) > 34.0 * text_pt(s) - 12.0 }
 
 fn list_w(s: State) -> f32 { if is_split(s) { std.f32.round(inner_w(s) * 0.41) } else { inner_w(s) } }
 
-fn detail_w(s: State) -> f32 { inner_w(s) - list_w(s) - 2.0 * SPLIT_GAP - 1.0 }
+fn detail_w(s: State) -> f32 { inner_w(s) - list_w(s) - SPLIT }
 
 /// The side that shows the item: the detail, or the whole page when there is one side.
 fn side_w(s: State) -> f32 { if is_split(s) { detail_w(s) } else { inner_w(s) } }
@@ -36,52 +46,68 @@ fn detail_h(s: State) -> f32 { room(s) - (SECTION_H + fact_room(s).to_f32() * FA
 
 /// What the list is narrowed to, at the end of the search bar.
 fn picker(label: str, on: bool, key: str, msg: Msg, lk: Look, mut v: ui.View<Msg>) {
-    v.row("pick", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+    v.row("pick", ui.Box { w: .Hug, h: .Hug, min_h: CLICK, align: .Center, gap: 8.0 }) { mut v =>
         v.on_click(msg.clone())
         v.text("t", label, if on { lk.heading } else { lk.muted })
         if key.len() > 0 { key_caps("k", key, NO_KEYS, false, lk, mut v) }
     }
 }
 
-fn split_line(lk: Look, mut v: ui.View<Msg>) {
-    v.spacer("lg", .Fixed(SPLIT_GAP), .Fixed(1.0))
-    v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(lk.line(0.08, LINE)) }), w: .Fixed(1.0), h: .Fill })
-    v.spacer("rg", .Fixed(SPLIT_GAP), .Fixed(1.0))
-}
+/// Space alone parts a list from its detail.
+fn split_gap(mut v: ui.View<Msg>) { v.spacer("split", .Fixed(SPLIT), .Fixed(1.0)) }
 
-fn section(key: str, title: str, lk: Look, mut v: ui.View<Msg>, left: f32 = 8.0) {
-    let style = if key == "none" || key == "emoji-status" { lk.muted } else { lk.heading }
+fn section(key: str, title: str, lk: Look, mut v: ui.View<Msg>, left: f32 = ROW_LEFT) {
+    let style = if key == "none" { lk.muted } else { lk.heading }
     v.row(key, ui.Box { w: .Fill, h: .Fixed(SECTION_H * lk.k), align: .Center, pad: ui.Insets { left } }) { mut v => v.text("t", cased(title), style) }
 }
 
 fn facts(s: State, list: Vec<Fact>, lk: Look, mut v: ui.View<Msg>) { wide_facts(s, list, side_w(s), lk, mut v) }
 
 /// `wraps`: a value that does not fit beside its name goes under it instead of being cut. `own`: the names are
-/// Muỗi's, not those of an extension.
-fn wide_facts(s: State, list: Vec<Fact>, w: f32, lk: Look, mut v: ui.View<Msg>, wraps: bool = false, own: bool = true) {
-    let stripe = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.045)), radius: 2.0 })
-    section("info", "information", lk, mut v)
-    for i in 0..std.num.min<u64>(list.len(), fact_room(s)) {
+/// LX1's, not those of an extension.
+fn wide_facts(s: State, list: Vec<Fact>, w: f32, lk: Look, mut v: ui.View<Msg>, wraps: bool = false, own: bool = true, most: u64 = 0, titled: bool = true) {
+    draw_facts(fact_room(s), list, w, lk, mut v, wraps, own, most, titled)
+}
+
+pub fn draw_facts(limit: u64, list: Vec<Fact>, w: f32, lk: Look, mut v: ui.View<Msg>, wraps: bool = false, own: bool = true, most: u64 = 0, titled: bool = true) {
+    let surface = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.045)), radius: 6.0 })
+    if titled { section("info", "information", lk, mut v) }
+    for i in 0..std.num.min<u64>(list.len(), if most > 0 { most } else { limit }) {
         let fact = list[i]
         let name = if own { cased(fact.name) } else { fact.name.clone() }
-        let style = if i % 2 == 0 { stripe } else { ui.StyleId.none() }
-        if wraps && (columns(fact.name) + columns(fact.value) + 1).to_f32() * lk.em > w - 16.0 {
-            v.col("f$i", ui.Box { style, w: .Fill, h: .Fixed(1.7 * FACT_H * lk.k), justify: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        let value = drawn_span(fact.value, lk, mut v, false)
+        let wrapped = wraps && (drawn_span(name, lk, mut v, false) + value + 1).to_f32() * lk.em > w - 2.0 * ROW_LEFT
+        let h = if wrapped { 1.7 * FACT_H * lk.k } else { FACT_H * lk.k }
+        v.stack("f$i", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+            v.col("ground", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(0.0, 1.0) }) { mut v =>
+                v.decorative()
+                v.rect("face", ui.Box { style: surface, w: .Fill, h: .Fill })
+            }
+            if wrapped {
+                v.col("wrapped", ui.Box { w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
+                    v.text("n", name, lk.muted)
+                    v.row("under", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => v.text("v", cut_to(fact.value, ((w - 2.0 * ROW_LEFT) / lk.em).to_u64(), lk, mut v, false), lk.text) }
+                }
+                return
+            }
+            let signs = (if fact.icon.is_none() { 0.0 } else { 22.0 }) + (if fact.part is .Some(_) { 90.0 * lk.k + 10.0 } else { 0.0 }) + (if fact.colour is .None { 0.0 } else { (if fact.behind is .Some(_) { 30.0 } else { 14.0 }) * lk.k + 8.0 })
+            let cols = std.num.max<f32>(4.0, (w - 2.0 * ROW_LEFT - signs) / lk.em).to_u64()
+            let gap: u64 = if wraps { 1 } else { 2 }
+            // A long name gives way to the value, down to half of the row.
+            name = cut_to(name, std.num.max<u64>(std.num.min<u64>(24, cols / 2), cols - std.num.min<u64>(cols, value + gap)), lk, mut v, false)
+            let taken = drawn_span(name, lk, mut v, false) + gap
+            let room = std.num.max<u64>(cols, taken + 4) - taken
+            v.row("single", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
                 v.text("n", name, lk.muted)
-                v.row("under", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => v.text("v", cut(fact.value, ((w - 16.0) / lk.em).to_u64()), lk.text) }
+                v.spacer("fill", .Fill, .Fixed(1.0))
+                if !fact.icon.is_none() {
+                    v.image_styled("i", ui.Size { w: 16.0, h: 16.0 }, fact.icon, ui.StyleId.none())
+                    v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
+                }
+                if fact.part is .Some(part) { meter("part", part, 90.0 * lk.k, state_ink(fact.state, lk), lk, mut v); v.spacer("by", .Fixed(10.0), .Fixed(1.0)) }
+                if fact.colour is .Some(rgb) { if fact.behind is .Some(back) { pair("colour", rgb, back, lk, mut v) } else { swatch("colour", rgb, 14.0 * lk.k, 4.0, lk, mut v) }; v.spacer("dot", .Fixed(8.0), .Fixed(1.0)) }
+                if fact.is_keys { key_caps("v", fact.value, NO_KEYS, false, lk, mut v) } else { v.text("v", cut_to(fact.value, room, lk, mut v, false), if fact.state is .Some(x) { state_style(x, lk, mut v) } else { lk.text }) }
             }
-            continue
-        }
-        let cols = std.num.max<f32>(4.0, (w - (if wraps { 16.0 } else { 46.0 })) / lk.em).to_u64()
-        let room = std.num.max<u64>(cols, columns(fact.name) + 5) - columns(fact.name)
-        v.row("f$i", ui.Box { style, w: .Fill, h: .Fixed(FACT_H * lk.k), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            v.text("n", name, lk.muted)
-            v.spacer("fill", .Fill, .Fixed(1.0))
-            if !fact.icon.is_none() {
-                v.image_styled("i", ui.Size { w: 16.0, h: 16.0 }, fact.icon, ui.StyleId.none())
-                v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
-            }
-            if fact.is_keys { key_caps("v", fact.value, NO_KEYS, false, lk, mut v) } else { v.text("v", cut(fact.value, room), lk.text) }
         }
     }
 }
@@ -89,24 +115,23 @@ fn wide_facts(s: State, list: Vec<Fact>, w: f32, lk: Look, mut v: ui.View<Msg>, 
 fn small_em(lk: Look) -> f32 { lk.em * 11.0 / 13.0 }
 
 /// The slanted line under a name.
-fn small(s: State, lk: Look, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.sized(std.f32.round(text_pt(s) * 11.0 / 13.0), SLANTED_FACE) }) }
+fn small(s: State, lk: Look, mut v: ui.View<Msg>) -> ui.StyleId { v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.sized(small_pt(text_pt(s)), SLANTED_FACE) }) }
 
-/// The current theme’s mark, drawn as an icon.
+/// A status dot for news and messages.
 fn news_drop(lk: Look, mut v: ui.View<Msg>) {
     v.canvas_static("drop", ui.Size { w: 2.0 * DROP_X, h: 18.0 }) { mut cx => draw_drop(mut cx, 9.0, lk.theme, 18.0, c(lk.p.accent)) }
 }
 
 /// The first `n` rows of a small list in a picture, the first one selected.
 fn draw_demo_rows(rows: Vec<(str, str)>, n: u64, w: f32, lk: Look, mut v: ui.View<Msg>) {
-    let plain = v.style(ui.Style { fade_enter: true, enter_dy: 8.0 })
     let cols = std.num.max<f32>(4.0, (w - 24.0 - ROW_LEFT) / lk.em).to_u64()
     for i in 0..n {
         let (name, note) = rows[i].clone()
-        v.stack("d$i", ui.Box { style: plain, w: .Fill, h: .Fixed(lk.row) }) { mut v =>
+        v.stack("d$i", ui.Box { w: .Fill, h: .Fixed(lk.row) }) { mut v =>
             if i == 0 { row_ground("ground", .Fill, .Fill, row_corner(lk.row), false, lk, mut v) }
             let lk = lk.on_row(i == 0)
             v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
-                v.text("name", cut(name, cols), lk.name)
+                v.text("name", cut_to(name, cols, lk, mut v), lk.name)
                 v.spacer("fill", .Fill, .Fixed(1.0))
                 if name.len() + note.len() + 2 <= cols { v.text("note", note, lk.about) }
             }
@@ -118,10 +143,39 @@ fn rounded(id: str, size: ui.Size, image: ui.ImageId, radius: f32, mut v: ui.Vie
     v.row(id, ui.Box { style: v.style(ui.Style { radius, clip_children: true }), w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => v.image_styled("i", size, image, ui.StyleId.none()) }
 }
 
+/// How much of something there is, `part` from 0 to 1.
+fn meter(id: str, part: f32, w: f32, ink: u32, lk: Look, mut v: ui.View<Msg>) {
+    let h = std.f32.round(6.0 * lk.k)
+    let full = std.num.clamp<f32>(part, 0.0, 1.0) * w
+    v.stack(id, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        v.rect("all", ui.Box { style: v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.12)), radius: h / 2.0 }), w: .Fixed(w), h: .Fixed(h) })
+        if full > 0.0 { v.rect("part", ui.Box { style: v.style(ui.Style { bg: .Some(c(ink)), radius: h / 2.0 }), w: .Fixed(std.num.max<f32>(full, h)), h: .Fixed(h) }) }
+    }
+}
+
+/// A colour to look at. Its edge shows it on a background of the same colour.
+fn swatch(id: str, rgb: u32, side: f32, radius: f32, lk: Look, mut v: ui.View<Msg>) { plate(id, rgb, ui.Size { w: side, h: side }, radius, lk, mut v) }
+
+fn plate(id: str, rgb: u32, size: ui.Size, radius: f32, lk: Look, mut v: ui.View<Msg>) {
+    v.rect(id, ui.Box { style: v.style(ui.Style { bg: .Some(c(rgb)), border: .Some(lk.tint(lk.p.ink, 0.28)), border_w: 1.0, radius }), w: .Fixed(size.w), h: .Fixed(size.h) })
+}
+
+/// Letters in one colour on another, to see whether they can be read.
+fn pair(id: str, ink: u32, behind: u32, lk: Look, mut v: ui.View<Msg>) {
+    let size = ui.Size { w: 30.0 * lk.k, h: FACT_H * lk.k - 4.0 }
+    v.stack(id, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        plate("back", behind, size, 4.0, lk, mut v)
+        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => v.text("t", "Aa", v.style(ui.Style { color: .Some(c(ink)), font: ui.Font.sized(small_pt(lk.pt), HEADING_FACE) })) }
+    }
+}
+
+fn chip_h(lk: Look) -> f32 { lk.stamp_h + 2.0 }
+
 /// A small label, such as the tag of a link.
 fn chip(id: str, text: str, lk: Look, mut v: ui.View<Msg>) {
     let cap = v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.05)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: 2.0 })
-    v.row(id, ui.Box { style: cap, w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(5.0, 1.0) }) { mut v => signed("t", text, lk.muted, true, lk, mut v) }
+    v.row(id, ui.Box { style: cap, w: .Hug, h: .Fixed(chip_h(lk)), align: .Center, pad: ui.Insets.xy(5.0, 1.0) }) { mut v => signed("t", text, lk.muted, true, lk, mut v) }
 }
 
 /// The key and the words of a hint such as `⌘K actions`; no key when it starts with a word.
@@ -136,13 +190,18 @@ fn hint_parts(hint: str) -> (str, str) {
 /// ↵ does what the user came for, so its word is bold.
 fn hint_face(key: str) -> u8 { if key == "↵" { HEADING_FACE } else { FONT } }
 
+fn hint_words_w(words: str, key: str, lk: Look, mut v: ui.View<Msg>) -> f32 {
+    std.f32.ceil(v.measure_text(cased(words), ui.Font.sized(13.0 * lk.k, hint_face(key))))
+}
+
 /// How wide `hints_row` is.
 fn hints_w(hints: str, lk: Look, mut v: ui.View<Msg>) -> f32 {
     if hints.len() == 0 { return 0.0 }
     let w: f32 = -HINT_GAP
     for part in std.text.split(hints, " · ") {
         let (key, words) = hint_parts(part)
-        w += HINT_GAP + v.measure_text(cased(words), ui.Font.sized(13.0 * lk.k, hint_face(key))) + (if key.len() > 0 { 6.0 + caps_w(key, lk) } else { 0.0 })
+        let caps = if key == "←→" { arrow_pair_w(lk, mut v) } else { caps_w(key, lk) }
+        w += HINT_GAP + hint_words_w(words, key, lk, mut v) + (if key.len() > 0 { 6.0 + caps } else { 0.0 })
     }
     w
 }
@@ -151,31 +210,51 @@ fn win_w(s: State) -> f32 { if is_box(s) { box_size(s).0 } else { fitted_size(s)
 
 fn win_h(s: State) -> f32 { if is_box(s) { box_size(s).1 } else { fitted_size(s).h.to_f32() } }
 
-/// How far the line under the search bar is from the top edge of a launcher that looks like `t`. Only a large mascot in
-/// the bar moves it.
 fn bar_line(t: Taste) -> f32 {
     let usual = t.size.to_f32() + 37.0
-    if t.mascot_place == IN_BAR && t.mascot_size == 2 { std.num.max<f32>(usual, 60.0) } else { usual }
+    if t.logo_place == IN_BAR && t.logo_size == 2 { std.num.max<f32>(usual, 60.0) } else { usual }
 }
 
-/// With the mascot in the bar, the row of the search starts at the top edge instead of 10 points under it. So the mascot
-/// and the words share one middle line, on every page with that row.
-fn in_bar(s: State) -> bool { s.taste.mascot_place == IN_BAR && !is_box(s) }
+fn in_bar(s: State) -> bool { s.taste.logo_place == IN_BAR && !is_box(s) }
 
 fn head_h(s: State) -> f32 { if in_bar(s) { bar_line(s.taste) - 10.0 } else { text_pt(s) + 27.0 } }
 
 fn head_top(s: State) -> f32 { if in_bar(s) { 0.0 } else { 10.0 } }
 
-/// The row of the search, down to the line.
+/// The row of the search, down to its end.
 fn head_row(s: State) -> f32 { 10.0 + head_h(s) - head_top(s) }
 
 /// The search bar alone, as the compact style shows it.
 fn bar_h(s: State) -> f32 { head_row(s) + 2.0 * head_top(s) }
 
-/// The height between the two lines.
+/// The least room, with 13 pt text, for a page with a 48 pt icon over it. Large text in a low window leaves less.
+const FACE_ROOM: f32 = 285.0
+
+/// The height between the search and the footer.
 fn room(s: State) -> f32 { win_h(s) - head_h(s) - foot_h(s) - 36.0 }
 
 fn prose_cols(s: State) -> u64 { std.num.max<f32>(12.0, (inner_w(s) - 2.0 * ANSWER_X - 8.0) / (text_pt(s) * 0.605)).to_u64() }
+
+/// The box next to box `at` in one direction, or none at the edge. What is none cannot be chosen.
+fn near_box(all: Vec<Option<ui.Rect>>, at: u64, dx: f32, dy: f32) -> Option<u64> {
+    if at >= all.len() { return .None }
+    let .Some(a) = all[at] else { return .None }
+    let (cx, cy) = (a.x + a.w / 2.0, a.y + a.h / 2.0)
+    let best: Option<u64> = .None
+    let least: f32 = 1.0e9
+    for i in 0..all.len() {
+        if i == at { continue }
+        let .Some(b) = all[i] else { continue }
+        let gap = if dx > 0.0 { b.x - (a.x + a.w) } else if dx < 0.0 { a.x - (b.x + b.w) } else if dy > 0.0 { b.y - (a.y + a.h) } else { a.y - (b.y + b.h) }
+        // Edges can be fractions. Allow only rounding at a shared edge.
+        if gap < -0.000001 { continue }
+        let off = if dx != 0.0 { std.num.max<f32>(0.0, std.num.max<f32>(b.y - cy, cy - (b.y + b.h))) } else { std.num.max<f32>(0.0, std.num.max<f32>(b.x - cx, cx - (b.x + b.w))) }
+        let side = if dx != 0.0 { b.y + b.h / 2.0 - cy } else { b.x + b.w / 2.0 - cx }
+        let far = gap + 2.0 * off + (if side < 0.0 { 0.0 - side } else { side }) * 0.1
+        if far < least { least = far; best = .Some(i) }
+    }
+    best
+}
 
 test "a hint splits into its key and its words" {
     assert hint_parts("⌘K actions") == ("⌘K", "actions")

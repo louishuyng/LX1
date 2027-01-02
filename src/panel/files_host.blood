@@ -1,0 +1,961 @@
+/// Files borrows the list; the panel owns selection, navigation, pictures and the channels.
+namespace lx1
+
+fn reads_files(s: State) -> bool { s.features.contains(Feature.Files) && s.choices[FILES_ASKED] == lx1.files.ANSWERED && !s.start.waits }
+
+fn asks_where(s: State) -> bool { s.features.contains(Feature.Files) && s.choices[FILES_ASKED] != lx1.files.ANSWERED }
+
+/// The answer that holds now, or none while the question is pending.
+fn where_now(s: State) -> Option<u64> { if !s.features.contains(Feature.Files) { .Some(lx1.files.NOWHERE) } else if reads_files(s) { .Some(s.choices[FOLDERS]) } else { .None } }
+
+fn where_about(s: State, i: u64) -> str {
+    match i {
+        0 => "not Desktop, Documents, Downloads"
+        1 => {
+            let no: Vec<str> = []
+            for f in s.files.shut { if !f.gone && lx1.files.GUARDED.contains(lx1.files.file_name(f.path)) { no.push(lx1.files.file_name(f.path)) } }
+            if no.len() > 0 && s.choices[FOLDERS] == lx1.files.ALL_OF_HOME { "macOS said no to ${std.text.join(no, ", ")}" } else { "macOS asks once for each folder" }
+        }
+        2 => if s.choices[FOLDERS] == lx1.files.CHOSEN && s.files.roots.len() > 0 { "${s.files.roots.len()} chosen" } else { "you pick them next" }
+        _ => "the list has no files"
+    }
+}
+
+fn choose_where(mut s: State, i: u64) {
+    s.choices[FILES_ASKED] = lx1.files.ANSWERED
+    s.prefs_changed = true
+    if i == lx1.files.NOWHERE { s.features.retain(|f| f != Feature.Files); return }
+    if !s.features.contains(Feature.Files) { s.features.push(Feature.Files) }
+    s.choices[FOLDERS] = i
+}
+
+/// Opens the page with the question, on the answer that reads least of home.
+fn ask_where(mut s: State) {
+    open_view(mut s, View.Files)
+    s.files.sift = lx1.files.Sift { asking: true, early: .Some(0) }
+    s.rows = list_rows(s)
+    s.sel = lx1.files.NOT_THREE
+}
+
+fn answer_where(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if s.files.sift.early is .Some(_) { return }
+    choose_where(mut s, i)
+    if i == lx1.files.CHOSEN { show_where(mut s, mut cmds); if s.files.roots.len() == 0 { s.files.pick_folder = true }; return }
+    go(mut s, View.Open, mut cmds)
+    s.note = "set. You can change it in settings, under files"
+}
+
+/// The files page of settings, on the row that adds a folder.
+fn show_where(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let all = knobs()
+    for k in 0..all.len() { if all[k].id == "folders" { open_knob(mut s, k, mut cmds) } }
+    show_folder(mut s, Page.Of(Feature.Files), Item.AddRoot)
+}
+
+/// What waits for an answer, above the suggestions until it has one.
+fn lead_with_waiting(s: State, move rows: Vec<Row>) -> Vec<Row> {
+    let out: Vec<Row> = []
+    if asks_key(s) { out.push(Row { target: Target.AskKey, hits: [] }) }
+    if asks_where(s) { out.push(Row { target: Target.AskWhere, hits: [] }) }
+    if out.len() == 0 { return rows }
+    out[0].head = if s.start.over { "not set yet" } else { "files" }
+    if rows.len() > 0 && rows[0].head.len() == 0 { rows[0].head = "apps" }
+    for r in rows { out.push(r.clone()) }
+    out
+}
+
+/// The question and what it means, whole at every text size.
+fn says_lines(s: State) -> Vec<(str, bool)> {
+    let cols = std.num.min<f32>(lx1.files.SAYS_COLS, (inner_w(s) - 28.0) / (lx1.files.WIDEST * text_pt(s))).to_u64()
+    let out: Vec<(str, bool)> = []
+    for i in 0..lx1.files.SAYS.len() { for line in wrapped(lx1.files.SAYS[i], cols, 9) { out.push((line.clone(), i == 0)) } }
+    out
+}
+
+fn says_h(s: State) -> f32 { says_lines(s).len().to_f32() * line_h(s) + 22.0 }
+
+/// Lower where the text is large and the window small, so that every answer is in sight.
+fn where_h(s: State) -> f32 { std.num.min<f32>(std.f32.round(lx1.files.WHERE_ROW * zoom(s)), std.f32.floor((room(s) - says_h(s)) / lx1.files.WHERE.len().to_f32())) }
+
+fn asks_files(s: State) -> bool { s.view == View.Files && !is_slash(s.query) && s.files.sift.asking }
+
+fn draw_where(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let tall = lk
+    tall.row = where_h(s)
+    let h = room(s) - says_h(s)
+    let shown = window("where", list_lay(s), s.slide, mut v)
+    v.col("where", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        v.col("says", ui.Box { w: .Fill, h: .Fixed(says_h(s)), pad: ui.Insets { left: ROW_LEFT, top: 8.0 } }) { mut v =>
+            let lines = says_lines(s)
+            for i in 0..lines.len() { v.text_box("t$i", lines[i].0, .Fill, .Fixed(line_h(s)), if lines[i].1 { lk.heading } else { lk.muted }) }
+        }
+        v.stack("list", strip(h)) { mut v =>
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    selection("sel_where", shown, s.sel, ui.Size { w: inner_w(s), h: h + shown.shift }, false, tall, mut v)
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { where_row(s, seat.i, tall.on_row(seat.i == s.sel), mut v) } }
+                }
+            }
+        }
+    }
+}
+
+fn where_row(s: State, i: u64, lk: Look, mut v: ui.View<Msg>) {
+    v.row("w$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            v.text("name", cased(lx1.files.WHERE[i]), lk.name)
+            v.text("about", cut_to(cased(where_about(s, i)), ((inner_w(s) - 90.0) / small_em(lk)).to_u64(), lk, mut v, false), small(s, lk, mut v))
+        }
+        if where_now(s) == .Some(i) { v.text("now", "Now", lk.muted) }
+    }
+}
+
+/// The folders to read: one inside a chosen folder is read once.
+fn read_roots(s: State) -> Vec<str> {
+    if s.choices[FOLDERS] != lx1.files.CHOSEN { return [s.home.clone()] }
+    let out: Vec<str> = []
+    for r in s.files.roots { if lx1.files.holder(s.files.roots, r, s.home) is .None { out.push(r.clone()) } }
+    out
+}
+
+fn add_root_folder(mut s: State, path: str) {
+    // `/System/Volumes/Data` is the disk once more.
+    if path == "/" || lx1.files.is_heard("/System", path) { s.links.say = "LX1 cannot search the whole disk"; return }
+    if s.files.roots.contains(path) { s.links.say = "${spot_name(path, s.home)} is chosen already"; return }
+    s.files.roots.push(path.clone())
+    s.files.roots.sort()
+    s.files.roots_changed = true
+}
+
+fn root_about(s: State, k: u64) -> str {
+    let .Some(path) = s.files.roots.get_view(k) else { return "" }
+    for f in s.files.shut { if f.path == path { return if f.gone { "not there now" } else { "macOS said no" } } }
+    if lx1.files.holder(s.files.roots, path, s.home) is .Some(outer) { "read with ${spot_name(outer, s.home)}" } else { "" }
+}
+
+fn level_now(s: State) -> Option<u64> {
+    for i in 0..lx1.files.LEVELS.len { if s.choices[FILES_MOST] == lx1.files.LEVELS[i].0 && s.choices[FILES_BESIDE] == lx1.files.LEVELS[i].1 { return .Some(i) } }
+    .None
+}
+
+fn level_text(s: State) -> str { if level_now(s) is .Some(i) { lx1.files.LEVEL_NAMES[i].clone() } else { "your own" } }
+
+/// A custom mix starts at *usual* in either direction.
+fn step_level(mut s: State, next: bool) {
+    let i = if level_now(s) is .Some(at) { cycle_value(at, next, lx1.files.LEVELS.len) } else { 1 }
+    s.choices[FILES_MOST] = lx1.files.LEVELS[i].0
+    s.choices[FILES_BESIDE] = lx1.files.LEVELS[i].1
+    s.prefs_changed = true
+}
+
+fn files_groups(s: State) -> Vec<Group> {
+    let places: Vec<Item> = []
+    for i in 0..lx1.files.WHERE.len() { places.push(Item.Where(i)) }
+    let out: Vec<Group> = [Group { name: "where to look", items: places }]
+    if where_now(s) == .Some(lx1.files.NOWHERE) { return out }
+    if where_now(s) == .Some(lx1.files.CHOSEN) {
+        let mine: Vec<Item> = []
+        for k in 0..s.files.roots.len() { mine.push(Item.Root(k)) }
+        mine.push(Item.AddRoot)
+        out.push(Group { name: "your folders", items: mine })
+    }
+    out.push(Group { name: "how many", items: [Item.Level, Item.Choice(FILES_MOST), Item.Choice(FILES_BESIDE), Item.Choice(PROJECTS)] })
+    out.push(Group { name: "in the list", items: [Item.Key(ALL_FILES)] })
+    out
+}
+
+test "Files reads nothing before an answer, even with saved preferences" {
+    let s = test_state([])
+    s.choices[FILES_ASKED] = lx1.files.UNASKED
+    assert told_of(s) == lx1.files.Told.Off && asks_where(s) && where_now(s) is .None
+    s.choices[FILES_ASKED] = lx1.files.UNASKED_NEW
+    assert told_of(s) == lx1.files.Told.Off && where_now(s) is .None && asks_where(s)
+    let rows = lead_with_waiting(s, [])
+    assert rows.len() == 1 && rows[0].target == Target.AskWhere
+    choose_where(mut s, lx1.files.ALL_OF_HOME)
+    assert told_of(s) != lx1.files.Told.Off && !asks_where(s) && s.prefs_changed && lead_with_waiting(s, []).len() == 0
+    choose_where(mut s, lx1.files.NOWHERE)
+    assert told_of(s) == lx1.files.Told.Off && !asks_where(s) && where_now(s) == .Some(lx1.files.NOWHERE)
+    assert files_groups(s).len() == 1
+}
+
+test "a second return right after the first answers nothing, and later it does" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[FILES_ASKED] = lx1.files.UNASKED_NEW
+    s.rows = list_rows(s)
+    assert s.rows[0].target == Target.AskWhere
+    on(mut s, .Open, mut cmds)
+    assert asks_files(s) && s.sel == lx1.files.NOT_THREE
+    on(mut s, .Open, mut cmds)
+    assert time_early(mut s.files.sift.early, 9) <= EARLY_NS / 1_000_000 + 1
+    on(mut s, .Open, mut cmds)
+    on(mut s, .OpenNth(1), mut cmds)
+    let _ = time_early(mut s.files.sift.early, 8 + EARLY_NS)
+    on(mut s, .Open, mut cmds)
+    assert asks_files(s) && asks_where(s) && !reads_files(s)
+    let left = s.clone()
+    on(mut left, .Escape, mut cmds)
+    assert left.view == View.Open && left.files.sift.early is .None && asks_where(left)
+    let _ = time_early(mut s.files.sift.early, 9 + EARLY_NS)
+    on(mut s, .Open, mut cmds)
+    assert !asks_where(s) && s.choices[FOLDERS] == lx1.files.NOT_THREE && s.view == View.Open
+}
+
+test "a held return never answers where to look, and a new press does" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.choices[FILES_ASKED] = lx1.files.UNASKED_NEW
+        ask_where(mut s)
+        s.files.sift.early = .None
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(2048, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+        for mods in [ui.engine.MOD_REPEAT, 0u32] {
+            assert asks_where(s)
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: 13, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, sent_on)
+        }
+        assert !asks_where(s)
+    }
+}
+
+test "a folder in a chosen one is read once, unless the outer one leaves it out" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.choices[FOLDERS] = lx1.files.CHOSEN
+    s.files.roots = ["/Users/a/code", "/Users/a/code/shop", "/Users/a/code/.config", "/Users/a/codex"]
+    assert read_roots(s) == ["/Users/a/code", "/Users/a/code/.config", "/Users/a/codex"]
+    assert root_about(s, 1) == "read with ~/code"
+    s.files.roots = ["/Users/a", "/Users/a/Library/Notes", "/Users/a/Documents"]
+    assert read_roots(s) == ["/Users/a", "/Users/a/Library/Notes"]
+    s.files.shut = [lx1.files.Shut { path: "/Users/a/Documents", gone: true }]
+    assert root_about(s, 2) == "not there now"
+    s.files.roots = ["/Users", "/Users/a/Library/Notes", "/Users/a/code"]
+    assert read_roots(s) == ["/Users", "/Users/a/Library/Notes"]
+}
+
+test "a folder chosen twice is there once, and the panel says so when it is back" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    for _ in 0..2 { add_root_folder(mut s, "/Users/a/code") }
+    assert s.files.roots == ["/Users/a/code"] && s.links.say == "~/code is chosen already"
+}
+
+test "the whole disk is refused, and every folder below it but the system's is taken" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.files.roots = ["/Users/a/code"]
+    for path in ["/", "/System", "/System/Library", "/System/Volumes/Data", "/System/Volumes/Data/Users/a"] {
+        s.links.say = ""
+        add_root_folder(mut s, path)
+        assert s.files.roots == ["/Users/a/code"] && !s.files.roots_changed
+        assert s.links.say == "LX1 cannot search the whole disk"
+    }
+    for path in ["/Users/a", "/Users", "/Volumes", "/Volumes/Disk", "/Volumes/Disk/System", "/Systematic"] {
+        s.links.say = ""
+        s.files.roots_changed = false
+        add_root_folder(mut s, path)
+        assert s.files.roots.contains(path) && s.files.roots_changed && s.links.say == ""
+    }
+}
+
+test "what LX1 reads is said in full at every size, above all four answers" {
+    let s = test_state([])
+    for window in 0..4 {
+        for size in 11..=18 {
+            s.taste.window = window
+            s.worn.window = window
+            s.taste.size = size
+            let all: Vec<str> = []
+            for (line, _) in says_lines(s) {
+                assert columns(line).to_f32() * lx1.files.WIDEST * text_pt(s) <= inner_w(s) - 28.0
+                all.push(line.clone())
+            }
+            assert std.text.join(all, " ") == std.text.join(lx1.files.SAYS, " ")
+            assert room(s) - says_h(s) >= lx1.files.WHERE.len().to_f32() * where_h(s) && where_h(s) >= 2.8 * text_pt(s)
+        }
+    }
+}
+
+test "a level sets two numbers, and a mix of them has its own word" {
+    let s = test_state([])
+    assert level_text(s) == "usual"
+    step_level(mut s, true)
+    assert level_text(s) == "all" && s.choices[FILES_MOST] == lx1.files.FILE_ROWS
+    step_level(mut s, true)
+    assert level_text(s) == "few"
+    step_level(mut s, false)
+    assert level_text(s) == "all"
+    s.choices[FILES_MOST] = 8
+    assert level_text(s) == "your own"
+    step_level(mut s, false)
+    assert level_text(s) == "usual"
+}
+
+fn file_icon(s: State, file: lx1.files.FoundFile) -> ui.ImageId {
+    let kind = lx1.files.file_kind(file, s.home)
+    if s.files.icons.find_index(|i| i.kind == kind) is .Some(i) { s.files.icons[i].image } else { ui.ImageId.none() }
+}
+
+/// The kinds of the files on screen, each once.
+fn kinds_in_sight(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    if !s.shown || s.view != View.Open && !shows_files(s) || !s.rows.any(|r| r.target is .File(_)) { return out }
+    for seat in window_at(list_lay(s), s.slide.at, 1.0).seats {
+        if seat.i < s.rows.len() && s.rows[seat.i].target is .File(f) && f < s.files.list.len() {
+            let kind = lx1.files.file_kind(s.files.list[f], s.home)
+            if !out.contains(kind) { out.push(kind) }
+        }
+    }
+    out
+}
+
+/// The first row in sight whose icon is of this kind.
+fn first_of_kind(s: State, kind: str) -> Option<u64> {
+    if !s.shown || s.view != View.Open && !shows_files(s) { return .None }
+    for seat in window_at(list_lay(s), s.slide.at, 1.0).seats { if seat.i < s.rows.len() && s.rows[seat.i].target is .File(f) && f < s.files.list.len() && lx1.files.file_kind(s.files.list[f], s.home) == kind { return .Some(seat.i) } }
+    .None
+}
+
+fn let_go_file_icons(mut s: State) {
+    s.files.icon_row = .None
+    for i in s.files.icons { loosen(mut s, i.image) }
+    s.files.icons = []
+}
+
+/// Makes room for one more kind. False when all of them are on screen.
+fn make_icon_room(mut s: State, seen: Vec<str>) -> bool {
+    if s.files.icons.len() < lx1.files.FILE_ICONS { return true }
+    let .Some(old) = s.files.icons.find_index(|i| !seen.contains(i.kind)) else { return false }
+    let gone = s.files.icons.remove(old) catch { std.NotFound => return false }
+    loosen(mut s, gone.image)
+    true
+}
+
+/// Asks for one icon at a time, those on screen first, and hangs the one that came.
+fn run_file_icons(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: lx1.files.IconWire, work: WorkCost, now: u64) -> u64 needs { ui.WindowHost } {
+    let seen = kinds_in_sight(s)
+    s.files.icon_row = .None
+    if !s.files.icon_waits && seen.len() == 0 { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let .Some(panel) = r.window(Win.Panel) else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let (px, grey) = (app_icon_pixels(s.taste.icon_size, panel.scale), s.taste.icon_colour == 0)
+    if s.files.icon_px != px || s.files.icons_grey != grey {
+        let_go_file_icons(mut s)
+        s.files.icon_px = px
+        s.files.icons_grey = grey
+    }
+    if s.files.icon_waits {
+        let got = wire.news.try_recv()
+        let .Ok(mail) = move got else { s.files.icon_row = first_of_kind(s, s.files.icon_kind); return 4 }
+        s.files.icon_waits = false
+        s.files.pending_icon = 0
+        if mail.session == s.files.session && mail.fault is .Some(fault) && shows_files(s) { halt(mut s, View.Files, fault); return 4 }
+        if mail.session == s.files.session && mail.px == px && mail.fault.is_none() && seen.contains(mail.kind) && make_icon_room(mut s, seen) {
+            let image = if mail.rgba.len() == 0 { ui.ImageId.none() } else { upload(mut r, if grey { list_icon_pixels(mail.rgba.clone(), px, paint(s), 0) } else { mail.rgba.clone() }, px) }
+            if image.is_none() && mail.rgba.len() > 0 { s.picture_retry = now + PICTURE_RETRY } else {
+                s.files.icons.push(lx1.files.FileIcon { kind: mail.kind.clone(), image })
+                r.invalidate(Win.Panel)
+            }
+        }
+    }
+    if now < s.picture_retry { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    for kind in seen {
+        if s.files.icons.any(|i| i.kind == kind) { continue }
+        if s.files.icons.len() >= lx1.files.FILE_ICONS && !s.files.icons.any(|i| !seen.contains(i.kind)) { break }
+        work.wake()
+        s.files.icon_waits = wire.ask.try_send(lx1.files.IconMail { session: s.files.session, kind: kind.clone(), px }) is .Ok(_)
+        s.files.icon_kind = kind.clone()
+        if s.files.icon_waits { s.files.pending_icon = 32 + kind.len() + px * px * 4; s.files.icon_row = first_of_kind(s, kind) }
+        return 4
+    }
+    ui.app.DEFAULT_IDLE_WAIT_MS
+}
+
+test "only what is on screen gets an icon, and the kinds on screen are never let go" {
+    let s = test_state([])
+    s.view = View.Open
+    for i in 0..60u64 {
+        s.files.list.push(lx1.files.FoundFile { path: "/tmp/a.k$i" })
+        s.rows.push(Row { target: Target.File(i), hits: [] })
+    }
+    assert kinds_in_sight(s).len() == 0
+    s.shown = true
+    let seen = kinds_in_sight(s)
+    assert seen.len() > 4 && seen.len() < 60 && seen[0] == "k0"
+    for i in 0..lx1.files.FILE_ICONS { s.files.icons.push(lx1.files.FileIcon { kind: "k$i", image: ui.ImageId { raw: (i + 1).to_u32() } }) }
+    s.slide.at = 5.0 * list_row_h(s)
+    let below = kinds_in_sight(s)
+    assert make_icon_room(mut s, below) && s.files.icons.len() == lx1.files.FILE_ICONS - 1 && s.loose.len() == 1
+    assert !s.files.icons.any(|i| i.kind == "k0") && s.files.icons.any(|i| i.kind == below[0])
+    s.files.icons.push(lx1.files.FileIcon { kind: "more", image: ui.ImageId.none() })
+    let all: Vec<str> = []
+    for i in s.files.icons { all.push(i.kind.clone()) }
+    assert !make_icon_room(mut s, all) && s.files.icons.len() == lx1.files.FILE_ICONS
+}
+
+fn shows_files(s: State) -> bool { s.view == View.Files && !is_slash(s.query) && !s.files.sift.asking }
+
+/// How many files the last row of the search stands for.
+fn all_files_text(s: State) -> str { if s.files.all >= lx1.files.LOOKED { "more than ${lx1.files.LOOKED} files" } else if s.files.all == 1 { "1 file" } else { "all ${s.files.all} files" } }
+
+/// Shows every file for what is typed. The rows there are stay until the answer comes.
+fn open_all_files(mut s: State) {
+    if s.view != View.Open || !s.features.contains(Feature.Files) || s.files.asked != s.query || s.files.all == 0 { return }
+    s.view = View.Files
+    s.files.sift = lx1.files.Sift { counts: lx1.files.Tally { all: s.files.all, left: s.files.all } }
+    s.menu = Menu {}
+    s.note = ""
+    s.rows = list_rows(s)
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    seek_again(mut s)
+    count_to(mut s, counted(s), true)
+}
+
+/// No query has this, so the next look asks at once.
+fn seek_again(mut s: State) { s.files.asked = "\u{0}" }
+
+/// esc takes back one thing at a time: the keys to the list, then the boxes, then the page.
+fn leave_all_files(mut s: State) {
+    if s.files.sift.side { s.files.sift.side = false; return }
+    if lx1.files.is_sifting(s.files.sift.sieve) { s.files.sift.sieve = lx1.files.Sieve {}; seek_again(mut s); return }
+    s.view = View.Open
+    lx1.files.leave(mut s.files, true)
+    s.rows = list_rows(s)
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    count_to(mut s, counted(s), true)
+}
+
+fn all_file_rows(s: State) -> Vec<Row> { lx1.files.rows(s.files, s.query) }
+
+/// Why the page has no row.
+fn no_file(s: State) -> str {
+    if s.files.since is .Some(_) { return "" }
+    if lx1.files.letters_typed(s.query) < lx1.files.MIN_FILE_QUERY { "type one more letter" } else if s.files.sift.counts.all > 0 { "no file passes these filters" } else { "no file has this name" }
+}
+
+fn tick_boxes(s: State) -> Vec<TickBox> { lx1.files.boxes(s.files.sift) }
+
+fn tick_lay(s: State) -> Lay { lay_ticks(s, tick_boxes(s), room(s)) }
+
+fn tick(mut s: State, i: u64) {
+    if !lx1.files.tick_box(mut s.files.sift, i) { return }
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    s.cue = .Some(Cue.Turn)
+    seek_again(mut s)
+}
+
+fn on_all_files(mut s: State, m: lx1.files.FilesMsg) {
+    match m {
+        .Key => if shows_files(s) { s.files.sift.side = !s.files.sift.side && tick_boxes(s).len() > 0; s.files.sift.stepped = false } else { open_all_files(mut s) }
+        .Tick(i) => { s.files.sift.side = true; tick(mut s, i) }
+    }
+}
+
+fn move_tick(mut s: State, down: bool) {
+    s.files.sift.sel = step(s.files.sift.sel, down, tick_boxes(s).len())
+    s.files.sift.stepped = true
+    reveal_row(mut s.files.sift.slide, tick_lay(s), s.files.sift.sel)
+}
+
+/// Whether typing `q` was a space that is meant for the box.
+fn is_tick(s: State, q: str) -> bool { shows_files(s) && s.files.sift.side && s.files.sift.stepped && q == "${s.query} " }
+
+/// The boxes stand beside the list when both have room for their words.
+fn has_side(s: State) -> bool { is_split(s) }
+
+fn sift_w(s: State) -> f32 { if has_side(s) { std.f32.round(inner_w(s) * 0.36) } else { inner_w(s) } }
+
+fn draw_all_files(s: State, lk: Look, mut v: ui.View<Msg>) {
+    v.row("all", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        if has_side(s) || !s.files.sift.side { v.col("left", ui.Box { w: .Fixed(rows_w(s)), h: .Fill }) { mut v => list(s, lk, mut v) } }
+        if has_side(s) { split_gap(mut v) }
+        if has_side(s) || s.files.sift.side { draw_ticks(s, lk, mut v) }
+    }
+}
+
+fn draw_ticks(s: State, lk: Look, mut v: ui.View<Msg>) { draw_tick_list(tick_boxes(s), TickPane { lay: tick_lay(s), slide: s.files.sift.slide, sel: s.files.sift.sel, on: s.files.sift.side, w: sift_w(s) }, |i| Msg.Files(.Tick(i)), lk, mut v) }
+
+fn files_label(s: State) -> str {
+    let out = s.files.sift.counts.all - std.num.min<u64>(s.files.sift.counts.left, s.files.sift.counts.all)
+    let what = if s.files.sift.counts.left == 1 { " file" } else if s.files.sift.counts.more { " best files" } else { " files" }
+    if out > 0 { "$what, $out filtered out" } else { what }
+}
+
+fn files_hints(s: State) -> str { if s.files.sift.side { "↵ tick · esc list" } else { "${hint(s, ACTIONS, "actions")}${hint(s, ALL_FILES, "filters")}↵ open · esc back" } }
+
+fn sift_state() -> State {
+    let s = test_state([])
+    with_files(mut s, "invoice", ["/Users/a/invoice.pdf", "/Users/a/Downloads/invoice b.go"])
+    s.files.asked = "invoice"
+    s.files.all = 2
+    open_all_files(mut s)
+    s.files.sift.counts = lx1.files.Tally { all: 2, left: 2, starts: Count { all: 2, now: 2 }, places: [("~", Count { all: 1, now: 1 }), ("~/Downloads", Count { all: 1, now: 1 })] }
+    for k in 0..lx1.files.AGES.len() { s.files.sift.counts.ages.push(Count { all: k, now: k }) }
+    for k in 0..lx1.files.TYPES.len() { s.files.sift.counts.types.push(Count { all: if k == 0 || k == 2 { 1 } else { 0 }, now: 0 }) }
+    s
+}
+
+test "a space types until an arrow went to a box, and a letter ends that" {
+    let s = sift_state()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.view == View.Files && s.rows.len() == 2
+    act(mut s, .Files(.Key), mut cmds)
+    act(mut s, .Query("invoice "), mut cmds)
+    assert s.query == "invoice " && !lx1.files.is_sifting(s.files.sift.sieve)
+    act(mut s, .Query("invoice h"), mut cmds)
+    act(mut s, .Down, mut cmds)
+    act(mut s, .Query("invoice h "), mut cmds)
+    assert s.query == "invoice h" && s.files.sift.sieve.age == 2
+    act(mut s, .Query("invoice ha"), mut cmds)
+    act(mut s, .Query("invoice ha "), mut cmds)
+    assert s.query == "invoice ha " && s.files.sift.sieve.age == 2
+}
+
+test "a box goes from only these to without these to nothing, and esc takes back one step" {
+    let s = sift_state()
+    let cmds = ui.Cmds.new<Msg>()
+    act(mut s, .Files(.Tick(4)), mut cmds)
+    assert s.files.sift.side && lx1.files.type_state(s.files.sift.sieve, 0) == ONLY && s.files.asked != s.query
+    act(mut s, .Open, mut cmds)
+    assert lx1.files.type_state(s.files.sift.sieve, 0) == WITHOUT
+    act(mut s, .Files(.Tick(7)), mut cmds)
+    assert lx1.files.place_state(s.files.sift.sieve, "~/Downloads") == ONLY
+    act(mut s, .Escape, mut cmds)
+    assert !s.files.sift.side && lx1.files.is_sifting(s.files.sift.sieve)
+    act(mut s, .Escape, mut cmds)
+    assert !lx1.files.is_sifting(s.files.sift.sieve) && s.view == View.Files
+    act(mut s, .Escape, mut cmds)
+    assert s.view == View.Open && s.query == "invoice"
+}
+
+fn told_of(s: State) -> lx1.files.Told {
+    if !reads_files(s) { return lx1.files.Told.Off }
+    let roots = read_roots(s)
+    if s.choices[FOLDERS] == lx1.files.CHOSEN && !roots.contains(s.home) { return if roots.len() > 0 { lx1.files.Told.Only(roots) } else { lx1.files.Told.Off } }
+    let out: Vec<str> = ["Library"]
+    if s.choices[FOLDERS] == 0 { for f in lx1.files.GUARDED { out.push(f.clone()) } }
+    if roots.len() > 1 { lx1.files.Told.Only(roots) } else { lx1.files.Told.Home(out) }
+}
+
+/// Whether the files for what is typed now are still to be asked for.
+fn wants_files(s: State) -> bool { s.shown && (s.view == View.Open || shows_files(s)) && !is_slash(s.query) && (s.files.needs_query || s.files.asked != s.query) }
+
+/// Asks for the files of a new query and takes in the answer. Gives the milliseconds until it wants
+/// to look again.
+fn run_files(mut s: State, wire: lx1.files.FileWire, costs: lx1.files.Costs, now: u64) -> u64 {
+    s.files.heard = false
+    let told = told_of(s)
+    if told != s.files.told {
+        let errand = lx1.files.start_of(told, s.home)
+        let listens = if errand is .Start { roots, .. } { lx1.files.Errand.Start { roots: roots.clone(), leave: [] } } else { lx1.files.Errand.Stop }
+        if told != lx1.files.Told.Off { costs.index.wake(); costs.readers.wake(); costs.watch.wake() }
+        if wire.ask.try_send(move errand) is .Err(_) { return 4 }
+        if told == lx1.files.Told.Off {
+            costs.index.rest(50_000_000)
+            costs.readers.rest(50_000_000)
+            costs.watch.rest(50_000_000)
+            costs.query.rest(50_000_000)
+        }
+        let _ = wire.listen.try_send(move listens)
+        place_files(mut s, [])
+        s.files.told = told.clone()
+        s.files.serial += 1
+        s.files.limited = false
+        s.files.notice = false
+        s.files.since = .None
+        s.files.more = false
+        s.files.all = 0
+        s.files.shut = []
+        seek_again(mut s)
+    }
+    if told == lx1.files.Told.Off {
+        while wire.answers.try_recv() is .Ok(_) {}
+        return ui.app.DEFAULT_IDLE_WAIT_MS
+    }
+    let changed = wants_files(s)
+    while true {
+        let next = wire.answers.try_recv()
+        let answer = move next.ok()
+        let .Some(a) = answer else { break }
+        if a.serial == 0 {
+            if !a.limited && a.fault is .Some(fault) { halt(mut s, View.Files, fault) }
+            continue
+        }
+        if a.serial != s.files.serial { continue }
+        if a.fault is .Some(fault) {
+            s.files.since = .None
+            s.files.open = false
+            s.files.more = false
+            halt(mut s, View.Files, fault)
+            continue
+        }
+        if a.limited && !s.files.limited { s.files.limited = true; s.files.notice = true }
+        s.files.shut = a.shut.clone()
+        // A key can beat the next serial. Don't rank the new query again with the old reply.
+        // If the channel is full, even a backspace to the old query needs a fresh request.
+        if changed { seek_again(mut s); continue }
+        s.files.since = .None
+        s.files.more = a.more
+        s.files.heard = true
+        s.files.guess = a.guess
+        s.files.all = a.all
+        if a.counts is .Some(n) { s.files.sift.counts = n.clone(); s.files.sift.sel = std.num.min<u64>(s.files.sift.sel, std.num.max<u64>(tick_boxes(s).len(), 1) - 1) }
+        place_files(mut s, a.files.clone())
+    }
+    // Not `changed`: a fault above can close the page, and the main list then asks in this turn.
+    if wants_files(s) {
+        let serial = s.files.serial + 1
+        costs.query.wake()
+        if wire.ask.try_send(.Look { serial, query: s.query.clone(), used: used_files(s), like_any: s.choices[PROJECTS] == 1, sieve: if shows_files(s) { .Some(s.files.sift.sieve.clone()) } else { .None } }) is .Ok(_) {
+            s.files.needs_query = false
+            s.files.serial = serial
+            s.files.asked = s.query.clone()
+            s.files.since = .Some(now)
+            s.files.more = false
+        }
+    }
+    if s.files.notice && s.shown && (s.view == View.Open || shows_files(s)) && s.note == "" {
+        s.note = "Files reached its limit and is searching the names it already has"
+        s.files.notice = false
+        s.files.heard = true
+    }
+    let .Some(since) = s.files.since else { return if s.files.more && s.shown { lx1.files.MORE_MS } else { ui.app.DEFAULT_IDLE_WAIT_MS } }
+    if now - since < lx1.files.PATIENCE_MS * 1_000_000 { return 2 }
+    s.files.since = .None
+    ui.app.DEFAULT_IDLE_WAIT_MS
+}
+
+/// The panel opens. The errand is one of its own, so a quick first letter cannot take its place.
+fn open_files(mut s: State, wire: lx1.files.FileWire) {
+    let _ = wire.ask.try_send(.Opened)
+    seek_again(mut s)
+}
+
+/// The files opened before that this query, or an empty one, should know about, most points first.
+fn used_files(s: State) -> Vec<lx1.files.UsedFile> {
+    let key = query_key(s.query)
+    let out: Vec<lx1.files.UsedFile> = []
+    for u in s.uses.list {
+        if !u.id.starts_with("/") || is_app(u.id) { continue }
+        let points = habit_points(s, u.id, key.view_of())
+        if points > 0 { out.push(lx1.files.UsedFile { path: u.id.clone(), points }) }
+    }
+    out.sort_by { a, b => if a.points > b.points { .Less } else if a.points < b.points { .Greater } else { std.text.cmp(a.path, b.path) } }
+    out.truncate(lx1.files.MOST_USED)
+    out
+}
+
+/// Takes in `list` and shows it; what was selected stays selected.
+fn place_files(mut s: State, move list: Vec<lx1.files.FoundFile>) {
+    if s.view != View.Open && !shows_files(s) || is_slash(s.query) { s.files.list = move list; return }
+    let kept = if (s.sel > 0 || s.menu.open) && s.sel < s.rows.len() { target_id(s, s.rows[s.sel].target) } else { Option.None<str> }
+    s.files.list = move list
+    s.rows = list_rows(s)
+    let at = if kept is .Some(_) { s.sel } else { 0 }
+    if kept is .Some(id) { for i in 0..s.rows.len() { if target_id(s, s.rows[i].target) == .Some(id.clone()) { at = i } } }
+    select(mut s, at)
+    count_to(mut s, counted(s), true)
+}
+
+fn join_files(s: State, mut rows: Vec<Row>) {
+    if s.features.contains(Feature.Files) { lx1.files.join(s.files, s.query, s.choices, mut rows) }
+}
+
+/// How wide the name and the folder of a file are in its row.
+fn file_words_w(s: State, f: u64, lk: Look) -> f32 {
+    let .Some(file) = s.files.list.get_view(f) else { return 0.0 }
+    let path = file.path.clone()
+    std.num.min<f32>(rows_w(s), (columns(lx1.files.file_name(path)) + 2 + columns(lx1.files.folder_name(path, s.home))).to_f32() * lk.em)
+}
+
+fn file_row(s: State, i: u64, f: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let .Some(file) = s.files.list.get_view(f) else { return }
+    let name = lx1.files.file_name(file.path)
+    let room = std.num.max<f32>(4.0, (rows_w(s) - ROW_LEFT - mark_w(s) - 10.0) / lk.em).to_u64()
+    let dir = lx1.files.folder_name(file.path, s.home)
+    let fits = std.num.min<u64>(drawn_span(name, lk, mut v), room * 2 / 3)
+    if shows_files(s) {
+        // Beside the boxes there is room for the last folder at most, and the name comes first.
+        dir = lx1.files.file_name(dir)
+        fits = std.num.min<u64>(drawn_span(name, lk, mut v), std.num.max<u64>(std.num.min<u64>(room, lx1.files.NAME_ROOM), room - std.num.min<u64>(room, drawn_span(dir, lk, mut v) + 2)))
+        // Without a folder the name has the whole row.
+        if room < fits + 7 { dir = ""; fits = std.num.min<u64>(drawn_span(name, lk, mut v), room) } else { dir = cut_to(dir, room - fits - 2, lk, mut v, false) }
+    }
+    v.row("f${file.path}", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        v.row("mark", mark_box(s)) { mut v =>
+            let icon = file_icon(s, file)
+            let sign: Option<WorkSign> = if s.files.icon_row == .Some(i) && shows_seat(s, Win.Panel, .Icon) { .Some(sign_since(s, .Running, 0)) } else { .None }
+            if icon.is_none() { lx1.files.sheet(file.folder, row_side(s), sign, lk, mut v) } else { icon_box(s, icon, mut v) }
+        }
+        let shown = cut_to(name, fits, lk, mut v)
+        let hits = s.rows[i].hits.clone()
+        if shown != name { hits.retain(|h| h + 3 < shown.len()) }
+        name_stamps(shown, hits, lk, mut v)
+        v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
+        v.text("dir", tail_to(dir, room - std.num.min<u64>(room - 4, fits + 2), lk, mut v, false), lk.about)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+    }
+}
+
+/// Asks for what is typed and gives both answers to it. `between` is what the user does before the second, which
+/// does not come when `then` is empty.
+fn answered_twice(mut s: State, first: Vec<str>, then: Vec<str>, counts: Option<lx1.files.Tally>, between: |mut State| -> ()) -> Vec<u64> {
+    let errands = std.sync.Channel.new<lx1.files.Errand>(8)
+    let listens = std.sync.Channel.new<lx1.files.Errand>(8)
+    let answers = std.sync.Channel.new<lx1.files.Answer>(8)
+    let reply = answers.sink()
+    let wire = lx1.files.file_wire(errands.sink(), listens.sink(), move answers)
+    let costs = lx1.files.costs()
+    let waits: Vec<u64> = []
+    let _ = run_files(mut s, wire, costs, 1)
+    let serial = s.files.serial
+    let list: Vec<lx1.files.FoundFile> = []
+    for p in first { list.push(lx1.files.FoundFile { path: p.clone() }) }
+    let _ = reply.send(lx1.files.Answer { serial, files: list, counts: counts.clone(), more: true })
+    waits.push(run_files(mut s, wire, costs, 2))
+    assert s.files.heard && s.files.since is .None
+    waits.push(run_files(mut s, wire, costs, 3))
+    assert !s.files.heard
+    between(mut s)
+    let list: Vec<lx1.files.FoundFile> = []
+    for p in then { list.push(lx1.files.FoundFile { path: p.clone() }) }
+    if then.len() > 0 { let _ = reply.send(lx1.files.Answer { serial, files: list, counts: counts.clone() }) }
+    waits.push(run_files(mut s, wire, costs, 4))
+    // Once more, long after the user could wait for it.
+    waits.push(run_files(mut s, wire, costs, 5_000_000_000))
+    waits.push(run_files(mut s, wire, costs, 5_000_000_001))
+    reply.release()
+    errands.release()
+    listens.release()
+    lx1.files.close_file_wire(move wire)
+    waits
+}
+
+test "the second answer shows without another key, and the wait for it ends by itself" {
+    let rest = ui.app.DEFAULT_IDLE_WAIT_MS
+    for way in ["it comes", "the panel closes", "a new letter", "files off", "new folders in settings"] {
+        let s = test_state([])
+        s.home = "/Users/a"
+        s.shown = true
+        s.query = "vault"
+        let waits = answered_twice(mut s, [], if way == "it comes" { ["/x/vault.txt"] } else { [] }, .None) { mut s =>
+            if way == "the panel closes" { s.shown = false }
+            if way == "a new letter" { s.query = "vaults" }
+            if way == "files off" { s.features.retain(|f| f != Feature.Files) }
+            if way == "new folders in settings" { s.view = View.Settings; s.choices[FOLDERS] = lx1.files.CHOSEN; s.files.roots = ["/x"] }
+        }
+        assert waits[0] == lx1.files.MORE_MS && waits[1] == lx1.files.MORE_MS
+        assert "$way ${waits[3]} ${waits[4]}" == "$way $rest $rest"
+        if way == "it comes" { assert waits[2] == rest && s.rows[0].target == Target.File(0) }
+    }
+}
+
+test "a key before the next file request supersedes the queued reply" {
+    let s = test_state(["Vaults"])
+    s.home = "/Users/a"
+    s.shown = true
+    s.query = "vault"
+    let waits = answered_twice(mut s, [], ["/x/vault.txt"], .None) { mut s =>
+        on(mut s, .Query("vaults"), mut ui.Cmds.new<Msg>())
+    }
+    assert waits[2] == 2 && s.files.asked == "vaults"
+    assert s.files.list.len() == 0 && s.rows[0].target == Target.App(0)
+}
+
+test "file replies arrive between keys and after deleting and retyping a query" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.shown = true
+    let errands = std.sync.Channel.new<lx1.files.Errand>(16)
+    let listens = std.sync.Channel.new<lx1.files.Errand>(8)
+    let answers = std.sync.Channel.new<lx1.files.Answer>(8)
+    let reply = answers.sink()
+    let wire = lx1.files.file_wire(errands.sink(), listens.sink(), move answers)
+    let costs = lx1.files.costs()
+    for key in ["vau", "vaul", "vault", "vaul", "vault"] {
+        on(mut s, .Query(key.clone()), mut ui.Cmds.new<Msg>())
+        let _ = run_files(mut s, wire, costs, 1)
+        let serial = s.files.serial
+        assert s.files.asked == key && s.files.since.is_some()
+        let _ = reply.send(lx1.files.Answer { serial: serial - 1, files: [lx1.files.FoundFile { path: "/x/old" }] })
+        let _ = reply.send(lx1.files.Answer { serial, files: [lx1.files.FoundFile { path: "/x/$key.txt" }, lx1.files.FoundFile { path: "/x/$key.pdf" }] })
+        let _ = run_files(mut s, wire, costs, 2)
+        assert s.files.heard && s.files.since.is_none()
+        assert s.files.list[0].path == "/x/$key.txt" && s.files.list[1].path == "/x/$key.pdf"
+    }
+    // Every reply in this burst arrives one key late. Keep the last displayed files meanwhile.
+    for key in ["vaults", "vaults x", "vaults xy"] {
+        let _ = reply.send(lx1.files.Answer { serial: s.files.serial, files: [lx1.files.FoundFile { path: "/x/late" }], shut: [lx1.files.Shut { path: "/x/private", gone: false }] })
+        on(mut s, .Query(key.clone()), mut ui.Cmds.new<Msg>())
+        let _ = run_files(mut s, wire, costs, 3)
+        assert !s.files.heard && s.files.asked == key && s.files.since.is_some()
+        assert s.files.shut[0].path == "/x/private" && s.files.list[0].path == "/x/vault.txt"
+    }
+    let _ = reply.send(lx1.files.Answer { serial: s.files.serial, files: [lx1.files.FoundFile { path: "/x/vaults xy.txt" }] })
+    let _ = run_files(mut s, wire, costs, 4)
+    assert s.files.heard && s.files.list[0].path == "/x/vaults xy.txt" && s.rows[0].target == Target.File(0)
+    reply.release()
+    errands.release()
+    listens.release()
+    lx1.files.close_file_wire(move wire)
+}
+
+test "a queued file answer for a restored query keeps the selected file in the new order" {
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.shown = true
+    s.query = "vault"
+    let _ = answered_twice(mut s, ["/x/a vault", "/x/b vault"], ["/x/b vault", "/x/a vault"], .None) { mut s =>
+        on(mut s, .Query("vaul"), mut ui.Cmds.new<Msg>())
+        on(mut s, .Query("vault"), mut ui.Cmds.new<Msg>())
+        s.sel = 1
+    }
+    assert s.files.list[0].path == "/x/b vault" && s.files.list[1].path == "/x/a vault"
+    assert s.rows[s.sel].target == Target.File(0)
+}
+
+test "a fault and a limit in a superseded reply still reach the page" {
+    for fails in [false, true] {
+        let s = sift_state()
+        s.home = "/Users/a"
+        s.shown = true
+        let errands = std.sync.Channel.new<lx1.files.Errand>(8)
+        let listens = std.sync.Channel.new<lx1.files.Errand>(8)
+        let answers = std.sync.Channel.new<lx1.files.Answer>(8)
+        let reply = answers.sink()
+        let wire = lx1.files.file_wire(errands.sink(), listens.sink(), move answers)
+        let costs = lx1.files.costs()
+        let _ = run_files(mut s, wire, costs, 1)
+        let serial = s.files.serial
+        on(mut s, .Query("invoices"), mut ui.Cmds.new<Msg>())
+        assert shows_files(s) && s.files.asked == "invoice" && s.note == ""
+        let _ = reply.send(lx1.files.Answer { serial, files: [lx1.files.FoundFile { path: "/x/late" }], limited: !fails, fault: if fails { .Some(Fault.Work) } else { .None } })
+        let _ = run_files(mut s, wire, costs, 2)
+        assert s.files.list.len() == 0 && s.files.since.is_some() && s.files.serial > serial
+        if fails {
+            assert s.view == View.Open && s.note == fault_words(View.Files, Fault.Work)
+        } else {
+            assert shows_files(s) && s.files.limited && s.files.asked == "invoices"
+            assert s.note == "Files reached its limit and is searching the names it already has"
+        }
+        reply.release()
+        errands.release()
+        listens.release()
+        lx1.files.close_file_wire(move wire)
+    }
+}
+
+test "neither answer moves the user from the row, the place or the boxes" {
+    for menu in [false, true] {
+        let s = test_state([])
+        s.home = "/Users/a"
+        s.shown = true
+        s.query = "vault"
+        let _ = answered_twice(mut s, ["/Users/a/a vault.txt", "/Users/a/b vault.txt", "/Users/a/c vault.txt"], ["/x/vault.txt", "/Users/a/a vault.txt", "/Users/a/c vault.txt"], .None) { mut s => if menu { s.menu.open = true } else { s.sel = 2 } }
+        assert s.files.list[if s.rows[s.sel].target is .File(f) { f } else { 9 }].path == if menu { "/Users/a/a vault.txt" } else { "/Users/a/c vault.txt" }
+        assert s.menu.open == menu
+    }
+    // The row under the keys is gone: the keys stay where they are.
+    let s = test_state([])
+    s.home = "/Users/a"
+    s.shown = true
+    s.query = "vault"
+    let _ = answered_twice(mut s, ["/Users/a/a vault.txt", "/Users/a/b vault.txt", "/Users/a/c vault.txt"], ["/x/vault.txt", "/Users/a/a vault.txt", "/Users/a/c vault.txt"], .None) { mut s => s.sel = 1 }
+    assert s.sel == 1
+    let p = test_state([])
+    p.home = "/Users/a"
+    p.shown = true
+    p.query = "vault"
+    p.files.asked = "vault"
+    p.files.all = 60
+    open_all_files(mut p)
+    let counts = lx1.files.Tally { all: 60, left: 60 }
+    for _ in 0..lx1.files.AGES.len() { counts.ages.push(Count {}) }
+    for _ in 0..lx1.files.TYPES.len() { counts.types.push(Count {}) }
+    let many: Vec<str> = []
+    for i in 0..60u64 { many.push("/Users/a/vault $i.txt") }
+    let more = many.clone()
+    more.push("/x/vault.txt")
+    let sieve = lx1.files.Sieve { age: 1 }
+    let _ = answered_twice(mut p, many, more, .Some(counts)) { mut s =>
+        select(mut s, 45)
+        s.files.sift.side = true
+        s.files.sift.sel = 2
+        s.files.sift.sieve = sieve.clone()
+        s.slide.at = 40.0
+    }
+    assert p.sel == 45 && p.files.sift.side && p.files.sift.sel == 2 && p.files.sift.sieve == sieve && shows_files(p)
+}
+
+fn with_files(mut s: State, query: str, paths: Vec<str>) {
+    s.query = query.clone()
+    s.files.list = []
+    s.files.all = 0
+    for p in paths { s.files.list.push(lx1.files.FoundFile { path: p.clone() }) }
+    s.rows = list_rows(s)
+}
+
+test "files stand below every app and link, however loosely those fit" {
+    let s = test_state(["Notes", "Notion", "Keynote", "Time Machine", "System Settings", "Adobe Photoshop"])
+    for q in ["not", "main", "settings", "ps"] {
+        with_files(mut s, q, [])
+        let found: Vec<Target> = []
+        for r in s.rows { if !r.under { found.push(r.target) } }
+        with_files(mut s, q, ["/Users/a/$q", "/Users/a/$q notes.txt"])
+        assert found.len() > 0
+        for i in 0..found.len() { assert s.rows[i].target == found[i] && s.rows[i].head == "" }
+        assert s.rows[found.len()].target == Target.File(0) && s.rows[found.len()].head == "files"
+    }
+    // Opened before with these letters: first of the files, still not above an app.
+    note_use(mut s.uses.list, "/Users/a/main", "main", s.uses.now)
+    with_files(mut s, "main", ["/Users/a/main"])
+    assert s.rows[0].target is .App(_)
+    with_files(mut s, "invoice", ["/Users/a/invoice.pdf"])
+    assert s.rows[0].target == Target.File(0)
+    s.features.retain(|f| f != Feature.Files)
+    s.rows = list_rows(s)
+    assert s.rows.all(|r| !(r.target is .File(_)))
+}
+
+test "the answer keeps the selected row, and the hit letters are the typed ones" {
+    let s = test_state(["Notes", "Notion"])
+    with_files(mut s, "not", ["/Users/a/b not.txt", "/Users/a/not.txt"])
+    for i in 0..s.rows.len() { if s.rows[i].target == Target.File(1) { s.sel = i } }
+    place_files(mut s, [lx1.files.FoundFile { path: "/Users/a/new not.txt" }, lx1.files.FoundFile { path: "/Users/a/b not.txt" }, lx1.files.FoundFile { path: "/Users/a/not.txt" }])
+    assert s.rows[s.sel].target == Target.File(2)
+    assert lx1.files.name_hits("Hợp đồng nhà.pdf", "nha hop").len() == 6
+    assert lx1.files.name_hits("my report.txt", "rep") == [3, 4, 5]
+}
+
+test "a file opened often is suggested, and helps the search that found it" {
+    let s = test_state(["Notes"])
+    note_use(mut s.uses.list, "/Users/a/plan.txt", "pla", s.uses.now)
+    s.query = "pl"
+    assert used_files(s).len() == 1 && used_files(s)[0].points > 20
+    with_files(mut s, "", ["/Users/a/plan.txt"])
+    assert s.rows[0].target == Target.File(0) && s.rows[0].head == "suggestions"
+}
+
+test "return opens an app at once, and waits for the files on any other row" {
+    let s = test_state(["Notes"])
+    let cmds = ui.Cmds.new<Msg>()
+    with_files(mut s, "plan", ["/Users/a/plan.txt"])
+    s.files.since = .Some(1)
+    open_nth(mut s, 0, mut cmds)
+    assert s.files.open && !s.done
+    s.files.since = .None
+    open_nth(mut s, 0, mut cmds)
+    assert s.done && s.launch == "/Users/a/plan.txt"
+    s.done = false
+    with_files(mut s, "not", [])
+    s.files.since = .Some(1)
+    open_nth(mut s, 0, mut cmds)
+    assert s.done && s.launch.ends_with("Notes.app")
+}

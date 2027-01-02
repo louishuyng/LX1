@@ -1,0 +1,91 @@
+/// How the store window looks: the list, the page of an extension beside it, and the filters over its end.
+namespace lx1.extensions
+
+const SHOP_W: f32 = 1080.0
+const SHOP_H: f32 = 740.0
+const SHOP_ROW: f32 = 48.0
+const SHOP_LIST_W: f32 = 340.0
+const SHOP_TICKS_W: f32 = 250.0
+/// Under this width a page would be too narrow beside something else.
+const SHOP_PAGE_MIN: f32 = 420.0
+
+/// As large as it was left, in the middle of the display that it opens on.
+pub fn shop_frame(shop: Shop, store: ExtStore, taste: lx1.Taste) -> ui.Rect {
+    let (room, k) = (shop.room, lx1.zoom_of(taste))
+    let least = shop_min(room, k)
+    let size = lx1.settings_size(room, if store.wide > 0.0 { std.num.max<f32>(store.wide, least.w) } else { SHOP_W * k }, if store.tall > 0.0 { std.num.max<f32>(store.tall, least.h) } else { SHOP_H * k })
+    ui.Rect { x: std.f32.round(room.x + (room.w - size.w) / 2.0), y: std.f32.round(room.y + (room.h - size.h) / 2.0), w: size.w, h: size.h }
+}
+
+pub fn shop_min(room: ui.Rect, k: f32) -> ui.app.Size { lx1.settings_size(room, 560.0 * k, 440.0 * k) }
+
+pub fn shop_h(shop: Shop, taste: lx1.Taste) -> f32 { std.num.max<f32>(80.0, shop.h - lx1.TITLE_BAR - lx1.foot_of(lx1.zoom_of(taste))) }
+
+/// The list and the page have room side by side.
+pub fn shop_split(shop: Shop, taste: lx1.Taste) -> bool { shop.w >= (SHOP_LIST_W * 0.8 + SHOP_PAGE_MIN) * lx1.zoom_of(taste) }
+
+pub fn shop_list_w(shop: Shop, taste: lx1.Taste) -> f32 { if shop_split(shop, taste) { std.f32.round(std.num.min<f32>(SHOP_LIST_W * lx1.zoom_of(taste), shop.w * 0.36)) } else { shop.w } }
+
+/// The filters take the place of the page when both do not fit, and of everything in a narrow window.
+pub fn shop_ticks_w(shop: Shop, taste: lx1.Taste) -> f32 {
+    if !shop_split(shop, taste) { return shop.w }
+    let (rest, w) = (shop.w - shop_list_w(shop, taste), SHOP_TICKS_W * lx1.zoom_of(taste))
+    if rest - w >= SHOP_PAGE_MIN * lx1.zoom_of(taste) { std.f32.round(w) } else { rest }
+}
+
+pub fn shows_offers(shop: Shop, taste: lx1.Taste) -> bool { shop_split(shop, taste) || !shop.ticks && !shop.deep }
+
+pub fn shows_page(shop: Shop, taste: lx1.Taste) -> bool { if shop_split(shop, taste) { offer_w(shop, taste) > 0.0 } else { shop.deep && !shop.ticks } }
+
+pub fn offer_w(shop: Shop, taste: lx1.Taste) -> f32 { if shop_split(shop, taste) { shop.w - shop_list_w(shop, taste) - (if shop.ticks { shop_ticks_w(shop, taste) } else { 0.0 }) } else { shop.w } }
+
+pub fn shop_lay(shop: Shop, taste: lx1.Taste) -> lx1.Lay {
+    let heads: Vec<str> = []
+    for _ in shop.found.list { heads.push("") }
+    lx1.lay_out(heads, std.f32.round(SHOP_ROW * lx1.zoom_of(taste)), 0.0, 0.0, shop_h(shop, taste) - std.f32.round(lx1.SECTION_H * lx1.zoom_of(taste)) - 8.0)
+}
+
+pub fn shop_tick_lay(shop: Shop, taste: lx1.Taste) -> lx1.Lay { lx1.lay_ticks_at(lx1.zoom_of(taste), shop.found.boxes, shop_h(shop, taste) - 8.0) }
+
+/// What the store says while it has no extension to show.
+pub fn shop_says(shop: Shop, store: ExtStore) -> Option<lx1.Says> {
+    if store.list.len() == 0 {
+        if store.looks || store.wants { return .Some(lx1.Says { head: "Getting the list", lines: ["It comes from GitHub, and LX1 checks that the store signed it."], waits: .Some(.Words) }) }
+        if store.wrong.len() > 0 { return .Some(lx1.Says { head: "The store is not here yet", lines: ["${lx1.cased(store.wrong)}.", "It needs the network once. After that the last list also opens without it."] }) }
+        return .Some(lx1.Says { head: "The store is empty", lines: ["Look again in a while."] })
+    }
+    if shop.found.list.len() == 0 { .Some(lx1.Says { head: "No matching extensions", lines: [if !sifts_offers(shop.sieve) { "Try a shorter search." } else if shop.query.len() == 0 { "Remove a filter to see more." } else { "Try a shorter search or remove a filter." }] }) } else { .None }
+}
+
+/// How many extensions the list shows, and what narrows it.
+pub fn shop_count(shop: Shop, store: ExtStore) -> (str, str) {
+    let (n, all) = (shop.found.list.len(), store.list.len())
+    let count = if n == all { if n == 1 { "1 extension" } else { "$n extensions" } } else { "$n of $all" }
+    (count, sieve_text(shop.sieve))
+}
+
+pub fn shot_wheel(dx: f32, dy: f32, precise: bool, shift: bool) -> ui.Reply<lx1.Msg> {
+    if dx == 0.0 && dy == 0.0 { return .Pass }
+    if !precise && shift && dx == 0.0 { return .Send(lx1.Msg.Shop(.Swipe(dy, 0.0, true))) }
+    .Send(lx1.Msg.Shop(.Swipe(dx, dy, !precise)))
+}
+
+pub fn shop_row(shop: Shop, store: ExtStore, exts: Extensions, taste: lx1.Taste, current: str, i: u64, w: f32, h: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let o = store.list[shop.found.list[i]]
+    let word = offer_word(offer_step(store, exts, current, o))
+    let side = std.f32.round(30.0 * lk.k)
+    let cols = std.num.max<f32>(6.0, (w - side - 2.0 * lx1.ROW_LEFT - 12.0) / lk.em).to_u64()
+    v.row("o$i", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 12.0, pad: ui.Insets.xy(lx1.ROW_LEFT, 0.0) }) { mut v =>
+        v.on_click(.Shop(.Row(i)))
+        v.describe(if i == shop.sel { ui.SELECTED } else { ui.SELECTABLE }, if word.len() > 0 { "${o.title}, $word, ${o.about}" } else { "${o.title}, ${o.about}" })
+        draw_offer_pic(shop, store, taste, o, side, mut v)
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text("name", lx1.cut_to(o.title, std.num.max<u64>(cols, word.len() + 8) - word.len() - 2, lk, mut v), lk.name)
+                v.spacer("fill", .Fill, .Fixed(1.0))
+                if word.len() > 0 { v.text("word", lx1.cased(word), if word == "installed" { lk.muted } else { lk.accent }) }
+            }
+            v.text("about", lx1.cut_to(o.about, cols, lk, mut v, false), lk.about)
+        }
+    }
+}

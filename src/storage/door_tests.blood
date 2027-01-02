@@ -1,0 +1,147 @@
+/// What a scan may take, how it ends when it takes more or nobody waits for it, and that a clean-up hears nothing of that.
+/// All files are invented and in a temporary folder.
+namespace lx1.storage
+
+/// What a scan of `made` with a limit of `most` bytes tells, in order.
+fn limited_scan(made: str, most: u64) -> Vec<str> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks, lx1.WorkHost } {
+    let (asks, news) = (std.sync.Channel.new<DiskAsk>(8), std.sync.Channel.unbounded<DiskNews>())
+    let (doors, opened) = (std.sync.Channel.new<str>(1), std.sync.Channel.new<(str, bool)>(1))
+    let (ask, tell, door) = (asks.sink(), news.sink(), doors.sink())
+    let work = lx1.new_work(most)
+    let _ = scan_alone(7, [DiskRoot { path: made.clone() }], false, 6, FAR_AWAY, asks, tell, door, opened, work)
+    let said: Vec<str> = []
+    while news.try_recv() is .Ok(n) {
+        match move n {
+            .Read { .. } => said.push("read")
+            .Over { .. } => said.push("over")
+            .Failed { serial, fault } => said.push("failed $serial ${if fault == lx1.Fault.Memory { "memory" } else { "work" }}")
+            _ => {}
+        }
+    }
+    ask.release(); tell.release(); door.release(); asks.release(); news.release(); doors.release(); opened.release()
+    said
+}
+
+test "a scan over its memory ends with one word about it, and one below its limit says all" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
+        let made = test_place("limit")
+        put_forest(made)
+        // The list that macOS fills for each thread takes 64 KB, so no folder is read below that.
+        let (small, large) = (limited_scan(made, 1000), limited_scan(made, SCAN_LIMIT))
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        assert small == ["failed 7 memory"]
+        assert large == ["read", "over"]
+    }
+}
+
+test "the table says what it takes, and the files of the largest disk fit below the limit of a scan" {
+    // The set of files with more names doubles, so this part of 5.6 million grows as all of them do.
+    let (all, part): (u64, u64) = (5_600_000, 256)
+    let t = new_disk_table(1)
+    let slot = add_slot(mut t, DiskSlot { id: 1, root: 0u16 }, std.bytes.of_str("/invented"))
+    let empty = table_bytes(t)
+    add_job(mut t, 0, DiskJob { slot, path: "/invented/folder" })
+    assert table_bytes(t) == empty + 16 + 32
+    let turn: u64 = 0
+    assert next_job(mut t, 0, mut turn) is .Some(_) && table_bytes(t) == empty
+    for id in 1..all / part + 1 { tie(mut t, id, id, slot, 4096) }
+    let most = table_bytes(t) * part
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("scan of $all files with two names: $most bytes, limit $SCAN_LIMIT") }
+    assert most < SCAN_LIMIT && most * 2 > SCAN_LIMIT
+}
+
+test "a scan that nobody waits for ends at its next look, and the threads are there for the next one" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
+        let made = test_place("rest")
+        put_disk(made, ["a/x.zip=1100", "b/y.zip=1100"])
+        let (asks, news) = (std.sync.Channel.new<DiskAsk>(8), std.sync.Channel.unbounded<DiskNews>())
+        let (ask, tell) = (asks.sink(), news.sink())
+        let work = lx1.new_work(SCAN_LIMIT)
+        let said: Vec<str> = []
+        scope {
+            let worker = fork { scan_worker(asks, tell, work) }
+            let part = DiskAsk.Again { serial: 3, parts: [(0, DiskRoot { path: made.clone() })], full: true }
+            work.rest(0)
+            let _ = ask.send(part.clone())
+            for _ in 0..2u64 { said.push(heard_next(news)) }
+            work.wake()
+            let _ = ask.send(part.clone())
+            said.push(heard_next(news))
+            ask.close()
+            asks.close()
+            worker.join_ok()
+        }
+        ask.release(); tell.release(); asks.release(); news.release()
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        // The page waits for each part that it asked for, so a cut one is told too.
+        assert said == ["cut", "failed", "again 2"]
+        assert work.cost().0 > 0
+    }
+}
+
+test "a scan that fails during a clean-up leaves each of its steps as it is" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
+        let made = test_place("both")
+        put_disk(made, ["a/x.zip=1100"])
+        let words: Vec<str> = []
+        for fails in [false, true] {
+            let (inbox, said, replies) = (std.sync.Channel.new<DiskOrder>(16), std.sync.Channel.new<str>(64), std.sync.Channel.new<DiskReply>(64))
+            let (order, say, reply) = (inbox.sink(), said.sink(), replies.sink())
+            let (asks, news) = (std.sync.Channel.new<DiskAsk>(8), std.sync.Channel.unbounded<DiskNews>())
+            let (ask, tell) = (asks.sink(), news.sink())
+            let stop = std.tasks.CancelSource.new()
+            let work = lx1.new_work(1000)
+            let out: Vec<str> = []
+            provide { SlowHelper(say) } {
+                scope {
+                    let clearer = fork { clear_worker("/fixture/LX1Uninstall", "", inbox, reply, stop) }
+                    let worker = fork { scan_worker(asks, tell, work) }
+                    let _ = order.send(clear_order(false, ["/a/one", "/a/two", "/a/three"]))
+                    assert said.recv_timeout(1_000_000_000) == .Ok("began")
+                    if fails {
+                        for _ in 0..3u64 {
+                            let _ = ask.send(.Again { serial: 1, parts: [(0, DiskRoot { path: "$made/a" })], full: true })
+                            assert heard_next(news) == "cut" && heard_next(news) == "failed"
+                        }
+                        // The first item was still at work through all of it.
+                        assert replies.try_recv() is .Err(_)
+                    }
+                    loop {
+                        let r = replies.recv_timeout(3_000_000_000) catch { _ => { out.push("nothing"); break } }
+                        match r {
+                            .Cleared { at, status, .. } => out.push("$at $status")
+                            .Over { lost, .. } => { out.push("over $lost"); break }
+                            _ => out.push("?")
+                        }
+                    }
+                    ask.close(); asks.close(); order.close()
+                    clearer.join_ok()
+                    worker.join_ok()
+                }
+            }
+            while said.try_recv() is .Ok(x) { out.push(x.clone()) }
+            words.push(std.text.join(out, ", "))
+            stop.close()
+            order.release(); say.release(); reply.release(); inbox.release(); said.release(); replies.release()
+            ask.release(); tell.release(); asks.release(); news.release()
+        }
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        // Each of the three began once and got to its end once.
+        assert words[0] == "0 ok, 1 ok, 2 ok, over false, ended, began, ended, began, ended"
+        assert words[1] == words[0]
+    }
+}
+
+test "the top of a scan has the day of its own folder" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
+        let made = test_place("day")
+        put_disk(made, ["in/old/a.zip=1100"])
+        std.sys.Fs.create_dir("$made/empty") catch { std.sys.IoError { .. } => {} }
+        for (day, path) in [("202001011200", "in/old/a.zip"), ("202001011200", "in/old"), ("202101011200", "in"), ("202101011200", "empty")] { assert lx1.run_tool(["/usr/bin/touch", "-t", day.clone(), "$made/$path"]) is .Some(_) }
+        let (trees, _, _) = test_scan([DiskRoot { path: "$made/in" }, DiskRoot { path: "$made/empty" }], [])
+        std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
+        // 1 January 2021 is day 18628, and noon there is at most a day away from noon here.
+        for t in trees { assert t.day[0] >= 18627u16 && t.day[0] <= 18629u16 }
+        assert day_of(0) == 0u16 && day_of(-5) == 0u16 && day_of(86_400) == 1u16
+    }
+}

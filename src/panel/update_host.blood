@@ -1,0 +1,375 @@
+/// The panel around the update and its news: when LX1 may restart, what the list and the settings show of it,
+/// and the pictures of a scene. Everything here needs `State` or the Runner.
+namespace lx1
+
+const DAY_S: u64 = 86_400
+const HOUR_S: u64 = 3_600
+const QUIET_FOR_NS: u64 = 180_000_000_000
+
+/// Nothing on show or at work that a restart would take from the user.
+fn is_quiet(s: State, now: u64) -> bool {
+    !s.shown && !has_desk(s) && !s.wanted && !floats(s) && s.chat.work == lx1.ai.ChatWork.None && !s.dragging && now >= s.update.idle_since + QUIET_FOR_NS
+}
+
+/// Runs what is due. True when the apps are to trade places, for which this process has to end.
+fn run_update(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: lx1.update.UpdateWire, now: u64, wall: u64) -> bool needs { Mac, Ax, Board, std.sys.Process, ui.WindowHost } {
+    if s.shown || has_desk(s) || s.update.idle_since == 0 { s.update.idle_since = now }
+    for _ in 0..8 {
+        let next = wire.news.try_recv()
+        let .Some(news) = move next.ok() else { break }
+        lx1.update.hear_update(mut s.update, news, wall)
+        r.invalidate(Win.Panel)
+    }
+    let due = lx1.update.is_due(s.update, s.choices[UPDATES] == 1, wall)
+    if due || s.update.wants {
+        s.update.asked = s.update.wants
+        s.update.wants = false
+        s.update.stage = .Looking
+        s.update.looked = wall
+        s.update.changed = true
+        let _ = wire.ask.try_send(.Look { asked: s.update.asked, skip: s.update.skip.clone() })
+        r.invalidate(Win.Panel)
+    }
+    if s.update.news { s.update.news = false; open_link(RELEASES); s.done = true }
+    if s.update.changed { s.update.changed = false; write_list("updates", lx1.update.update_lines(s.update)) }
+    let .Ready(version) = s.update.stage else { return false }
+    if !s.update.now && !(s.choices[UPDATES] == 1 && version != s.update.skip && is_quiet(s, now)) { return false }
+    let shows = s.update.now
+    s.update.now = false
+    if lx1.update.start_trade(s.update.app, s.update.version, version, shows, Ax.own_pid()) { return true }
+    s.update.stage = .Failed("The update could not start. Press Check to try again")
+    false
+}
+
+/// Says what an update has to say when the panel opens.
+fn greet(mut s: State, _now: u64) {
+    let (on, free) = (s.choices[UPDATES] == 1, s.note.len() == 0)
+    if lx1.update.greeting(mut s.update, on, free) is .Some(note) { s.note = note }
+}
+
+fn press_update(mut s: State) { lx1.update.press_update(mut s.update) }
+
+fn version_sign(s: State) -> Option<Sign> { lx1.update.version_sign(s.update) }
+
+fn update_about(s: State) -> str { lx1.update.update_about(s.update, s.choices[UPDATES] == 1) }
+
+fn update_control(s: State, lk: Look, mut v: ui.View<Msg>) { lx1.update.update_control(s.update, lk, mut v) }
+
+/// The row over the list, until the page has been opened once.
+fn news_waits(s: State) -> bool { lx1.update.news_waits(s.update) }
+
+fn shows_news(s: State) -> bool { s.view == View.News && !is_slash(s.query) }
+
+fn news_available(s: State, t: lx1.update.NewThing) -> bool { lx1.update.news_available(s.features, t) }
+
+fn news_rows(s: State) -> Vec<Row> { lx1.update.news_rows(s.features) }
+
+fn lead_with_news(s: State, move rows: Vec<Row>) -> Vec<Row> { lx1.update.lead_with_news(s.update, move rows) }
+
+/// The first row that is not a notice from LX1 itself.
+fn first_sel(s: State) -> u64 {
+    if s.view != View.Open || s.query.len() > 0 { return 0 }
+    for i in 0..s.rows.len() { if !(s.rows[i].target is .AskKey) && !(s.rows[i].target is .AskWhere) && !(s.rows[i].target is .Place(p) && p.view == View.News && s.rows[i].head == "new") { return i } }
+    0
+}
+
+fn picked_news(s: State) -> Option<u64> { if shows_news(s) && s.sel < s.rows.len() && s.rows[s.sel].target is .New(k) { .Some(k) } else { .None } }
+
+/// Moves the scene to clock time `now`. True when it has to be drawn again.
+fn run_news(mut s: State, now: u64) -> bool {
+    let picked = picked_news(s)
+    lx1.update.run_news(mut s.news, picked, s.reduced, now)
+}
+
+/// Loads the drawings of the scene in sight, and drops them when it changes or goes.
+fn run_news_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { Mac, std.sys.Fs, ui.WindowHost } {
+    let scale = display_scale(r, Win.Panel)
+    let p = paint(s)
+    let of: Option<(lx1.update.Scene, lx1.update.SceneFit, Paint, f32)> = if picked_news(s) is .Some(k) && scene_room(s, k) is .Some(room) && lx1.update.scene_fit(lx1.update.scene_of(k), room) is .Some(fit) { .Some((lx1.update.scene_of(k), fit, p, scale)) } else { .None }
+    if s.news.art.of == of || of is .Some(_) && now < s.picture_retry { return }
+    for image in s.news.art.images { release(mut r, image) }
+    s.news.art = lx1.update.SceneArt { of }
+    let .Some((scene, fit, _, _)) = of else { return }
+    for (art, w, h, size) in lx1.update.scene_drawings(scene, fit) {
+        let (pw, ph) = (icon_pixels(size.w, scale), icon_pixels(size.h, scale))
+        let rgba = if art.len() == 0 { logo_pixels(p.light, pw, ph) } else { scene_pixels(art, w, h, pw, ph, p) }
+        let image = upload_sized(mut r, rgba, pw, ph)
+        if image.is_none() { s.news.art.of = .None; s.picture_retry = now + PICTURE_RETRY; break }
+        s.news.art.images.push(image)
+        s.news.art.bytes += 4 * pw * ph
+    }
+    r.invalidate(Win.Panel)
+}
+
+/// Frees them on the way out, also where no main loop is at hand.
+fn leave_news(mut s: State) { for image in lx1.update.leave(mut s.news) { loosen(mut s, image) } }
+
+fn news_list_h(s: State) -> f32 {
+    if is_split(s) { return room(s) }
+    std.num.min<f32>(room(s) * 0.5, 2.0 * SECTION_H * zoom(s) + s.rows.len().to_f32() * list_row_h(s))
+}
+
+fn draw_news(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let h = news_list_h(s)
+    if is_split(s) {
+        v.row("news", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+            draw_news_list(s, h, lk, mut v)
+            split_gap(mut v)
+            draw_thing(s, detail_w(s), lk, mut v)
+        }
+        return
+    }
+    v.col("news", ui.Box { w: .Fill, h: .Fixed(room(s)), gap: lx1.update.SCENE_GAP }) { mut v =>
+        draw_news_list(s, h, lk, mut v)
+        draw_thing(s, inner_w(s), lk, mut v)
+    }
+}
+
+fn draw_news_list(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let shown = window("news", list_lay(s), s.slide, mut v)
+    let lk = lk
+    lk.row = list_row_h(s)
+    v.stack("list", ui.Box { w: .Fixed(list_w(s)), h: .Fixed(h) }) { mut v =>
+        v.list("over", strip(h), slid(shown)) { mut v =>
+            v.stack("in", strip(h + shown.shift)) { mut v =>
+                selection("sel_news", shown, s.sel, ui.Size { w: list_w(s), h: h + shown.shift }, s.menu.open, lk, mut v)
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        if seat.head.len() > 0 { section("s_${seat.head}", seat.head, lk, mut v) }
+                        draw_row(s, seat.i, lk.on_row(seat.i == s.sel && !s.menu.open), cut_row(shown, seat, h, lk, mut v), mut v)
+                    }
+                }
+            }
+        }
+        list_edges(shown, list_w(s), h, lk, mut v)
+    }
+}
+
+/// The columns a row has for what it says after its name. What does not fit there stands under the scene.
+fn about_columns(s: State, name: str) -> u64 { std.num.max<f32>(0.0, (list_w(s) - 2.0 * ROW_LEFT - mark_w(s)) / (text_pt(s) * 0.6) - columns(name).to_f32() - 1.0).to_u64() }
+
+/// The first click shows a thing, the next one opens it.
+fn news_row(s: State, i: u64, k: u64, lk: Look, mut v: ui.View<Msg>) {
+    let things = lx1.update.new_things()
+    let name = cased(if k < things.len() { things[k].name } else { "GitHub releases" })
+    v.row("n$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(if i == s.sel { Msg.OpenNth(i) } else { Msg.Select(i) })
+        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        v.row("mark", mark_box(s)) { mut v => draw_icon(s, lx1.update.news_sign(lx1.update.scene_of(k)), true, false, lk, mut v) }
+        v.text("name", name, lk.name)
+        if k < things.len() && drawn_span(things[k].text, lk, mut v) <= about_columns(s, name) {
+            v.spacer("gap", .Fixed(lk.em), .Fixed(1.0))
+            v.text("about", things[k].text, lk.about)
+        }
+    }
+}
+
+/// What stands under the scene: the words that the row had no room for.
+fn news_words(s: State, k: u64) -> Vec<str> {
+    let things = lx1.update.new_things()
+    if k >= things.len() || columns(things[k].text) <= about_columns(s, things[k].name) { return [] }
+    wrapped(things[k].text, std.num.max<f32>(8.0, (side_w(s) - 2.0 * ROW_LEFT) / (text_pt(s) * 0.605)).to_u64(), 3)
+}
+
+/// What is left for the scene of thing `k`: the whole side beside the list, or what the list leaves below it.
+fn scene_room(s: State, k: u64) -> Option<ui.Size> {
+    let words = news_words(s, k).len().to_f32() * text_pt(s) * 1.5
+    let h = room(s) - (if is_split(s) { 0.0 } else { news_list_h(s) + lx1.update.SCENE_GAP }) - (if words > 0.0 { words + lx1.update.SCENE_GAP } else { 0.0 })
+    if h > 60.0 * zoom(s) { .Some(ui.Size { w: side_w(s), h }) } else { .None }
+}
+
+fn draw_thing(s: State, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(k) = picked_news(s) else { return }
+    let solid = look(s, mut v)
+    lx1.update.draw_thing(s.news, k, scene_room(s, k), news_words(s, k), w, lk, solid, mut v)
+}
+
+test "an update waits until nobody uses LX1" {
+    let s = chat_state()
+    s.wanted = false
+    s.shown = false
+    s.update.idle_since = 5
+    assert !is_quiet(s, 6) && is_quiet(s, 5 + QUIET_FOR_NS)
+    s.shown = true
+    assert !is_quiet(s, 5 + QUIET_FOR_NS)
+}
+
+test "the first open after an update says so once, and a version that did not start is not tried again" {
+    let s = chat_state()
+    s.update.version = "1.1"
+    lx1.update.read_start(mut s.update, lx1.update.UPDATED_FLAG, "1.0")
+    greet(mut s, 1_000_000_000)
+    assert s.note.starts_with("updated to 1.1") && s.update.from == ""
+    s.note = ""
+    greet(mut s, 1_000_000_000)
+    assert s.note == ""
+    lx1.update.read_start(mut s.update, lx1.update.RETURNED_FLAG, "1.2")
+    s.update.own = true
+    assert s.update.skip == "1.2" && update_about(s) == "1.2 did not start, so 1.1 is back. Press Check to try again"
+    greet(mut s, 1_000_000_000)
+    assert s.note == "1.2 did not start, so 1.1 is back" && s.update.returned_note == ""
+    s.note = "kept"
+    greet(mut s, 1_000_000_000)
+    assert s.note == "kept" && update_about(s) == "1.2 did not start, so 1.1 is back. Press Check to try again"
+}
+
+test "an updated app reports that it runs after its greeting" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-update-greeting")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = chat_state()
+        s.update.app = "${tmp.path()}/LX1.app"
+        s.update.version = "${lx1.update.NEWS_OF}.1"
+        let dir = lx1.update.update_dir(s.update.app)
+        std.sys.Fs.create_dir(dir)?
+        lx1.update.read_start(mut s.update, lx1.update.UPDATED_FLAG, "1.0.0")
+        greet(mut s, 1_000_000_000)
+        assert s.note == "updated to ${lx1.update.NEWS_OF}.1"
+        lx1.update.say_it_runs(mut s.update)
+        assert std.sys.Fs.exists("$dir/runs")?
+        assert news_waits(s)
+        s.note = ""
+        greet(mut s, 1_000_000_000)
+        assert s.note == ""
+    }
+}
+
+test "the news leads the list until it is read, and ↵ still opens what was first" {
+    let s = chat_state()
+    s.view = View.Open
+    s.update.version = lx1.update.NEWS_OF
+    let rows: Vec<Row> = [listed(0, [])]
+    assert lead_with_news(s, rows.clone()).len() == 1
+    s.update.unread = true
+    s.rows = lead_with_news(s, rows.clone())
+    assert s.rows.len() == 2 && s.rows[0].head == "new" && s.rows[1].head == "apps" && first_sel(s) == 1
+    s.update.version = "${lx1.update.NEWS_OF}.0"
+    assert lead_with_news(s, rows.clone()).len() == 2
+    assert !lx1.update.is_of_news("1.60.0") && !lx1.update.is_of_news("1.5.1") && !lx1.update.knew_news("1.5.1") && lx1.update.knew_news("${lx1.update.NEWS_OF}.0") && lx1.update.knew_news("${lx1.update.NEWS_OF}.1")
+    s.update.version = "1.0.0"
+    s.rows = lead_with_news(s, rows)
+    assert s.rows.len() == 1 && first_sel(s) == 0
+}
+
+test "what waits for an answer is never what ↵ opens first" {
+    let s = test_state(["Clock"])
+    s.start.over = true
+    s.choices[FILES_ASKED] = lx1.files.UNASKED_NEW
+    s.rows = list_rows(s)
+    assert s.rows[0].target == Target.AskKey && s.rows[1].target == Target.AskWhere && first_sel(s) == 2
+    s.choices[FILES_ASKED] = lx1.files.ANSWERED
+    s.rows = list_rows(s)
+    assert s.rows[0].target == Target.AskKey && first_sel(s) == 1
+}
+
+test "each scene starts with its thing, then comes to rest" {
+    let s = chat_state()
+    s.view = View.News
+    s.rows = news_rows(s)
+    assert run_news(mut s, 1_000_000_000) && s.news.thing == 0
+    assert run_news(mut s, 1_700_000_000) && !run_news(mut s, 1_800_000_000)
+    s.sel = 1
+    assert run_news(mut s, 1_900_000_000) && s.news.at == 0.0
+    s.reduced = true
+    s.sel = 2
+    assert run_news(mut s, 2_000_000_000) && s.news.at == lx1.update.SCENE_MS && !run_news(mut s, 2_100_000_000)
+}
+
+test "news opens a feature only while it is on, and the store only with extensions" {
+    for (row, feature, view) in [(0u64, Feature.Notes, View.Notes), (1, Feature.Extensions, View.Store)] {
+        let s = chat_state()
+        open_view(mut s, View.News)
+        s.features = []
+        on(mut s, .OpenNth(row), mut ui.Cmds.new<Msg>())
+        assert s.view == View.News && !s.shop.open
+        s.features = [feature]
+        s.rows = list_rows(s)
+        on(mut s, .OpenNth(0), mut ui.Cmds.new<Msg>())
+        assert if view == View.Store { s.shop.open } else { s.view == view }
+    }
+    let s = chat_state()
+    open_view(mut s, View.News)
+    s.features = []
+    s.rows = list_rows(s)
+    assert s.rows.len() == 2 && s.rows[0].target == Target.New(2) && s.rows[0].head == "new in ${lx1.update.NEWS_OF}.0"
+    assert s.rows[1].target == Target.New(3) && s.rows[1].head == "before" && s.rows[1].under
+    on(mut s, .OpenNth(1), mut ui.Cmds.new<Msg>())
+    assert s.update.news
+}
+
+test "news opens how work finishes on its own row" {
+    let s = chat_state()
+    s.worn.window = 0
+    open_view(mut s, View.News)
+    on(mut s, .OpenNth(2), mut ui.Cmds.new<Msg>())
+    assert in_settings(s) && open_page(s) == .Some(Page.General)
+    assert open_item(s) == .Some(Item.Notices) && !s.background.notices.pane && !s.background.notices.asks
+}
+
+test "news survives a restart after 1.5.1 until read, not a rollback" {
+    let s = test_state(["Fieldnote"])
+    s.update.version = "1.6.0"
+    lx1.update.read_start(mut s.update, lx1.update.UPDATED_FLAG, "1.5.1")
+    assert news_waits(s) && s.update.changed
+    let saved = lx1.update.update_lines(s.update)
+    s.update = lx1.update.Update { version: "1.6.0" }
+    lx1.update.read_updates(mut s.update, saved)
+    assert news_waits(s)
+    open_view(mut s, View.News)
+    assert !news_waits(s) && s.update.changed
+    let read = lx1.update.update_lines(s.update)
+    s.update = lx1.update.Update { version: "1.6.1" }
+    lx1.update.read_updates(mut s.update, read)
+    lx1.update.read_start(mut s.update, lx1.update.UPDATED_FLAG, "1.6.0")
+    assert !news_waits(s)
+    s.update = lx1.update.Update { version: "1.5.1" }
+    lx1.update.read_start(mut s.update, lx1.update.RETURNED_FLAG, "1.6.0")
+    assert s.update.skip == "1.6.0" && !s.update.unread && !news_waits(s)
+}
+
+test "news shows every description above the footer and scrolls to earlier versions" {
+    provide { ui.WindowHost } {
+        let things = lx1.update.new_things()
+        let captions = 0u64
+        for width in [480u64, 560u64, 760u64] {
+            for size in [13u64, 18u64] {
+                let s = test_state(["Example"])
+                s.shown = true
+                s.taste.window = CUSTOM_WINDOW
+                s.taste.custom = PanelSize { w: width, h: 440 }
+                s.taste.size = size
+                s.worn = worn_look(s.taste)
+                open_view(mut s, View.News)
+                let sh = ui.Window.headless(.Dark)
+                let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+                w.prefer(.Instant)
+                let cmds = ui.Cmds.new<Msg>()
+                for i in 0..things.len() {
+                    if i > 0 { on(mut s, .Down, mut cmds) }
+                    assert picked_news(s) == .Some(i)
+                    s.news.at = lx1.update.SCENE_MS
+                    w.invalidate()
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                    let thing = ui.key("root").child("main").child("in").child("news").child("thing$i")
+                    for part in ["case", "words"] { if w.rect_of(thing.child(part)) is .Some(r) { assert r.y + r.h <= win_h(s) - foot_h(s) - 10.0 } }
+                    if w.rect_of(thing.child("words").child("l0")) is .Some(first) && w.rect_of(thing.child("case")) is .Some(card) {
+                        assert first.x == card.x + ROW_LEFT
+                        assert first.x + first.w <= card.x + card.w
+                        captions += 1
+                    }
+                    let words = std.text.split(things[i].text, " ")
+                    assert contains_drawn(w.slab.v.decl.bytes.view_of(), words[words.len() - 1])
+                }
+                on(mut s, .Down, mut cmds)
+                assert picked_news(s) == .Some(things.len())
+                let l = list_lay(s)
+                assert l.row_end(s.sel) <= s.slide.at + l.h + 0.5
+                on(mut s, .Wheel(20.0, -1000.0, false), mut cmds)
+                assert s.slide.at == 0.0
+                on(mut s, .Wheel(20.0, 1000.0, false), mut cmds)
+                assert l.row_end(things.len()) <= s.slide.at + l.h + 0.5
+            }
+        }
+        assert captions > 0
+    }
+}

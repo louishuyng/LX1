@@ -1,10 +1,11 @@
 /// The AI accounts and one question at a time, as the app sees them. It holds no token.
-namespace muoi
+namespace lx1.ai
 
 /// `before`: what was said until now, the oldest first.
 pub struct Ask { rules: str, text: str, before: Vec<Said> = [] }
 pub struct Said { mine: bool, text: str }
-pub enum Reply { Text(str), Done, Failed(Trouble) }
+/// `Ended`: the question took more than it may.
+pub enum Reply { Text(str), Done, Failed(Trouble), Ended(lx1.Fault) }
 pub enum Trouble { SignedOut, NoConsent, NotEligible, LimitReached, Busy, Offline, BadKey, Broken(str) }
 pub enum Account { Unread, Out, SigningIn, In(str), SigningOut }
 /// `effort`: how long it may think before it writes, or "" to leave that to the server.
@@ -23,6 +24,14 @@ pub struct Ai {
     models: Vec<AiModel> = []
     problem: Option<Trouble> = .None
     replies: Vec<Reply> = []
+    /// What the main loop is asked to do for the account.
+    want: AccountAsk = AccountAsk.None
+    /// Sign in with an account LX1 does not know yet.
+    other: bool = false
+    /// The first account ever, and the notice it gets once.
+    newcomer: bool = false
+    /// The account's lines in the app's defaults.
+    saved: str = ""
     priv pending: Option<Work> = .None
     priv serial: u64 = 0
     priv running: bool = false
@@ -36,8 +45,10 @@ pub struct Ai {
     priv paused_account: str = ""
 }
 
-enum WorkKind { Catalog, Ask(Ask), Login(bool, bool), Logout, Cancel, AskClaude(Ask), SaveKey(str), DropKey }
-struct Work {
+pub fn new_ai() -> Ai { Ai {} }
+
+pub enum WorkKind { Catalog, Ask(Ask), Login(bool, bool), Logout, Cancel, AskClaude(Ask), SaveKey(str), DropKey }
+pub struct Work {
     serial: u64
     kind: WorkKind
     profile: Option<AiProfile>
@@ -47,7 +58,7 @@ struct Work {
     need_models: bool
 }
 
-enum Notice { Ready(bool), Registered(AiProfile), Authorize(str), Models(Vec<AiModel>), Text(str), Done, Error(Trouble), SignedOut(bool) }
+enum Notice { Ready(bool), Registered(AiProfile), Authorize(str), Models(Vec<AiModel>), Text(str), Done, Error(Trouble), Ended(lx1.Fault), SignedOut(bool) }
 struct Signal { serial: u64, event: Notice }
 
 pub fn read_ai_defaults(raw: str) -> AiDefaults {
@@ -129,6 +140,8 @@ pub fn take(mut ai: Ai) -> Vec<Reply> {
 }
 
 pub fn cancel(mut ai: Ai) {
+    // Also while it signs out, or the next question would hear the answer to this one.
+    ai.replies.clear()
     if ai.account is .SigningOut { return }
     if ai.account is .SigningIn { ai.account = ai.before_login.clone() }
     enqueue(mut ai, .Cancel, .None)
@@ -177,6 +190,27 @@ pub fn resume_ai(mut ai: Ai) {
     if ai.problem is .Some(.LimitReached) { ai.problem = .None }
 }
 
+/// What a question on its way holds: itself, and the replies that nobody took yet. A cancel holds nothing.
+pub fn held_work(ai: Ai) -> u64 {
+    let n: u64 = 0
+    for reply in ai.replies { n += 32 + if reply is .Text(text) { text.len() } else { 0 } }
+    let .Some(work) = ai.pending else { return n }
+    match work.kind {
+        .Ask(a) | .AskClaude(a) => { n += a.rules.len() + a.text.len(); for said in a.before { n += 32 + said.text.len() } }
+        .SaveKey(key) => { n += key.len() }
+        _ => {}
+    }
+    n
+}
+
+/// The accounts that stay after the panel closed: their names and the models, no token. Only measured on request.
+pub fn held_account(ai: Ai) -> u64 {
+    let n = ai.defaults.host.len() + ai.defaults.active.len() + ai.saved.len() + ai.model.len() + ai.paused_account.len() + ai.authorize.len()
+    for p in ai.defaults.profiles { n += 72 + p.client_id.len() + p.sub.len() + p.email.len() }
+    for m in ai.models { n += 48 + m.slug.len() + m.effort.len() }
+    n
+}
+
 fn receive_ai(mut ai: Ai, s: Signal) {
     if s.event is .Registered(p) && ai_profile(ai, p.client_id).is_none() { ai.defaults.profiles.push(p.clone()) }
     if s.serial != ai.serial { return }
@@ -211,6 +245,10 @@ fn receive_ai(mut ai: Ai, s: Signal) {
             if !ai.quiet || e is .SignedOut { ai.problem = .Some(e.clone()) }
             ai.running = false
         }
+        .Ended(fault) => {
+            if ai.asking { ai.replies.push(Reply.Ended(fault)) }
+            ai.running = false
+        }
         .SignedOut(confirmed) => {
             if ai.paused_account == ai.defaults.active { ai.paused_account = "" }
             ai.defaults.active = ""
@@ -227,9 +265,13 @@ fn receive_ai(mut ai: Ai, s: Signal) {
 
 pub const AI_IDLE: u64 = 0xffff_ffff_ffff_ffffu64
 
-pub fn run_ai(mut ai: Ai, mut wire: Option<Task>, now: u64) -> u64 {
+/// What a question that nobody waits for may still take.
+const LAST_CPU: u64 = 50_000_000
+
+pub fn run_ai(mut ai: Ai, mut wire: Option<Task>, cost: lx1.WorkCost, now: u64) -> u64 {
     let .Some(w) = wire else { return AI_IDLE }
     if ai.pending is .Some(work) {
+        if work.kind is .Cancel { cost.rest(LAST_CPU) } else { cost.wake() }
         if w.input.try_send(work.clone()) is .Ok(_) { ai.pending = .None }
     }
     for _ in 0..8 {
@@ -239,8 +281,8 @@ pub fn run_ai(mut ai: Ai, mut wire: Option<Task>, now: u64) -> u64 {
     if ai.running { if ai.account is .SigningIn { 100u64 } else { 16u64 } } else { AI_IDLE }
 }
 
-fn http_trouble(h: Http) -> Trouble {
-    let code = if h.error_code.len() > 0 { h.error_code.clone() } else { oauth_error(h) }
+fn http_trouble(h: lx1.Http) -> Trouble {
+    let code = if h.error_code.len() > 0 { h.error_code.clone() } else { lx1.oauth_error(h) }
     if code == "subscription_sharing_user_not_eligible" { return .NotEligible }
     if code == "subscription_sharing_usage_limit_exceeded" { return .LimitReached }
     if code == "subscription_sharing_usage_unavailable" || code == "subscription_sharing_user_unavailable" { return .Busy }
@@ -249,7 +291,7 @@ fn http_trouble(h: Http) -> Trouble {
     let request = if h.request_id.len() > 0 { " · request ${h.request_id}" } else { "" }
     if h.code == 200 && !h.failed { return .Broken("Stream ended without response.completed$request") }
     let e = if code.starts_with("subscription_sharing_") || code.starts_with("chatpass_v2_") || code == "invalid_client" {
-        safe_tag(code)
+        lx1.safe_tag(code)
     } else { "" }
     let note = if e.len() > 0 { " · $e" } else { "" }
     .Broken("HTTP ${h.code}$note$request")
@@ -274,11 +316,11 @@ test "trouble with Claude leaves the ChatGPT account as it is" {
 }
 
 test "SSE without response.completed is not success" {
-    let h = Http { streaming: true }
-    let _ = http_line(mut h, "HTTP/2 200")
-    let _ = http_line(mut h, "")
-    let _ = http_line(mut h, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}")
-    let text = http_line(mut h, "")
+    let h = lx1.Http { streaming: true }
+    let _ = lx1.http_line(mut h, "HTTP/2 200")
+    let _ = lx1.http_line(mut h, "")
+    let _ = lx1.http_line(mut h, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}")
+    let text = lx1.http_line(mut h, "")
     assert text == "hello"
     assert !h.complete
     h.exit_ok = true

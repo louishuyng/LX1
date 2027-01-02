@@ -1,9 +1,27 @@
 /// The threads that read the folders of a scan. Each takes the next folder, reads all that is right in it, and only
 /// then decides what the folders in it are. It holds two folders open at most, whatever the depth.
-namespace muoi
+namespace lx1.storage
 
 /// What the threads of one scan share. `jobs` counts the folders that wait, `hands` the threads that came to read.
-struct DiskGate { roots: Vec<DiskRoot>, full: bool, far: u32, jobs: std.sync.Semaphore, hands: std.sync.Atomic<u64>, paused: std.sync.Atomic<bool>, stopped: std.sync.Atomic<bool> }
+struct DiskGate { roots: Vec<DiskRoot>, full: bool, far: u32, jobs: std.sync.Semaphore, hands: std.sync.Atomic<u64>, paused: std.sync.Atomic<bool>, stopped: std.sync.Atomic<bool>, held: std.sync.Atomic<u64>, fault: std.sync.Atomic<u64> }
+
+/// What `DiskGate.fault` says. 0: the scan goes on.
+const OVER_MEMORY: u64 = 1
+const OVER_WORK: u64 = 2
+
+/// The most that one scan may hold. 5.6 million files that each have a second name take 402 MB, and no real disk has
+/// as many of those.
+pub const SCAN_LIMIT: u64 = 536_870_912
+
+/// False when the scan has to end: it holds too much, or the panel let go of it. Each thread has a `mark` of its own, and
+/// `own` is what it holds beside the table.
+fn DiskGate.goes_on(g: DiskGate, work: lx1.WorkCost, mut mark: u64, own: u64) -> bool needs { lx1.WorkHost } {
+    let held = g.held.load(.Acquire) + own
+    let goes = work.goes_on(mut mark, held)
+    if g.fault.load(.Acquire) != 0 { return false }
+    if !goes { g.fault.store(if held > work.most_bytes { OVER_MEMORY } else { OVER_WORK }, .Release) }
+    goes
+}
 
 /// One scan. Each thread has a hold on it of its own, as macOS can keep one in a folder until the user answers a
 /// question. The scan ends without that thread, which lets go when it comes back.
@@ -21,10 +39,10 @@ fn DiskPool.finish(move p: DiskPool, workers: u64) {
 }
 
 /// A thread that reads for one scan after the next. `busy` counts the threads that have one.
-fn read_on(crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock } {
+fn read_on(crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>, work: lx1.WorkCost) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, lx1.WorkHost } {
     loop {
         let pool = crew.recv() catch { std.sync.ChannelClosed => break }
-        read_folders(pool)
+        read_folders(pool, work)
         pool.release()
         busy.with { b => { let _ = b.fetch_sub(1, .AcqRel) } }
     }
@@ -56,6 +74,8 @@ struct FolderLook {
     shut: Option<Unread> = .None
 }
 
+fn FolderLook.bytes_held(l: FolderLook) -> u64 { DISK_CHUNK + l.names.len() + (l.folders.len() + l.files.len()) * 40 }
+
 /// `id`: only of a file that has more names.
 struct DiskEntry { from: u64, len: u64, day: u16, bytes: u64 = 0, far: bool = false, id: u64 = 0 }
 
@@ -66,7 +86,7 @@ fn why_unread(code: i32, full: bool) -> Unread { if code == std.os.EPERM && !ful
 fn disk_workers() -> u64 needs { std.tasks.Tasks } { std.num.clamp<u64>(std.tasks.Tasks.width() * 3 / 4, 2, DISK_WORKERS) }
 
 /// How Storage comes into a folder. macOS keeps the thread here for as long as it asks the user about the folder.
-shareable service DiskDoor { fn open(root: str, path: str) -> i32 fails { std.os.Errno } }
+pub shareable service DiskDoor { fn open(root: str, path: str) -> i32 fails { std.os.Errno } }
 
 layer DiskDoor.Live: DiskDoor needs { std.os.Libc } {
     fn open(root: str, path: str) -> i32 fails { std.os.Errno } {
@@ -91,11 +111,11 @@ fn open_below(root: str, path: str) -> std.os.DirFd needs { std.os.Libc } fails 
 }
 
 /// Reads all that is right in the folder that `dir` is open on. What is large or has more names is kept by name.
-fn look_in(dir: std.os.DirFd, pool: DiskPool, g: DiskGate, root: DiskRoot, slot: u32, s: DiskSlot, disk: u32, far: u32, floor: u64, full: bool, mut chunk: Vec<u8>, mut out: FolderLook) -> bool needs { DiskSys, std.sys.Clock } {
+fn look_in(dir: std.os.DirFd, pool: DiskPool, g: DiskGate, root: DiskRoot, slot: u32, s: DiskSlot, disk: u32, far: u32, floor: u64, full: bool, mut chunk: Vec<u8>, mut out: FolderLook, work: lx1.WorkCost, mut mark: u64) -> bool needs { DiskSys, std.sys.Clock, lx1.WorkHost } {
     let top = s.deep == 0u16
     while true {
         while g.paused.load(.Acquire) && !g.stopped.load(.Acquire) { std.sys.Clock.sleep(std.time.nanos(PAUSE_LOOK_NS)) }
-        if g.stopped.load(.Acquire) { return false }
+        if g.stopped.load(.Acquire) || !g.goes_on(work, mut mark, out.bytes_held()) { return false }
         let n = DiskSys.list(dir.raw_fd(), DISK_WANTS, mut chunk, DISK_CHUNK, 32) catch { std.os.Errno { code } => { out.shut = .Some(why_unread(code, full)); return true } }
         if n <= 0i32 { return true }
         let b = chunk.view_of()
@@ -110,7 +130,7 @@ fn look_in(dir: std.os.DirFd, pool: DiskPool, g: DiskGate, root: DiskRoot, slot:
             let from = k + std.bytes.load_u32_le(b, k).to_u64()
             let len = std.bytes.load_u32_le(b, k + 4).to_u64() - 1
             let (dev, sort) = (std.bytes.load_u32_le(b, k + 8), std.bytes.load_u32_le(b, k + 12))
-            let day = std.num.min<u64>(std.bytes.load_u64_le(b, k + 16) / DAY_S, 65535).to_u16()
+            let day = std.num.min<u64>(std.bytes.load_u64_le(b, k + 16) / lx1.DAY_S, 65535).to_u16()
             let flags = std.bytes.load_u32_le(b, k + 32)
             let id = std.bytes.load_u64_le(b, k + 36)
             k += 44
@@ -181,7 +201,7 @@ fn put_look(mut t: DiskTable, job: DiskJob, root: DiskRoot, full: bool, move loo
         // would go from iCloud too, and nobody saw that it is there.
         if e.far { mark_slot(mut t, i, IS_HELD); lift_slot(mut t, i, 0, 0u32, e.day); continue }
         let (sort, mark) = if s.whole { (kind, 0u16) } else { folder_rule(rule, kind, path, name, (look.node, look.rust)) }
-        let whole = s.whole || BUNDLES.any(|x| name.ends_with(x))
+        let whole = s.whole || lx1.files.BUNDLES.any(|x| name.ends_with(x))
         let k = add_slot(mut t, DiskSlot { id: name_id(s.id, raw), up: i, root: s.root, deep: s.deep + 1u16, mark: mark | IS_FOLDER, kind: sort, whole, day: e.day }, raw)
         t.slots[i.to_u64()].open += 1u32
         lift_slot(mut t, k, 0, 0u32, e.day)
@@ -193,7 +213,7 @@ fn put_look(mut t: DiskTable, job: DiskJob, root: DiskRoot, full: bool, move loo
     close_slot(mut t, i)
     let last: Option<DiskJob> = if next.len() > 0 { .Some(next.pop() catch { std.NotFound { .. } => return (.None, 0) }) } else { .None }
     let more = next.len()
-    for j in move next { t.roots[r].jobs.push(j) }
+    for j in move next { add_job(mut t, r, move j) }
     (move last, more)
 }
 
@@ -205,18 +225,22 @@ fn next_job(mut t: DiskTable, me: u64, mut turn: u64) -> Option<DiskJob> {
         let r = if me % 2 == 0 { k } else { (turn + k) % n }
         if t.roots[r].jobs.len() == 0 { continue }
         turn = r + 1
-        return .Some(t.roots[r].jobs.pop() catch { std.NotFound { .. } => return .None })
+        let job = t.roots[r].jobs.pop() catch { std.NotFound { .. } => return .None }
+        t.job_letters -= job.path.len()
+        t.jobs_wait -= 1
+        return .Some(move job)
     }
     .None
 }
 
 /// One thread of a scan, until the scan ends.
-fn read_folders(pool: DiskPool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock } { pool.gate.with { g => read_with(pool, g) } }
+fn read_folders(pool: DiskPool, work: lx1.WorkCost) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, lx1.WorkHost } { pool.gate.with { g => read_with(pool, g, work) } }
 
-fn read_with(pool: DiskPool, g: DiskGate) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock } {
+fn read_with(pool: DiskPool, g: DiskGate, work: lx1.WorkCost) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, lx1.WorkHost } {
     let chunk = Vec.filled<u8>(DISK_CHUNK, 0u8)
     let me = g.hands.fetch_add(1, .AcqRel)
     let turn = me
+    let mark = lx1.work_mark()
     let (full, far) = (g.full, g.far)
     // Nothing that lies in iCloud is fetched, also when it goes there between two looks.
     let _ = DiskSys.policy(3i32, 1i32, 1i32)
@@ -236,11 +260,11 @@ fn read_with(pool: DiskPool, g: DiskGate) needs { DiskSys, DiskDoor, std.os.Libc
             let dir: Option<std.os.DirFd> = if held >= 0i32 { .Some(std.os.DirFd.from_raw(held)) } else { try { Option<std.os.DirFd>.Some(std.os.DirFd.from_raw(DiskDoor.open(root.path, job.path)?)) } catch { std.os.Errno { code } => { look.shut = .Some(why_unread(code, full)); .None } } }
             held = -1i32
             let whole = true
-            if dir is .Some(d) { whole = look_in(d, pool, g, root, job.slot, s, disk, far, floor, full, mut chunk, mut look) }
+            if dir is .Some(d) { whole = look_in(d, pool, g, root, job.slot, s, disk, far, floor, full, mut chunk, mut look, work, mut mark) }
             if !whole { if move dir is .Some(d) { d.close_quiet() }; return }
             for e in look.folders { if MEDIA_SIGNS.contains(std.text.from_utf8_lossy(look.names.view_range(e.from, e.from + e.len))) { look.media = true } }
             // The last one is read by this thread, from the folder that is open already.
-            let (last, more) = pool.table.with_mutex { mut t => if t.over { (Option<DiskJob>.None, 0u64) } else { put_look(mut t, job, root, full, move look) } }
+            let (last, more) = pool.table.with_mutex { mut t => if t.over { (Option<DiskJob>.None, 0u64) } else { let x = put_look(mut t, job, root, full, move look); g.held.store(table_bytes(t), .Release); x } }
             if more > 0 { g.jobs.release(more) }
             if last is .Some(j) && dir is .Some(d) {
                 let name = j.path[job.path.len() + 1..j.path.len()].clone()

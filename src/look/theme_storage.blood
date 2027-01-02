@@ -1,0 +1,141 @@
+/// Only the theme worker touches files or starts a program.
+namespace lx1
+
+pub enum ThemeTask { Read, Create(str), Edit(str, str, str), Reveal(str), Trash(str, str) }
+pub struct ThemeResult { files: Vec<UserTheme>, chosen: str = "", deleted: str = "", error: str = "" }
+
+const THEME_CHANGED: str = "The theme file changed or is unavailable. Open it again."
+const THEME_WRITE_FAILED: str = "Could not save the theme file."
+
+/// Never make a child through a symlink, even when only part of the path exists.
+fn theme_root(home: str, create: bool) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    if !home.starts_with("/") { return .None }
+    let path = home.clone()
+    for part in ["", "/.config", "/lx1", "/themes"] {
+        path.push(part)
+        if create && part != "" && !(std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return .None }) {
+            std.sys.Fs.create_dir_mode(path, 0o700) catch { std.sys.IoError { .. } => return .None }
+        }
+        let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+        if !(info.kind is .Dir) { return .None }
+        if part == "/themes" { return info.file_id() }
+    }
+    .None
+}
+
+fn theme_slug(name: str) -> str {
+    let slug = ""
+    let gap = false
+    for b in std.bytes.of_str(plain(name)) {
+        if !(b >= 97u8 && b <= 122u8 || b >= 48u8 && b <= 57u8) { gap = slug != ""; continue }
+        if gap { slug.push("-"); gap = false }
+        slug.push(std.text.from_utf8_lossy([b]))
+    }
+    if slug == "" { "theme" } else { slug }
+}
+
+fn theme_file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return .None }
+    if info.kind is .File && info.len <= MOST_THEME_BYTES { info.file_id() } else { .None }
+}
+
+fn same_theme(path: str, id: str, file: std.sys.FileId, expected: str) -> bool needs { std.sys.Fs } {
+    let now = read_theme_file(path, id)
+    now.error == "" && now.source == expected && theme_file_id(path) == .Some(file)
+}
+
+fn discard_theme_stage(home: str, root: std.sys.FileId, stage: str, file: std.sys.FileId) needs { std.sys.Fs } {
+    if theme_root(home, false) == .Some(root) && theme_file_id(stage) == .Some(file) {
+        std.sys.Fs.remove(stage) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+fn save_theme_file(home: str, id: str, expected: str, text: str, mut result: ThemeResult) -> str needs { std.sys.Fs } {
+    if text.len() > MOST_THEME_BYTES { return "Keep the file within 16 KB." }
+    let parsed = parse_theme(id, text)
+    if parsed.error != "" { return "${parsed.error}." }
+    let creating = id == ""
+    let .Some(root) = theme_root(home, creating) else { return "Could not open the themes folder." }
+    let dir = "$home/.config/lx1/themes"
+    let (pid, nonce) = std.sys.Fs.temp_seed("theme")
+    let leaf = ".theme-$pid-$nonce"
+    let stage = "$dir/$leaf"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(stage), .CreateNew, 0o600) catch { std.sys.IoError { .. } => return THEME_WRITE_FAILED }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) catch { std.sys.IoError { .. } => return THEME_WRITE_FAILED }
+    let .Some(fresh) = info.file_id() else { return THEME_WRITE_FAILED }
+    defer discard_theme_stage(home, root, stage, fresh)
+    if theme_root(home, false) != .Some(root) || theme_file_id(stage) != .Some(fresh) { return THEME_CHANGED }
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of()) catch { std.sys.IoError { .. } => return THEME_WRITE_FAILED }
+    std.sys.Fs.sync(fd, .Ordered) catch { std.sys.IoError { .. } => return THEME_WRITE_FAILED }
+    if theme_root(home, false) != .Some(root) { return THEME_CHANGED }
+    let files = read_themes(home)
+    if creating {
+        if files.len() >= MOST_THEMES { return "Keep at most 50 files in the themes folder." }
+        let slug = theme_slug(parsed.name)
+        for i in 1..MOST_THEMES + 1 {
+            let candidate = if i == 1 { slug.clone() } else { "$slug-$i" }
+            if theme_root(home, false) != .Some(root) || theme_file_id(stage) != .Some(fresh) { return THEME_CHANGED }
+            // A hard link publishes a complete file only if the name is still free.
+            let path = "$dir/$candidate.json"
+            std.sys.Fs.link_os(std.path.OsPath.from_str(stage), std.path.OsPath.from_str(path)) catch {
+                std.sys.IoError { kind, .. } => if kind is .Exists { continue } else { return THEME_WRITE_FAILED }
+            }
+            if theme_root(home, false) != .Some(root) || !same_theme(path, candidate, fresh, text) { return THEME_CHANGED }
+            result.chosen = candidate.clone()
+            return ""
+        }
+        return THEME_WRITE_FAILED
+    }
+
+    // Only a valid entry in the first fifty can supply a filename, even on a case-insensitive disk.
+    if !files.any(|t| t.id == id && t.error == "" && t.source == expected) { return THEME_CHANGED }
+    let path = "$dir/$id.json"
+    if theme_root(home, false) != .Some(root) || !same_theme(stage, id, fresh, text) { return THEME_CHANGED }
+    let .Some(old) = theme_file_id(path) else { return THEME_CHANGED }
+    if !same_theme(path, id, old, expected) { return THEME_CHANGED }
+    // Exchange keeps a last-moment change recoverable instead of renaming over it.
+    std.sys.Fs.exchange(stage, path) catch { std.sys.IoError { .. } => return THEME_WRITE_FAILED }
+    let recovery = "Check $leaf in the themes folder for the previous file."
+    if theme_root(home, false) != .Some(root) || !same_theme(path, id, fresh, text) { return recovery }
+    if !same_theme(stage, id, old, expected) {
+        if theme_root(home, false) != .Some(root) || !same_theme(path, id, fresh, text) { return recovery }
+        std.sys.Fs.exchange(stage, path) catch { std.sys.IoError { .. } => return recovery }
+        return THEME_CHANGED
+    }
+    discard_theme_stage(home, root, stage, old)
+    result.chosen = id.clone()
+    ""
+}
+
+fn locate_theme(home: str, id: str, expected: Option<str>, mut result: ThemeResult) -> str needs { std.sys.Fs, std.sys.Process } {
+    let .Some(root) = theme_root(home, false) else { return THEME_CHANGED }
+    let files = read_themes(home)
+    if !files.any(|t| t.id == id && t.error == "") { return THEME_CHANGED }
+    let path = "$home/.config/lx1/themes/$id.json"
+    if theme_root(home, false) != .Some(root) { return THEME_CHANGED }
+    let current = read_theme_file(path, id)
+    if current.error != "" { return THEME_CHANGED }
+    if expected is .Some(source) {
+        if current.source != source { return THEME_CHANGED }
+        if !move_to_trash(path) { return "Could not move the theme to the Trash." }
+        result.deleted = id.clone()
+    } else if run_tool(["/usr/bin/open", "-R", path.clone()]).is_none() {
+        return "Could not show the theme in Finder."
+    }
+    ""
+}
+
+fn process_theme(home: str, task: ThemeTask) -> ThemeResult needs { std.sys.Fs, std.sys.Process } {
+    let result = ThemeResult { files: [] }
+    let error = match task {
+        .Read => ""
+        .Create(text) => save_theme_file(home, "", "", text, mut result)
+        .Edit(id, expected, text) => if id == "" { THEME_CHANGED } else { save_theme_file(home, id, expected, text, mut result) }
+        .Reveal(id) => locate_theme(home, id, .None, mut result)
+        .Trash(id, expected) => locate_theme(home, id, .Some(expected.clone()), mut result)
+    }
+    result.error = error
+    if theme_root(home, false).is_some() { result.files = read_themes(home) }
+    result
+}

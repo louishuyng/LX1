@@ -1,0 +1,67 @@
+/// What a feature may hold, and how it ends when it takes more or fails while the launcher goes on.
+/// A trap, such as an index past the end, is not caught here: Blood ends the process.
+namespace lx1
+
+@derive(Copy, Eq)
+pub enum Fault { Failed, Memory, Work }
+
+const MIB: u64 = 1048576
+
+/// The bytes that a moved feature owns in the panel, and the most it may. None: it has not moved yet.
+fn owned_in(s: State, view: View) -> Option<(u64, u64)> {
+    match view {
+        .Monitor => .Some((lx1.monitor.held(s.monitor), 4 * MIB))
+        // Undo keeps 400 steps, and each can put one text of 16 KB in place of another.
+        .Translate => .Some((lx1.translate.held(s.translate) + lx1.translate.letters_held(s.letters), 16 * MIB))
+        // In the widest window the large picture alone takes 6.2 MB.
+        .Clipboard => .Some((lx1.clipboard.held(s.clip), 8 * MIB))
+        .Emoji => .Some((lx1.emoji.held(s.emoji), 2 * MIB))
+        // Its text, rows, undo and pictures count as allowed, see `note_memory.blood`.
+        .Notes => .Some(lx1.notes.held(s.notes))
+        // 5,000 files can lie in as many folders, each a box to filter by, beside 16 large icons.
+        .Files => .Some((lx1.files.held(s.files) + lx1.files.visible_bytes(s.files), 4 * MIB))
+        // A result of a megabyte can be a line for each byte, and a line takes 16.
+        .Functions => .Some((lx1.functions.held(s.fns), 24 * MIB))
+        .Links => .Some((lx1.links.held(s.links), lx1.links.MOST_HELD))
+        .Snippets => .Some((lx1.snippets.held(s.snips), lx1.snippets.MOST_HELD))
+        .News => .Some((lx1.update.held(s.news), MIB))
+        // What was measured stays when the page is left, see `held.blood`.
+        .Storage => .Some(lx1.storage.owned(s.disk))
+        // Forty answers of 64 KB take 19 MiB when they are lists, and 14 MiB as prose. What is on its way to the AI, or from it, counts with the page.
+        .Ask => .Some((lx1.ai.held_ask(s.chat) + lx1.ai.held_work(s.ai), lx1.ai.MOST_ASK))
+        // The selected text always counts as allowed, see `held_improve`.
+        .Improve => { let (held, most) = lx1.ai.held_improve(s.improve); .Some((held + lx1.ai.held_work(s.ai), most)) }
+        // A window of its own, so `guard_shop` asks for it. The catalogue is not in it.
+        .Store => .Some((lx1.extensions.shop_held(s.shop), lx1.extensions.MOST_SHOP))
+        .Extensions => .Some((lx1.extensions.held(s.ext, s.store), lx1.extensions.MOST_EXTENSION))
+        .Open | .Import | .System | .Settings => .None
+    }
+}
+
+fn fault_words(view: View, fault: Fault) -> str {
+    let name = all_features().find_index(|f| feature_view(f) == .Some(view))
+    let title = if name is .Some(i) { feature_name(all_features()[i]) } else { view_word(view) }
+    match fault {
+        .Failed => "$title failed and was closed. Open it to try again"
+        .Memory => "$title took too much memory and was closed"
+        .Work => "$title took too long and was stopped"
+    }
+}
+
+/// Ends one feature: leaving drops what it holds. One that is not open says so when it opens next.
+fn halt(mut s: State, view: View, fault: Fault) {
+    if view == View.Storage { lx1.storage.fail(mut s.disk) }
+    drop_ai(mut s, view)
+    if s.view != view { s.halted = .Some((view, fault)); return }
+    open_view(mut s, View.Open)
+    s.note = fault_words(view, fault)
+}
+
+/// After the turn of the open feature. True when it had to end.
+fn guard_open(mut s: State) -> bool {
+    let view = s.view
+    let .Some((held, most)) = owned_in(s, view) else { return false }
+    if held <= most { return false }
+    halt(mut s, view, Fault.Memory)
+    true
+}

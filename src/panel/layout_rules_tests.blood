@@ -1,0 +1,313 @@
+/// Measures one drawn frame against the numbers of docs/layout.md: sizes of text, places, heights, clicks and contrast.
+/// layout_tests.blood draws the frames and counts what this finds with the rest.
+namespace lx1
+
+/// What the numbers of a screen hang on. `mark`: an app icon and the space after it.
+struct Measure { screen: str, pt: f32, k: f32, mark: f32, row: f32, win: Win, tick: f32 }
+
+fn measure_of(name: str, win: Win, s: State) -> Measure {
+    Measure { screen: name.clone(), pt: text_pt(s), k: zoom(s), mark: mark_w(s), row: list_row_h(s), win, tick: MARK_COL + icon_side(Icon.DiskCache, zoom(s)) + SIGN_GAP }
+}
+
+/// Parts that the page calls drawings, or that a person or an extension gives their size.
+const DRAWN_PARTS: [str; 10] = ["preview", "welcome", "map", "badge", "hands", "layout", "emoji-grid", "glyph", "measure", "case"]
+
+fn close_to(a: f32, b: f32, by: f32 = 0.06) -> bool { std.f32.abs(a - b) <= by }
+
+fn is_child(w: ui.Scene<Msg>, i: u64, name: str) -> bool {
+    let up = w.slab.v.decl.parent[i]
+    up != ui.NO_NODE && w.slab.v.decl.id[i] == w.slab.v.decl.id[up.to_u64()].child(name)
+}
+
+/// Of each node, whether it is in one of `parts`.
+fn inside(w: ui.Scene<Msg>, parts: [str]) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0..w.slab.v.decl.len() {
+        let up = w.slab.v.decl.parent[i]
+        out.push(up != ui.NO_NODE && (out[up.to_u64()] || parts.any(|x| is_child(w, i, x))))
+    }
+    out
+}
+
+fn is_seen(w: ui.Scene<Msg>, sight: Sight, i: u64) -> bool {
+    let r = w.slab.shown.presented[i]
+    w.slab.shown.alpha[i] > 0.02 && !sight.shot[i] && r.w > 0.0 && r.h > 0.0
+}
+
+fn rule_faults(w: ui.Scene<Msg>, m: Measure) -> Vec<LayoutFault> {
+    let out: Vec<LayoutFault> = []
+    let sight = sight_of(w)
+    let drawn = inside(w, DRAWN_PARTS)
+    find_sizes(w, sight, drawn, m, mut out)
+    find_rows(w, sight, drawn, m, mut out)
+    find_small_clicks(w, sight, drawn, m, mut out)
+    find_taken(w, sight, mut out)
+    find_facts(w, sight, m, mut out)
+    find_hints(w, sight, m, mut out)
+    find_bare_hints(w, sight, mut out)
+    find_edges(w, sight, drawn, m, mut out)
+    find_gaps(w, sight, drawn, m, mut out)
+    find_short(w, sight, m, mut out)
+    out
+}
+
+fn writes_notes(m: Measure) -> bool { m.win == Win.Note || ["note", "templates"].any(|x| m.screen.contains(x)) }
+
+/// The screens with something of 22 × k on them, and the one with text of 17 × k. The table of the page names them.
+const GREAT_ON: [str; 5] = ["sum", "storage", "ext-page", "store", "function-made"]
+
+// Kind 9: words of a size that the table does not name.
+fn find_sizes(w: ui.Scene<Msg>, sight: Sight, drawn: Vec<bool>, m: Measure, mut out: Vec<LayoutFault>) {
+    let arrows = inside(w, ["prev", "next"])
+    for a in sight.all {
+        if !a.text || drawn[a.node] { continue }
+        let v = a.size
+        // A small floating note makes its header and footer smaller, and a heading in a note is larger than its text.
+        if m.win == Win.Note && v >= std.num.max<f32>(10.0, small_pt(m.pt) * 13.0 / 18.0) - 0.05 && v <= m.pt || writes_notes(m) && [1.5f32, 1.25, 1.1].any(|x| close_to(v, x * m.pt)) { continue }
+        let setup = m.win == Win.Start
+        if setup && arrows[a.node] { continue }
+        if setup && v >= 11.0 && v <= 18.0 || [m.pt, m.pt + 2.0, small_pt(m.pt), PAGE_PT * m.k, std.f32.round(PAGE_PT * m.k)].any(|x| close_to(v, x)) { continue }
+        if setup && v == SETUP_PT || !setup && GREAT_ON.any(|x| m.screen.contains(x)) && close_to(v, GREAT_PT * m.k, 0.5) || m.screen.contains("translate") && close_to(v, WORK_PT * m.k, 0.5) { continue }
+        add_fault(w, 9, a.node, .None, "$v pt at a text of ${m.pt}", a.r, mut out)
+    }
+}
+
+/// The rows of a list, each with the place of its first word: what one can click, under each other and wide.
+fn click_rows(w: ui.Scene<Msg>, sight: Sight, p: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = p + 1
+    while i < w.slab.v.decl.end[p].to_u64() {
+        let r = w.slab.shown.presented[i]
+        if w.slab.v.decl.msg[i].is_some() && r.h >= 18.0 && r.w >= 90.0 && is_seen(w, sight, i) { out.push(i) }
+        i = w.slab.v.decl.end[i].to_u64()
+    }
+    if out.any(|x| w.slab.shown.presented[x].x != w.slab.shown.presented[out[0]].x) { out = [] }
+    out
+}
+
+fn first_word(w: ui.Scene<Msg>, sight: Sight, face: Vec<bool>, row: u64) -> Option<Sighted> {
+    let best: Option<Sighted> = .None
+    for a in sight.all { if a.text && is_over(w, row, a.node) && !face[a.node] && (if best is .Some(b) { a.r.x < b.r.x } else { true }) { best = .Some(a) } }
+    best
+}
+
+// Kinds 11 to 14: the names of one list, where they start, its heights, and icons in the middle of a row.
+fn find_rows(w: ui.Scene<Msg>, sight: Sight, drawn: Vec<bool>, m: Measure, mut out: Vec<LayoutFault>) {
+    // The sign before a sum stands where an icon does.
+    let face = inside(w, ["mark", "equals"])
+    if m.win == Win.Start || m.win == Win.Note { return }
+    for p in 0..w.slab.v.decl.len() {
+        if w.slab.v.decl.end[p].to_u64() < p + 3 || drawn[p] || !(w.slab.v.decl.kind[p] is ui.engine.Kind.Col { .. }) { continue }
+        let rows = click_rows(w, sight, p)
+        if rows.len() == 0 { continue }
+        let first = first_word(w, sight, face, rows[0])
+        let low = w.slab.shown.presented[rows[0]].h
+        for i in rows {
+            let r = w.slab.shown.presented[i]
+            let word = first_word(w, sight, face, i)
+            if word is .Some(x) && first is .Some(f) {
+                if !close_to(x.r.x, f.r.x, 0.5) { add_fault(w, 11, i, .Some(rows[0]), "starts at ${x.r.x}, the first at ${f.r.x}", x.r, mut out) }
+                let at = x.r.x - r.x
+                if m.win == Win.Panel && r.x == PAD && ![ROW_LEFT, 12.0, ROW_LEFT + m.mark, ROW_LEFT + MARK_COL, ROW_LEFT + m.tick].any(|x| close_to(at, x, 0.5)) { add_fault(w, 12, i, .None, "its words start at ${x.r.x}", x.r, mut out) }
+            }
+            let h = r.h
+            let heights = [m.row, tall_row_h(m.k), std.f32.round(30.0 * m.k), std.f32.round(46.0 * m.k), std.f32.round(40.0 * m.k), std.f32.round(34.0 * m.k), std.f32.round(48.0 * m.k)]
+            if !close_to(h, low, 0.5) && ![1.0f32, 2.0].any(|n| close_to(std.f32.abs(h - low), n * 15.0 * m.k, 1.01)) || r.w > 200.0 && !heights.any(|x| close_to(h, x, 0.5) || [1.0f32, 2.0].any(|n| close_to(h - n * 15.0 * m.k, x, 1.01))) { add_fault(w, 13, i, .None, "is $h high, the first $low", r, mut out) }
+            for a in sight.all {
+                if a.text || !is_over(w, i, a.node) || a.node == i || a.r.w < 12.0 || a.r.w > 40.0 || std.f32.abs(a.r.w - a.r.h) > 2.0 || a.r.x > r.x + 0.4 * r.w { continue }
+                let off = a.r.y + a.r.h / 2.0 - r.y - r.h / 2.0
+                if std.f32.abs(off) > 1.01 { add_fault(w, 14, i, .Some(a.node), "its icon stands $off off the middle", a.r, mut out) }
+            }
+        }
+    }
+}
+
+/// Words in a text that is read, which are as high as their line, and a key of the drawn keyboard.
+const LINE_CLICKS: [str; 4] = ["copy", "a", "kb", "map"]
+
+// Kind 10: too small to click. Beside something else that takes a click 24 is enough, and a line of text has 20.
+fn find_small_clicks(w: ui.Scene<Msg>, sight: Sight, drawn: Vec<bool>, m: Measure, mut out: Vec<LayoutFault>) {
+    let lines = inside(w, LINE_CLICKS)
+    let all: Vec<u64> = []
+    for i in 0..w.slab.v.decl.len() { if w.slab.v.decl.msg[i].is_some() && is_seen(w, sight, i) { all.push(i) } }
+    for i in all {
+        let r = w.slab.shown.presented[i]
+        let seen = clipped_to(r, w.slab.shown.clip[i])
+        if seen.w < r.w - 1.0 || seen.h < r.h - 1.0 { continue }
+        let least = std.num.min<f32>(r.w, r.h)
+        if least >= CLICK - 0.1 || drawn[i] && !is_child(w, i, "tick") { continue }
+        if least < CLICK_LEAST - 0.1 || least < CLICK_NEAR - 0.1 && !lines[i] { add_fault(w, 10, i, .None, "${r.w} × ${r.h}", r, mut out); continue }
+        // A row and a footer take all of their height.
+        if r.w >= 90.0 || lines[i] { continue }
+        let wide = ui.Rect { x: r.x - 4.0, y: r.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 }
+        let near = all.any(|k| k != i && w.slab.shown.presented[k].h > 0.0 && { let (x, y) = overlap_of(wide, w.slab.shown.presented[k]); x > 0.0 && y > 0.0 })
+        let foot = bottom_of(r) > w.slab.v.vh - PAD - 0.5
+        if !near && !foot { add_fault(w, 10, i, .None, "${r.w} × ${r.h} with free space around", r, mut out) }
+    }
+}
+
+// Kind 18: a small click area on the words, the icon or the click area of something that answers on its own.
+fn find_taken(w: ui.Scene<Msg>, sight: Sight, mut out: Vec<LayoutFault>) {
+    let all: Vec<u64> = []
+    for i in 0..w.slab.v.decl.len() { if w.slab.v.decl.msg[i].is_some() && is_seen(w, sight, i) { all.push(i) } }
+    for i in all {
+        let r = clipped_to(w.slab.shown.presented[i], w.slab.shown.clip[i])
+        if r.w >= 90.0 || r.h >= 64.0 { continue }
+        for k in all {
+            if k == i || is_over(w, k, i) || is_over(w, i, k) || sight.layer[k] != sight.layer[i] || w.slab.shown.presented[k].w >= 90.0 { continue }
+            let (x, y) = overlap_of(r, clipped_to(w.slab.shown.presented[k], w.slab.shown.clip[k]))
+            if k > i && x > 1.0 && y > 1.0 { add_fault(w, 18, i, .Some(k), "$x × $y of both", r, mut out) }
+        }
+        for a in sight.all {
+            // Its own words stand in it or beside it in one group, and a tick on a tile is drawn with the tile.
+            let up = w.slab.v.decl.parent[i].to_u64()
+            if is_over(w, up, a.node) || a.layer != sight.layer[i] || !a.text && is_child(w, i, "tick") { continue }
+            let (x, y) = overlap_of(r, a.seen)
+            if x > 1.0 && y > 1.0 && all.any(|k| is_over(w, k, a.node)) { add_fault(w, 18, i, .Some(a.node), "$x × $y on it", a.r, mut out) }
+        }
+    }
+}
+
+// Kind 19: a line of Information: 10 at both sides, and at least two letters between its name and its value.
+fn find_facts(w: ui.Scene<Msg>, sight: Sight, m: Measure, mut out: Vec<LayoutFault>) {
+    for i in 0..w.slab.v.decl.len() {
+        if !is_child(w, i, "single") || !is_seen(w, sight, i) { continue }
+        let r = w.slab.shown.presented[i]
+        let all: Vec<Sighted> = []
+        for a in sight.all { if is_over(w, i, a.node) { all.push(a) } }
+        if all.len() < 2 { continue }
+        let end = all[all.len() - 1]
+        if !close_to(all[0].r.x - r.x, ROW_LEFT, 0.5) || end.text && !close_to(right_of(r) - right_of(end.r), ROW_LEFT, 1.0) { add_fault(w, 19, i, .None, "${all[0].r.x - r.x} before and ${right_of(r) - right_of(end.r)} after", r, mut out) }
+        // Two letters are about as wide as the text is high.
+        if all[1].r.x - right_of(all[0].r) < m.pt { add_fault(w, 19, i, .None, "${all[1].r.x - right_of(all[0].r)} between its name and its value", r, mut out) }
+    }
+}
+
+// Kind 15: the keys of a footer: 16 between two hints, 6 before a key, 3 between two keys, and caps of one height.
+fn find_hints(w: ui.Scene<Msg>, sight: Sight, m: Measure, mut out: Vec<LayoutFault>) {
+    if m.win == Win.Start { return }
+    for p in 0..w.slab.v.decl.len() {
+        if !is_child(w, p, "hints") || !is_seen(w, sight, p) { continue }
+        let end: Option<f32> = .None
+        let foot = w.slab.shown.presented[w.slab.v.decl.parent[p].to_u64()]
+        let high = if m.win == Win.Panel { m.pt + 15.0 } else { foot_of(m.k) }
+        if !close_to(foot.h, high, 0.5) && m.win != Win.Note { add_fault(w, 15, p, .None, "a footer of ${foot.h}, not $high", foot, mut out) }
+        for i in p + 1..w.slab.v.decl.end[p].to_u64() {
+            let r = w.slab.shown.presented[i]
+            if w.slab.v.decl.parent[i].to_u64() == p && is_seen(w, sight, i) && w.slab.v.decl.end[i].to_u64() > i + 1 {
+                if end is .Some(x) && !close_to(r.x - x, HINT_GAP) { add_fault(w, 15, i, .None, "${r.x - x} after the hint before it", r, mut out) }
+                end = .Some(right_of(r))
+            }
+            for n in 0..6u64 { if is_child(w, i, "k$n") {
+                if !close_to(r.h, cap_side_of(m.k)) { add_fault(w, 15, i, .None, "a cap of ${r.h}", r, mut out) }
+                if n > 0 { let was = w.slab.shown.presented[before(w, i)]; if !close_to(r.x - right_of(was), CAP_GAP) { add_fault(w, 15, i, .None, "${r.x - right_of(was)} after the cap before it", r, mut out) } }
+            } }
+        }
+    }
+}
+
+// Kind 15 as well: a hint of a footer without its key.
+fn find_bare_hints(w: ui.Scene<Msg>, sight: Sight, mut out: Vec<LayoutFault>) {
+    let foot = inside(w, ["foot"])
+    for p in 0..w.slab.v.decl.len() {
+        if !foot[p] || w.slab.v.decl.msg[p].is_none() || !is_seen(w, sight, p) { continue }
+        let (words, key) = (false, false)
+        for i in p + 1..w.slab.v.decl.end[p].to_u64() {
+            if is_child(w, i, "w") { words = true }
+            if ["k", "k0"].any(|x| is_child(w, i, x)) { key = true }
+        }
+        if words && !key { add_fault(w, 15, p, .None, "it has no key", w.slab.shown.presented[p], mut out) }
+    }
+}
+
+fn cap_side_of(k: f32) -> f32 { std.f32.round(22.0 * k) }
+
+/// The node in front of `i` with the same parent.
+fn before(w: ui.Scene<Msg>, i: u64) -> u64 {
+    let at = w.slab.v.decl.parent[i].to_u64() + 1
+    while w.slab.v.decl.end[at].to_u64() < i { at = w.slab.v.decl.end[at].to_u64() }
+    at
+}
+
+// Kind 16: words, icons and boxes nearer to the edge of the window than 16.
+fn find_edges(w: ui.Scene<Msg>, sight: Sight, drawn: Vec<bool>, m: Measure, mut out: Vec<LayoutFault>) {
+    let all = (PAD - 0.5, w.slab.v.vw - PAD + 0.5)
+    let margin = inside(w, ["sign", "grip", "lane"])
+    for a in sight.all { if a.layer == 0 && !margin[a.node] && !drawn[a.node] && (a.text || !(w.slab.v.decl.kind[a.node] is ui.engine.Kind.Row { .. } | ui.engine.Kind.Col { .. } | ui.engine.Kind.Stack)) && a.r.w <= 64.0 + (if a.text { 9999.0 } else { 0.0 }) && (a.r.x < all.0 || !a.slides && right_of(a.r) > all.1) { add_fault(w, 16, a.node, .None, rect_words(a.r), a.r, mut out) } }
+    for i in 0..w.slab.v.decl.len() {
+        let r = w.slab.shown.presented[i]
+        // What fills the window is its ground, and a page may run to the edge. A bar and a grip stand in the margin.
+        if sight.layer[i] != 0 || drawn[i] || !is_seen(w, sight, i) || !has_ground(w, i) || r.w < 12.0 || r.h < 12.0 || r.x <= 1.0 || right_of(r) >= w.slab.v.vw - 1.0 { continue }
+        if r.x < all.0 || right_of(r) > all.1 && sight.slides[i] == 0 { add_fault(w, 16, i, .None, "the box ${rect_words(r)}", r, mut out) }
+    }
+}
+
+const STEPS: [f32; 15] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 24.0, 26.0]
+
+// Kind 17: a space between things that is none of the steps, as written or times the text size.
+fn find_gaps(w: ui.Scene<Msg>, sight: Sight, drawn: Vec<bool>, m: Measure, mut out: Vec<LayoutFault>) {
+    for i in 0..w.slab.v.decl.len() {
+        let gap = w.slab.v.decl.gap[i]
+        if gap <= 0.0 || drawn[i] || !is_seen(w, sight, i) || STEPS.any(|x| close_to(gap, x) || close_to(gap, x * m.k) || close_to(gap, std.f32.round(x * m.k))) { continue }
+        add_fault(w, 17, i, .None, "a gap of $gap", w.slab.shown.presented[i], mut out)
+    }
+}
+
+/// Two rows, a footer and a button that keep to the page, or with one thing wrong.
+fn planted_rule(s: u64, mut v: ui.View<Msg>) {
+    let words = v.style(ui.Style { font: ui.Font.sized(13.0, FONT), color: .Some(c(0xffffffu32)) })
+    let odd = v.style(ui.Style { font: ui.Font.sized(17.0, FONT), color: .Some(c(0xffffffu32)) })
+    let cap = v.style(ui.Style { bg: .Some(c(0x444444u32)), radius: 4.0 })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(if s == 16 { 12.0 } else { PAD }, PAD) }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Fixed(30.0), gap: if s == 17 { 7.0 } else { 8.0 }, pad: ui.Insets { left: ROW_LEFT } }) { mut v =>
+            v.text("t", "Title", if s == 9 { odd } else { words })
+            v.spacer("fill", .Fill, .Fixed(1.0))
+            if s == 18 { v.stack("two", ui.Box { w: .Fixed(50.0), h: .Fixed(CLICK) }) { mut v => for i in 0..2u64 {
+                placed("at$i", 20.0 * i.to_f32(), 0.0, mut v) { mut v => v.row("press", ui.Box { style: cap, w: .Fixed(30.0), h: .Fixed(CLICK) }) { mut v =>
+                    v.on_click(.Up)
+                    v.spacer("s", .Fill, .Fill)
+                } }
+            } } }
+            let side = if s == 10 { 23.0 } else if s == 20 { 26.0 } else { CLICK }
+            v.row("press", ui.Box { style: cap, w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+                v.on_click(.Up)
+                v.spacer("s", .Fill, .Fill)
+            }
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { mut v => for i in 0..2u64 {
+            v.row("r$i", ui.Box { w: .Fill, h: .Fixed(if s == 13 { 39.0 } else { 42.0 }), align: .Center, gap: 6.0, pad: ui.Insets { left: if s == 12 { 20.0 } else { ROW_LEFT } } }) { mut v =>
+                v.on_click(.Down)
+                if s != 11 || i == 0 { v.col("mark", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), pad: ui.Insets { top: if s == 14 { 6.0 } else { 3.0 }, left: 3.0 } }) { mut v => v.row("face", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => v.decorative() } } }
+                v.text("name", "Name $i", words)
+            }
+        } }
+        v.row("single", ui.Box { w: .Fill, h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(if s == 19 { 8.0 } else { ROW_LEFT }, 0.0) }) { mut v =>
+            v.text("n", "Type", words)
+            v.spacer("fill", .Fill, .Fixed(1.0))
+            v.text("v", "Note", words)
+        }
+        v.spacer("fill", .Fill, .Fill)
+        v.row("foot", ui.Box { w: .Fill, h: .Fixed(28.0) }) { mut v => v.row("hints", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: if s == 15 { 12.0 } else { HINT_GAP } }) { mut v =>
+            for i in 0..2u64 { v.row("h$i", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: CAP_GAP }) { mut v =>
+                v.text("t", "open", words)
+                for k in 0..2u64 { v.row("k$k", ui.Box { style: cap, w: .Fixed(22.0), h: .Fixed(if s == 21 { 20.0 } else { 22.0 }) }) { mut v => v.spacer("s", .Fill, .Fill) } }
+            } }
+        } }
+    }
+}
+
+test "the check finds each size, place, height, click and space that is planted" {
+    provide { ui.WindowHost } {
+        for (plant, kind) in [(0u64, 0u64), (9, 9), (10, 10), (11, 11), (12, 12), (13, 13), (14, 14), (15, 15), (16, 16), (17, 17), (18, 18), (19, 19), (20, 10), (21, 15)] {
+            let sh = ui.Window.open(400.0, 260.0, "", .Dark, .Headless { scale: .Retina2x })
+            defer sh.close()
+            wear_faces(mut sh, false)
+            let w = ui.Scene.open<Msg>(256, 400.0, 260.0)
+            w.prefer(.Instant)
+            let _ = w.step_host_with(plant, mut sh, planted_rule)
+            let found = rule_faults(w, Measure { screen: "plant", pt: 13.0, k: 1.0, mark: 36.0, row: 42.0, win: Win.Panel, tick: 56.0 })
+            let wrong = if (if kind == 0 { found.len() == 0 } else { found.any(|f| f.kind == kind) && !found.any(|f| f.kind != kind) }) { "" } else { "plant $plant: ${plant_words(found)}" }
+            assert wrong == ""
+        }
+    }
+}

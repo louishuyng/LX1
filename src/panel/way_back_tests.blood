@@ -1,0 +1,199 @@
+/// Where each window goes back to, through what the main loop does between two messages.
+namespace lx1
+
+/// One turn of the main loop, as far as the launcher and the windows go.
+fn pass_turn(mut s: State) {
+    if s.done && s.shown {
+        s.shown = false
+        if !is_paused(s) { rest_panel(mut s) }
+    }
+    s.done = false
+    if s.wanted {
+        land_panel(mut s)
+        s.wanted = false
+        if s.next != View.Open { let next = s.next; open_view(mut s, next) }
+        s.next = View.Open
+        s.shown = true
+        if lx1.extensions.take_landing(mut s.ext) is .Some(k) { on(mut s, .Ext(.Call(k)), mut ui.Cmds.new<Msg>()) }
+    }
+    s.settings.raise = false
+    s.shop.raise = false
+    s.way.front = if in_settings(s) { .Some(Desk.Settings) } else if lx1.extensions.in_shop(s.shop) { .Some(Desk.Store) } else { .None }
+}
+
+fn send(mut s: State, move msg: Msg) { on(mut s, move msg, mut ui.Cmds.new<Msg>()); pass_turn(mut s) }
+
+/// The launcher with two rows that "sam" finds, the second one selected, or nothing on screen.
+fn way_state(launcher: bool) -> State {
+    let s = store_state()
+    s.store.list[1].title = "Pull requests"
+    s.apps = [App { name: "Sample one", path: "/Applications/Sample one.app", folder: "/Applications" }, App { name: "Sample two", path: "/Applications/Sample two.app", folder: "/Applications" }]
+    s.choices[FILES_ASKED] = lx1.files.ANSWERED
+    s.shown = launcher
+    open_view(mut s, View.Open)
+    if launcher {
+        send(mut s, .Query("sample"))
+        send(mut s, .Down)
+        assert s.sel == 1
+    }
+    s
+}
+
+fn is_back(s: State) -> bool { s.shown && s.view == View.Open && s.query == "sample" && s.sel == 1 && s.way.stack.len() == 0 }
+
+fn nothing_left(s: State) -> bool { !s.shown && !has_desk(s) && s.way.stack.len() == 0 && s.query == "" }
+
+fn open_by(mut s: State, desk: Desk) { send(mut s, .Go(if desk == Desk.Store { View.Store } else { View.Settings })) }
+
+/// Esc, ⌘W and the red button.
+fn closes(desk: Desk) -> Vec<Msg> { [.Escape, if desk == Desk.Store { Msg.Shop(.Close) } else { Msg.Settings(.Close) }] }
+
+test "each window gives the launcher back as it was, and none when it was opened from nowhere" {
+    for desk in [Desk.Settings, Desk.Store] {
+        for launcher in [true, false] {
+            for close in closes(desk) {
+                let s = way_state(launcher)
+                open_by(mut s, desk)
+                assert !s.shown && s.way.stack.len() == (if launcher { 2 } else { 1 })
+                send(mut s, close.clone())
+                assert if launcher { is_back(s) && s.way.come } else { nothing_left(s) && !s.way.come }
+            }
+        }
+    }
+}
+
+test "the store opened from Settings goes back to the same page and row, and Settings then to the launcher" {
+    for launcher in [true, false] {
+        let s = way_state(launcher)
+        open_by(mut s, Desk.Settings)
+        show_folder(mut s, Page.Look, Item.Taste(TEXT))
+        let (page, sel, pane) = (s.settings.page, s.settings.sel, s.settings.pane)
+        open_by(mut s, Desk.Store)
+        assert lx1.extensions.in_shop(s.shop) && !in_settings(s) && s.settings.open && !s.shown
+        send(mut s, .Escape)
+        assert !s.shop.open && in_settings(s) && (s.settings.page, s.settings.sel, s.settings.pane) == (page, sel, pane)
+        send(mut s, .Escape)
+        assert if launcher { is_back(s) } else { nothing_left(s) }
+    }
+}
+
+test "Esc takes back one step inside the store before it closes the window" {
+    let s = way_state(true)
+    open_by(mut s, Desk.Store)
+    send(mut s, .Query("pul"))
+    send(mut s, .Shop(.Filters))
+    send(mut s, .Shop(.Tick(0)))
+    assert s.shop.ticks && lx1.extensions.sifts_offers(s.shop.sieve)
+    assert std.text.contains(shop_hints(s), "esc list")
+    send(mut s, .Escape)
+    assert s.shop.open && !s.shop.ticks && s.shop.query == "pul" && lx1.extensions.sifts_offers(s.shop.sieve)
+    assert std.text.contains(shop_hints(s), "esc clear search")
+    send(mut s, .Escape)
+    assert s.shop.open && s.shop.query == "" && lx1.extensions.sifts_offers(s.shop.sieve)
+    assert std.text.contains(shop_hints(s), "esc clear filters")
+    send(mut s, .Escape)
+    assert s.shop.open && !lx1.extensions.sifts_offers(s.shop.sieve)
+    assert std.text.contains(shop_hints(s), "esc close")
+    send(mut s, .Escape)
+    assert is_back(s)
+}
+
+test "closing Settings under the store leaves the store, which then goes back further" {
+    let s = way_state(true)
+    open_by(mut s, Desk.Settings)
+    open_by(mut s, Desk.Store)
+    // The red button of a window that is not in front.
+    send(mut s, .Settings(.Close))
+    assert !s.settings.open && lx1.extensions.in_shop(s.shop) && !s.shown
+    send(mut s, .Escape)
+    assert is_back(s)
+}
+
+test "a window that is open already comes to the top, so no way back goes around" {
+    let s = way_state(true)
+    open_by(mut s, Desk.Settings)
+    for _ in 0..3 {
+        open_by(mut s, Desk.Store)
+        // ⌘, in the store: the settings of the extension that is selected.
+        send(mut s, .Down)
+        send(mut s, .Shop(.SetUp))
+        assert in_settings(s) && s.shop.open && s.way.stack.len() == 3
+    }
+    assert open_page(s) == .Some(Page.Ext(0))
+    send(mut s, .Escape)
+    assert lx1.extensions.in_shop(s.shop) && !s.settings.open
+    send(mut s, .Escape)
+    assert is_back(s)
+}
+
+test "the leader key starts the launcher anew, and what waited goes" {
+    for desk in [Desk.Settings, Desk.Store] {
+        let s = way_state(true)
+        open_by(mut s, desk)
+        send(mut s, .Toggle)
+        assert s.shown && s.query == "" && has_desk(s) && s.way.stack == [desk]
+        send(mut s, .Toggle)
+        raise_desk(mut s, desk)
+        pass_turn(mut s)
+        send(mut s, .Escape)
+        assert nothing_left(s)
+    }
+}
+
+test "a window that closes behind a different app brings nothing forward" {
+    for desk in [Desk.Settings, Desk.Store] {
+        let s = way_state(true)
+        open_by(mut s, desk)
+        let seen = if desk == Desk.Store { Msg.Shop(.Seen(900.0, 600.0, false)) } else { Msg.Settings(.Seen(900.0, 600.0, false)) }
+        send(mut s, seen.clone())
+        assert has_desk(s) && !s.shown
+        send(mut s, closes(desk)[1].clone())
+        assert nothing_left(s)
+        // The click that closes the window can take the keyboard from it first, in the same turn.
+        s = way_state(true)
+        open_by(mut s, desk)
+        on(mut s, move seen, mut ui.Cmds.new<Msg>())
+        send(mut s, closes(desk)[1].clone())
+        assert is_back(s)
+    }
+}
+
+test "Open in the store shows the extension, Esc comes back to the store, and then to the words that were typed" {
+    let s = way_state(true)
+    s.store.list[1].version = "1.0"
+    open_by(mut s, Desk.Store)
+    send(mut s, .Shop(.Seen(1000.0, 700.0, true)))
+    send(mut s, .Query("pul"))
+    send(mut s, .Open)
+    assert s.shown && s.ext.open is .Some(ext) && ext.id == "pulls" && s.shop.open && !lx1.extensions.in_shop(s.shop)
+    send(mut s, .Escape)
+    assert !s.shown && lx1.extensions.in_shop(s.shop) && s.shop.at == "pulls" && s.ext.open is .None
+    send(mut s, .Shop(.Close))
+    assert is_back(s)
+}
+
+test "the intro forgets every way back" {
+    let s = way_state(true)
+    open_by(mut s, Desk.Settings)
+    open_by(mut s, Desk.Store)
+    start_again(mut s)
+    assert !has_desk(s) && !s.shown && s.way.stack.len() == 0 && starts(s)
+}
+
+test "both windows are in the same frame, and the store is gone when it closes" {
+    provide { Mac, Board, std.sys.Host, ui.WindowHost } {
+        let s = test_state([])
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        assert r.next(mut s, shell, draw, on) && !r.is_open(Win.Store)
+        open_store(mut s)
+        let _ = run_shop(mut s, mut r)
+        assert s.shop.room.w > 0.0 && r.next(mut s, shell, draw, on) && r.is_open(Win.Store)
+        let _ = run_shop(mut s, mut r)
+        assert s.shop.live && !s.shop.raise
+        on(mut s, .Shop(.Close), mut ui.Cmds.new<Msg>())
+        assert r.next(mut s, shell, draw, on) && !r.is_open(Win.Store)
+        let _ = run_shop(mut s, mut r)
+        assert !s.shop.live
+    }
+}

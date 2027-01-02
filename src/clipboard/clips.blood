@@ -1,10 +1,10 @@
 /// The clipboard history on disk: an index, and one file for each item.
-namespace muoi
+namespace lx1.clipboard
 
 @derive(std.Json)
 pub struct Clip {
     id: u64
-    kind: ClipKind
+    kind: lx1.ClipKind
     title: str
     head: str
     bytes: u64
@@ -15,70 +15,97 @@ pub struct Clip {
     pinned: bool
 }
 
-pub struct Clips { list: Vec<Clip> = [], last_change: Option<i64> = .None }
+/// `bytes`: what the list takes. Only `put` changes both.
+pub struct Clips { list: Vec<Clip> = [], last_change: Option<i64> = .None, priv bytes: u64 = 0 }
+
+fn Clips.put(mut clips: Clips, move list: Vec<Clip>) {
+    clips.bytes = 0
+    for clip in list { clips.bytes += clip_held(clip) }
+    clips.list = move list
+}
+
+/// The seven numbers of a clip and its words. The same clip is longer in the index, so `CLIP_INDEX_LIMIT` limits both.
+fn clip_held(clip: Clip) -> u64 { 56 + clip.title.len() + clip.head.len() + clip.from.len() }
 
 @derive(std.Json)
 struct ClipIndex { version: u64, list: Vec<Clip> }
 
 const CLIP_INDEX_LIMIT: u64 = 32 * 1024 * 1024
+/// The end of the year 9999. A time or a side beyond these is damage, and would end the app in a sum.
+const LAST_SECOND: i64 = 253_402_300_799
+const MOST_SIDE: u64 = 0xffff_ffff
 
-fn clipboard_dir() -> str needs { std.sys.Env } { own_dir("clipboard") }
-
-fn improve_dir() -> str needs { std.sys.Env } { own_dir("improve") }
-
-fn clip_limit(kind: ClipKind) -> u64 {
-    if kind == ClipKind.Image { BOARD_IMAGE_MAX } else { BOARD_TEXT_MAX }
+fn clip_limit(kind: lx1.ClipKind) -> u64 {
+    if kind == lx1.ClipKind.Image { lx1.BOARD_IMAGE_MAX } else { lx1.BOARD_TEXT_MAX }
 }
 
 fn clip_body_path(dir: str, clip: Clip) -> str {
-    let ext = if clip.kind == ClipKind.Image { "png" } else { "txt" }
+    let ext = if clip.kind == lx1.ClipKind.Image { "png" } else { "txt" }
     "$dir/clip-${clip.id}.$ext"
 }
 
 fn thumb_path(dir: str, id: u64) -> str { "$dir/clip-$id.rgb" }
 
-fn load(dir: str) -> Clips needs { std.sys.Fs } {
-    if !private_dir(dir) { return Clips {} }
+pub fn load(dir: str) -> Clips needs { std.sys.Fs } {
+    if !lx1.private_dir(dir) { return Clips {} }
     let raw = std.sys.Fs.read_regular_bounded_nofollow("$dir/index.json", CLIP_INDEX_LIMIT) catch {
-        std.sys.IoError { .. } => return Clips { list: found_bodies(dir) }
+        std.sys.IoError { .. } => return lost_index(dir)
     }
-    let index = std.json.decode_bytes<ClipIndex>(raw.view_of()) catch { std.json.Bad { .. } => return Clips { list: found_bodies(dir) } }
-    if index.version != 1 { return Clips { list: found_bodies(dir) } }
+    let index = std.json.decode_bytes<ClipIndex>(raw.view_of()) catch { std.json.Bad { .. } => return lost_index(dir) }
+    if index.version != 1 { return lost_index(dir) }
     let ids: std.Set<u64> = std.Set.new<u64>()
     let list: Vec<Clip> = []
     for clip in index.list {
         if clip.id == 0 || ids.contains(clip.id) || clip.title.len() > 200 || clip.head.len() > 4000 ||
-            clip.bytes == 0 || clip.bytes > clip_limit(clip.kind) { continue }
+            clip.bytes == 0 || clip.bytes > clip_limit(clip.kind) || !is_sound(clip) { continue }
         let _ = ids.insert(clip.id)
         list.push(clip.clone())
     }
     list.sort_by_key(|clip| 0 - clip.at)
-    Clips { list }
+    let clips = Clips {}
+    clips.put(move list)
+    clips
+}
+
+/// What the page can count with and draw.
+fn is_sound(clip: Clip) -> bool {
+    clip.at >= 0 - LAST_SECOND && clip.at <= LAST_SECOND && clip.width <= MOST_SIDE && clip.height <= MOST_SIDE &&
+        (clip.kind != lx1.ClipKind.Colour || lx1.clip_kind(clip.title) == lx1.ClipKind.Colour)
+}
+
+fn lost_index(dir: str) -> Clips needs { std.sys.Fs } {
+    let clips = Clips {}
+    clips.put(found_bodies(dir))
+    clips
 }
 
 /// The items on disk, newest first, for an index that is lost: only what is pinned and where each item came from go with it.
 fn found_bodies(dir: str) -> Vec<Clip> needs { std.sys.Fs } {
     let list: Vec<Clip> = []
+    let held: u64 = 0
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return list }
     for entry in entries {
         let image = entry.name.ends_with(".png")
         let .Some(id) = body_id(entry.name) else { continue }
         let path = "$dir/${entry.name}"
         let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => continue }
-        let kind = if image { ClipKind.Image } else { ClipKind.Text }
+        let kind = if image { lx1.ClipKind.Image } else { lx1.ClipKind.Text }
         let body = std.sys.Fs.read_regular_bounded_nofollow(path, clip_limit(kind)) catch { std.sys.IoError { .. } => continue }
         let clip = Clip { id, kind, title: "Image", head: "", bytes: body.len(), width: 0, height: 0, from: "", at: info.modified.ns / 1_000_000_000, pinned: false }
         if image {
-            let .Some((w, h)) = png_size(body.view_of()) else { continue }
+            let .Some((w, h)) = lx1.png_size(body.view_of()) else { continue }
             clip.width = w
             clip.height = h
         } else {
             let text = std.bytes.to_str(body.view_of()) catch { std.Malformed => continue }
-            clip.kind = clip_kind(text)
+            clip.kind = lx1.clip_kind(text)
             clip.title = clip_title(text)
             clip.head = clip_prefix(text, 4000)
         }
-        if clip.title.len() > 0 { list.push(clip) }
+        if clip.title.len() == 0 { continue }
+        held += clip_held(clip)
+        if held > CLIP_INDEX_LIMIT { break }
+        list.push(clip)
     }
     list.sort_by_key(|clip| 0 - clip.at)
     list
@@ -91,18 +118,6 @@ fn body_id(name: str) -> Option<u64> {
     if id > 0 && id < std.u64.MAX { .Some(id) } else { .None }
 }
 
-/// The width and height in the header of a PNG.
-fn png_size(png: [u8]) -> Option<(u64, u64)> {
-    if png.len < 24 || png[0] != 137u8 || png[1] != 80u8 { return .None }
-    let w: u64 = 0
-    let h: u64 = 0
-    for i in 0..4u64 {
-        w = w * 256 + png[16 + i].to_u64()
-        h = h * 256 + png[20 + i].to_u64()
-    }
-    if w == 0 || h == 0 { .None } else { .Some((w, h)) }
-}
-
 fn save_clips(dir: str, list: Vec<Clip>) -> bool needs { std.sys.Fs } {
     let json = std.json.encode(ClipIndex { version: 1, list: list.clone() })
     if json.len() > CLIP_INDEX_LIMIT { return false }
@@ -111,7 +126,7 @@ fn save_clips(dir: str, list: Vec<Clip>) -> bool needs { std.sys.Fs } {
 }
 
 fn delete_clip_body(dir: str, clip: Clip) -> bool needs { std.sys.Fs } {
-    if clip.kind == ClipKind.Image { std.sys.Fs.remove(thumb_path(dir, clip.id)) catch { std.sys.IoError { .. } => {} } }
+    if clip.kind == lx1.ClipKind.Image { std.sys.Fs.remove(thumb_path(dir, clip.id)) catch { std.sys.IoError { .. } => {} } }
     let path = clip_body_path(dir, clip)
     std.sys.Fs.remove(path) catch {
         std.sys.IoError { .. } => {
@@ -123,7 +138,7 @@ fn delete_clip_body(dir: str, clip: Clip) -> bool needs { std.sys.Fs } {
 }
 
 fn read_clip_body(dir: str, clip: Clip) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
-    if !private_dir(dir) { return .None }
+    if !lx1.private_dir(dir) { return .None }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(clip_body_path(dir, clip), clip_limit(clip.kind)) catch {
         std.sys.IoError { .. } => return .None
     }
@@ -147,9 +162,9 @@ fn clip_title(s: str) -> str {
     ""
 }
 
-fn found(clips: Clips, query: str, kind: Option<ClipKind>) -> Vec<u64> {
+fn found(clips: Clips, query: str, kind: Option<lx1.ClipKind>) -> Vec<u64> {
     let out: Vec<u64> = []
-    let needle = plain(query)
+    let needle = lx1.plain(query)
     for pinned in [true, false] {
         for i in 0..clips.list.len() {
             let clip = clips.list[i]
@@ -161,21 +176,21 @@ fn found(clips: Clips, query: str, kind: Option<ClipKind>) -> Vec<u64> {
 }
 
 fn clip_has(s: str, query: str) -> bool {
-    std.text.contains(plain(s), query)
+    std.text.contains(lx1.plain(s), query)
 }
 
-fn full_text(clips: Clips, i: u64, dir: str) -> str needs { std.sys.Fs } {
-    if i >= clips.list.len() || clips.list[i].kind == ClipKind.Image { return "" }
+pub fn full_text(clips: Clips, i: u64, dir: str) -> str needs { std.sys.Fs } {
+    if i >= clips.list.len() || clips.list[i].kind == lx1.ClipKind.Image { return "" }
     let .Some(body) = read_clip_body(dir, clips.list[i]) else { return "" }
     std.bytes.to_str(body.view_of()) catch { std.Malformed => "" }
 }
 
-fn image_path(clips: Clips, i: u64, dir: str) -> str {
-    if i >= clips.list.len() || clips.list[i].kind != ClipKind.Image || dir.len() == 0 { return "" }
+pub fn image_path(clips: Clips, i: u64, dir: str) -> str {
+    if i >= clips.list.len() || clips.list[i].kind != lx1.ClipKind.Image || dir.len() == 0 { return "" }
     clip_body_path(dir, clips.list[i])
 }
 
-fn duplicate_clip(clips: Clips, dir: str, kind: ClipKind, body: [u8]) -> Option<u64> needs { std.sys.Fs } {
+fn duplicate_clip(clips: Clips, dir: str, kind: lx1.ClipKind, body: [u8]) -> Option<u64> needs { std.sys.Fs } {
     for i in 0..clips.list.len() {
         let clip = clips.list[i]
         if clip.kind != kind || clip.bytes != body.len { continue }
@@ -199,13 +214,13 @@ fn kept_clips(list: Vec<Clip>, keep: u64) -> (Vec<Clip>, Vec<Clip>) {
     (kept, removed)
 }
 
-fn remember(mut clips: Clips, dir: str, keep: u64, take: BoardCopy, source: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    if !make_private_dir(dir) { return false }
+pub fn remember(mut clips: Clips, dir: str, keep: u64, take: lx1.BoardCopy, source: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !lx1.make_private_dir(dir) { return false }
     let image = take.width > 0
     let text = if image { "" } else { std.bytes.to_str(take.body) catch { std.Malformed => return false } }
     // Only spaces: there is nothing to show or find.
     if !image && clip_title(text).len() == 0 { return false }
-    let kind = if image { ClipKind.Image } else { clip_kind(text) }
+    let kind = if image { lx1.ClipKind.Image } else { lx1.clip_kind(text) }
     let duplicate = duplicate_clip(clips, dir, kind, take.body)
     let at = std.sys.Clock.wall().ns / 1_000_000_000
     let row = Clip {
@@ -239,39 +254,38 @@ fn remember(mut clips: Clips, dir: str, keep: u64, take: BoardCopy, source: str)
         if duplicate is .None { let _ = delete_clip_body(dir, row) }
         return false
     }
-    clips.list = kept
+    clips.put(move kept)
     for old in removed { let _ = delete_clip_body(dir, old) }
     true
 }
 
-fn poll(mut clips: Clips, dir: str, keep: u64) -> bool needs { Board, std.sys.Fs, std.sys.Clock } {
-    poll_from(mut clips, dir, keep, Board.general(Board.class()))
+fn poll_from(mut clips: Clips, dir: str, keep: u64, board: lx1.Obj) -> bool needs { lx1.Board, std.sys.Fs, std.sys.Clock } {
+    poll_change(mut clips, dir, keep, board, lx1.Board.change(board))
 }
 
-fn poll_from(mut clips: Clips, dir: str, keep: u64, board: Obj) -> bool needs { Board, std.sys.Fs, std.sys.Clock } {
-    let change = Board.change(board)
+pub fn poll_change(mut clips: Clips, dir: str, keep: u64, board: lx1.Obj, change: i64) -> bool needs { lx1.Board, std.sys.Fs, std.sys.Clock } {
     let before = clips.last_change
     clips.last_change = .Some(change)
     if before is .None || (before is .Some(seen) && seen == change) { return false }
-    let pool = Board.push_pool()
-    defer Board.pop_pool(pool)
-    let source = board_frontmost()
-    let .Some(take) = read_board(board, change) else { return false }
-    if Board.change(board) != change { return false }
+    let pool = lx1.Board.push_pool()
+    defer lx1.Board.pop_pool(pool)
+    let source = lx1.board_frontmost()
+    let .Some(take) = lx1.read_board(board, change) else { return false }
+    if lx1.Board.change(board) != change { return false }
     remember(mut clips, dir, keep, take, source)
 }
 
-fn put_back(mut clips: Clips, i: u64, dir: str) -> bool needs { Board, std.sys.Fs, std.sys.Clock } {
-    put_back_to(mut clips, i, dir, Board.general(Board.class()))
+pub fn put_back(mut clips: Clips, i: u64, dir: str) -> bool needs { lx1.Board, std.sys.Fs, std.sys.Clock } {
+    put_back_to(mut clips, i, dir, lx1.Board.general(lx1.Board.class()))
 }
 
-fn put_back_to(mut clips: Clips, i: u64, dir: str, board: Obj) -> bool needs { Board, std.sys.Fs, std.sys.Clock } {
+fn put_back_to(mut clips: Clips, i: u64, dir: str, board: lx1.Obj) -> bool needs { lx1.Board, std.sys.Fs, std.sys.Clock } {
     if i >= clips.list.len() { return false }
     let row = clips.list[i].clone()
     let .Some(data) = read_clip_body(dir, row) else { return false }
-    let pool = Board.push_pool()
-    defer Board.pop_pool(pool)
-    let .Some(change) = write_board(board, data.view_of(), row.kind == ClipKind.Image) else { return false }
+    let pool = lx1.Board.push_pool()
+    defer lx1.Board.pop_pool(pool)
+    let .Some(change) = lx1.write_board(board, data.view_of(), row.kind == lx1.ClipKind.Image) else { return false }
     clips.last_change = .Some(change)
 
     // It is the newest copy now, so it moves to today with its new place.
@@ -279,32 +293,32 @@ fn put_back_to(mut clips: Clips, i: u64, dir: str, board: Obj) -> bool needs { B
     let next: Vec<Clip> = [row]
     for j in 0..clips.list.len() { if j != i { next.push(clips.list[j].clone()) } }
     // Paste already succeeded, even if updating the history order fails.
-    if save_clips(dir, next) { clips.list = next }
+    if save_clips(dir, next) { clips.put(move next) }
     true
 }
 
-fn set_pinned(mut clips: Clips, i: u64, pinned: bool, dir: str) -> bool needs { std.sys.Fs } {
-    if i >= clips.list.len() || !private_dir(dir) { return false }
+pub fn set_pinned(mut clips: Clips, i: u64, pinned: bool, dir: str) -> bool needs { std.sys.Fs } {
+    if i >= clips.list.len() || !lx1.private_dir(dir) { return false }
     if clips.list[i].pinned == pinned { return true }
     let next = clips.list.clone()
     next[i].pinned = pinned
     if !save_clips(dir, next) { return false }
-    clips.list = next
+    clips.put(move next)
     true
 }
 
-fn forget(mut clips: Clips, i: u64, dir: str) -> bool needs { std.sys.Fs } {
-    if i >= clips.list.len() || !private_dir(dir) { return false }
+pub fn forget(mut clips: Clips, i: u64, dir: str) -> bool needs { std.sys.Fs } {
+    if i >= clips.list.len() || !lx1.private_dir(dir) { return false }
     let next = clips.list.clone()
     let removed = next.remove(i) catch { std.NotFound => return false }
     if !save_clips(dir, next) { return false }
-    clips.list = next
+    clips.put(move next)
     delete_clip_body(dir, removed)
 }
 
-fn forget_all(mut clips: Clips, dir: str) -> bool needs { std.sys.Fs } {
-    if !make_private_dir(dir) || !save_clips(dir, []) { return false }
-    clips.list = []
+pub fn forget_all(mut clips: Clips, dir: str) -> bool needs { std.sys.Fs } {
+    if !lx1.make_private_dir(dir) || !save_clips(dir, []) { return false }
+    clips.put([])
     // A previous crash can leave a body that never made it into the index.
     let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return false }
     let removed = true
@@ -321,113 +335,57 @@ fn forget_all(mut clips: Clips, dir: str) -> bool needs { std.sys.Fs } {
     removed
 }
 
-fn trim(mut clips: Clips, keep: u64, dir: str) -> bool needs { std.sys.Fs } {
+pub fn trim(mut clips: Clips, keep: u64, dir: str) -> bool needs { std.sys.Fs } {
     let (kept, removed) = kept_clips(clips.list, keep)
     if removed.len() == 0 { return true }
-    if !private_dir(dir) || !save_clips(dir, kept) { return false }
-    clips.list = kept
+    if !lx1.private_dir(dir) || !save_clips(dir, kept) { return false }
+    clips.put(move kept)
     let ok = true
     for old in removed { if !delete_clip_body(dir, old) { ok = false } }
     ok
 }
 
-// Tests own this pasteboard, not the general pasteboard.
-fn write_fixture(board: Obj, text: Option<str>, image: Option<Obj>, image_kind: str, marker: str) needs { Board } {
-    let item = Board.new_item(Board.item_class())
-    defer Board.release(item)
-    if text is .Some(value) {
-        let .Some(key) = board_string(BOARD_TEXT) else { assert false; return }
-        defer Board.cf_release(key)
-        let .Some(string) = board_string(value) else { assert false; return }
-        defer Board.cf_release(string)
-        assert Board.set_string(item, string, key)
-    }
-    if image is .Some(data) {
-        let .Some(key) = board_string(image_kind) else { assert false; return }
-        defer Board.cf_release(key)
-        assert Board.set_data(item, data, key)
-    }
-    if marker.len() > 0 {
-        let .Some(key) = board_string(marker) else { assert false; return }
-        defer Board.cf_release(key)
-        assert Board.set_string(item, key, key)
-    }
-    let _ = Board.prepare(board, 1)
-    assert Board.write(board, Board.array_one(Board.array_class(), item))
-}
-
-fn fixture_bitmap(side: i64) -> Option<Obj> needs { Mac, Board } {
-    let .Some(space) = ns("NSDeviceRGBColorSpace") else { return .None }
-    defer Board.cf_release(space)
-    let .Some(bitmap) = Mac.init_bitmap(Mac.alloc(Mac.bitmap_class()), .None, side, side, 8, 3, false, false, space, 0, 0) else {
-        return .None
-    }
-    let length = (Mac.row_bytes(bitmap) * side).to_u64()
-    let pixels = Board.test_pixels(bitmap)
-    Board.test_fill(pixels, length)
-    .Some(bitmap)
-}
-
 test "clipboard excludes marked contents and prefers text over images" {
-    provide { Board, Mac, std.sys.Host } {
-        let pool = Board.push_pool()
-        defer Board.pop_pool(pool)
-        let .Some(board) = test_board("marked") else { assert false; return }
-        defer Board.release_board(board)
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+    provide { lx1.Board, lx1.Mac, std.sys.Host } {
+        let pool = lx1.Board.push_pool()
+        defer lx1.Board.pop_pool(pool)
+        let .Some(board) = lx1.test_board("marked") else { assert false; return }
+        defer lx1.Board.release_board(board)
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
         let clips = load(dir)
         assert !poll_from(mut clips, dir, 10, board)
         for kind in [
             "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType",
-            BOARD_GENERATED, "com.agilebits.onepassword", "de.petermaurer.TransientPasteboardType",
+            lx1.BOARD_GENERATED, "com.agilebits.onepassword", "de.petermaurer.TransientPasteboardType",
             "com.typeit4me.clipping", "org.nspasteboard.RestoredType", "public.file-url"
         ] {
-            write_fixture(board, .Some("synthetic test value"), .None, BOARD_PNG, kind)
+            lx1.write_fixture(board, .Some("synthetic test value"), .None, lx1.BOARD_PNG, kind)
             assert !poll_from(mut clips, dir, 10, board)
         }
         // The legacy Typinator type is not a valid UTI for NSPasteboardItem on current macOS.
-        assert board_skip("Pasteboard generator type")
+        assert lx1.board_skip("Pasteboard generator type")
         assert clips.list.len() == 0
         assert !std.sys.Fs.exists(dir)?
-        let .Some(bitmap) = fixture_bitmap(8) else { assert false; return }
-        defer Board.release(bitmap)
-        let .Some(png) = Board.represent(bitmap, 4, Board.dict(Board.dict_class())) else { assert false; return }
-        write_fixture(board, .Some("một dòng"), .Some(png), BOARD_PNG, "")
+        let .Some(bitmap) = lx1.fixture_bitmap(8) else { assert false; return }
+        defer lx1.Board.release(bitmap)
+        let .Some(png) = lx1.Board.represent(bitmap, 4, lx1.Board.dict(lx1.Board.dict_class())) else { assert false; return }
+        lx1.write_fixture(board, .Some("một dòng"), .Some(png), lx1.BOARD_PNG, "")
         assert poll_from(mut clips, dir, 10, board)
         assert clips.list[0].kind == .Text
         assert full_text(clips, 0, dir) == "một dòng"
-        assert private_dir(dir)
+        assert lx1.private_dir(dir)
     }
-}
-
-fn write_values(board: Obj, values: Vec<(str, str)>, png: Option<Obj>) needs { Board } {
-    let item = Board.new_item(Board.item_class())
-    defer Board.release(item)
-    for (kind, value) in values {
-        let .Some(key) = board_string(kind) else { assert false; return }
-        defer Board.cf_release(key)
-        let .Some(text) = board_string(value) else { assert false; return }
-        defer Board.cf_release(text)
-        assert Board.set_string(item, text, key)
-    }
-    if png is .Some(data) {
-        let .Some(key) = board_string(BOARD_PNG) else { assert false; return }
-        defer Board.cf_release(key)
-        assert Board.set_data(item, data, key)
-    }
-    let _ = Board.prepare(board, 1)
-    assert Board.write(board, Board.array_one(Board.array_class(), item))
 }
 
 test "clipboard keeps an image copied from a browser, a screenshot app or a file" {
-    provide { Board, Mac, std.sys.Host } {
-        let pool = Board.push_pool()
-        defer Board.pop_pool(pool)
-        let .Some(board) = test_board("copied-image") else { assert false; return }
-        defer Board.release_board(board)
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+    provide { lx1.Board, lx1.Mac, std.sys.Host } {
+        let pool = lx1.Board.push_pool()
+        defer lx1.Board.pop_pool(pool)
+        let .Some(board) = lx1.test_board("copied-image") else { assert false; return }
+        defer lx1.Board.release_board(board)
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
         let clips = load(dir)
@@ -435,62 +393,62 @@ test "clipboard keeps an image copied from a browser, a screenshot app or a file
         let link = "https://example.com/a.png"
 
         for n in 1..5u64 {
-            let .Some(bitmap) = fixture_bitmap(8 + n.to_i64()) else { assert false; return }
-            defer Board.release(bitmap)
-            let .Some(png) = Board.represent(bitmap, 4, Board.dict(Board.dict_class())) else { assert false; return }
+            let .Some(bitmap) = lx1.fixture_bitmap(8 + n.to_i64()) else { assert false; return }
+            defer lx1.Board.release(bitmap)
+            let .Some(png) = lx1.Board.represent(bitmap, 4, lx1.Board.dict(lx1.Board.dict_class())) else { assert false; return }
             let file = "${tmp.path()}/ảnh $n.png"
             let address = "file://${tmp.path()}/%E1%BA%A3nh%20$n.png"
-            if n == 1 { write_values(board, [(BOARD_TEXT, link.clone()), (BOARD_URL, link.clone())], .Some(png)) }
-            if n == 2 { write_values(board, [(BOARD_FILE, address.clone()), (BOARD_TEXT, "ảnh.png")], .Some(png)) }
+            if n == 1 { lx1.write_values(board, [(lx1.BOARD_TEXT, link.clone()), (lx1.BOARD_URL, link.clone())], .Some(png)) }
+            if n == 2 { lx1.write_values(board, [(lx1.BOARD_FILE, address.clone()), (lx1.BOARD_TEXT, "ảnh.png")], .Some(png)) }
             if n == 3 {
-                let .Some(body) = board_bytes(png, BOARD_IMAGE_MAX) else { assert false; return }
+                let .Some(body) = lx1.board_bytes(png, lx1.BOARD_IMAGE_MAX) else { assert false; return }
                 std.sys.Fs.write(file, body)?
-                write_values(board, [(BOARD_FILE, address), (BOARD_TEXT, "ảnh 3.png")], .None)
+                lx1.write_values(board, [(lx1.BOARD_FILE, address), (lx1.BOARD_TEXT, "ảnh 3.png")], .None)
             }
             if n == 4 {
-                let .Some(jpeg) = Board.represent(bitmap, 3, Board.dict(Board.dict_class())) else { assert false; return }
-                let .Some(body) = board_bytes(jpeg, BOARD_IMAGE_MAX) else { assert false; return }
+                let .Some(jpeg) = lx1.Board.represent(bitmap, 3, lx1.Board.dict(lx1.Board.dict_class())) else { assert false; return }
+                let .Some(body) = lx1.board_bytes(jpeg, lx1.BOARD_IMAGE_MAX) else { assert false; return }
                 std.sys.Fs.write("${tmp.path()}/photo.JPG", body)?
-                write_values(board, [(BOARD_FILE, "file://${tmp.path()}/photo.JPG")], .None)
+                lx1.write_values(board, [(lx1.BOARD_FILE, "file://${tmp.path()}/photo.JPG")], .None)
             }
-            let change = Board.change(board)
+            let change = lx1.Board.change(board)
             let kept = poll_from(mut clips, dir, 10, board)
             // It failed once on GitHub and then not in 200,000 tries. The line that fails tells which part it was.
-            assert Board.change(board) == change
-            assert read_board(board, change).is_some()
+            assert lx1.Board.change(board) == change
+            assert lx1.read_board(board, change).is_some()
             assert kept
             assert clips.list[0].kind == .Image && clips.list[0].width == 8 + n
         }
 
-        write_values(board, [(BOARD_TEXT, link.clone()), (BOARD_URL, link)], .None)
+        lx1.write_values(board, [(lx1.BOARD_TEXT, link.clone()), (lx1.BOARD_URL, link)], .None)
         assert poll_from(mut clips, dir, 10, board)
         assert clips.list[0].kind == .Link
-        write_values(board, [(BOARD_FILE, "file://${tmp.path()}/missing.png")], .None)
+        lx1.write_values(board, [(lx1.BOARD_FILE, "file://${tmp.path()}/missing.png")], .None)
         assert !poll_from(mut clips, dir, 10, board)
     }
 }
 
 test "clipboard duplicate keeps its pin, reorders, and restores without recapture" {
-    provide { Board, std.sys.Host } {
-        let pool = Board.push_pool()
-        defer Board.pop_pool(pool)
-        let .Some(board) = test_board("duplicate") else { assert false; return }
-        defer Board.release_board(board)
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+    provide { lx1.Board, std.sys.Host } {
+        let pool = lx1.Board.push_pool()
+        defer lx1.Board.pop_pool(pool)
+        let .Some(board) = lx1.test_board("duplicate") else { assert false; return }
+        defer lx1.Board.release_board(board)
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
         let clips = load(dir)
         assert !poll_from(mut clips, dir, 5, board)
-        write_fixture(board, .Some("Muỗi"), .None, BOARD_PNG, "")
+        lx1.write_fixture(board, .Some("Muỗi"), .None, lx1.BOARD_PNG, "")
         assert poll_from(mut clips, dir, 5, board)
         let id = clips.list[0].id
         assert set_pinned(mut clips, 0, true, dir)
-        write_fixture(board, .Some("#fc0"), .None, BOARD_PNG, "")
+        lx1.write_fixture(board, .Some("#fc0"), .None, lx1.BOARD_PNG, "")
         assert poll_from(mut clips, dir, 5, board)
         assert found(clips, "", .None) == [1u64, 0u64]
-        assert found(clips, "MUỖI", .Some(ClipKind.Text)) == [1u64]
-        assert found(clips, "muoi", .Some(ClipKind.Text)) == [1u64]
-        write_fixture(board, .Some("Muỗi"), .None, BOARD_PNG, "")
+        assert found(clips, "MUỖI", .Some(lx1.ClipKind.Text)) == [1u64]
+        assert found(clips, "muoi", .Some(lx1.ClipKind.Text)) == [1u64]
+        lx1.write_fixture(board, .Some("Muỗi"), .None, lx1.BOARD_PNG, "")
         assert poll_from(mut clips, dir, 5, board)
         assert clips.list.len() == 2
         assert clips.list[0].id == id && clips.list[0].pinned
@@ -515,17 +473,17 @@ test "clipboard duplicate keeps its pin, reorders, and restores without recaptur
 
 test "clipboard handles missing and broken indexes without overwriting an older body" {
     provide { std.sys.Host } {
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
         assert load(dir).list.len() == 0
-        assert make_private_dir(dir)
+        assert lx1.make_private_dir(dir)
         let orphan = "$dir/clip-1.txt"
         std.sys.Fs.write(orphan, std.bytes.of_str("older test body"))?
         std.sys.Fs.write("$dir/index.json", std.bytes.of_str("{ malformed"))?
         let clips = load(dir)
         assert clips.list.len() == 1 && clips.list[0].id == 1 && full_text(clips, 0, dir) == "older test body"
-        assert remember(mut clips, dir, 5, BoardCopy { body: std.bytes.of_str("new test body") }, "")
+        assert remember(mut clips, dir, 5, lx1.BoardCopy { body: std.bytes.of_str("new test body") }, "")
         assert clips.list[0].id != 1 && clips.list.len() == 2
         assert std.sys.Fs.read_text(orphan)? == "older test body"
         let new_body = clip_body_path(dir, clips.list[0])
@@ -538,23 +496,23 @@ test "clipboard handles missing and broken indexes without overwriting an older 
 
 test "a folder others can read is closed again, and saving goes on" {
     provide { std.sys.Host, std.os.Libc } {
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
         std.sys.Fs.create_dir_mode(dir, 0o755)?
-        assert !private_dir(dir)
-        close_dir(dir)
-        assert private_dir(dir)
+        assert !lx1.private_dir(dir)
+        lx1.close_dir(dir)
+        assert lx1.private_dir(dir)
     }
 }
 
 test "clipboard leaves out a copy of nothing but spaces" {
     provide { std.sys.Host } {
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
         let clips = Clips {}
-        assert !remember(mut clips, dir, 5, BoardCopy { body: std.bytes.of_str(" \n\t ") }, "")
+        assert !remember(mut clips, dir, 5, lx1.BoardCopy { body: std.bytes.of_str(" \n\t ") }, "")
         assert clips.list.len() == 0
     }
 }
@@ -566,13 +524,13 @@ test "only the files of clips are read as clips" {
 
 test "clipboard skips a broken entry and keeps the others" {
     provide { std.sys.Host } {
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
-        assert make_private_dir(dir)
+        assert lx1.make_private_dir(dir)
         let clips = Clips {}
-        assert remember(mut clips, dir, 5, BoardCopy { body: std.bytes.of_str("first") }, "")
-        assert remember(mut clips, dir, 5, BoardCopy { body: std.bytes.of_str("second") }, "")
+        assert remember(mut clips, dir, 5, lx1.BoardCopy { body: std.bytes.of_str("first") }, "")
+        assert remember(mut clips, dir, 5, lx1.BoardCopy { body: std.bytes.of_str("second") }, "")
         clips.list[0].bytes = 0
         assert save_clips(dir, clips.list)
         let saved = load(dir)
@@ -591,12 +549,12 @@ test "clipboard previews stop on a whole UTF-8 character" {
 }
 
 test "clipboard converts and restores a PNG on a private pasteboard" {
-    provide { Board, Mac, std.sys.Host } {
-        let pool = Board.push_pool()
-        defer Board.pop_pool(pool)
-        let .Some(board) = test_board("png") else { assert false; return }
-        defer Board.release_board(board)
-        let tmp = std.test.TempDir.with_prefix("muoi-clipboard")?
+    provide { lx1.Board, lx1.Mac, std.sys.Host } {
+        let pool = lx1.Board.push_pool()
+        defer lx1.Board.pop_pool(pool)
+        let .Some(board) = lx1.test_board("png") else { assert false; return }
+        defer lx1.Board.release_board(board)
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/clipboard"
         let clips = load(dir)
@@ -606,33 +564,33 @@ test "clipboard converts and restores a PNG on a private pasteboard" {
         for _ in 0..10_000u64 { assert !poll_from(mut clips, dir, 10, board) }
         let ns = idle.elapsed_ns() / 10_000
 
-        let .Some(bitmap) = fixture_bitmap(840) else { assert false; return }
-        defer Board.release(bitmap)
-        let .Some(tiff) = Board.represent(bitmap, 0, Board.dict(Board.dict_class())) else { assert false; return }
-        write_fixture(board, .None, .Some(tiff), BOARD_TIFF, "")
+        let .Some(bitmap) = lx1.fixture_bitmap(840) else { assert false; return }
+        defer lx1.Board.release(bitmap)
+        let .Some(tiff) = lx1.Board.represent(bitmap, 0, lx1.Board.dict(lx1.Board.dict_class())) else { assert false; return }
+        lx1.write_fixture(board, .None, .Some(tiff), lx1.BOARD_TIFF, "")
         let store_time = std.time.Timer.start()
         assert poll_from(mut clips, dir, 10, board)
         let store_us = store_time.elapsed_ns() / 1000
         let row = clips.list[0].clone()
-        std.sys.Stdio.eprintln("unchanged poll: $ns ns average; TIFF to PNG (${Board.len(tiff)} input, ${row.bytes} output bytes): $store_us µs")
+        std.sys.Stdio.eprintln("unchanged poll: $ns ns average; TIFF to PNG (${lx1.Board.len(tiff)} input, ${row.bytes} output bytes): $store_us µs")
         assert row.kind == .Image && row.width == 840 && row.height == 840
         assert row.bytes >= 1_900_000 && row.bytes < 2_500_000
         assert std.sys.Fs.exists(image_path(clips, 0, dir))?
         let .Some(saved) = read_clip_body(dir, row) else { assert false; return }
         assert put_back_to(mut clips, 0, dir, board)
-        let .Some(key) = board_string(BOARD_PNG) else { assert false; return }
-        defer Board.cf_release(key)
-        let .Some(items) = Board.items(board) else { assert false; return }
-        let .Some(data) = Board.data(Board.item(items, 0), key) else { assert false; return }
-        let .Some(restored) = board_bytes(data, BOARD_IMAGE_MAX) else { assert false; return }
+        let .Some(key) = lx1.board_string(lx1.BOARD_PNG) else { assert false; return }
+        defer lx1.Board.cf_release(key)
+        let .Some(items) = lx1.Board.items(board) else { assert false; return }
+        let .Some(data) = lx1.Board.data(lx1.Board.item(items, 0), key) else { assert false; return }
+        let .Some(restored) = lx1.board_bytes(data, lx1.BOARD_IMAGE_MAX) else { assert false; return }
         assert std.bytes.eq(saved.view_of(), restored)
-        assert clips.last_change == .Some(Board.change(board))
+        assert clips.last_change == .Some(lx1.Board.change(board))
         assert !poll_from(mut clips, dir, 10, board)
 
         let png_dir = "${tmp.path()}/png"
         let png_clips = load(png_dir)
         assert !poll_from(mut png_clips, png_dir, 10, board)
-        write_fixture(board, .None, .Some(data), BOARD_PNG, "")
+        lx1.write_fixture(board, .None, .Some(data), lx1.BOARD_PNG, "")
         let png_time = std.time.Timer.start()
         assert poll_from(mut png_clips, png_dir, 10, board)
         std.sys.Stdio.eprintln("direct PNG (${row.bytes} bytes): ${png_time.elapsed_ns() / 1000} µs")

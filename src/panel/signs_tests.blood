@@ -1,0 +1,388 @@
+namespace lx1
+
+/// What the next turn does to a window: nothing, paint it, or draw it again.
+fn next_frame(mut r: ui.app.Runner<Win, Msg>, win: Win) -> ui.engine.FrameKind {
+    let .Some(ix) = r.find_slot(win) else { return .Idle }
+    let .Some(taken) = r.take_slot(ix) else { return .Idle }
+    let lw = move taken
+    let kind = lw.session.scene.pending
+    let dirty = lw.session.has_work()
+    r.restore_slot(ix, move lw)
+    if kind is .Idle && dirty { .Rebuild { cause: .Msg } } else { kind }
+}
+
+fn paints(mut r: ui.app.Runner<Win, Msg>, win: Win) -> bool { !(next_frame(mut r, win) is .Idle) }
+
+/// The running signs of a window: the middle and the height of each stroke, and how strong it is.
+fn running_in(mut r: ui.app.Runner<Win, Msg>, win: Win) -> Vec<(f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32)> = []
+    let .Some(ix) = r.find_slot(win) else { return out }
+    let .Some(taken) = r.take_slot(ix) else { return out }
+    let lw = move taken
+    for rec in lw.session.scene.slab.v.decl.canvases {
+        if rec.pure { continue }
+        for i in rec.from.to_u64()..rec.to.to_u64() {
+            let st = lw.session.scene.slab.v.decl.strokes[i]
+            let (from, to) = (std.simd.f32x4.to_array(st.ctrl), std.simd.f32x4.to_array(st.end_w))
+            out.push(((from[0] + to[0]) / 2.0, to[1] - from[1], std.simd.f16x4.to_array(st.ink)[3].to_f32()))
+        }
+    }
+    r.restore_slot(ix, move lw)
+    out
+}
+
+fn running_page(mut s: State, place: u64, size: u64) {
+    s.shown = true
+    s.taste.logo_place = place
+    s.taste.logo_size = size
+    mask_run(mut s, .Some(0))
+    for i in 0..s.fns.runs.len() { s.fns.runs[i].printed = true }
+}
+
+test "a running sign is painted in its new place without a new draw, two whole strokes at every moment" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        for backing in [ui.BackingScale.Scale1x, ui.BackingScale.Retina2x] {
+            for (place, size) in [(IN_BAR, 0u64), (IN_BAR, 1), (IN_BAR, 2), (AWAY, 1)] {
+                let s = masked_state()
+                running_page(mut s, place, size)
+                let r = ui.app.Runner.open_headless<Win, Msg>(backing)
+                defer r.close()
+                r.set_idle_wait_ms(0)
+                assert r.next(mut s, shell, draw, on)
+                let side = sign_side(s)
+                let tall = 7.8 * 2.3 * side / 24.0
+                let start = 9_000 * MS
+                let _ = run_signs(mut s, mut r, start)
+                assert r.next(mut s, shell, draw, on) && running_in(mut r, Win.Panel).len() == 2
+                for n in 1..91u64 {
+                    let now = start + n * 34 * MS
+                    assert run_signs(mut s, mut r, now) <= SIGN_STEP_MS
+                    assert next_frame(mut r, Win.Panel) is .Paint
+                    assert r.next(mut s, shell, draw, on)
+                    let strokes = running_in(mut r, Win.Panel)
+                    assert strokes.len() == 2
+                    for k in 0..2u64 {
+                        let (x, h, alpha) = strokes[k]
+                        let (far, strong) = running_stroke(now / MS, k, false)
+                        assert (h - tall).abs() < 0.01 && (x - side / 2.0 - far * 2.3 * side / 24.0).abs() < 0.01 && (alpha - strong).abs() < 0.01
+                    }
+                }
+                // Between two steps nothing is painted.
+                let now = start + 90 * 34 * MS
+                assert run_signs(mut s, mut r, now + 5 * MS) <= SIGN_STEP_MS - 5 && !paints(mut r, Win.Panel)
+            }
+        }
+    }
+}
+
+test "after a run has ended its sign is drawn for 200 milliseconds, and then nothing wakes LX1" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        for reduced in [false, true] {
+            for code in [0u8, 1u8] {
+                let s = masked_state()
+                s.reduced = reduced
+                running_page(mut s, IN_BAR, 1)
+                let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+                defer r.close()
+                r.set_idle_wait_ms(0)
+                assert r.next(mut s, shell, draw, on)
+                let end = 9_000 * MS
+                let _ = run_signs(mut s, mut r, end - 40 * MS)
+                assert r.next(mut s, shell, draw, on)
+                end_run(mut s, 0, .Code(code), end)
+                let still = ui.app.DEFAULT_IDLE_WAIT_MS
+                assert run_signs(mut s, mut r, end) == if reduced { still } else { 16 }
+                assert paints(mut r, Win.Panel) && r.next(mut s, shell, draw, on) && running_in(mut r, Win.Panel).len() == 0
+                if !reduced {
+                    for ms in [16u64, 100, 199] { assert run_signs(mut s, mut r, end + ms * MS) == 16 && paints(mut r, Win.Panel) && r.next(mut s, shell, draw, on) }
+                    // The frame in which it is whole.
+                    assert run_signs(mut s, mut r, end + 200 * MS) == still && paints(mut r, Win.Panel) && r.next(mut s, shell, draw, on)
+                }
+                for ms in [201u64, 234, 300, 1000, 4000, 60_000] { assert run_signs(mut s, mut r, end + ms * MS) == still && !paints(mut r, Win.Panel) }
+            }
+        }
+    }
+}
+
+test "Reduce Motion keeps the strokes in their place and lets them fade in turn" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = masked_state()
+        s.reduced = true
+        running_page(mut s, AWAY, 1)
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, on)
+        let seen: Vec<f32> = []
+        for n in 0..91u64 {
+            let _ = run_signs(mut s, mut r, 9_000 * MS + n * 34 * MS)
+            assert r.next(mut s, shell, draw, on)
+            let strokes = running_in(mut r, Win.Panel)
+            let unit = sign_side(s) * 2.3 / 24.0
+            assert strokes.len() == 2 && (strokes[1].0 - strokes[0].0 - 4.0 * unit).abs() < 0.01 && (strokes[0].2 + strokes[1].2 - 1.3).abs() < 0.01
+            if !seen.contains(strokes[0].2) { seen.push(strokes[0].2) }
+        }
+        assert seen.len() > 20
+    }
+}
+
+test "a closed launcher moves no sign, and a result that was looked at leaves its row in one frame" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = masked_state()
+        running_page(mut s, IN_BAR, 1)
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, on)
+        s.done = true
+        assert run_signs(mut s, mut r, 9_000 * MS) == ui.app.DEFAULT_IDLE_WAIT_MS && s.signs.moved == 0
+        s.done = false
+        let end = 20_000 * MS
+        end_run(mut s, 0, .Code(0u8), end)
+        s.fns.runs[0].fresh = false
+        s.fns.list = [lx1.functions.Function { id: "sync", title: "Sync" }]
+        leave_fn(mut s)
+        open_view(mut s, View.Functions)
+        s.rows = fn_rows(s)
+        assert s.rows.len() == 1
+        // The page that ran is still on the window until it is drawn again.
+        let _ = run_signs(mut s, mut r, end + 260 * MS)
+        assert r.next(mut s, shell, draw, on)
+        assert run_signs(mut s, mut r, end + 300 * MS) == lx1.functions.FN_REST_MS - 300 && sign_on_row(s, "sync") is .Some(_)
+        assert run_signs(mut s, mut r, end + lx1.functions.FN_REST_MS * MS) == ui.app.DEFAULT_IDLE_WAIT_MS && sign_on_row(s, "sync") is .None && paints(mut r, Win.Panel)
+        assert r.next(mut s, shell, draw, on)
+        assert run_signs(mut s, mut r, end + 2 * lx1.functions.FN_REST_MS * MS) == ui.app.DEFAULT_IDLE_WAIT_MS && !paints(mut r, Win.Panel)
+    }
+}
+
+test "the sign of the version follows the update and is drawn once" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = masked_state()
+        s.update.own = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, on)
+        let now = 9_000 * MS
+        let _ = run_signs(mut s, mut r, now)
+        assert s.signs.version is .None
+        for (stage, sign) in [(lx1.update.UpdateStage.Looking, Sign.Running), (.Getting { version: "1.7.0", part: 0.4 }, Sign.Running), (.Ready("1.7.0"), Sign.Ready), (.Newest, Sign.Done), (.Failed("No answer"), Sign.Failed)] {
+            now += 1_000 * MS
+            s.update.stage = stage.clone()
+            let wait = run_signs(mut s, mut r, now)
+            assert s.signs.version is .Some(x) && x.0 == sign && x.2 == (sign != Sign.Running) && (wait == 16 || sign == Sign.Running)
+            let _ = run_signs(mut s, mut r, now + 200 * MS)
+            assert s.signs.version is .Some(x) && !x.2
+        }
+        s.update.stage = .Rest
+        assert run_signs(mut s, mut r, now + 900 * MS) == ui.app.DEFAULT_IDLE_WAIT_MS && s.signs.version is .None
+    }
+}
+
+test "the logo is cut for the sign on it once for each kind of sign" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = masked_state()
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, on)
+        let seen: Vec<Vec<u8>> = []
+        for size in 0..LOGO_SIDES.len() {
+            seen.clear()
+            for kind in [Option<u64>.None, .Some(0), .Some(1), .Some(2)] {
+                running_page(mut s, IN_BAR, size)
+                mask_run(mut s, kind)
+                let .Some(cut) = bar_cut(s, 2.0) else { assert false; return }
+                assert cut.hole.is_some() == kind.is_some()
+                let rgba = logo_pixels(cut.light, cut.w, cut.h, cut.small, cut.hole)
+                assert !seen.contains(rgba)
+                seen.push(move rgba)
+                run_bar_mask(mut s, mut r, 0)
+                let image = s.bar_mask.image
+                s.signs.now += 700 * MS
+                run_bar_mask(mut s, mut r, 0)
+                assert s.bar_mask.image == image && !image.is_none()
+            }
+        }
+    }
+}
+
+test "with several things at work only one sign moves, the selected one or else the first" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = background_state()
+        s.shown = true
+        s.view = View.Open
+        s.query = ""
+        for run in 0..s.fns.runs.len() { s.fns.runs[run].over = .None; s.fns.runs[run].fresh = false; s.fns.runs[run].ended = 0 }
+        s.background.now = 100 * SEC
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, on)
+        let _ = move_background(mut s, 100 * SEC)
+        r.invalidate(Win.Panel)
+        assert r.next(mut s, shell, draw, on)
+        let list = row_chores(s)
+        assert list.len() == 3 && running_in(mut r, Win.Panel).len() == 2
+        assert moving_sign(s) == .Some((SignPlace.Pile, list[0].id))
+        show_chores(mut s)
+        for at in 0..list.len() {
+            point_at(mut s, list, at)
+            r.invalidate(Win.Panel)
+            assert r.next(mut s, shell, draw, on)
+            assert moving_sign(s) == .Some((SignPlace.List, list[at].id)) && running_in(mut r, Win.Panel).len() == 2
+        }
+    }
+}
+
+/// The processor time of one turn in microseconds, over all threads, when it paints the sign alone or draws the window again.
+fn sign_turn_cost(mut s: State, mut r: ui.app.Runner<Win, Msg>, paints_only: bool, from: u64) -> (u64, u64, u64) needs { Mac, std.sys.Host, std.sys.HostTelemetry, ui.WindowHost } {
+    let turns: u64 = 300
+    let walls: Vec<u64> = []
+    let before = cpu_now()
+    for n in 0..turns {
+        let start = std.sys.Clock.now()
+        let _ = run_signs(mut s, mut r, (from + n * 34) * MS)
+        if !paints_only { r.invalidate(Win.Panel) }
+        assert r.next(mut s, shell, draw, on)
+        walls.push(std.sys.Clock.now() - start)
+    }
+    let cpu = (cpu_now() - before) / turns / 1000
+    walls.sort()
+    (cpu, walls[turns / 2] / 1000, walls[turns * 95 / 100] / 1000)
+}
+
+test "a frame of the running sign performance" {
+    provide { ui.WindowHost, Mac, std.sys.Host, std.sys.HostTelemetry.Live } {
+        for networks in [false, true] {
+            let s = if networks { state_page("wifi-looking") } else { masked_state() }
+            if !networks { running_page(mut s, IN_BAR, 1) }
+            let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+            defer r.close()
+            r.set_idle_wait_ms(0)
+            let from: u64 = 9_000
+            for n in 0..3u64 { let _ = run_signs(mut s, mut r, (from + n * 300) * MS); r.invalidate(Win.Panel); assert r.next(mut s, shell, draw, on) }
+            assert sign_is_due(s, Win.Panel) == networks && running_in(mut r, Win.Panel).len() == 2
+            for paints_only in [true, false, true, false] {
+                from += 60_000
+                let (cpu, middle, most) = sign_turn_cost(mut s, mut r, paints_only, from)
+                std.sys.Stdio.eprintln("${if networks { "Looking for networks" } else { "the logo" }}, ${if paints_only { "sign alone" } else { "whole window" }}: $cpu µs of processor time a frame, wall p50 $middle p95 $most µs")
+            }
+        }
+    }
+}
+
+test "the sign of a wait comes after 400 milliseconds, moves no word, and nothing is drawn after the wait" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        for backing in [ui.BackingScale.Scale1x, ui.BackingScale.Retina2x] {
+            let s = state_page("wifi-looking")
+            let r = ui.app.Runner.open_headless<Win, Msg>(backing)
+            defer r.close()
+            r.set_idle_wait_ms(0)
+            let (start, still) = (9_000 * MS, ui.app.DEFAULT_IDLE_WAIT_MS)
+            assert run_signs(mut s, mut r, start) <= SIGN_AFTER_MS + 1
+            assert r.next(mut s, shell, draw, on)
+            assert page_says(s) is .Some(x) && x.head == "Looking for networks"
+            let words = wait_words(mut r)
+            assert run_signs(mut s, mut r, start + 399 * MS) <= 2 && !paints(mut r, Win.Panel) && !shows_seat(s, Win.Panel, .Words)
+            assert run_signs(mut s, mut r, start + 400 * MS) <= SIGN_STEP_MS && shows_seat(s, Win.Panel, .Words)
+            assert r.next(mut s, shell, draw, on) && running_in(mut r, Win.Panel).len() == 2
+            // The same words in the same place, and only the sign is new.
+            assert wait_words(mut r) == words
+            for n in 1..4u64 {
+                assert run_signs(mut s, mut r, start + (400 + n * 34) * MS) <= SIGN_STEP_MS && next_frame(mut r, Win.Panel) is .Paint
+                assert r.next(mut s, shell, draw, on) && running_in(mut r, Win.Panel).len() == 2
+            }
+            control_result_page(mut s, .WifiNetworks, ControlNews { id: "wifi-networks", op: "open", round: 1 })
+            s.controls.pending = PendingControl {}
+            assert run_signs(mut s, mut r, start + 600 * MS) == still && !shows_seat(s, Win.Panel, .Words) && r.next(mut s, shell, draw, on)
+            assert running_in(mut r, Win.Panel).len() == 0
+            for ms in [640u64, 700, 5_000, 60_000] { assert run_signs(mut s, mut r, start + ms * MS) == still && !paints(mut r, Win.Panel) }
+        }
+    }
+}
+
+test "a wait shorter than 400 milliseconds has no sign, and the next wait counts from its own start" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = state_page("wifi-looking")
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, on)
+        let pending = s.controls.pending.clone()
+        let _ = run_signs(mut s, mut r, 9_000 * MS)
+        s.controls.pending = PendingControl {}
+        assert run_signs(mut s, mut r, 9_250 * MS) == ui.app.DEFAULT_IDLE_WAIT_MS && !paints(mut r, Win.Panel)
+        s.controls.pending = move pending
+        let _ = run_signs(mut s, mut r, 9_300 * MS)
+        let _ = run_signs(mut s, mut r, 9_699 * MS)
+        assert !shows_seat(s, Win.Panel, .Words)
+        let _ = run_signs(mut s, mut r, 9_700 * MS)
+        assert shows_seat(s, Win.Panel, .Words)
+        // A closed launcher waits for nothing.
+        s.shown = false
+        let _ = run_signs(mut s, mut r, 9_800 * MS)
+        assert s.signs.waits.len() == 0
+    }
+}
+
+test "the sign of a wait fits after its last word in every window and text size" {
+    provide { ui.WindowHost } {
+        for size in 0..WINDOWS.len() { for text in 11..19u64 {
+            let s = sized_page("wifi-looking", size, 0)
+            s.taste.size = text
+            s.worn = worn_look(s.taste)
+            s.signs.waits = [Wait { win: .Panel, late: true }]
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, |s, mut v| draw(Win.Panel, s, mut v))
+            let (sign, words) = (wait_part(w, "sign"), wait_part(w, "words"))
+            assert sign is .Some(a) && words is .Some(b)
+            let (.Some(a), .Some(b)) = (sign, words) else { return }
+            assert a.x == b.x && a.y == b.y && a.w <= b.w && a.h <= b.h + 0.5 && a.w > WAIT_SIDE + WAIT_GAP
+        } }
+    }
+}
+
+/// A part of the words that wait, by its key.
+fn wait_part(w: ui.Scene<Msg>, key: str) -> Option<ui.Rect> {
+    let all = w.slab.v.decl.id.len()
+    for i in 0..all {
+        // The root has no parent.
+        let up = w.slab.v.decl.parent[i].to_u64()
+        if up >= all || w.slab.v.decl.parent[up].to_u64() >= all { continue }
+        let (id, parent, above) = (w.slab.v.decl.id[i], w.slab.v.decl.id[up], w.slab.v.decl.id[w.slab.v.decl.parent[up].to_u64()])
+        if id == parent.child(key) && above.child("head") == parent { return w.rect_of(id) }
+    }
+    .None
+}
+
+fn wait_words(mut r: ui.app.Runner<Win, Msg>) -> Option<ui.Rect> {
+    let .Some(ix) = r.find_slot(Win.Panel) else { return .None }
+    let .Some(taken) = r.take_slot(ix) else { return .None }
+    let lw = move taken
+    let out = wait_part(lw.session.scene, "words")
+    r.restore_slot(ix, move lw)
+    out
+}
+
+test "an extension that LX1 stopped has its cross in the Background list, the strip and the notification" {
+    for way in [NOTIFY_STRIP, NOTIFY_MACOS] {
+        let s = listed_ext()
+        let serial = s.ext.serial
+        rest_panel(mut s)
+        s.shown = false
+        s.choices[NOTIFY] = way
+        s.background.now = 9 * SEC
+        hear_extension(mut s, .Memory { serial, title: "Pull requests", stopped: true })
+        let t = if way == NOTIFY_STRIP { let .Some(on) = s.background.strip else { assert false; return }; on.clone() } else { s.background.notices.news[0].clone() }
+        assert t.chore.icon == Icon.Extensions && chore_sign(t.chore) == Sign.Failed
+        s.shown = true
+        let list = row_chores(s)
+        assert list.len() == 1 && list[0].id == ChoreId.Extension(serial) && list[0].icon == Icon.Extensions
+        // It is drawn once and never moves.
+        assert moving_sign(s) is .None && signs_in_sight(s, 9 * SEC).0 == [(ChoreId.Extension(serial), Sign.Failed, true)]
+        assert signs_in_sight(s, 10 * SEC) == ([(ChoreId.Extension(serial), Sign.Failed, false)], ui.app.DEFAULT_IDLE_WAIT_MS)
+        assert !placed_sign(s, .List, list[0].id, chore_sign(list[0]), list[0].ended).rests
+    }
+}

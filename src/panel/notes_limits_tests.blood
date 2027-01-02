@@ -1,0 +1,218 @@
+/// Notes that are left, that take too much, and whose pictures come late. The words have to be saved each time.
+namespace lx1
+
+/// The note “Tea” on its page, with “ time” typed and not saved yet.
+fn edited_note(name: str) -> State needs { std.sys.Fs } {
+    let s = test_state(["Sample"])
+    s.shown = true
+    s.notes.frame = ui.Rect { x: 0.0, y: 600.0, w: 330.0, h: 260.0 }
+    s.notes.shelf = lx1.notes.test_shelf(name)
+    let sheet = lx1.notes.sheet_with(mut s.notes.shelf, "Tea")
+    assert s.notes.shelf.save(mut sheet) == lx1.notes.Saved.Fine
+    open_view(mut s, View.Notes)
+    open_note(mut s, sheet.id, false)
+    s.notes.page.pad.go(3, false)
+    on(mut s, .Note(.Write(false, " time")), mut ui.Cmds.new<Msg>())
+    lay_notes(mut s)
+    assert s.notes.page.pad.text == "Tea time" && s.notes.page.due == 1
+    s
+}
+
+/// A note that had a name keeps its file when its title changes.
+fn keeps_tea(mut s: State) -> bool needs { std.sys.Fs } {
+    s.notes.shelf.put_away() && s.notes.shelf.closed.len() == 0 && lx1.notes.read_note(s.notes.shelf.path("tea.md")) == .Some("Tea time")
+}
+
+fn too_much() -> str { std.text.repeat("x", 2 * lx1.notes.NOTE_SPARE) }
+
+test "a note that was left holds nothing and is saved, on every way out" {
+    provide { std.sys.Host } {
+        for way in 0..4u64 {
+            let s = edited_note("limits-left-$way")
+            assert lx1.notes.held(s.notes).0 > 0
+            match way {
+                0 => on(mut s, .Escape, mut ui.Cmds.new<Msg>())
+                1 => open_view(mut s, View.Monitor)
+                2 => { s.shown = false; rest_panel(mut s) }
+                _ => stop_notes(mut s)
+            }
+            assert !holds_note(s) && lx1.notes.held(s.notes).0 == 0
+            assert keeps_tea(mut s)
+        }
+    }
+}
+
+test "a note over its memory closes alone, says so once, and its words are saved" {
+    provide { std.sys.Host } {
+        let s = edited_note("limits-over")
+        assert !guard_open(mut s) && holds_note(s)
+        s.notes.page.vim.yank = too_much()
+        assert guard_open(mut s)
+        assert s.view == View.Open && lx1.notes.held(s.notes).0 == 0
+        assert s.note == fault_words(View.Notes, Fault.Memory)
+        launcher_answers(mut s)
+        assert keeps_tea(mut s)
+        open_view(mut s, View.Notes)
+        assert s.note == "" && !guard_open(mut s)
+    }
+}
+
+test "words that could not be saved stay after a fault until the folder can be written" {
+    provide { std.sys.Host } {
+        let s = edited_note("limits-unsaved")
+        let dir = s.notes.shelf.dir.clone()
+        s.notes.shelf.dir = "/dev/null/notes"
+        s.notes.page.vim.yank = too_much()
+        assert guard_open(mut s)
+        for _ in 0..2u64 {
+            assert s.notes.shelf.put_away()
+            assert s.notes.shelf.closed.len() == 1 && s.notes.shelf.closed[0].pad.text == "Tea time"
+            launcher_answers(mut s)
+        }
+        s.notes.shelf.dir = dir
+        assert keeps_tea(mut s)
+    }
+}
+
+test "the page and the window that floats close one at a time" {
+    provide { std.sys.Host } {
+        for float in [true, false] {
+            let s = edited_note("limits-both-$float")
+            let trip = lx1.notes.sheet_with(mut s.notes.shelf, "Trip")
+            show_float(mut s, trip)
+            lay_notes(mut s)
+            assert !guard_open(mut s) && !guard_float(mut s)
+            if float { s.notes.float.vim.yank = too_much() } else { s.notes.page.vim.yank = too_much() }
+            assert guard_open(mut s) == !float && guard_float(mut s) == float
+            assert floats(s) == !float && holds_note(s) == float
+            assert !guard_float(mut s)
+            if float {
+                assert s.notes.page.pad.text == "Tea time" && s.notes.shelf.closed[0].pad.text == "Trip"
+                open_view(mut s, View.Open)
+                open_view(mut s, View.Notes)
+                assert s.note == fault_words(View.Notes, Fault.Memory)
+            } else { assert s.notes.float.pad.text == "Trip" }
+            assert keeps_tea(mut s)
+        }
+    }
+}
+
+test "a picture that comes after its note was left changes nothing, and one that failed closes its own note" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let s = edited_note("limits-late")
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let mail = lx1.notes.MediaMail { dir: s.notes.shelf.dir.clone(), file: "lake.png", round: s.notes.media_view.round, float: false, w: 1, h: 1, rgba: Vec.filled<u8>(4, 0u8), fault: .Some(Fault.Memory) }
+        open_view(mut s, View.Open)
+        s.notes.media_view.ready = .Some(mail.clone())
+        assert run_media_view(mut s, mut r) is .None
+        assert s.view == View.Open && s.note == "" && s.halted is .None
+        assert s.notes.media_view.page.len() == 0 && lx1.notes.held(s.notes).0 == 0
+        assert keeps_tea(mut s)
+
+        open_view(mut s, View.Notes)
+        open_note(mut s, 1, false)
+        on(mut s, .Note(.Write(false, "!")), mut ui.Cmds.new<Msg>())
+        let text = s.notes.page.pad.text.clone()
+        mail.round = s.notes.media_view.round
+        s.notes.media_view.ready = .Some(mail)
+        assert run_media_view(mut s, mut r) is .None
+        assert s.view == View.Open && s.note == fault_words(View.Notes, Fault.Memory)
+        assert s.notes.shelf.closed.len() == 1 && s.notes.shelf.closed[0].pad.text == text
+        launcher_answers(mut s)
+    }
+}
+
+/// A note of a mebibyte, different in each round.
+fn long_words(round: u64) -> str { "Long note\n\n${std.text.repeat("${std.text.from_scalar(97u32 + (round % 26).to_u32())} ", (MIB - 12) / 2)}" }
+
+test "a long note replaced 400 times stays open, and undo and redo go over the steps it kept" {
+    provide { std.sys.Host } {
+        let s = edited_note("limits-undo")
+        let cmds = ui.Cmds.new<Msg>()
+        let cmd = ui.Mods { cmd: true }
+        for i in 0..MOST_STEPS {
+            // Straight into the pad: each message would lay out a whole new note.
+            s.notes.page.pad.select_all()
+            s.notes.page.pad.write(long_words(i))
+            if i % 50 != 49 { continue }
+            lay_notes(mut s)
+            assert !guard_open(mut s) && holds_note(s)
+        }
+        let last = long_words(MOST_STEPS - 1)
+        let kept = s.notes.page.pad.past.len()
+        let undo = s.notes.page.pad.held() - last.len()
+        assert s.notes.page.pad.text == last && s.notes.page.pad.caret == last.len() && s.notes.page.due == 1
+        assert undo <= MOST_UNDO && undo + 2 * MIB > MOST_UNDO
+        // One more than it kept, which changes nothing.
+        on(mut s, .Note(.Key(false, Chord { key: char_key(122u32), mods: cmd })), mut cmds)
+        assert s.notes.page.pad.text == long_words(MOST_STEPS - 2)
+        for _ in 0..kept { s.notes.page.pad.undo() }
+        lay_notes(mut s)
+        assert !guard_open(mut s) && s.notes.page.pad.past.len() == 0 && s.notes.page.pad.text == long_words(MOST_STEPS - 1 - kept)
+        on(mut s, .Note(.Key(false, Chord { key: char_key(122u32), mods: ui.Mods { cmd: true, shift: true } })), mut cmds)
+        for _ in 0..kept { s.notes.page.pad.redo() }
+        lay_notes(mut s)
+        assert !guard_open(mut s) && s.notes.page.pad.future.len() == 0 && s.notes.page.pad.past.len() == kept && s.notes.page.pad.text == last
+        open_view(mut s, View.Open)
+        assert s.notes.shelf.put_away() && s.notes.shelf.closed.len() == 0
+        assert lx1.notes.read_note(s.notes.shelf.path(s.notes.shelf.list[0].file)) == .Some(last)
+    }
+}
+
+/// The note “Tea” with 10 MiB in place of its words, and the keys pressed in Vim.
+fn vim_note(name: str, keys: Vec<str>) -> State needs { std.sys.Fs } {
+    let s = edited_note(name)
+    s.notes.page.pad = new_pad(std.text.repeat("${std.text.repeat("Milk and eggs. ", 68)}1234\n", 10 * 1024), 0)
+    lay_notes(mut s)
+    for key in keys { lx1.notes.vim_command(mut s.notes.page, key) }
+    lay_notes(mut s)
+    s
+}
+
+test "a note of 10 MiB stays open when Vim cuts all of it" {
+    provide { std.sys.Host } {
+        let s = vim_note("limits-cut", ["g", "g", "d", "G"])
+        assert s.notes.page.pad.text == "" && s.notes.page.vim.yank.len() >= 10 * MIB
+        assert !guard_open(mut s) && holds_note(s)
+        lx1.notes.vim_command(mut s.notes.page, "u")
+        lay_notes(mut s)
+        assert !guard_open(mut s) && s.notes.page.pad.text.len() >= 10 * MIB
+    }
+}
+
+test "a note of 10 MiB stays open when all of it is deleted during an insert" {
+    provide { std.sys.Host } {
+        let s = vim_note("limits-erased", ["i"])
+        s.notes.page.pad.select_all()
+        s.notes.page.pad.delete(Unit.Char, false)
+        lay_notes(mut s)
+        assert s.notes.page.pad.text == "" && s.notes.page.vim.mode == lx1.notes.VimMode.Insert && lx1.notes.held(s.notes).0 >= 20 * MIB
+        assert !guard_open(mut s) && holds_note(s)
+    }
+}
+
+test "a note of 10 MiB stays open when Vim yanks all of it and inserts, and a third copy still closes it" {
+    provide { std.sys.Host } {
+        let s = vim_note("limits-vim", ["g", "g", "y", "G", "i"])
+        let words = s.notes.page.pad.text.clone()
+        assert words.len() >= 10 * MIB && s.notes.page.vim.mode == lx1.notes.VimMode.Insert && s.notes.page.vim.yank.len() + 1 >= words.len()
+        assert !guard_open(mut s) && holds_note(s) && s.notes.page.pad.text == words
+        s.notes.page.vim.last = words.clone()
+        assert guard_open(mut s) && s.view == View.Open && s.note == fault_words(View.Notes, Fault.Memory)
+    }
+}
+
+test "an ordinary note keeps all of its 400 small edits" {
+    provide { std.sys.Host } {
+        let s = edited_note("limits-small")
+        let words = std.text.repeat("Milk and eggs.\n", 14000)
+        s.notes.page.pad = new_pad(words, 0)
+        let cmds = ui.Cmds.new<Msg>()
+        for _ in 0..MOST_STEPS { on(mut s, .Note(.Write(false, "ab")), mut cmds) }
+        lay_notes(mut s)
+        assert !guard_open(mut s) && s.notes.page.pad.past.len() == MOST_STEPS
+        for _ in 0..MOST_STEPS { on(mut s, .Note(.Key(false, Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } })), mut cmds) }
+        assert s.notes.page.pad.text == words
+    }
+}

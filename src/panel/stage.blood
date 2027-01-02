@@ -1,16 +1,12 @@
-/// The mosquito comes up from under the list when there is nothing in it, and beside a new version that waits.
-namespace muoi
+/// Shared state pages, empty lists and the update offer.
+namespace lx1
 
 const MS: u64 = 1_000_000
 /// Files answer a moment after the letters, so an empty list has to last this long.
 const STAGE_WAIT_MS: u64 = 150
-const STAGE_RISE_MS: u64 = 200
-const STAGE_SIDE: f32 = 210.0
-/// The part of the mosquito that stands above the line.
-const STAGE_SEEN: f32 = 0.84
 
-/// `view`: the one it came up in. `up`: how far it is, to 1. `side`: its points on each side, 0 while nothing needs it.
-pub struct BugStage { view: Option<View> = .None, since: u64 = 0, up: f32 = 0.0, side: f32 = 0.0 }
+/// A short wait avoids flashing an empty state before file search answers.
+pub struct PageStage { view: Option<View> = .None, since: u64 = 0, side: f32 = 0.0, scroll: Slide = Slide {}, long: Option<LongSays> = .None }
 
 fn swing(t: f32) -> f32 {
     let x = ui.clamp01(t)
@@ -18,8 +14,6 @@ fn swing(t: f32) -> f32 {
 }
 
 fn passed(now: u64, from: u64, ms: u64) -> f32 { if now <= from { 0.0 } else { swing((now - from).to_f32() / (ms * MS).to_f32()) } }
-
-fn mascot_lift(t: f32) -> f32 { 4.0 * t * (1.0 - t) }
 
 /// A new version is here and the main list has nothing better to do. It gives way to a chore that an update would
 /// stop, or whose result it would lose.
@@ -34,26 +28,62 @@ fn update_key(s: State) -> Option<Chord> {
     if !offers_update(s) || s.menu.open || s.keys.any(|k| k == .Some(UPDATE_KEY)) { .None } else { .Some(UPDATE_KEY) }
 }
 
-/// The words beside the mosquito: what is missing, and what to do about it. None while the list has something to
+/// `name` as it fits in a title of two lines beside the picture, `w` wide and `pt` high, with the words `around` it. A
+/// name is cut there, and not after a number of letters.
+fn cut_to_title(s: State, name: str, around: str, w: f32, pt: f32) -> str {
+    if in_title(s, name, around, w, pt) { return name.clone() }
+    // No title has room for more letters than this.
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < name.len() && ends.len() < 300 { ends.push(at); at = char_after(name, at) }
+    let (low, high) = (0u64, ends.len())
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if in_title(s, "${std.text.trim(name[0..ends[mid]])}…", around, w, pt) { low = mid } else { high = mid }
+    }
+    "${std.text.trim(name[0..ends[low]])}…"
+}
+
+/// As `lines_of` counts them, before there is a view.
+fn in_title(s: State, name: str, around: str, w: f32, pt: f32) -> bool {
+    let (lines, at, space) = (1u64, 0.0f32, bold_w(s, " ", pt))
+    for word in std.text.split("$around “$name”", " ") {
+        let wide = bold_w(s, word, pt)
+        if wide > w { return false }
+        if at > 0.0 && at + wide > w { lines += 1; at = 0.0 }
+        at += wide + space
+    }
+    lines < 3
+}
+
+/// A name in the title of an empty list.
+fn stage_cut(s: State, name: str, around: str) -> str { cut_to_title(s, name, around, (if s.rows.len() == 0 && !shows_files(s) { inner_w(s) } else { rows_w(s) }) - ROW_LEFT - SITUATION_SIDE - STAGE_GAP, text_pt(s)) }
+
+/// A name in the title of a page that says something.
+fn title_cut(s: State, name: str, around: str) -> str { cut_to_title(s, name, around, says_words_w(s, SITUATION_SIDE), says_head_pt(s)) }
+
+/// The words beside the logo: what is missing, and what to do about it. None while the list has something to
 /// show, or could still get it.
 fn stage_words(s: State) -> Option<(str, str)> {
     if s.rolled || s.uninstall.open || s.trash.count.is_some() || s.dimensions.open { return .None }
-    if is_slash(s.query) { return if s.rows.len() == 0 { .Some(("no feature called “${cut(s.query[1..s.query.len()].clone(), 20)}”", "/ alone lists them all.")) } else { .None } }
+    if is_slash(s.query) { return if s.rows.len() == 0 { .Some(("no feature called “${stage_cut(s, s.query[1..s.query.len()].clone(), "no feature called")}”", "/ alone lists them all.")) } else { .None } }
     if s.view == View.Open {
         if s.query.trim().len() == 0 || s.files.since is .Some(_) || counted(s) > 0 || s.rows.any(|r| r.target == Target.Sum) { return .None }
         let asks = s.features.contains(Feature.Ask)
         let line = if s.features.contains(Feature.Google) { if asks { "Google or Ask can take it from here." } else { "Google can take it from here." } } else if asks { "Ask can take it from here." } else { "try fewer letters." }
-        return .Some(("nothing called “${cut(s.query.trim(), 20)}”", line))
+        return .Some(("nothing called “${stage_cut(s, s.query.trim(), "nothing called")}”", line))
     }
     if s.rows.len() > 0 { return .None }
+    if program_finds(s) && (s.ext.rows.waits || s.ext.rows.words != s.query && s.query.len() > 0) { return if s.ext.rows.late { .Some(("Looking for “${stage_cut(s, s.query.trim(), "Looking for")}”…", "It shows what it finds here.")) } else { .None } }
+    if ext_empty(s) is .Some(e) { return .Some((e.head, e.text)) }
     if s.view == View.System {
         if s.query.len() == 0 { return .Some(("all system commands are off", "Press ↵ to choose commands in Settings.")) }
         return .Some(("no matching command", "Try fewer letters."))
     }
     let said = if shows_files(s) {
-        if s.files.since is .Some(_) || letters_typed(s.query) < MIN_FILE_QUERY { return .None }
+        if s.files.since is .Some(_) || lx1.files.letters_typed(s.query) < lx1.files.MIN_FILE_QUERY { return .None }
         no_file(s)
-    } else if shows_notes(s) { no_note(s) } else if s.view == View.Extensions && !holds_ext(s) { if s.query.len() == 0 { "no extensions yet. ↵ opens their folder." } else { "no extension called “${cut(s.query, 20)}”" } } else if s.view == View.Functions && !holds_fn(s) { if s.query.len() == 0 { "no functions yet. ↵ makes one." } else { "no function called “${cut(s.query, 20)}”" } } else if shows_clips(s) && s.clip.keeps { if s.query.len() == 0 && s.clip.kind == 0 { "nothing copied yet. What you copy from now on is here." } else { "nothing like this was copied. Try fewer letters, or all kinds." } } else if shows_links(s) && s.links.form is .None { "no link like this. Try fewer letters, or all tags." } else if shows_snippets(s) && s.snips.form is .None && !s.snips.question { if s.snips.off != "" { return .Some(("snippets could not be read", s.snips.off.clone())) } else if s.query.len() == 0 { "no snippets yet. ↵ saves one that you write often." } else { "no snippet called “${cut(s.query, 20)}”. Try fewer letters." } } else if holds_ext(s) && !has_ext_page(s) { if s.query.len() == 0 { "nothing here. There is nothing to show right now." } else { "no match. Try fewer letters." } } else if shows_monitor(s) && s.monitor.readings > 0 { "no app matches. Try fewer letters, or another filter." } else { return .None }
+    } else if shows_notes(s) { no_note(s) } else if s.view == View.Extensions && !holds_ext(s) { if s.query.len() == 0 { "no extensions yet. ↵ opens their folder." } else { "no extension called “${stage_cut(s, s.query, "no extension called")}”" } } else if s.view == View.Functions && !holds_fn(s) { if s.query.len() == 0 { "no functions yet. ↵ makes one." } else { "no function called “${stage_cut(s, s.query, "no function called")}”" } } else if shows_clips(s) && s.clip.keeps { if s.query.len() == 0 && s.clip.kind == 0 { "nothing copied yet. What you copy from now on is here." } else { "nothing like this was copied. Try fewer letters, or all kinds." } } else if shows_links(s) && s.links.form is .None { "no link like this. Try fewer letters, or all tags." } else if shows_snippets(s) && s.snips.form is .None && !s.snips.question { if s.snips.off != "" { return .Some(("snippets could not be read", s.snips.off.clone())) } else if s.query.len() == 0 { "no snippets yet. ↵ saves one that you write often." } else { "no snippet called “${stage_cut(s, s.query, "no snippet called")}”. Try fewer letters." } } else if holds_ext(s) && !has_ext_page(s) { if s.query.len() == 0 { "nothing here. There is nothing to show right now." } else { "no match. Try fewer letters." } } else if shows_monitor(s) && s.monitor.readings > 0 { "no app matches. Try fewer letters, or another filter." } else { return .None }
     let parts = std.text.split_once(said, ". ") catch { std.NotFound => return .Some((said, "")) }
     .Some((parts.before.clone(), parts.after.clone()))
 }
@@ -66,15 +96,17 @@ fn stage_room(s: State) -> f32 {
     h - (if n == 0 { 0.0 } else { lay.seats[n - 1].y + lay.seats[n - 1].h }) - 12.0
 }
 
-/// What a page says that has no list: a title, and lines that wrap beside the mosquito. Its keys are in the footer.
-pub struct Says { head: str, lines: Vec<str> }
+/// What a page says that has no list: a title, and lines that wrap beside the logo. Its keys are in the footer.
+/// `waits`: the sign of work comes after the title, or after the last line.
+@derive(Eq)
+pub struct Says { head: str, lines: Vec<str>, waits: Option<WaitSeat> = .None }
 
-/// The side of the mosquito beside a question or a state, and what it must at least have to be worth drawing.
-const SAYS_SIDE: f32 = 300.0
-const SAYS_LEAST: f32 = 90.0
-const SAYS_GAP: f32 = 22.0
+/// Between the picture and the words of a page, and of an empty list. Under them stays as much free as over a footer.
+const SAYS_GAP: f32 = 24.0
+const STAGE_GAP: f32 = 16.0
+const SAYS_FOOT: f32 = 12.0
 
-/// Each page that asks, waits or has nothing to show. A new one belongs here, so that the mosquito comes up for it.
+/// Each page that asks, waits or has nothing to show.
 fn page_says(s: State) -> Option<Says> {
     if s.rolled || s.dimensions.open || s.uninstall.open { return .None }
     if s.trash.count is .Some(n) { return .Some(Says { head: "Delete ${trash_items(n)} for good?", lines: ["${if n == 1 { "It leaves" } else { "They leave" }} the Trash and this Mac. There is no undo."] }) }
@@ -82,13 +114,12 @@ fn page_says(s: State) -> Option<Says> {
     if s.access.step == AccessStep.Asking { return .Some(says_of(access_words(s))) }
     if is_slash(s.query) { return .None }
     if shows_disk(s) { return disk_says(s) }
-    if shows_clips(s) { return if s.clip.keeps { .None } else { .Some(Says { head: "Save what you copy?", lines: ["Muỗi can keep text, links, colours and images, so that you find them again.", "They stay on this Mac. What a password manager marks as secret is never saved."] }) } }
+    if shows_clips(s) { return if s.clip.keeps { .None } else { .Some(Says { head: "Save what you copy?", lines: ["$PRODUCT_NAME can keep text, links, colours and images, so that you find them again.", "They stay on this Mac. What a password manager marks as secret is never saved."] }) } }
     if shows_improve(s) { return if is_box(s) { .None } else { .Some(if is_connected(s) { welcome_says(s) } else { connect_says(s) }) } }
-    if shows_chat(s) { return if s.chat.connecting { .None } else if wants_account(s) { .Some(connect_says(s)) } else if s.improve.newcomer && !s.chat.claude { .Some(welcome_says(s)) } else { .None } }
-    if shows_snippets(s) { return if s.snips.question { .Some(Says { head: "Fill in snippets while you type?", lines: [FILL_ABOUT] }) } else { .None } }
+    if shows_chat(s) { return if s.chat.connecting { .None } else if wants_account(s) { .Some(connect_says(s)) } else if s.ai.newcomer && !s.chat.claude { .Some(welcome_says(s)) } else { .None } }
+    if shows_snippets(s) { return if s.snips.question { .Some(Says { head: "Fill in snippets while you type?", lines: [lx1.snippets.FILL_ABOUT] }) } else { .None } }
     if has_ext_page(s) { return ext_says(s) }
     if holds_fn(s) { return fn_says(s) }
-    if shows_store(s) { return if s.rows.len() == 0 { .Some(Says { head: "No extension called “${cut(s.query, 20)}”", lines: ["Try fewer letters."] }) } else { .None } }
     if shows_emoji(s) { return emoji_says(s) }
     .None
 }
@@ -99,11 +130,11 @@ fn says_of(words: Vec<str>) -> Says { Says { head: words[0].clone(), lines: word
 fn says_w(s: State) -> f32 { if shows_disk(s) { disk_left_w(s) } else { inner_w(s) } }
 
 /// The height of the page that says it. Storage keeps its sums over it.
-fn says_room(s: State) -> f32 { if shows_disk(s) && s.disk.step == DiskStep.Map { room(s) - disk_sum_h(s) - crumbs_h(s) } else if s.controls.page.owner.is_some() && confirms_control(s) { room(s) - control_layout(s).h } else { room(s) } }
+fn says_room(s: State) -> f32 { if shows_disk(s) && s.disk.step == lx1.storage.DiskStep.Map { room(s) - disk_sum_h(s) - crumbs_h(s) } else if s.controls.page.owner.is_some() && confirms_control(s) { room(s) - control_layout(s).h } else { room(s) } }
 
-fn says_head_pt(s: State) -> f32 { std.f32.round(text_pt(s) * 1.35) }
+fn says_head_pt(s: State) -> f32 { std.f32.round(PAGE_PT * zoom(s)) }
 
-/// The points that the words take beside a mosquito of `side`. Somewhat more than they need, as a line breaks between words.
+/// The points that the words take beside a logo of `side`. Somewhat more than they need, as a line breaks between words.
 fn says_words_w(s: State, side: f32) -> f32 {
     let w = says_w(s) - (if side > 0.0 { side + SAYS_GAP } else { 0.0 }) - 2.0 * ROW_LEFT
     std.num.min<f32>(w, 62.0 * text_pt(s) * 0.605)
@@ -111,123 +142,281 @@ fn says_words_w(s: State, side: f32) -> f32 {
 
 fn says_words_h(s: State, x: Says, side: f32) -> f32 {
     let (w, em) = (says_words_w(s, side), text_pt(s) * 0.605)
-    let h = wrapped(x.head, std.num.max<f32>(4.0, w / (em * 1.35)).to_u64(), 9).len().to_f32() * says_head_pt(s) * 1.4
+    let h = wrapped(x.head, std.num.max<f32>(4.0, w * text_pt(s) / (em * says_head_pt(s))).to_u64(), 9).len().to_f32() * says_head_pt(s) * 1.4
     for line in x.lines { h += 6.0 + if line.len() == 0 { 4.0 } else { wrapped(line, std.num.max<f32>(4.0, w / em).to_u64(), 30).len().to_f32() * line_h(s) } }
     h
 }
 
-/// As large as the page lets it be next to all of the words, or 0 when they need the whole page.
-fn says_side(s: State, x: Says) -> f32 {
-    let h = says_room(s) - 12.0
-    let side = std.f32.round(std.num.min<f32>(SAYS_SIDE, std.num.min<f32>(says_w(s) * 0.4, h * 0.85 / STAGE_SEEN)))
-    while side >= SAYS_LEAST && says_words_h(s, x, side) > h { side -= 20.0 }
-    if side < SAYS_LEAST { 0.0 } else { side }
+/// The side of the picture next to all of the words, or 0 when they need the whole page.
+fn says_side(s: State, x: Says) -> f32 { picture_side(s, x, says_room(s)) }
+
+fn picture_side(s: State, x: Says, room: f32) -> f32 {
+    let h = room - SAYS_FOOT
+    for side in [SITUATION_SIDE, SITUATION_SMALL] { if side <= h && says_words_h(s, x, side) <= h { return side } }
+    0.0
 }
 
-/// The page of `page_says`. The words are there at once, and the mosquito comes up beside them.
+struct LongSays { say: Says, words: Vec<str>, title: u64, lay: Lay, w: f32, pt: f32 }
+
+fn matches_long_says(s: State, old: LongSays, x: Says) -> bool {
+    old.w == says_words_w(s, 0.0) && old.pt == text_pt(s) && old.lay.h == says_room(s) && old.say == x
+}
+
+fn long_says(s: State, x: Says) -> Option<LongSays> {
+    let h = says_room(s)
+    let w = says_words_w(s, 0.0)
+    let pt = text_pt(s)
+    if says_words_h(s, x, 0.0) <= h - 12.0 { return .None }
+    let cols = std.num.max<f32>(4.0, w / (pt * 0.605)).to_u64()
+    let words = wrapped(cased(x.head), (cols.to_f32() * pt / says_head_pt(s)).to_u64(), x.head.len())
+    let title = words.len()
+    let taller: Vec<(u64, f32)> = []
+    for i in 0..title { taller.push((i, says_head_pt(s) * 1.4)) }
+    for line in x.lines {
+        taller.push((words.len(), 6.0))
+        words.push("")
+        for word in wrapped(line, cols, line.len()) { words.push(word.clone()) }
+    }
+    let lay = lay_rows(Vec.filled<str>(words.len(), ""), line_h(s), 0.0, 0.0, h, taller)
+    if lay.len_all() > h { .Some(LongSays { say: x.clone(), words, title, lay, w, pt }) } else { .None }
+}
+
+fn in_long_says(mut s: State, msg: Msg) -> bool {
+    if s.menu.open || s.background.open || in_settings(s) || s.controls.page.items.len() > 0 || shows_disk(s) && s.disk.step == lx1.storage.DiskStep.Map { return false }
+    let (by, step) = match msg {
+        .Wheel(_, by, notched) => (by, if notched { ScrollStep.Wheel } else { ScrollStep.Trackpad })
+        .Down => (line_h(s), ScrollStep.Key)
+        .Up => (0.0 - line_h(s), ScrollStep.Key)
+        _ => return false
+    }
+    let .Some(said) = page_says(s) else { return false }
+    if s.stage.long is .Some(old) && matches_long_says(s, old, said) {
+        let slide = s.stage.scroll
+        scroll_step(mut slide, old.lay, by, step)
+        s.stage.scroll = slide
+        return true
+    }
+    let .Some(x) = long_says(s, said) else { return false }
+    if s.stage.long is .Some(old) && old.say != x.say { s.stage.scroll = new_slide(s.stage.scroll) }
+    scroll_step(mut s.stage.scroll, x.lay, by, step)
+    s.stage.long = .Some(x)
+    true
+}
+
+fn draw_long_says(s: State, x: LongSays, head: ui.StyleId, lk: Look, mut v: ui.View<Msg>) {
+    let l = x.lay
+    let scroll = s.stage.scroll
+    scroll.at = l.nearest_stop(scroll.at)
+    let shown = window("says", l, scroll, mut v)
+    v.stack("says_scroll", strip(l.h)) { mut v =>
+        v.list("over", strip(l.h), slid(shown)) { mut v =>
+            v.col("words", ui.Box { w: .Fill, h: .Fixed(l.h + shown.shift), pad: ui.Insets { left: ROW_LEFT, right: ROW_LEFT } }) { mut v =>
+                for seat in shown.seats {
+                    let i = seat.i
+                    let h = if seat.h > 0.0 { seat.h } else { l.row }
+                    v.text_box("line$i", x.words[i], .Fill, .Fixed(h), if i < x.title { head } else { lk.muted })
+                }
+            }
+        }
+        if scroll_thumb(l.h, l.len_all(), shown.base + shown.shift, says_w(s) - 6.0) is .Some(rect) { draw_thumb(rect, lk, mut v) }
+    }
+}
+
+/// The page of `page_says`.
 fn draw_says(s: State, lk: Look, mut v: ui.View<Msg>) {
     let .Some(x) = page_says(s) else { return }
-    let (side, h) = (says_side(s, x), says_room(s))
-    let tall = std.f32.round(side * STAGE_SEEN)
     let head = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(says_head_pt(s), HEADING_FACE) })
-    v.row("says", ui.Box { w: .Fixed(says_w(s)), h: .Fixed(h), align: .End, gap: if side > 0.0 { SAYS_GAP } else { 0.0 }, pad: ui.Insets { left: if side > 0.0 { 0.0 } else { ROW_LEFT } } }) { mut v =>
-        if side > 0.0 { rising(side, tall, s.stage.up, lk, mut v) }
-        v.col("words", ui.Box { w: .Fixed(says_words_w(s, side)), h: .Fixed(if side > 0.0 { std.num.min<f32>(h, std.num.max<f32>(tall, says_words_h(s, x, side))) } else { h }), justify: .Center, gap: 6.0 }) { mut v =>
-            v.text_box("head", cased(x.head), .Fill, .Hug, head)
-            for i in 0..x.lines.len() { if x.lines[i].len() == 0 { v.spacer("g$i", .Fixed(1.0), .Fixed(4.0)) } else { v.text_box("l$i", x.lines[i], .Fill, .Hug, lk.muted) } }
+    if s.stage.long is .Some(old) && matches_long_says(s, old, x) { draw_long_says(s, old, head, lk, mut v); return }
+    if long_says(s, x) is .Some(long) { draw_long_says(s, long, head, lk, mut v); return }
+    let side = says_side(s, x)
+    let (w, pt) = (says_words_w(s, side), text_pt(s))
+    let (title_waits, line_waits) = (x.waits == .Some(WaitSeat.Words), x.waits == .Some(WaitSeat.Line))
+    let title = if title_waits { broken_for_sign(cased(x.head), w, says_head_pt(s), HEADING_FACE, mut v) } else { cased(x.head) }
+    let tall = lines_h(title, w, says_head_pt(s), HEADING_FACE, mut v)
+    for line in x.lines { tall += 6.0 + if line.len() == 0 { 4.0 } else { lines_h(line, w, pt, FONT, mut v) } }
+    // Under rows it stands on the line of their words and icons.
+    let align_rows = confirms_control(s) || shows_disk(s) || hides_logo(s) && !translating(s)
+    let inset = if side > 0.0 && align_rows { ROW_LEFT } else { 0.0 }
+    beside_picture("says", side, SAYS_GAP, ui.Size { w: says_w(s), h: says_room(s) }, w, tall, lk, mut v, inset, silent_sign(s)) { mut v =>
+        if title_waits { waiting_words("head", cased(x.head), w, says_head_pt(s), HEADING_FACE, head, shows_seat(s, Win.Panel, .Words), s, lk, mut v) } else { v.text_box("head", cased(x.head), .Fill, .Hug, head) }
+        for i in 0..x.lines.len() { if x.lines[i].len() == 0 { v.spacer("g$i", .Fixed(1.0), .Fixed(4.0)) } else if line_waits && i + 1 == x.lines.len() { waiting_words("l$i", x.lines[i], w, pt, FONT, lk.muted, shows_seat(s, Win.Panel, .Line), s, lk, mut v) } else { v.text_box("l$i", x.lines[i], .Fill, .Hug, lk.muted) } }
+    }
+}
+
+/// The picture beside words that end `SAYS_FOOT` over the footer. It stands on a whole point at the middle of them, or
+/// they at the middle of it. macOS gives text a height with a fraction, and a picture half a pixel off is not sharp,
+/// so `tall`, the height that the words will have, only says where the middle is and never holds them.
+/// `icon`: the large icon of a function with this sign, in the place of the picture.
+fn beside_picture(key: str, side: f32, gap: f32, size: ui.Size, w: f32, tall: f32, lk: Look, mut v: ui.View<Msg>, left: f32 = 0.0, icon: Option<WorkSign> = .None, words: (mut ui.View<Msg>) -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        words_beside(side, gap, w, left, mut v) { mut v => words(mut v) }
+        if side > 0.0 { placed("picture", left, picture_y(size.h, side, tall), mut v) { mut v => if icon is .Some(w) { draw_sign_icon("icon", Icon.Functions, side, w, 1.0, lk.p, mut v) } else { state_logo(side, lk, mut v) } } }
+    }
+}
+
+fn words_beside(side: f32, gap: f32, w: f32, left: f32, mut v: ui.View<Msg>, words: (mut ui.View<Msg>) -> ()) {
+    v.col("place", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets { left: left + if side > 0.0 { side + gap } else { ROW_LEFT }, bottom: SAYS_FOOT } }) { mut v =>
+        v.col("words", ui.Box { w: .Fixed(w), h: .Hug, min_h: side, justify: .Center, gap: 6.0 }) { mut v => words(mut v) }
+    }
+}
+
+fn picture_y(h: f32, side: f32, tall: f32) -> f32 { h - SAYS_FOOT - side - std.f32.round(std.num.max<f32>(0.0, tall - side) / 2.0) }
+
+/// The height of a line of our font, and where its letters stand in it, for each point of its size.
+const LINE_K: f32 = 1.32
+const BASE_K: f32 = 1.02
+
+/// `text` with its last word on a new line, if the sign has no room after it.
+fn broken_for_sign(text: str, w: f32, pt: f32, face: u8, mut v: ui.View<Msg>) -> str {
+    if lines_of(text, w, pt, face, mut v).1 + WAIT_GAP + WAIT_SIDE <= w { return text.clone() }
+    let words = std.text.split(text, " ")
+    if words.len() < 2 { return text.clone() }
+    let last = words.len() - 1
+    "${std.text.join(words[0..last].to_vec(), " ")}\n${words[last]}"
+}
+
+/// About how high `text` is over `w` points.
+fn lines_h(text: str, w: f32, pt: f32, face: u8, mut v: ui.View<Msg>) -> f32 { lines_of(text, w, pt, face, mut v).0 * pt * LINE_K }
+
+/// How many lines `text` takes over `w` points, and where the last one ends.
+fn lines_of(text: str, w: f32, pt: f32, face: u8, mut v: ui.View<Msg>) -> (f32, f32) {
+    let font = ui.Font.sized(pt, face)
+    let space = v.measure_text("a a", font) - v.measure_text("aa", font)
+    let (lines, end): (f32, f32) = (0.0, 0.0)
+    for part in std.text.split(text, "\n") {
+        let at: f32 = 0.0
+        lines += 1.0
+        for word in std.text.split(part, " ") {
+            let bits = std.text.split(word, "/")
+            for i in 0..bits.len() {
+                let wide = v.measure_text(if i + 1 < bits.len() { "${bits[i]}/" } else { "${bits[i]}" }, font)
+                if at > 0.0 && at + wide > w { lines += 1.0; at = 0.0 }
+                at += wide
+            }
+            end = at
+            at += space
         }
     }
+    (lines, end)
 }
 
 fn stage_side(s: State) -> f32 {
     if page_says(s) is .Some(x) { return says_side(s, x) }
     if stage_words(s) is .Some(_) {
-        let side = std.f32.round(std.num.min<f32>(STAGE_SIDE, stage_room(s) / STAGE_SEEN))
-        return if side < 60.0 { 0.0 } else { side }
+        let h = stage_room(s)
+        return if h >= SITUATION_SIDE { SITUATION_SIDE } else if h >= SITUATION_SMALL { SITUATION_SMALL } else { 0.0 }
     }
-    if offers_update(s) { std.f32.round(list_row_h(s) * 1.25) } else { 0.0 }
+    if offers_update(s) { OFFER_LOGO } else { 0.0 }
 }
 
-/// Moves the mosquito to clock time `now`. Returns the milliseconds until it moves again.
+/// Wake only when the file-search grace period ends.
 fn run_stage(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 {
-    let up = s.stage.up
+    let before = s.stage.side
     let wait = move_stage(mut s, now)
-    if up != s.stage.up { r.invalidate(Win.Panel) }
+    if before != s.stage.side { r.invalidate(Win.Panel) }
     wait
 }
 
 fn move_stage(mut s: State, now: u64) -> u64 {
     let still = ui.app.DEFAULT_IDLE_WAIT_MS
+    if is_paused(s) { return still }
     let side = if s.shown { stage_side(s) } else { 0.0 }
-    if side == 0.0 { s.stage = BugStage {}; return still }
-    if s.stage.since == 0 || s.stage.view != .Some(s.view) { s.stage = BugStage { view: .Some(s.view), since: now } }
+    if side == 0.0 {
+        if s.shown && s.stage.long is .Some(old) && page_says(s) is .Some(said) && matches_long_says(s, old, said) { return still }
+        let long = if s.shown && page_says(s) is .Some(said) { long_says(s, said) } else { Option<LongSays>.None }
+        let scroll = if long is .Some(next) && s.stage.long is .Some(old) && next.say == old.say { s.stage.scroll } else { Slide {} }
+        s.stage = PageStage { scroll, long }
+        return still
+    }
+    if s.stage.since == 0 || s.stage.view != .Some(s.view) { s.stage = PageStage { view: .Some(s.view), since: now } }
     let hold = if offers_update(s) || page_says(s) is .Some(_) { 0 } else { STAGE_WAIT_MS }
     let ms = (now - std.num.min<u64>(now, s.stage.since)) / MS
     if ms < hold { return hold - ms }
     // The one beside a new version and the one in an empty list are two pictures.
     s.stage.side = side
-    s.stage.up = if s.reduced { 1.0 } else { passed(now, s.stage.since + hold * MS, STAGE_RISE_MS) }
-    if s.stage.up < 1.0 { 4 } else { still }
+    still
 }
 
 /// The points that the open view gives the mascot.
 fn mascot_side(s: State) -> f32 {
+    if is_box(s) { return if s.improve.old.len() == 0 { SITUATION_SMALL } else { 0.0 } }
     match s.view {
-        .Monitor => if is_slash(s.query) || s.rows.len() == 0 { s.stage.side } else { BUG_SIDE }
-        .News => DEMO_BUG
+        .Monitor => if is_slash(s.query) || s.rows.len() == 0 { s.stage.side } else { level_side(s) }
         _ => s.stage.side
     }
 }
 
-/// The mosquito behind the line at `h`, as far up as it is.
-fn rising(side: f32, h: f32, up: f32, lk: Look, mut v: ui.View<Msg>) {
-    v.stack("rises", ui.Box { w: .Fixed(side), h: .Fixed(h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
-        if lk.mascot.is_none() { return }
-        placed("at", 0.0, std.f32.round((h - side * STAGE_SEEN * up) * 2.0) / 2.0, mut v) { mut v => v.image("mascot", ui.Size { w: side, h: side }, lk.mascot) }
-    }
-}
-
-/// What an empty list of `w` by `h` shows. Beside the mosquito are the words, unless `w` has no room for them.
-fn draw_stage(s: State, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
-    let .Some((head, line)) = stage_words(s) else { return }
-    let side = s.stage.side
-    if side == 0.0 { return }
-    let tall = std.f32.round(side * STAGE_SEEN)
-    v.col("stage", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End }) { mut v =>
+fn state_logo(side: f32, lk: Look, mut v: ui.View<Msg>) {
+    v.stack("rises", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
         v.decorative()
-        v.row("row", ui.Box { w: .Fill, h: .Fixed(tall), gap: 18.0, align: .Center }) { mut v =>
-            rising(side, tall, s.stage.up, lk, mut v)
-            let cols = ((w - side - 24.0) / lk.em).to_u64()
-            if head.len() == 0 || cols < 12 { return }
-            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: v.style(ui.Style { opacity: s.stage.up }) }) { mut v =>
-                v.text_box("head", cased(head), .Fill, .Hug, lk.heading)
-                if line.len() > 0 { v.text_box("line", cased(line), .Fill, .Hug, lk.about) }
-            }
-        }
+        if !lk.mascot.is_none() { v.image("logo", ui.Size { w: side, h: side }, lk.mascot) }
     }
 }
 
-/// The new version, on the line above the footer.
+/// What an empty list of `w` by `h` shows. Beside the logo are the words, unless `w` has no room for them.
+fn draw_stage(s: State, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    draw_stage_words(stage_words(s), s.stage.side, text_pt(s), w, h, lk, mut v, if seat_in(s, Win.Panel) == .Some(WaitSeat.Words) { .Some((shows_seat(s, Win.Panel, .Words), sign_since(s, .Running, 0))) } else { .None }, s.rows.len() > 0)
+}
+
+/// `waits`: the title waits, with the sign after it once that is due. `under_rows`: the picture stands on the line of their icons.
+pub fn draw_stage_words(words: Option<(str, str)>, side: f32, pt: f32, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>, waits: Option<(bool, WorkSign)> = .None, under_rows: bool = false) {
+    let .Some((head, line)) = words else { return }
+    if side == 0.0 { return }
+    let left = if under_rows || lk.mark == 0.0 { ROW_LEFT } else { 0.0 }
+    let wide = w - left - side - STAGE_GAP
+    let speaks = head.len() > 0 && (wide / lk.em).to_u64() >= 12
+    let tall = if speaks { lines_h(cased(head), wide, pt, HEADING_FACE, mut v) + if line.len() > 0 { 6.0 + lines_h(cased(line), wide, pt, SLANTED_FACE, mut v) } else { 0.0 } } else { 0.0 }
+    beside_picture("stage", side, STAGE_GAP, ui.Size { w, h }, wide, tall, lk, mut v, left) { mut v =>
+        v.decorative()
+        if !speaks { return }
+        if waits is .Some((shows, sign)) { words_before_sign("head", cased(no_dots(head)), wide, pt, HEADING_FACE, lk.heading, shows, sign, lk, mut v) } else { v.text_box("head", cased(head), .Fill, .Hug, lk.heading) }
+        if line.len() > 0 { v.text_box("line", cased(line), .Fill, .Hug, lk.about) }
+    }
+}
+
+/// The logo in the row of a new version.
+const OFFER_LOGO: f32 = 34.0
+
+/// Where the logo and its sign are in that row, from the left end of their place.
+fn offer_places(s: State) -> (ui.Rect, ui.Rect) {
+    let h = list_row_h(s)
+    let logo = ui.Rect { x: 0.0, y: std.f32.round((h - OFFER_LOGO) / 2.0), w: OFFER_LOGO, h: OFFER_LOGO }
+    (logo, bar_badge_place(logo, BAR_BADGE[0], h))
+}
+
+fn offer_hole(s: State) -> Option<LogoHole> {
+    if !offers_update(s) { return .None }
+    let (logo, sign) = offer_places(s)
+    .Some(logo_hole(.Ready, logo, sign))
+}
+
+/// The new version, over the footer.
 fn draw_new_version(s: State, lk: Look, mut v: ui.View<Msg>) {
     let .Ready(version) = s.update.stage else { return }
     if !offers_update(s) { return }
     let h = list_row_h(s)
-    let side = std.f32.round(h * 1.25)
-    hairline(lk, mut v, "h3")
-    v.row("offer", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 12.0, pad: ui.Insets { left: ROW_LEFT - 8.0, right: 10.0 } }) { mut v =>
+    v.spacer("h3", .Fill, .Fixed(1.0))
+    v.row("offer", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, gap: 12.0, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
         v.on_click(.Update)
-        v.describe(ui.SELECTABLE, "Update to Muỗi $version")
-        rising(side, h, s.stage.up, lk, mut v)
-        v.text("name", "Muỗi $version is ready", lk.heading)
-        let about = if s.choices[UPDATES] == 1 && version != s.update.skip { "it installs when you are away" } else { "Muỗi closes and comes back" }
-        if (22 + version.len() + about.len() + 14).to_f32() * lk.em + side < inner_w(s) { v.text("about", cased(about), lk.about) }
+        v.describe(ui.SELECTABLE, "Update to $PRODUCT_NAME $version")
+        v.row("what", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+            let (logo, sign) = offer_places(s)
+            // The name starts where those of the apps do.
+            v.stack("mark", ui.Box { w: .Fixed(std.num.max<f32>(mark_w(s), OFFER_LOGO + 4.0)), h: .Fill }) { mut v =>
+                placed("logo", logo.x, logo.y, mut v) { mut v => state_logo(OFFER_LOGO, lk, mut v) }
+                placed("sign", sign.x, sign.y, mut v) { mut v => draw_work_sign("s", sign.w, sign_since(s, .Ready, if s.signs.version is .Some(x) { x.1 } else { 0 }), lk.p, mut v) }
+            }
+            v.text("name", "$PRODUCT_NAME $version is ready", lk.heading)
+        }
+        let about = if s.choices[UPDATES] == 1 && version != s.update.skip { "it installs when you are away" } else { "$PRODUCT_NAME closes and comes back" }
+        if (22 + version.len() + about.len() + 14).to_f32() * lk.em + h < inner_w(s) { v.text("about", cased(about), lk.about) }
         v.spacer("gap", .Fill, .Fixed(1.0))
         v.text("do", "Update", lk.heading)
         if update_key(s) is .Some(k) { key_caps("keys", chord_text(k, s.leader), NO_KEYS, false, lk, mut v) }
     }
 }
 
-test "the mosquito comes up once when a list stays empty, and goes when it has something" {
+test "the logo comes up once when a list stays empty, and goes when it has something" {
     let s = test_state(["Music"])
     s.shown = true
     s.reduced = false
@@ -238,14 +427,12 @@ test "the mosquito comes up once when a list stays empty, and goes when it has s
     s.rows = list_rows(s)
     assert stage_words(s) == .Some(("nothing called “zxqv”", "Google or Ask can take it from here."))
     assert move_stage(mut s, MS) == STAGE_WAIT_MS && mascot_side(s) == 0.0
-    assert move_stage(mut s, MS * (1 + STAGE_WAIT_MS + STAGE_RISE_MS / 2)) == 4 && s.stage.up == 0.5
-    assert mascot_side(s) > 100.0 && mascot_side(s) <= STAGE_SIDE
-    let done = MS * (1 + STAGE_WAIT_MS + STAGE_RISE_MS)
-    assert move_stage(mut s, done) == ui.app.DEFAULT_IDLE_WAIT_MS && s.stage.up == 1.0
+    let done = MS * (1 + STAGE_WAIT_MS)
+    assert move_stage(mut s, done) == ui.app.DEFAULT_IDLE_WAIT_MS && mascot_side(s) == SITUATION_SIDE
     // One more letter that finds nothing either leaves it where it is.
     s.query = "zxqvb"
     s.rows = list_rows(s)
-    assert move_stage(mut s, done + MS) == ui.app.DEFAULT_IDLE_WAIT_MS && s.stage.up == 1.0
+    assert move_stage(mut s, done + MS) == ui.app.DEFAULT_IDLE_WAIT_MS && s.stage.side > 0.0
     s.files.since = .Some(1)
     assert stage_words(s) is .None
     s.files.since = .None
@@ -253,22 +440,22 @@ test "the mosquito comes up once when a list stays empty, and goes when it has s
     assert move_stage(mut s, done + 2 * MS) == ui.app.DEFAULT_IDLE_WAIT_MS && s.stage.since == 0 && mascot_side(s) == 0.0
 }
 
-test "with reduced motion the mosquito is there at once" {
+test "with reduced motion the logo is there at once" {
     let s = test_state([])
     s.shown = true
     s.reduced = true
     s.query = "zxqv"
     s.rows = list_rows(s)
     let _ = move_stage(mut s, MS)
-    assert move_stage(mut s, MS * (1 + STAGE_WAIT_MS)) == ui.app.DEFAULT_IDLE_WAIT_MS && s.stage.up == 1.0
+    assert move_stage(mut s, MS * (1 + STAGE_WAIT_MS)) == ui.app.DEFAULT_IDLE_WAIT_MS && s.stage.side > 0.0
 }
 
-test "the main list has the whole room until a new version waits, and every window has room for the mosquito" {
+test "the main list has the whole room until a new version waits, and every window has room for the logo" {
     let s = test_state(["Music"])
     s.shown = true
     s.rows = list_rows(s)
     assert list_h(s) == room(s) && !offers_update(s) && update_key(s) is .None
-    s.update = Update { own: true, version: "1.0", stage: .Ready("1.1") }
+    s.update = lx1.update.Update { own: true, version: "1.0", stage: .Ready("1.1") }
     assert offers_update(s) && list_h(s) == room(s) - list_row_h(s) - 1.0 && update_key(s) == .Some(UPDATE_KEY)
     let cmds = ui.Cmds.new<Msg>()
     act(mut s, .Update, mut cmds)
@@ -279,7 +466,7 @@ test "the main list has the whole room until a new version waits, and every wind
     s.rows = list_rows(s)
     for window in 0..WINDOWS.len() {
         set_taste(mut s.taste, WINDOW, window)
-        assert !offers_update(s) && list_h(s) == room(s) && stage_side(s) >= 120.0
+        assert !offers_update(s) && list_h(s) == room(s) && stage_side(s) == SITUATION_SIDE
     }
 }
 
@@ -301,8 +488,9 @@ test "an empty page says what is missing and what makes one" {
     assert stage_words(s) == .Some(("no feature called “zz”", "/ alone lists them all."))
 }
 
-test "the mascot follows the applied theme, not an undone choice" {
+test "the logo follows the applied theme, not an undone choice" {
     let s = test_state([])
+    s.worn = worn_look(s.taste)
     s.reduced = true
     for i in 1..THEMES.len() {
         let before = s.worn
@@ -317,6 +505,6 @@ test "the mascot follows the applied theme, not an undone choice" {
         let next = 0u64
         change_look(mut s, mut icons, mut next)
         let restored = worn_look(taste_from(taste_lines(s.taste)))
-        assert s.worn.theme == i && brand_id(restored.theme) == brand_id(s.worn.theme)
+        assert s.worn.theme == i && restored.theme == s.worn.theme
     }
 }

@@ -1,0 +1,110 @@
+/// The panel owns effects. No worker reply may revive a page it left.
+namespace lx1
+
+test "emoji releases the grid and staged pictures on every exit" {
+    for next in every_view() {
+        let s = test_state([])
+        s.shown = true
+        open_view(mut s, View.Emoji)
+        s.emoji.asked = true
+        s.emoji.loaded = true
+        s.emoji.fields = ["a", "plants", "", "seed", "cây", "1.0"]
+        s.emoji.field_bytes = 161
+        s.emoji.recent = ["a"]
+        place_emoji_lines(mut s, lx1.emoji.pack_emoji_rows("1", 0, [[0]]))
+        let sheet = lx1.emoji.EmojiSheet {}
+        s.emoji.pictures = [lx1.emoji.EmojiPicture { row: 0, sheet, image: ui.ImageId { raw: 1u32 } }]
+        s.emoji.staged = [lx1.emoji.EmojiPicture { row: 0, sheet, image: ui.ImageId { raw: 2u32 } }]
+        assert lx1.emoji.held(s.emoji) > 161 + 128
+        if next == View.Emoji { s.shown = false; rest_panel(mut s) } else { open_view(mut s, next) }
+        assert lx1.emoji.held(s.emoji) == 0 && s.emoji.fields.len() == 0 && s.emoji.lay is .None
+        assert s.loose.len() == 2 && s.loose[0].raw == 1u32 && s.loose[1].raw == 2u32
+        assert s.emoji.recent == ["a"] && lx1.emoji.retained(s.emoji) == 25
+    }
+}
+
+test "emoji over its page budget closes alone and leaves the next key working" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Emoji)
+    s.emoji.fields = [std.text.repeat("a", 2 * MIB)]
+    s.emoji.field_bytes = 2 * MIB + 24
+    assert guard_open(mut s)
+    assert s.view == View.Open && s.note == "emoji took too much memory and was closed"
+    assert lx1.emoji.held(s.emoji) == 0 && !guard_open(mut s)
+    launcher_answers(mut s)
+    open_view(mut s, View.Emoji)
+    assert s.note == "" && !guard_open(mut s)
+}
+
+test "emoji ignores a late catalogue even on immediate reopen" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let work = new_work(4 * MIB)
+        let asks = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let replies = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let ask = asks.sink()
+        let sender = replies.sink()
+        let s = test_state([])
+        s.shown = true
+        open_view(mut s, View.Emoji)
+        let _ = run_emoji(mut s, mut r, work, ask, replies)
+        assert asks.try_recv() is .Ok(_)
+        open_view(mut s, View.Open)
+        open_view(mut s, View.Emoji)
+        let _ = sender.try_send(lx1.emoji.EmojiMail { words: ["old"], bytes: 27 })
+        let _ = run_emoji(mut s, mut r, work, ask, replies)
+        assert asks.try_recv() is .Ok(_)
+        let _ = run_emoji(mut s, mut r, work, ask, replies)
+        assert !s.emoji.loaded && !s.emoji.owed && s.emoji.fields.len() == 0 && lx1.emoji.held(s.emoji) == 0
+        assert s.emoji.asked && replies.try_recv() is .Err(.Empty)
+        sender.release()
+        ask.release()
+        asks.release()
+        replies.release()
+    }
+}
+
+test "emoji worker drops a failed job and loads a new catalogue" {
+    provide { WorkHost, Brush, std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("emoji-limit")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let app = tmp.path()
+        std.sys.Fs.make_dir_all("$app/Contents/Resources")?
+        std.sys.write_text("$app/Contents/Resources/emoji.tsv", "🐈\tanimals\t\tcat\t\tmèo\t\t0.7\n")?
+        let work = new_work(1024)
+        let asks = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let replies = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let ask = asks.sink()
+        let sender = replies.sink()
+        let dropped = true
+        scope {
+            let worker = fork { lx1.emoji.load_emoji(app, asks, sender, work) }
+            for fault in [Fault.Memory, Fault.Work] {
+                let _ = ask.send(lx1.emoji.EmojiMail {})
+                let loaded = replies.recv() catch { std.sync.ChannelClosed => lx1.emoji.EmojiMail {} }
+                assert loaded.words.len() == 6 && work.cost().1 > 0
+                if fault == Fault.Work { work.rest(0) }
+                let q = if fault == Fault.Memory { std.text.repeat("a", 1024) } else { "cat" }
+                let _ = ask.send(lx1.emoji.EmojiMail { words: ["1", q, "", "10"] })
+                let reply = replies.recv() catch { std.sync.ChannelClosed => lx1.emoji.EmojiMail {} }
+                if reply.fault != .Some(fault) || work.cost().1 != 0 { dropped = false }
+                work.wake()
+            }
+            let _ = ask.send(lx1.emoji.EmojiMail {})
+            let loaded = replies.recv() catch { std.sync.ChannelClosed => lx1.emoji.EmojiMail {} }
+            assert loaded.words.len() == 6 && loaded.fault is .None
+            let _ = ask.send(lx1.emoji.EmojiMail { words: ["2", "cat", "", "10"] })
+            let found = replies.recv() catch { std.sync.ChannelClosed => lx1.emoji.EmojiMail {} }
+            assert lx1.emoji.unpack_emoji_rows(found.words) == [[0]]
+            ask.close()
+            worker.join_ok()
+        }
+        assert dropped
+        sender.release()
+        ask.release()
+        asks.release()
+        replies.release()
+    }
+}

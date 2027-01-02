@@ -1,11 +1,18 @@
 /// The wide grid shares the launcher's scroll window and selection springs.
-namespace muoi
+namespace lx1.emoji
 
-const EMOJI_GROUPS: [str; 11] = ["", "smileys", "people", "animals", "food", "travel", "activities", "objects", "signs", "flags", "symbols"]
-const EMOJI_STRIP_H: f32 = 58.0
+pub const EMOJI_GROUPS: [str; 11] = ["", "smileys", "people", "animals", "food", "travel", "activities", "objects", "signs", "flags", "symbols"]
+pub const EMOJI_STRIP_H: f32 = 58.0
 
-struct EmojiPage {
+pub struct EmojiPage {
     fields: Vec<str> = [],
+    field_bytes: u64 = 0,
+    line_bytes: u64 = 0,
+    lay_bytes: u64 = 0,
+    /// A wide Retina grid may arrive in several parts.
+    staged: Vec<EmojiPicture> = [],
+    packet: Vec<str> = [],
+    packet_bytes: u64 = 0,
     output: Option<(u64, bool)> = .None,
     recent: Vec<str> = [],
     read_recent: bool = false,
@@ -21,7 +28,7 @@ struct EmojiPage {
     pictures: Vec<EmojiPicture> = [],
     /// The lines on screen belong to the search before. The next answer replaces them and starts at the top.
     stale: bool = false,
-    lay: Option<Lay> = .None,
+    lay: Option<lx1.Lay> = .None,
     asked: bool = false,
     loaded: bool = false,
     serial: u64 = 1,
@@ -34,10 +41,10 @@ struct EmojiPage {
     group: u64 = 0,
     row: u64 = 0,
     col: u64 = 0,
-    slide: Slide = Slide {},
+    slide: lx1.Slide = lx1.Slide {},
 }
 
-fn emoji_lines(entries: Vec<str>, words: Vec<str>, query: str, group: str, recent: Vec<u64>, wide: u64) -> (Vec<Vec<u64>>, u64) {
+pub fn emoji_lines(entries: Vec<str>, words: Vec<str>, query: str, group: str, recent: Vec<u64>, wide: u64) -> (Vec<Vec<u64>>, u64) {
     let hits = find_indexed_emoji(entries, words, query, group, recent)
     let lines: Vec<Vec<u64>> = []
     if query.trim().len() == 0 && group == "" {
@@ -59,20 +66,20 @@ fn emoji_lines(entries: Vec<str>, words: Vec<str>, query: str, group: str, recen
     (move lines, recent_lines)
 }
 
-fn emoji_heads(s: State) -> Vec<str> {
+pub fn emoji_heads(s: EmojiPage, query: str) -> Vec<str> {
     let heads: Vec<str> = []
     let group_before = ""
-    let with_heads = s.query.trim().len() == 0
-    for i in 0..s.emoji.lines.len() {
-        if i < s.emoji.recent_lines { heads.push(if i == 0 { "last used" } else { "" }); continue }
-        let kind = if with_heads { emoji_display(s.emoji, s.emoji.lines[i][0], 1) } else { "" }
+    let with_heads = query.trim().len() == 0
+    for i in 0..s.lines.len() {
+        if i < s.recent_lines { heads.push(if i == 0 { "last used" } else { "" }); continue }
+        let kind = if with_heads { emoji_display(s, s.lines[i][0], 1) } else { "" }
         heads.push(if kind == group_before { "" } else { kind.clone() })
         group_before = move kind
     }
     heads
 }
 
-fn emoji_step(mut page: EmojiPage, x: i64, y: i64) {
+pub fn emoji_step(mut page: EmojiPage, x: i64, y: i64) {
     if page.lines.len() == 0 { return }
     if y != 0 {
         let row = std.num.max<i64>(0, std.num.min<i64>(page.lines.len().to_i64() - 1, page.row.to_i64() + y)).to_u64()
@@ -88,100 +95,55 @@ fn emoji_step(mut page: EmojiPage, x: i64, y: i64) {
 }
 
 @derive(Copy, Eq)
-enum EmojiMsg { Group, Pick(u64, u64), Tone(u64) }
+pub enum EmojiMsg { Group, Pick(u64, u64), Tone(u64) }
 
-fn shows_emoji(s: State) -> bool { s.view == View.Emoji && !is_slash(s.query) }
-fn emoji_count_ready(s: State) -> bool { shows_emoji(s) && s.emoji.loaded && s.emoji.applied == s.emoji.serial }
+pub fn emoji_display_count(page: EmojiPage) -> u64 { page.fields.len() / EMOJI_DISPLAY_STRIDE }
 
-fn emoji_display_count(page: EmojiPage) -> u64 { page.fields.len() / EMOJI_DISPLAY_STRIDE }
+pub fn emoji_display(page: EmojiPage, id: u64, field: u64) -> str {
+    if id >= emoji_display_count(page) || field >= EMOJI_DISPLAY_STRIDE { return "" }
+    page.fields.get_cloned(id * EMOJI_DISPLAY_STRIDE + field) ?? ""
+}
 
-fn emoji_display(page: EmojiPage, id: u64, field: u64) -> str { page.fields[id * EMOJI_DISPLAY_STRIDE + field].clone() }
-
-fn shown_emoji(page: EmojiPage, id: u64, tone: u64) -> str {
+pub fn shown_emoji(page: EmojiPage, id: u64, tone: u64) -> str {
     let glyph = emoji_display(page, id, 0)
     if tone > 0 && emoji_display(page, id, 2) == "1" { toned_emoji(glyph, tone) } else { glyph }
 }
 
-fn count_emoji(mut s: State) {
-    let n: u64 = 0
-    for i in s.emoji.recent_lines..s.emoji.lines.len() { n += s.emoji.lines[i].len() }
-    s.emoji.count = n
-    count_to(mut s, n, s.reduced)
-}
-fn emoji_columns(s: State) -> u64 { std.num.max<f32>(1.0, inner_w(s) / (52.0 * zoom(s))).to_u64() }
-// Whole points, so that a picture of a row lies on the pixels of the screen.
-fn emoji_row_h(s: State) -> f32 { std.f32.round(54.0 * zoom(s)) }
-fn emoji_grid_h(s: State) -> f32 { std.num.max<f32>(emoji_row_h(s), room(s) - EMOJI_STRIP_H * zoom(s)) }
-fn emoji_group(s: State) -> str { EMOJI_GROUPS[s.emoji.group].clone() }
-
-fn emoji_lay(s: State) -> Lay {
-    let row = emoji_row_h(s)
-    let caption = std.f32.round(26.0 * zoom(s))
-    let h = emoji_grid_h(s)
-    if s.emoji.lay is .Some(l) && l.row == row && l.caption == caption && l.h == h { return l.clone() }
-    lay_out(emoji_heads(s), row, caption, 0.0, h)
-}
-
-/// Keeps what was pasted last and an emoji that is on its way to an app.
-fn let_go_emoji(mut s: State) {
-    if !s.emoji.asked { return }
-    let_go_emoji_pictures(mut s)
-    s.emoji = EmojiPage { output: s.emoji.output, recent: s.emoji.recent.clone(), read_recent: s.emoji.read_recent, paste_due: s.emoji.paste_due, paste_change: s.emoji.paste_change, pasting: s.emoji.pasting.clone(), serial: s.emoji.serial, slide: new_slide(s.emoji.slide), owed: s.emoji.owed || s.emoji.pending || !s.emoji.loaded, rests: true }
-}
-
 /// The grid stays as it is until the worker has the next one, so a search never shows an empty page.
-fn reset_emoji(mut s: State) {
-    s.emoji.serial += 1
-    s.emoji.stale = true
+pub fn reset_emoji(mut s: EmojiPage) {
+    s.serial += 1
+    s.stale = true
 }
 
-fn move_emoji(mut s: State, x: i64, y: i64) {
-    emoji_step(mut s.emoji, x, y)
-    reveal_row(mut s.emoji.slide, emoji_lay(s), s.emoji.row)
-}
-
-fn on_emoji(mut s: State, msg: EmojiMsg) {
-    if msg is .Tone(i) {
-        if i < EMOJI_TONES.len() && in_settings(s) && open_page(s) == .Some(Page.Of(Feature.Emoji)) {
-            enter_page(mut s, true)
-            let items = open_items(s)
-            for k in 0..items.len() { if items[k] == Item.Choice(EMOJI_TONE) { s.settings.sel = k; break } }
-            s.choices[EMOJI_TONE] = i
-            s.prefs_changed = true
-        }
-        return
-    }
-    if !shows_emoji(s) { return }
+/// A pick asks the host to reveal the new row. Tone belongs to settings.
+pub fn on(mut s: EmojiPage, msg: EmojiMsg) -> bool {
     match msg {
         .Group => {
-            s.emoji.group = (s.emoji.group + 1) % EMOJI_GROUPS.len()
+            s.group = (s.group + 1) % EMOJI_GROUPS.len()
             reset_emoji(mut s)
         }
-        .Pick(row, col) => if row < s.emoji.lines.len() && col < s.emoji.lines[row].len() {
-            s.emoji.row = row
-            s.emoji.col = col
-            reveal_row(mut s.emoji.slide, emoji_lay(s), row)
+        .Pick(row, col) => if row < s.lines.len() && col < s.lines[row].len() {
+            s.row = row
+            s.col = col
+            return true
         }
         .Tone(_) => {}
     }
+    false
 }
 
-fn picked_emoji(page: EmojiPage) -> Option<u64> {
+pub fn picked_emoji(page: EmojiPage) -> Option<u64> {
     if page.row >= page.lines.len() { return .None }
     let line = page.lines[page.row]
     if page.col < line.len() { .Some(line[page.col]) } else { .None }
 }
 
-fn ask_emoji_output(mut s: State, paste: bool) {
-    if !shows_emoji(s) || s.done || s.emoji.paste_due > 0 || s.emoji.output is .Some(_) { return }
-    if !s.emoji.stale && picked_emoji(s.emoji) is .Some(i) { s.emoji.output = .Some((i, paste)) }
+pub fn request_output(mut s: EmojiPage, paste: bool) {
+    if s.paste_due > 0 || s.output is .Some(_) { return }
+    if !s.stale && picked_emoji(s) is .Some(i) { s.output = .Some((i, paste)) }
 }
 
-fn write_emoji(board: Obj, glyph: str) -> Option<i64> needs { Board } {
-    write_board(board, std.bytes.of_str(glyph), false)
-}
-
-fn emoji_recents(glyph: str, previous: Vec<str>) -> Vec<str> {
+pub fn emoji_recents(glyph: str, previous: Vec<str>) -> Vec<str> {
     let recent = [glyph.clone()]
     for old in previous {
         if recent.len() >= 16 { break }
@@ -190,185 +152,56 @@ fn emoji_recents(glyph: str, previous: Vec<str>) -> Vec<str> {
     recent
 }
 
-fn run_emoji_output(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, std.sys.Clock, ui.WindowHost } {
-    if shows_emoji(s) && !s.emoji.read_recent {
-        s.emoji.read_recent = true
-        for glyph in read_list("emoji-recent") {
-            if s.emoji.recent.len() >= 16 { break }
-            if glyph.len() > 0 && glyph.len() <= 128 { s.emoji.recent.push(glyph.clone()) }
-        }
-    }
-    let now = std.sys.Clock.now()
-    let idle = ui.app.DEFAULT_IDLE_WAIT_MS
-    if s.emoji.paste_due > 0 {
-        if s.shown || now < s.emoji.paste_due { return 10 }
-        s.emoji.paste_due = 0
-        if can_paste() && Board.change(Board.general(Board.class())) == s.emoji.paste_change {
-            press_paste()
-            s.emoji.recent = emoji_recents(s.emoji.pasting, s.emoji.recent)
-            write_list("emoji-recent", s.emoji.recent)
-        }
-        s.emoji.pasting = ""
-        return idle
-    }
-    let .Some((i, paste)) = s.emoji.output else { return idle }
-    s.emoji.output = .None
-    if !shows_emoji(s) || i >= emoji_display_count(s.emoji) { return idle }
-    if paste && !can_paste() { need_access(mut s, View.Emoji, .None); r.invalidate(Win.Panel); return idle }
-    let glyph = shown_emoji(s.emoji, i, s.choices[EMOJI_TONE])
-    let change = write_emoji(Board.general(Board.class()), glyph)
-    if change is .Some(n) {
-        s.clip.clips.last_change = .Some(n)
-        if paste { s.emoji.pasting = glyph.clone(); s.emoji.paste_change = n; s.emoji.paste_due = now + PASTE_NS }
-        s.cue = .Some(Cue.Done)
-        s.done = true
-    } else {
-        refuse(mut s, "could not copy emoji")
-        r.invalidate(Win.Panel)
-    }
-    if paste && s.emoji.paste_due > 0 { 10 } else { idle }
-}
-
-/// Takes the lines of a search, with the emoji that was selected when it is the same search in a new width.
-fn place_emoji_lines(mut s: State, packet: Vec<str>) {
-    let old = if s.emoji.stale { Option<u64>.None } else { picked_emoji(s.emoji) }
-    let_go_emoji_pictures(mut s)
-    s.emoji.lines = unpack_emoji_rows(packet)
-    s.emoji.columns = s.emoji.requested_columns
-    s.emoji.recent_lines = std.num.parse_u64(packet[1]) ?? 0
-    s.emoji.lay = .None
-    let lay = emoji_lay(s)
-    s.emoji.applied = s.emoji.serial
-    count_emoji(mut s)
-    s.emoji.row = 0
-    s.emoji.col = 0
-    if s.emoji.stale { s.emoji.slide = new_slide(s.emoji.slide) }
-    s.emoji.stale = false
-    if old is .Some(i) {
-        for row in 0..s.emoji.lines.len() {
-            let ids = s.emoji.lines[row]
-            if ids.contains(i) {
-                for col in 0..ids.len() { if ids[col] == i { s.emoji.row = row; s.emoji.col = col; break } }
-                break
-            }
-        }
-        reveal_row(mut s.emoji.slide, lay, s.emoji.row)
-    }
-    s.emoji.lay = .Some(move lay)
-}
-
-fn run_emoji(mut s: State, mut r: ui.app.Runner<Win, Msg>, ask: std.sync.Sink<EmojiMail>, replies: std.sync.Channel<EmojiMail>) -> u64
-    needs { ui.WindowHost } {
-    if s.emoji.owed {
-        if !(replies.try_recv() is .Ok(_)) { return 4 }
-        s.emoji.owed = false
-    }
-    if s.emoji.rests {
-        if ask.try_send(EmojiMail { words: [EMOJI_REST] }) is .Err(_) { return 4 }
-        s.emoji.rests = false
-    }
-    if !s.shown || !shows_emoji(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
-    if !s.emoji.asked { s.emoji.asked = ask.try_send(EmojiMail { words: [] }) is .Ok(_) }
-    if !s.emoji.loaded {
-        let got = replies.try_recv()
-        if move got is .Ok(reply) {
-            s.emoji.fields = reply.words
-            s.emoji.loaded = true
-            r.invalidate(Win.Panel)
-        } else { return 4 }
-    }
-    if s.emoji.pending {
-        let got = replies.try_recv()
-        if move got is .Ok(reply) {
-            s.emoji.pending = false
-            if reply.words.len() > 0 && (std.num.parse_u64(reply.words[0]) ?? 0) == s.emoji.serial {
-                if reply.words.len() >= 2 { place_emoji_lines(mut s, reply.words) }
-                hang_emoji(mut s, mut r, reply.sheet, reply.strips)
-                r.invalidate(Win.Panel)
-            }
-        }
-    }
-    if s.emoji.pending { return 4 }
-    let cols = emoji_columns(s)
-    let scale = if r.window(Win.Panel) is .Some(panel) { panel.scale } else { 1.0 }
-    if s.emoji.applied != s.emoji.serial || !s.resize.active && s.emoji.columns != cols {
-        s.emoji.requested_columns = cols
-        let q: Vec<str> = ["${s.emoji.serial}", s.query.clone(), emoji_group(s), "$cols"]
-        for glyph in s.emoji.recent { q.push(glyph.clone()) }
-        let rows = (emoji_grid_h(s) / emoji_row_h(s)).to_u64() + 1
-        s.emoji.pending = ask.try_send(EmojiMail { words: move q, sheet: emoji_sheet(s, cols, scale), from: 0, end: rows }) is .Ok(_)
-        return 4
-    }
-    let sheet = emoji_sheet(s, s.emoji.columns, scale)
-    if next_emoji_rows(s, sheet) is .Some((from, end)) {
-        s.emoji.pending = ask.try_send(EmojiMail { words: ["${s.emoji.serial}"], sheet, from, end }) is .Ok(_)
-        return 4
-    }
-    ui.app.DEFAULT_IDLE_WAIT_MS
-}
-
-fn emoji_label(name: str, query: str, cols: u64, lk: Look, mut v: ui.View<Msg>) {
-    let shown = cut(name, cols)
-    let q = plain(query.trim())
+fn emoji_label(name: str, query: str, cols: u64, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let shown = lx1.cut_to(name, cols, lk, mut v)
+    let q = lx1.plain(query.trim())
     let hits: Vec<u64> = []
     if q.len() > 0 && shown == name {
-        let (folded, offsets) = plain_bytes(name)
+        let (folded, offsets) = lx1.plain_bytes(name)
         let text = " ${std.text.from_utf8_lossy(folded)}"
         let at = std.text.find(text, " $q") ?? offsets.len()
         if at < offsets.len() {
             for i in at..std.num.min<u64>(at + q.len(), offsets.len()) { hits.push(offsets[i]) }
         }
     }
-    if hits.len() == 0 { v.text("label", shown, lk.name) } else { name_stamps(shown, hits, lk, mut v) }
+    if hits.len() == 0 { v.text("label", shown, lk.name) } else { lx1.name_stamps(shown, hits, lk, mut v) }
 }
 
-fn emoji_cell_pt(w: f32, h: f32, scale: f32, glyph: f32) -> f32 {
+pub fn emoji_cell_pt(w: f32, h: f32, scale: f32, glyph: f32) -> f32 {
     std.num.min<f32>(glyph * scale, std.num.min<f32>(w - 4.0, h - 4.0))
 }
 
-/// A search without a result. The list is there in a moment when it is not yet.
-fn emoji_says(s: State) -> Option<Says> {
-    if picked_emoji(s.emoji) is .Some(_) || s.emoji.columns == 0 { return .None }
-    if emoji_display_count(s.emoji) == 0 { return .Some(Says { head: "The emoji list is not here", lines: ["A file of Muỗi is missing. Install Muỗi again to get it back."] }) }
-    .Some(Says { head: "No emoji called “${cut(s.query.trim(), 20)}”", lines: ["Try fewer letters, or all groups."] })
-}
-
-fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let .Some(selected) = picked_emoji(s.emoji) else {
-        if page_says(s) is .Some(_) { draw_says(s, lk, mut v) } else { section("emoji-status", "loading emoji…", lk, mut v) }
-        return
-    }
-    let h = emoji_grid_h(s)
+pub fn draw(s: EmojiPage, query: str, reduced: bool, menu: bool, tone: u64, selected: u64, width: f32, h: f32, row_h: f32, cols_now: u64, lay: lx1.Lay, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     // During a resize, keep the hit targets aligned with the rows until the worker reflows them.
-    let columns = if s.emoji.columns > 0 { s.emoji.columns } else { emoji_columns(s) }
-    let w = inner_w(s) / columns.to_f32()
-    let row_h = emoji_row_h(s)
-    let lay = emoji_lay(s)
-    let shown = if s.reduced { window_at(lay, s.emoji.slide.at, 0.0) } else { window("emoji", lay, s.emoji.slide, mut v) }
-    let glyph_symbol = v.style(ui.Style { color: .Some(c(lk.p.ink)), text_trim: .Cap, font: ui.Font.sized(emoji_cell_pt(w, row_h, lk.k, 25.0), 0u8) })
-    let list = v.open_list("emoji-grid", strip(h), slid(shown))
-    let cells = v.open_stack("emoji-cells", strip(h + shown.shift))
-    emoji_selection(s, shown, w, row_h, lk, mut v)
+    let columns = if s.columns > 0 { s.columns } else { cols_now }
+    let w = width / columns.to_f32()
+    let shown = if reduced { lx1.window_at(lay, s.slide.at, 0.0) } else { lx1.window("emoji", lay, s.slide, mut v) }
+    let glyph_symbol = v.style(ui.Style { color: .Some(lx1.c(lk.p.ink)), text_trim: .Cap, font: ui.Font.sized(emoji_cell_pt(w, row_h, lk.k, 25.0), 0u8) })
+    let grid = v.open_stack("emoji-box", lx1.strip(h))
+    let list = v.open_list("emoji-grid", lx1.strip(h), lx1.slid(shown))
+    let cells = v.open_stack("emoji-cells", lx1.strip(h + shown.shift))
+    emoji_selection(s, menu, shown, w, row_h, lk, mut v)
     for seat in shown.seats {
         let row = seat.i
+        if row >= s.lines.len() { continue }
         if seat.head.len() > 0 {
             let head = v.open_col_at("head", row, ui.Box { pad: ui.Insets { top: seat.y - lay.caption } })
-            section("title", seat.head, lk, mut v)
+            lx1.section("title", seat.head, lk, mut v)
             v.end(move head)
         }
         let at = v.open_col_at("at", row, ui.Box { pad: ui.Insets { top: seat.y } })
-        let layers = v.open_stack("layers", strip(row_h))
-        let picture = emoji_picture(s.emoji, row)
-        if picture is .Some(p) && !p.image.is_none() { v.image("emoji", ui.Size { w: inner_w(s), h: row_h }, p.image) }
-        let line = v.open_row("emoji-row", strip(row_h))
-        let ids = s.emoji.lines[row]
+        let layers = v.open_stack("layers", lx1.strip(row_h))
+        let picture = emoji_picture(s, row)
+        if picture is .Some(p) && !p.image.is_none() { v.image("emoji", ui.Size { w: width, h: row_h }, p.image) }
+        let line = v.open_row("emoji-row", lx1.strip(row_h))
+        let ids = s.lines[row]
         for col in 0..ids.len() {
             let cell = v.open_row_at("cell", col, ui.Box { w: .Fixed(w), h: .Fixed(row_h), align: .Center, justify: .Center })
             v.on_click(.Emoji(.Pick(row, col)))
             let id = ids[col]
-            let glyph = shown_emoji(s.emoji, id, s.choices[EMOJI_TONE])
+            let glyph = shown_emoji(s, id, tone)
             v.describe(0u8, glyph)
-            if picture is .Some(_) && is_symbol(emoji_display(s.emoji, id, 5)) { v.text("glyph", glyph, glyph_symbol) }
+            if picture is .Some(_) && is_symbol(emoji_display(s, id, 5)) { v.text("glyph", glyph, glyph_symbol) }
             v.end(move cell)
         }
         v.end(move line)
@@ -377,19 +210,20 @@ fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
     }
     v.end(move cells)
     v.end(move list)
-    hairline(lk, mut v, "emoji-detail-separator")
-    let cols = std.num.max<f32>(1.0, (inner_w(s) - 65.0) / lk.em).to_u64()
-    v.row("emoji-detail", ui.Box { w: .Fill, h: .Fixed(EMOJI_STRIP_H * lk.k - 1.0), gap: 12.0, align: .Center }) { mut v =>
+    lx1.list_edges(shown, width, h, lk, mut v)
+    v.end(move grid)
+    let cols = std.num.max<f32>(1.0, (width - 65.0) / lk.em).to_u64()
+    v.row("emoji-detail", ui.Box { w: .Fill, h: .Fixed(EMOJI_STRIP_H * lk.k), gap: 12.0, align: .Center }) { mut v =>
         v.row("preview", ui.Box { w: .Fixed(48.0 * lk.k), justify: .Center }) { mut v =>
-            if emoji_picture(s.emoji, s.emoji.row) is .Some(_) { v.text("glyph", shown_emoji(s.emoji, selected, s.choices[EMOJI_TONE]), v.style(ui.Style { color: .Some(c(lk.p.ink)), text_trim: .Cap, font: ui.Font.sized(34.0 * lk.k, 0u8) })) }
+            if emoji_picture(s, s.row) is .Some(_) { v.text("glyph", shown_emoji(s, selected, tone), v.style(ui.Style { color: .Some(lx1.c(lk.p.ink)), text_trim: .Cap, font: ui.Font.sized(34.0 * lk.k, 0u8) })) }
         }
         v.col("names", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
             let label_look = lk
             label_look.row = 22.0 * lk.k
             label_look.name = lk.heading
-            v.col("en", ui.Box {}) { mut v => emoji_label(cased(emoji_display(s.emoji, selected, 3)), s.query, cols, label_look, mut v) }
+            v.col("en", ui.Box {}) { mut v => emoji_label(lx1.cased(emoji_display(s, selected, 3)), query, cols, label_look, mut v) }
             label_look.name = lk.about
-            v.col("vi", ui.Box {}) { mut v => emoji_label(cased(emoji_display(s.emoji, selected, 4)), s.query, cols, label_look, mut v) }
+            v.col("vi", ui.Box {}) { mut v => emoji_label(lx1.cased(emoji_display(s, selected, 4)), query, cols, label_look, mut v) }
         }
     }
 }
@@ -398,11 +232,11 @@ test "emoji grid makes separate lines for groups and walks between them" {
     let entries = parse_emoji("🐈\tanimals\t\tcat\t\tmèo\t\t0.7\n🐕\tanimals\t\tdog\t\tchó\t\t0.7\n😀\tsmileys\t\tgrinning face\t\tmặt cười\t\t1.0", 15)
     let (lines, recent_lines) = emoji_lines(entries, emoji_word_index(entries), "", "", [2], 8)
     assert lines == [[2], [0, 1], [2]] && recent_lines == 1
-    let s = test_state([])
-    s.emoji.fields = emoji_display_fields(entries)
-    s.emoji.lines = lines.clone()
-    s.emoji.recent_lines = recent_lines
-    assert emoji_heads(s) == ["last used", "animals", "smileys"]
+    let s = EmojiPage {}
+    s.fields = emoji_display_fields(entries)
+    s.lines = lines.clone()
+    s.recent_lines = recent_lines
+    assert emoji_heads(s, "") == ["last used", "animals", "smileys"]
     let page = EmojiPage { lines: move lines }
     emoji_step(mut page, 1, 0)
     assert page.row == 1 && page.col == 0
@@ -421,78 +255,40 @@ test "emoji recents keep the latest sixteen without duplicates" {
     assert used.len() == 16 && used[0] == "emoji 3" && used[1] == "emoji 0" && used[15] == "emoji 15"
 }
 
-test "a search keeps the grid until its answer, pastes nothing stale and starts at the top" {
-    let s = test_state([])
-    s.shown = true
-    open_view(mut s, View.Emoji)
-    s.emoji.fields = emoji_display_fields(["a\tgroup\t\ta\t\ta\t\t1.0", "b\tgroup\t\tb\t\tb\t\t1.0"])
-    s.emoji.loaded = true
-    place_emoji_lines(mut s, pack_emoji_rows("${s.emoji.serial}", 0, [[0], [1], [0], [1], [0], [1], [0], [1], [0], [1], [0], [1]]))
-    for _ in 0..9 { move_emoji(mut s, 0, 1) }
-    assert picked_emoji(s.emoji) == .Some(1) && s.emoji.slide.at > 0.0
-    on(mut s, .Query("a"), mut ui.Cmds.new<Msg>())
-    assert s.emoji.lines.len() == 12 && s.emoji.row == 9
-    ask_emoji_output(mut s, true)
-    assert s.emoji.output is .None
-    place_emoji_lines(mut s, pack_emoji_rows("${s.emoji.serial}", 0, [[1, 0]]))
-    assert picked_emoji(s.emoji) == .Some(1) && s.emoji.row == 0 && s.emoji.slide.at == 0.0
-    ask_emoji_output(mut s, true)
-    assert s.emoji.output == .Some((1, true))
+
+pub fn line_bytes(lines: Vec<Vec<u64>>) -> u64 {
+    let n = lines.len() * 24
+    for line in lines { n += line.len() * 8 }
+    n
 }
 
-test "emoji output writes the exact glyph to a private pasteboard" {
-    provide { Board } {
-        let .Some(board) = test_board("emoji-output") else { assert false; return }
-        defer Board.release_board(board)
-        assert write_emoji(board, "🧑🏽‍💻") is .Some(_)
-        assert board_words(board) == "🧑🏽‍💻"
-    }
+pub fn layout_bytes(lay: lx1.Lay) -> u64 {
+    let n = lay.seats.len() * 48
+    for seat in lay.seats { n += seat.head.len() }
+    n
 }
 
-test "emoji grid fits the panel and last cell accepts a click" {
-    for size in [0u64, 1, 3] {
-        let s = test_state([])
-        s.shown = true
-        s.reduced = true
-        s.worn.window = size
-        open_view(mut s, View.Emoji)
-        let cols = emoji_columns(s)
-        let width = inner_w(s) / cols.to_f32()
-        assert width >= 50.0 && emoji_row_h(s) >= 50.0
-        s.emoji.fields = emoji_display_fields(["🌱\tplants\t\tseedling\t\tcây\t\t1.0"])
-        s.emoji.lines = [Vec.filled<u64>(cols, 0)]
-        let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-        let shell = ui.FakeShell {}
-        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
-        let grid = ui.key("root").child("main").child("in").child("emoji-grid")
-        let plate = grid.child("emoji-cells").child("emoji-selection").child("full")
-        let .Some(first) = scene.rect_of(plate) else { assert false; return }
-        let x = win_w(s) - PAD - width / 2.0
-        let y = first.y + first.h / 2.0
-        scene.input_with(mut s, ui.Input.Down { x, y }, draw_panel, sent_on)
-        scene.input_with(mut s, ui.Input.Up { x, y }, draw_panel, sent_on)
-        assert s.emoji.col == cols - 1
-        scene.invalidate()
-        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
-        let .Some(last) = scene.rect_of(plate) else { assert false; return }
-        assert last.x <= x && x < last.x + last.w && last.x + last.w <= win_w(s) - PAD
-    }
+/// The runner owns the textures. The page owns the row records, including their image ids.
+pub fn held(s: EmojiPage) -> u64 {
+    s.field_bytes + s.line_bytes + s.lay_bytes + s.packet_bytes + (s.pictures.len() + s.staged.len()) * 64
 }
 
-test "emoji horizontal keys leave the focused query alone" {
-    let s = test_state([])
-    s.shown = true
-    s.reduced = true
-    open_view(mut s, View.Emoji)
-    s.query = "seed"
-    s.emoji.fields = emoji_display_fields(["🌱\tplants\t\tseedling\t\tcây\t\t1.0"])
-    s.emoji.lines = [[0, 0, 0]]
-    let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-    let shell = ui.FakeShell {}
-    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
-    scene.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
-    for (key, ctrl, col) in [(char_key(108u32), true, 1u64), (ui.KeyIn.Right, false, 2), (char_key(104u32), true, 1), (ui.KeyIn.Left, false, 0)] {
-        scene.input_with(mut s, .Key { key, mods: ui.Mods { ctrl } }, draw_panel, sent_on)
-        assert s.emoji.col == col && s.query == "seed"
+/// Saved choices and a paste waiting for the launcher to hide outlive the page.
+pub fn retained(s: EmojiPage) -> u64 { text_bytes(s.recent) + s.pasting.len() }
+
+pub fn take_pictures(mut s: EmojiPage) -> Vec<ui.ImageId> {
+    let ids: Vec<ui.ImageId> = []
+    for p in s.pictures { ids.push(p.image) }
+    s.pictures = []
+    ids
+}
+
+pub fn leave(mut s: EmojiPage) -> Vec<ui.ImageId> {
+    let ids = take_pictures(mut s)
+    for p in s.staged { ids.push(p.image) }
+    s = EmojiPage {
+        recent: s.recent.clone(), read_recent: s.read_recent, paste_due: s.paste_due, paste_change: s.paste_change, pasting: s.pasting.clone(),
+        serial: s.serial, slide: lx1.new_slide(s.slide), owed: s.owed || s.pending || s.asked && !s.loaded, rests: s.rests || s.asked
     }
+    ids
 }

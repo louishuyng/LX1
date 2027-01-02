@@ -1,0 +1,323 @@
+namespace lx1
+
+test "improve keeps the prompt focused through composition, selection and escape" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.view = View.Improve
+        s.ai.account = lx1.ai.Account.In("demo@example.invalid")
+        s.ai.newcomer = false
+        s.improve.old = "Hẹn gặp bạn lúc mười hai giờ."
+        s.improve.step = lx1.ai.Step.Asking
+        s.glass = Glazing { on: true, k: 1.0 }
+        assert is_box(s)
+        let field = bar_id(s)
+        send_all(mut s, field, [mark_text("tiê"), mark_text("tiếng"), mark_text(""), ui.Input.Commit { text: "tiếng", composed: true }])
+        assert s.query == "tiếng"
+        send_all(mut s, field, [key_press(char_key(97u32), ui.Mods { cmd: true }), ui.Input.Commit { text: "rút gọn", composed: false }])
+        assert s.query == "rút gọn" && s.improve.old == "Hẹn gặp bạn lúc mười hai giờ."
+        send_all(mut s, field, [key_press(ui.KeyIn.Escape, NO_KEYS)])
+        assert !s.done && s.query == "" && !lx1.ai.ai_running(s.ai)
+        send_all(mut s, field, [key_press(ui.KeyIn.Escape, NO_KEYS)])
+        assert s.done && lx1.ai.ai_running(s.ai) && lx1.ai.held_work(s.ai) == 0
+    }
+}
+
+test "improve draws a five point scroll and its reverse on the ready result" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.view = View.Improve
+        s.ai.account = lx1.ai.Account.In("demo@example.invalid")
+        s.ai.newcomer = false
+        s.improve.old = "Draft"
+        s.improve.new = std.text.repeat("Rewritten line\n", 30)
+        s.improve.step = lx1.ai.Step.Ready
+        s.improve.bite.typed = s.improve.new.len()
+        assert has_rewrite(s) && !lx1.ai.is_writing(s.improve) && lx1.ai.box_lines(s.improve, box_frame(s)) == lx1.ai.BOX_LINES
+        let sh = ui.Window.open(win_w(s), win_h(s), "", .Dark, .Headless { scale: .Retina2x })
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(2048, win_w(s), win_h(s))
+        w.prefer(.Full)
+        let rows = ui.key("root").child("main").child("in").child("words").child("over").child("rows")
+        let first = rows.child("l0").child("p0")
+        let start = 0.0f32
+        for (by, at) in [(0.0f32, 0.0f32), (5.0, 5.0), (-5.0, 0.0)] {
+            if by != 0.0 { on(mut s, .Wheel(200.0, by, false), mut ui.Cmds.new<Msg>()) }
+            w.invalidate()
+            let _ = w.step_host_with(s, mut sh, draw_panel)
+            let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
+            let .Some(r) = w.rect_of(first) else { assert false; return }
+            assert r.w > 0.0 && r.h > 0.0 && r.y > 0.0 && r.y < box_text_h(s)
+            if by == 0.0 { start = r.y }
+            assert (start - r.y - at).abs() < 0.1
+            assert (w.rect_of(rows.child("l9")) is .Some(_)) == (at > 0.0)
+        }
+        scroll_improve(mut s, true)
+        assert lx1.ai.improve_offset(s.improve, box_frame(s)) == lx1.ai.box_line_h(box_frame(s))
+        scroll_improve(mut s, false)
+        assert lx1.ai.improve_offset(s.improve, box_frame(s)) == 0.0
+        turn_improve(mut s, 10000.0)
+        assert s.improve.top + lx1.ai.BOX_LINES == text_lines(s.improve.new, lx1.ai.box_cols(box_frame(s))).len()
+        turn_improve(mut s, -10000.0)
+        assert lx1.ai.improve_offset(s.improve, box_frame(s)) == 0.0
+    }
+}
+
+fn improve_this(mut s: State, text: str) { lx1.ai.start_ask(mut s.improve, mut s.ai, text, "") }
+
+fn asked_box() -> State {
+    let s = test_state([])
+    s.shown = true
+    s.view = View.Improve
+    s.ai.account = lx1.ai.Account.In("demo@example.invalid")
+    s.ai.newcomer = false
+    s.improve.old = std.text.repeat("The meeting are at ten. ", 6)
+    improve_this(mut s, s.improve.old.clone())
+    s
+}
+
+/// One turn of the main loop at `ms`, for what the lane needs.
+fn lane_turn(mut s: State, ms: u64, mut r: ui.app.Runner<Win, Msg>) -> (bool, bool) {
+    let _ = write_rewrite(mut s, ms * MS)
+    let out = move_lane(mut s, ms * MS)
+    s.signs.now = ms * MS
+    let _ = run_waits(mut s, mut r, ms * MS)
+    out
+}
+
+test "the strokes of Improve come after 400 milliseconds, become the line with the first text, and come back 600 after the last" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let s = asked_box()
+        let at: u64 = 9_000
+        let _ = lane_turn(mut s, at, mut r)
+        let _ = lane_turn(mut s, at + 399, mut r)
+        assert seat_in(s, Win.Panel) == .Some(WaitSeat.Lane) && !shows_seat(s, Win.Panel, .Lane)
+        let _ = lane_turn(mut s, at + 400, mut r)
+        assert shows_seat(s, Win.Panel, .Lane) && s.improve.lane.since == 0
+        s.reduced = true
+        s.improve.new = "The meeting is"
+        assert write_rewrite(mut s, (at + 900) * MS) && s.improve.wait_since == (at + 900) * MS
+        s.reduced = false
+        assert move_lane(mut s, (at + 900) * MS) == (true, true) && !s.improve.lane.waits && s.improve.lane.part == 0.0
+        let p = paint(s)
+        // The lane is never empty on the way, and its line ends at the foot.
+        for ms in [900u64, 940, 980, 1020, 1059] {
+            let (_, turns) = move_lane(mut s, (at + ms) * MS)
+            assert turns && lx1.ai.lane_strokes(s.improve, box_scene(s, p), 1.5, 8.0, 8.0, p, p.accent).len() >= 1
+        }
+        assert move_lane(mut s, (at + 1060) * MS) == (true, false) && move_lane(mut s, (at + 1061) * MS) == (false, false)
+        assert lx1.ai.lane_strokes(s.improve, box_scene(s, p), 1.5, 8.0, 8.0, p, p.accent).all(|l| l.ink == p.accent)
+        let _ = lane_turn(mut s, at + 1099, mut r)
+        assert seat_in(s, Win.Panel) is .None
+        let _ = lane_turn(mut s, at + 1100, mut r)
+        let _ = lane_turn(mut s, at + 1499, mut r)
+        assert !shows_seat(s, Win.Panel, .Lane)
+        let _ = lane_turn(mut s, at + 1500, mut r)
+        assert lane_turn(mut s, at + 1501, mut r) == (true, true) && s.improve.lane.waits
+        // Nothing stands still after the end.
+        s.ai.replies = [lx1.ai.Reply.Done]
+        assert hear_reply(mut s) && s.improve.step == lx1.ai.Step.Ready
+        s.improve.bite.typed = s.improve.new.len()
+        assert move_lane(mut s, (at + 1502) * MS) == (true, false)
+        assert seat_in(s, Win.Panel) is .None && move_lane(mut s, (at + 1503) * MS) == (false, false)
+    }
+}
+
+test "a wait of ten seconds is counted in the footer, and Stop keeps its place" {
+    provide { ui.WindowHost } {
+        let s = asked_box()
+        let _ = move_lane(mut s, 9_000 * MS)
+        let _ = move_lane(mut s, 18_999 * MS)
+        assert s.improve.seconds == 0
+        let foot = ui.key("root").child("main").child("in").child("foot")
+        let places: Vec<f32> = []
+        for after in [0u64, 10, 99, 100] {
+            let _ = move_lane(mut s, (9_000 + after * 1000) * MS)
+            assert s.improve.seconds == after
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            let .Some(r) = w.rect_of(foot.child("seconds")) else { assert false; return }
+            assert w.rect_of(foot.child("seconds").child("d0")).is_some() == (after > 0)
+            places.push(r.x + r.w)
+            sh.close()
+        }
+        assert places.all(|x| x == places[0])
+        // The same second is drawn once.
+        assert !move_lane(mut s, 109_500 * MS).0
+        s.improve.new = "The"
+        let _ = write_rewrite(mut s, 110_000 * MS)
+        let _ = move_lane(mut s, 110_000 * MS)
+        assert s.improve.seconds == 0 && s.improve.wait_since == 110_000 * MS
+        s.improve.bite.typed = 3
+        let _ = move_lane(mut s, 120_000 * MS)
+        assert s.improve.seconds == 10
+        improve_this(mut s, s.improve.old.clone())
+        assert s.improve.seconds == 0 && s.improve.wait_since == 0
+    }
+}
+
+test "VoiceOver hears one sentence when a question starts and one when it ends, and none when the box closes" {
+    let s = asked_box()
+    assert s.improve.says == ["Improving your text, using ChatGPT plan"]
+    s.improve.says = []
+    for i in 0..60u64 { let _ = move_lane(mut s, (9_000 + i * 1000) * MS) }
+    assert s.improve.says.len() == 0
+    s.ai.replies = [lx1.ai.Reply.Text("Hello"), lx1.ai.Reply.Done]
+    let _ = hear_reply(mut s)
+    assert s.improve.says == ["Your text is ready"]
+    // A paste that did not arrive shows the same text again.
+    s.improve.says = []
+    s.improve.step = lx1.ai.Step.Ready
+    lx1.ai.tell_end(mut s.improve)
+    assert s.improve.says.len() == 0
+    improve_this(mut s, "helo")
+    s.improve.says = []
+    s.ai.replies = [lx1.ai.Reply.Failed(lx1.ai.Trouble.Offline)]
+    let _ = hear_reply(mut s)
+    assert s.improve.says == ["Your text was not improved: no connection, Return tries again"] && lx1.ai.box_text(s.improve).0 == "No connection, ↵ tries again"
+    improve_this(mut s, std.text.repeat("a", lx1.ai.MOST_CHARS + 1))
+    assert s.improve.says.len() == 1 && s.improve.says[0].starts_with("Your text was not improved: too long")
+    improve_this(mut s, "helo")
+    lx1.ai.leave_improve(mut s.improve)
+    assert s.improve.says.len() == 0
+    s.ai.account = lx1.ai.Account.Out
+    improve_this(mut s, "helo")
+    assert s.improve.says.len() == 0 && s.improve.step == lx1.ai.Step.Ready
+}
+
+test "the line stands beside rows with a change, and a text without one gets a tick" {
+    let s = asked_box()
+    s.improve.new = std.text.repeat("The meeting is at ten. ", 6)
+    s.improve.step = lx1.ai.Step.Ready
+    s.improve.bite.typed = s.improve.new.len()
+    lx1.ai.mark_rewrite(mut s.improve)
+    let rows = lx1.ai.changed_rows(s.improve, box_frame(s))
+    assert rows.len() > 0 && !lx1.ai.is_same(s.improve)
+    for i in 1..rows.len() { assert rows[i].0 > rows[i - 1].0 + rows[i - 1].1 }
+    s.improve.new = s.improve.old.clone()
+    lx1.ai.mark_rewrite(mut s.improve)
+    assert lx1.ai.is_same(s.improve) && lx1.ai.changed_rows(s.improve, box_frame(s)).len() == 0
+}
+
+test "improve keeps long lines out of the lane and glass visible behind words" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.view = View.Improve
+        s.ai.account = lx1.ai.Account.In("demo@example.invalid")
+        s.ai.newcomer = false
+        s.improve.step = lx1.ai.Step.Asking
+        for _ in 0..30u64 { s.improve.old = "${s.improve.old} Chào bạn, hẹn gặp lại." }
+        assert lx1.ai.box_lines(s.improve, box_frame(s)) == lx1.ai.BOX_LINES
+        assert lx1.ai.box_cols(box_frame(s)).to_f32() * text_pt(s) * 0.62 <= lx1.ai.box_w(box_frame(s)) - 2.0 * PAD - lx1.ai.BOX_LANE
+        for glow in [true, false] {
+            s.taste.glow = glow
+            s.glass = Glazing { on: true, k: 1.0 }
+            let bg = panel_pixel(s, 90.0, 16.0)
+            assert bg[3] > 0u8 && bg[3] < 255u8
+            s.glass = Glazing {}
+            s.taste.solid = true
+            assert panel_pixel(s, 90.0, 16.0)[3] == 255u8
+            s.taste.solid = false
+        }
+    }
+}
+
+test "waiting for a rewrite leaves the selection still" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.view = View.Improve
+        s.ai.account = lx1.ai.Account.In("demo@example.invalid")
+        s.ai.newcomer = false
+        s.improve.step = lx1.ai.Step.Asking
+        s.improve.old = std.text.repeat("original ", 90)
+        assert has_rewrite(s) && !write_rewrite(mut s)
+        let (text, split) = lx1.ai.box_text(s.improve)
+        assert text == s.improve.old && split == 0
+        assert lx1.ai.box_top(s.improve, text_lines(text, lx1.ai.box_cols(box_frame(s))), split) == 0
+    }
+}
+
+test "a rewrite without spaces streams whole characters and stops at the last one" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.view = View.Improve
+        s.ai.account = lx1.ai.Account.In("demo@example.invalid")
+        s.ai.newcomer = false
+        s.improve.old = "original"
+        s.improve.new = "私は昨日新しいコーヒーを買いました ok"
+        s.improve.step = lx1.ai.Step.Ready
+        s.reduced = false
+        assert write_rewrite(mut s) && lx1.ai.is_writing(s.improve)
+        while write_rewrite(mut s) { assert !splits_char(s.improve.new, s.improve.bite.typed) }
+        assert s.improve.bite.typed == s.improve.new.len() && !lx1.ai.is_writing(s.improve)
+        assert !write_rewrite(mut s)
+    }
+}
+
+test "improve proof keeps deleted words out of the replacement" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.improve.old = "The lanterns is ready for dusk."
+        s.improve.new = "The lanterns are ready for dusk."
+        s.improve.step = lx1.ai.Step.Ready
+        s.improve.bite.typed = s.improve.new.len()
+        lx1.ai.mark_rewrite(mut s.improve)
+        let (text, _) = lx1.ai.box_text(s.improve)
+        assert text == "The lanterns is are ready for dusk."
+        assert s.improve.new == "The lanterns are ready for dusk."
+        assert s.improve.marks.len() == 1
+        assert s.improve.proof.changes[0] == (13, 15, true)
+        assert s.improve.proof.changes[1] == (16, 19, false)
+        s.improve.bite.typed = 3
+        let (partial, _) = lx1.ai.box_text(s.improve)
+        assert partial == s.improve.old
+        lx1.ai.leave_improve(mut s.improve)
+        assert s.improve.proof.text.len() == 0 && s.improve.proof.changes.len() == 0
+    }
+}
+
+test "improve proof scroll reaches deletions beyond the clean reply" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.improve.old = std.text.repeat("removed ", 90)
+        s.improve.new = "Done."
+        s.improve.bite.typed = s.improve.new.len()
+        s.improve.step = lx1.ai.Step.Ready
+        lx1.ai.mark_rewrite(mut s.improve)
+        turn_improve(mut s, 10000.0)
+        assert s.improve.top > 0 && s.improve.top + lx1.ai.BOX_LINES == text_lines(s.improve.proof.text, lx1.ai.box_cols(box_frame(s))).len()
+    }
+}
+
+test "↵ on a text that needed no change closes the box and pastes nothing" {
+    let s = test_state([])
+    s.view = View.Improve
+    s.clip.trusted = true
+    s.ai.account = lx1.ai.Account.In("a@example.com")
+    s.improve.old = "Fine."
+    s.improve.new = "Fine."
+    s.improve.step = lx1.ai.Step.Ready
+    enter_improve(mut s)
+    assert s.done && s.improve.ask == lx1.ai.ImproveAsk.None && s.improve.step == lx1.ai.Step.Empty
+}
+
+test "a copy for a view that is no longer wanted is ended, and one that is wanted is not" {
+    let s = test_state([])
+    assert !copy_abandoned(s)
+    s.improve.step = lx1.ai.Step.Copying
+    for next in [View.Improve, View.Translate] { s.next = next; s.wanted = true; assert !copy_abandoned(s) }
+    // ⌥I, then the launcher at once.
+    s.next = View.Open
+    assert copy_abandoned(s)
+    s.wanted = false
+    assert copy_abandoned(s)
+    // A link reads the selection the same way, with no view waiting.
+    s.links.copying = true
+    assert !copy_abandoned(s)
+}

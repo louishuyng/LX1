@@ -1,0 +1,106 @@
+namespace lx1
+
+test "Files forgets the page on escape, navigation, a cleared query and hiding" {
+    for way in 0..4 {
+        let s = sift_state()
+        s.shown = true
+        let cmds = ui.Cmds.new<Msg>()
+        s.files.icon_kind = "pdf"
+        s.files.icon_row = .Some(0)
+        assert lx1.files.held(s.files) > 0
+        if way == 0 { leave_all_files(mut s) }
+        if way == 1 { open_view(mut s, View.Monitor) }
+        if way == 2 { set_query(mut s, "", mut cmds) }
+        if way == 3 { rest_panel(mut s) }
+        assert s.view != View.Files && lx1.files.held(s.files) == 0 && s.files.icon_row is .None
+        if way == 1 || way == 3 { assert lx1.files.visible_bytes(s.files) == 0 }
+    }
+}
+
+test "Files over its limit closes alone and the next key works" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Files)
+    s.files.asked = std.text.from_utf8_lossy(std.bytes.Bytes.zeroed(4 * MIB).view_of())
+    assert !guard_open(mut s)
+    s.files.sift.counts.ages.push(Count {})
+    assert guard_open(mut s) && s.view == View.Open
+    assert s.note == "files took too much memory and was closed"
+    assert lx1.files.held(s.files) + lx1.files.visible_bytes(s.files) == 0
+    launcher_answers(mut s)
+    open_view(mut s, View.Files)
+    assert s.note == "" && !guard_open(mut s)
+}
+
+test "Files discards a late page reply including folders and counts" {
+    let s = sift_state()
+    s.shown = true
+    s.home = "/Users/a"
+    let costs = lx1.files.costs()
+    let jobs = std.sync.Channel.new<lx1.files.Errand>(8)
+    let listen = std.sync.Channel.new<lx1.files.Errand>(8)
+    let news = std.sync.Channel.new<lx1.files.Answer>(8)
+    let reply = news.sink()
+    let wire = lx1.files.file_wire(jobs.sink(), listen.sink(), move news)
+    let _ = run_files(mut s, wire, costs, 1)
+    let serial = s.files.serial
+    open_view(mut s, View.Monitor)
+    let _ = reply.send(lx1.files.Answer { serial, files: [lx1.files.FoundFile { path: "/old" }], shut: [lx1.files.Shut { path: "/gone", gone: true }], counts: .Some(lx1.files.Tally { ages: [Count {}] }) })
+    let _ = run_files(mut s, wire, costs, 2)
+    assert !s.files.heard && s.files.shut.len() == 0 && s.files.list.len() == 0 && lx1.files.held(s.files) == 0
+    reply.release()
+    jobs.release()
+    listen.release()
+    lx1.files.close_file_wire(move wire)
+}
+
+test "Files starts with fresh filters from every view and from the main list" {
+    for view in every_view() {
+        let s = test_state([])
+        s.view = view
+        s.files.sift.sieve.age = 2
+        s.files.sift.side = true
+        s.files.sift.counts.ages.push(Count {})
+        open_view(mut s, View.Files)
+        assert s.view == View.Files && !s.files.sift.side && s.files.sift.sieve == lx1.files.Sieve {}
+        assert lx1.files.held(s.files) == 0
+    }
+    let s = test_state([])
+    with_files(mut s, "plan", ["/sample/plan.txt"])
+    s.files.asked = "plan"
+    s.files.all = 1
+    s.files.sift.sieve.age = 2
+    open_all_files(mut s)
+    assert shows_files(s) && s.files.sift.sieve == lx1.files.Sieve {}
+    s.files.sift.sieve.age = 2
+    ask_where(mut s)
+    assert asks_files(s) && s.files.sift.sieve == lx1.files.Sieve {}
+}
+
+test "the largest real data of Files stays under its limit" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Files)
+    // Every one of the files that are counted lies in a folder of its own, with the longest name macOS takes.
+    let name = std.text.repeat("n", 255)
+    for _ in 0..lx1.files.AGES.len() { s.files.sift.counts.ages.push(Count {}) }
+    for _ in 0..lx1.files.TYPES.len() { s.files.sift.counts.types.push(Count {}); s.files.sift.sieve.types.push(ANY) }
+    for _ in 0..lx1.files.MOST_SIFTED {
+        s.files.sift.counts.places.push((name.clone(), Count {}))
+        s.files.sift.counts.place_bytes += name.len()
+    }
+    for _ in 0..20 {
+        s.files.sift.sieve.places.push((name.clone(), ONLY))
+        s.files.sift.sieve.place_bytes += name.len()
+    }
+    // The longest paths, and the largest icons on a display with three pixels to a point.
+    for _ in 0..lx1.files.FILE_ROWS { s.files.list.push(lx1.files.FoundFile { path: std.text.repeat("p", 1023) }) }
+    s.files.icon_px = app_icon_pixels(2, 3.0)
+    for i in 0..lx1.files.FILE_ICONS { s.files.icons.push(lx1.files.FileIcon { kind: std.text.repeat("k", 64), image: ui.ImageId { raw: (i + 1).to_u32() } }) }
+    s.files.pending_icon = s.files.icon_px * s.files.icon_px * 4 + 96
+    s.files.icon_kind = std.text.repeat("k", 1023)
+    s.files.asked = std.text.repeat("q", 4096)
+    let .Some((held, most)) = owned_in(s, View.Files) else { assert false; return }
+    assert held > most / 2 && held < most
+    assert !guard_open(mut s) && s.view == View.Files
+}

@@ -1,52 +1,71 @@
-/// The mascot of a theme, drawn from its outlines at the size it has on screen, so no scaling softens it.
-namespace muoi
+/// A window owns its logo texture until the size or foreground changes.
+namespace lx1
 
-/// Larger than any of the drawings in the app.
-const MASCOT_FILE: u64 = 65536
+fn display_scale(r: ui.app.Runner<Win, Msg>, win: Win) -> f32 needs { ui.WindowHost } {
+    if r.window(win) is .Some(w) { w.scale } else { 1.0 }
+}
 
 pub struct Mascot {
-    theme: Option<u64> = .None
+    light: Option<bool> = .None
     image: ui.ImageId = ui.ImageId.none()
     /// Points on each side of `image`.
     size: f32 = 0.0
+    scale: f32 = 0.0
+    /// What `image` shows in which colours, or None for the logo.
+    art: Option<(Situation, Paint, SituationGround)> = .None
+    /// What is cut out of the logo for the sign on it.
+    hole: Option<LogoHole> = .None
+    /// When it came, until it rests.
+    began: u64 = 0
 }
 
-/// The `body` of a theme, `px` on a side; empty when its drawing cannot be read.
-fn mascot_rgba(theme: u64, part: str, px: u64) -> Vec<u8> needs { Mac, std.sys.Fs } {
-    let file = std.sys.Fs.read_regular_bounded_nofollow(brand_asset(theme, part), MASCOT_FILE) catch { std.sys.IoError { .. } => return [] }
-    let drawn = svg.render(file, px, px) catch { _ => return [] }
-    drawn.pixels
-}
-
-fn load_mascot(mut r: ui.app.Runner<Win, Msg>, win: Win, theme: u64, part: str, side: f32) -> ui.ImageId needs { Mac, std.sys.Fs, ui.WindowHost } {
-    let px = (2.0 * side).to_u64()
-    let rgba = mascot_rgba(theme, part, px)
+fn load_mascot(mut r: ui.app.Runner<Win, Msg>, win: Win, light: bool, side: f32, hole: Option<LogoHole> = .None) -> ui.ImageId needs { Mac, std.sys.Fs, ui.WindowHost } {
+    let px = std.f32.round(display_scale(r, win) * side).to_u64()
+    let rgba = logo_pixels(light, px, px, side < 24.0, hole)
     if rgba.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, win, rgba, px, px) }
 }
 
-/// `size`: the points the open view gives the body.
-fn run_mascot(mut s: State, mut r: ui.app.Runner<Win, Msg>, size: f32, now: u64) needs { Mac, std.sys.Fs, ui.WindowHost } {
-    let theme = s.worn.theme
-    if s.mascot.theme == .Some(theme) && s.mascot.size == size || now < s.picture_retry || r.find_slot(Win.Panel).is_none() { return }
-    release(mut r, s.mascot.image)
-    s.mascot = Mascot { theme: .Some(theme), size, image: if size > 0.0 { load_mascot(mut r, Win.Panel, theme, "body", size) } else { ui.ImageId.none() } }
-    // An empty one is drawn again later.
-    if s.mascot.image.is_none() && size > 0.0 { s.mascot.size = 0.0; s.picture_retry = now + PICTURE_RETRY }
-    r.invalidate(Win.Panel)
+/// The picture of a page that waits, asks or is empty. `old` has the same size and is replaced.
+fn load_situation(mut r: ui.app.Runner<Win, Msg>, win: Win, it: Situation, side: f32, p: Paint, g: SituationGround, t: f32 = 1.0, old: ui.ImageId = ui.ImageId.none()) -> ui.ImageId needs { ui.WindowHost } {
+    let px = icon_pixels(side, display_scale(r, win))
+    upload_to(mut r, win, situation_picture(it, side, px, p, g, t), px, px, old)
 }
 
-test "each theme has a mascot of its own, drawn at the size asked for" {
-    provide { Mac, std.sys.Host } {
-        let seen: Vec<Vec<u8>> = []
-        for theme in 0..THEMES.len() {
-            for (part, px) in [("body", 68u64), ("body", 156), ("body", 272)] {
-                let rgba = mascot_rgba(theme, part, px)
-                assert rgba.len() == px * px * 4
-                assert rgba[3] == 0u8 && rgba[(px * px / 2 + px / 2) * 4 + 3] == 255u8
-                assert !seen.contains(rgba)
-                seen.push(move rgba)
-            }
+/// How far a picture that came at `began` has come to rest. 0 in `began`: it rests.
+fn situation_rest(now: u64, began: u64) -> f32 { if began == 0 { 1.0 } else { ui.clamp01((now - std.num.min<u64>(now, began)).to_f32() / (SITUATION_MS * 1_000_000).to_f32()) } }
+
+/// `size`: the points the open view gives the picture. `it`: what it shows, or the logo. It moves once when it comes,
+/// and stays as it is for another letter, theme or size. That of work stands still at once. Returns how long it can wait for the next frame.
+fn run_mascot(mut s: State, mut r: ui.app.Runner<Win, Msg>, size: f32, now: u64, it: Option<Situation> = .None, hole: Option<LogoHole> = .None) -> u64 needs { Mac, std.sys.Fs, ui.WindowHost } {
+    let still = ui.app.DEFAULT_IDLE_WAIT_MS
+    let p = paint(s)
+    let scale = display_scale(r, Win.Panel)
+    let art: Option<(Situation, Paint, SituationGround)> = if size > 0.0 && it is .Some(a) { .Some((a, p, page_ground(s, p))) } else { .None }
+    let fits = s.mascot.scale == scale && s.mascot.size == size
+    let same = fits && s.mascot.light == .Some(p.light) && s.mascot.art == art && s.mascot.hole == hole
+    if same && s.mascot.began == 0 || now < s.picture_retry || r.find_slot(Win.Panel).is_none() { return still }
+    let was: Option<Situation> = if s.mascot.art is .Some(a) { .Some(a.0) } else { .None }
+    let began = if art is .None || s.reduced || it is .Some(a) && !situation_moves(a) { 0 } else if was != it { now } else { s.mascot.began }
+    let t = situation_rest(now, began)
+    let old = s.mascot.image
+    if !fits { release(mut r, old); old = ui.ImageId.none() }
+    let image = if art is .Some((a, _, g)) { load_situation(mut r, Win.Panel, a, size, p, g, t, old) } else {
+        release(mut r, old)
+        if size > 0.0 { load_mascot(mut r, Win.Panel, p.light, size, hole) } else { ui.ImageId.none() }
+    }
+    s.mascot = Mascot { scale, light: .Some(p.light), size, image, art, hole, began: if t < 1.0 { began } else { 0 } }
+    r.invalidate(Win.Panel)
+    // An empty one is drawn again later.
+    if image.is_none() && size > 0.0 { s.mascot.size = 0.0; s.picture_retry = now + PICTURE_RETRY; return still }
+    if t < 1.0 { 8 } else { still }
+}
+
+test "state pictures share the logo and keep a transparent surround" {
+    for light in [true, false] {
+        for px in [68u64, 156, 272] {
+            let rgba = logo_pixels(light, px, px)
+            assert rgba.len() == px * px * 4
+            assert rgba[3] == 0u8 && rgba[(px * px / 2 + px / 2) * 4 + 3] == 255u8
         }
-        assert mascot_rgba(0, "tail", 48).len() == 0
     }
 }

@@ -1,6 +1,6 @@
 # Settings
 
-Press <kbd>⌘,</kbd> while Muỗi is visible. Settings open in a window of their own, which stays open while you use the launcher or a different app.
+Press <kbd>⌘,</kbd> while LX1 is visible. Settings open in a window of their own. Close Settings to return to where you were in the launcher. If you opened Settings without the launcher, closing it does not open the launcher.
 
 ![The Settings window with six tabs. Shortcuts is open.](media/steps/settings-index.webp "Click a tab, or press ⌘F to search every page.")
 
@@ -22,69 +22,85 @@ The search field is in the middle of the bar at the top. Click it, or press <kbd
 | <kbd>Esc</kbd> | Clear the search, then close the window |
 | <kbd>⌘W</kbd> | Close the window |
 
+Close Settings and you are back where you opened them: in the launcher, with the words you typed and the row you had. Settings that you opened with a global shortcut or from the menu bar close to nothing.
+
 After the last value comes the first, and before the first comes the last.
 
 ## Change the look or sound
 
-Open the *Look* tab. Under *Colour*, choose a mascot in *Theme*. In *Colour style*, choose *Graphite* (the default), *Espresso* or *Carbon*. This changes the colours without switching mascots.
+Open the *Look* tab. Choose a [theme and appearance](look-and-sound.md#choose-a-theme-and-appearance). LX1 starts with Silver and follows the Mac’s light or dark appearance. The selection stays neutral.
 
-![Three colour style tiles in Look, with graphite chosen.](media/steps/look-style.webp "Click a tile. The preview at the bottom shows it at once.")
+![Settings with Theme and Appearance in the Colour card.](media/steps/look-style.webp "Use the arrows to step through the themes.")
 
-*Selection colour* is *Simple* and neutral at first. Choose *Mascot* to give the selected row your mascot’s colour.
-
-In *Background*, choose *Glass* or *Solid* for the launcher. *Glass* is the default for all five themes. The Settings window itself is always solid, and so is the row you are on in it.
+In *Background*, choose *Glass* or *Solid* for the launcher. *Glass* is the default for every theme. The Settings window itself is always solid, and so is the row you are on in it.
 
 Turn on [Glow](look-and-sound.md#preview-glow) to see the edges light up in the preview. Glow is off by default. A solid background hides the effect but keeps your choice.
 
-To mute Muỗi, go to *General* → *Sound* and set *Actions* to *No sound*.
+To mute LX1, go to *General* → *Sound* and set *Actions* to *No sound*.
 
-If *Background* still says *Glass* but the panel is solid, check the line below the row. macOS’s **Reduce Transparency** and **Increase Contrast** each make the panel solid without changing your saved choice. See [Look and sound](look-and-sound.md#choose-a-background) for how the theme and background work together.
+If *Background* still says *Glass* but the panel is solid, check the line under the name. macOS’s **Reduce Transparency** and **Increase Contrast** each make the panel solid without changing your saved choice. See [Look and sound](look-and-sound.md#choose-a-background) for how the theme and background work together.
 
 Under *Window* → *Layout*, choose *Compact* to start with just the search bar. The preview stays below the controls as you scroll through *Look*.
 
 Under *Size*, choose small, medium or large for the window, icons and text together, or [resize the launcher](look-and-sound.md#size-the-window). *Custom…* opens the launcher so that you can drag its edges. Press <kbd>↵</kbd> to save or <kbd>Esc</kbd> to cancel, and you are back in Settings.
 
-*Mascot* sets where your mascot sits at the search: on the *Corner* of the launcher (the default), *In bar* or *Hidden*. *Mascot size* makes it small, medium or large. See [Choose where the mascot sits](look-and-sound.md#choose-where-the-mascot-sits).
+[Show or hide the logo](look-and-sound.md#show-or-hide-the-logo) in the search bar and floating notes. *Logo size* sets its height to 34, 43 or 52 pt. Hiding the logo keeps your size.
 
 ![Compact is selected under layout. The preview at the bottom shows only the search bar.](media/steps/look-compact.webp "Move down to the icon controls to see how results will look once you type.")
 
 Under *Icons*, [change app icon colour and size](look-and-sound.md#change-app-icons).
 
-## Open Muỗi at login
+## Open LX1 at login
 
-Turn on *General* → *macOS* → *Launch at login*. Muỗi then starts hidden when you log in, ready for its shortcut. It is on after a new installation unless you turn it off during setup. An upgrade leaves it off.
+Turn on *General* → *macOS* → *Launch at login*. LX1 then starts hidden when you log in, ready for its shortcut. It is on unless you turn it off during setup.
 
-Muỗi must be in your Applications folder. If macOS asks, allow Muỗi in *System Settings → General → Login Items*.
+LX1 must be in your Applications folder. If macOS asks, allow LX1 in *System Settings → General → Login Items*.
 
 ## Allow Accessibility
 
-Muỗi needs this permission to paste for you and to read selected text. In *General* → *macOS*, press *Allow*. System Settings opens with a card under it. Drag Muỗi from the card into the list and turn it on. On macOS 27.3 or later, press **+** in the list and pick Muỗi, as the card says.
+LX1 needs this permission to paste for you and to read selected text. In *General* → *macOS*, press *Allow*. System Settings opens with a card under it. Drag LX1 from the card into the list and turn it on. On macOS 27.3 or later, press **+** in the list and pick LX1, as the card says.
 
-Once it is allowed, the same row opens System Settings for you to check. [Privacy](privacy.md) says what Muỗi does with the permission.
+Once it is allowed, the same row opens System Settings for you to check. [Privacy](privacy.md) says what LX1 does with the permission.
 
-Some system commands and Storage need a permission of their own: *Location*, *Bluetooth*, *Automation* or *Full Disk Access*. Muỗi asks for each one when you use what needs it, and a card under System Settings shows what to turn on. See [Wi-Fi and Bluetooth](system-commands.md#wi-fi-and-bluetooth) and [The part that is not read](storage.md#the-part-that-is-not-read).
+Some system commands and Storage need a permission of their own: *Location*, *Bluetooth*, *Automation* or *Full Disk Access*. LX1 asks for each one when you use what needs it, and a card under System Settings shows what to turn on. See [Wi-Fi and Bluetooth](system-commands.md#wi-fi-and-bluetooth) and [The part that is not read](storage.md#the-part-that-is-not-read).
 
-## Allow notifications
+## Choose how LX1 tells you
 
-Muỗi can tell you in Notification Center that a function, a disk scan or a clean-up ended [in the background](functions.md#leave-it-in-the-background). macOS asks you once, the first time it matters. To change your answer later, open *General* → *macOS* → *Notifications*, which leads to the switch in System Settings.
+When a function, a disk scan or a clean-up ends [in the background](functions.md#leave-it-in-the-background) while LX1 is closed, it tells you in one way. Choose it in *General* → *Notifications* → *When work ends*.
+
+| Choice | What happens |
+|---|---|
+| *Strip* | LX1’s own bar shows for six seconds at the place of the search bar. Click it to open the result. This is the default. macOS is never asked for permission. |
+| *macOS* | A notification that stays in Notification Center until you look at the result. |
+| *Nothing* | LX1 stays quiet. |
+
+With each of them, a failure and a result to read also wait in the [Background list](functions.md#leave-it-in-the-background) until you look at them.
+
+![When work ends in General, with Strip, macOS and Nothing.](media/steps/release-1-6-0-notify.webp "LX1 tells you in one way, never in two.")
+
+macOS asks for your permission when you choose *macOS*, and not before. Until you allow it, the strip tells you instead. If you said no, a *Permission* row comes below the choice and opens the switch in System Settings.
+
+![macOS is chosen without its permission. The row below opens System Settings.](media/steps/release-1-6-0-notify-refused.webp "Until macOS lets LX1 notify you, the strip does.")
+
+When you choose a different way, LX1 takes its notifications out of Notification Center. What you have not looked at stays in the Background list.
 
 ## Change a shortcut
 
-1. Open the *Shortcuts* tab. Its three columns say where a shortcut works: *From any app*, *Inside Muỗi* and *On the selected row*. The keyboard below shows which letters are taken. Click a key beside *Hold* to see the letters for that key.
+1. Open the *Shortcuts* tab. Its three columns say where a shortcut works: *From any app*, *Inside LX1* and *On the selected row*. The keyboard below shows which letters are taken. Click a key beside *Hold* to see the letters for that key.
 
    ![Three columns of shortcuts over a keyboard. Clipboard is selected.](media/steps/settings-shortcuts.webp "Clipboard is selected with ⌥V.")
 
-2. Click the keys of a shortcut, such as *Clipboard*, or select its row and press <kbd>↵</kbd>. Muỗi now records. Press the keys you want or press <kbd>Esc</kbd> to cancel.
-3. If Muỗi reports a conflict with a command or a macOS shortcut, choose different keys. If Muỗi cannot register or save the replacement, it keeps your previous shortcut.
-4. For a shortcut under *From any app*, switch to another app and press the keys. Check that Muỗi runs the command and the app you’re using does not respond. If both apps respond or Muỗi doesn’t, try a different combination.
+2. Click the keys of a shortcut, such as *Clipboard*, or select its row and press <kbd>↵</kbd>. LX1 now records. Press the keys you want or press <kbd>Esc</kbd> to cancel.
+3. If LX1 reports a conflict with a command or a macOS shortcut, choose different keys. If LX1 cannot register or save the replacement, it keeps your previous shortcut.
+4. For a shortcut under *From any app*, switch to another app and press the keys. Check that LX1 runs the command and the app you’re using does not respond. If both apps respond or LX1 doesn’t, try a different combination.
 
-Muỗi can’t detect every conflict. macOS can let two apps register the same shortcut. Registration alone doesn’t tell Muỗi which app will receive the key press.
+LX1 can’t detect every conflict. macOS can let two apps register the same shortcut. Registration alone doesn’t tell LX1 which app will receive the key press.
 
 If you see *Shortcut limit reached (32)*, remove an unused global shortcut before trying again. To restore a feature shortcut, select its row in *Shortcuts* and press <kbd>⌫</kbd> twice. If it already has its default, the same two presses remove it instead.
 
-For example, [Translate](translate.md) tries <kbd>⌥T</kbd> only if the feature is on, you have never set or removed its shortcut, and Muỗi finds no conflict with your saved shortcuts.
+For example, [Translate](translate.md) tries <kbd>⌥T</kbd> only if the feature is on, you have never set or removed its shortcut, and LX1 finds no conflict with your saved shortcuts.
 
-To change the shortcut that brings up Muỗi, use *General* → *Open Muỗi*. The *Leader key*, also in *General*, is the modifier held with a letter for shortcuts such as <kbd>⌥M</kbd>. It starts as Option.
+To change the shortcut that brings up LX1, use *General* → *Open LX1*. The *Leader key*, also in *General*, is the modifier held with a letter for shortcuts such as <kbd>⌥M</kbd>. It starts as Option.
 
 ## Turn a feature on or off
 
@@ -92,4 +108,4 @@ Open the *Features* tab and click the switch of the feature, or select its row a
 
 Under *Features*, open [System commands](system-commands.md) to hide individual commands or set a *From any app* shortcut for each one. Turning a command off releases its shortcut.
 
-See [Every shortcut](shortcuts.md) for the defaults and [Privacy](privacy.md) for what Muỗi saves.
+See [Every shortcut](shortcuts.md) for the defaults and [Privacy](privacy.md) for what LX1 saves.

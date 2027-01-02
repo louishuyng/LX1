@@ -1,30 +1,32 @@
 /// The clipboard view: what was copied, a preview of the selected item, and putting it back.
-namespace muoi
+namespace lx1.clipboard
 
 pub const KINDS: [str; 5] = ["all types", "text", "links", "colours", "images"]
-const POLL_NS: u64 = 500_000_000
-/// The app behind the panel needs a moment to get the keyboard back before ⌘V reaches it.
-const PASTE_NS: u64 = 90_000_000
+
+/// What `n` rows of a kind are called after their number.
+pub fn kind_word(kind: u64, n: u64) -> str {
+    let many = if kind == 0 { "items" } else { KINDS[kind] }
+    if n == 1 && many.ends_with("s") { many[0..many.len() - 1].clone() } else { many.clone() }
+}
 /// A picture is read when the selection rests, so that holding ↓ stays smooth.
-const REST_NS: u64 = 120_000_000
+pub const REST_NS: u64 = 120_000_000
 /// Pixels each side of a thumbnail, and how many of them stay on the GPU.
-const THUMB_PX: u64 = 56
-const THUMBS: u64 = 32
-const DAY: i64 = 86400
+pub const THUMB_PX: u64 = 56
+pub const THUMBS: u64 = 32
 
 /// Work for the main loop. `Keep`: start to keep what is copied.
 @derive(Copy, Eq)
-pub enum ClipAsk { None, Keep, Run { clip: u64, action: Action } }
+pub enum ClipAsk { None, Keep, Run { clip: u64, action: lx1.Action } }
 
 @derive(Eq)
 pub enum ClipMsg { NextKind, Pin, Forget }
 
 /// The picture on the GPU, and the clip and pixel size it was made for.
 @derive(Copy)
-struct Picture { clip: u64 = 0, w: u64 = 0, h: u64 = 0, image: ui.ImageId = ui.ImageId.none() }
+pub struct Picture { clip: u64 = 0, w: u64 = 0, h: u64 = 0, image: ui.ImageId = ui.ImageId.none() }
 
 @derive(Copy)
-struct Thumb { clip: u64, image: ui.ImageId }
+pub struct Thumb { clip: u64, image: ui.ImageId }
 
 /// The length of the text of `clip`.
 @derive(Copy)
@@ -35,7 +37,7 @@ pub struct Clipboard {
     dir: str = ""
     /// The user agreed to keep what is copied.
     keeps: bool = false
-    /// Accessibility lets Muỗi press ⌘V in the app behind it.
+    /// Accessibility lets LX1 press ⌘V in the app behind it.
     trusted: bool = false
     kind: u64 = 0
     ask: ClipAsk = ClipAsk.None
@@ -44,8 +46,13 @@ pub struct Clipboard {
     counts: Counts = Counts {}
     /// The clip the selection rests on, and since when.
     resting: u64 = 0
+    /// The copy whose picture the thread reads, or 0.
+    reads: u64 = 0
+    /// What it reads is not wanted any more.
+    stale: bool = false
     since: u64 = 0
-    due: u64 = 0
+    polled_at: u64 = 0
+    recent: lx1.RecentCopy = lx1.RecentCopy {}
     /// How many items the history was last cut to.
     kept: u64 = 0
     /// Images up to this place in the history have their thumbnail on disk.
@@ -61,191 +68,70 @@ pub struct Clipboard {
     target: str = ""
 }
 
-fn shows_clips(s: State) -> bool { s.view == View.Clipboard && !is_slash(s.query) }
+/// The place beside the list: its size, the height of a line, and the icon of the app that the clip came from.
+/// `sign`: stands in the place of a picture that is late.
+@derive(Copy)
+pub struct Pane { w: f32, h: f32, line: f32, fact_room: u64, source: ui.ImageId, sign: Option<lx1.WorkSign> }
 
-fn clip_at(s: State, id: u64) -> Option<u64> {
-    for i in 0..s.clip.clips.list.len() { if s.clip.clips.list[i].id == id { return .Some(i) } }
+pub fn clip_at(s: Clipboard, id: u64) -> Option<u64> {
+    for i in 0..s.clips.list.len() { if s.clips.list[i].id == id { return .Some(i) } }
     .None
 }
 
-fn selected_clip(s: State) -> Option<u64> {
-    if s.sel < s.rows.len() && s.rows[s.sel].target is .Clip(id) { .Some(id) } else { .None }
-}
-
-fn kind_at(i: u64) -> Option<ClipKind> {
+fn kind_at(i: u64) -> Option<lx1.ClipKind> {
     match i {
-        1 => .Some(ClipKind.Text)
-        2 => .Some(ClipKind.Link)
-        3 => .Some(ClipKind.Colour)
-        4 => .Some(ClipKind.Image)
+        1 => .Some(lx1.ClipKind.Text)
+        2 => .Some(lx1.ClipKind.Link)
+        3 => .Some(lx1.ClipKind.Colour)
+        4 => .Some(lx1.ClipKind.Image)
         _ => .None
     }
 }
 
-fn clip_rows(s: State) -> Vec<Row> {
-    let rows: Vec<Row> = []
-    if !s.clip.keeps { return rows }
-    for i in found(s.clip.clips, s.query, kind_at(s.clip.kind)) { rows.push(Row { target: Target.Clip(s.clip.clips.list[i].id), hits: [] }) }
+pub fn rows(s: Clipboard, query: str) -> Vec<lx1.Row> {
+    let rows: Vec<lx1.Row> = []
+    if !s.keeps { return rows }
+    for i in found(s.clips, query, kind_at(s.kind)) { rows.push(lx1.Row { target: lx1.Target.Clip(s.clips.list[i].id), hits: [] }) }
     rows
 }
 
-/// Lists the clips again and keeps `id` selected when it is still listed.
-fn relist_clips(mut s: State, id: Option<u64>) {
-    let at = s.sel
-    s.rows = list_rows(s)
-    count_to(mut s, s.rows.len(), true)
-    for i in 0..s.rows.len() { if id is .Some(k) && s.rows[i].target == Target.Clip(k) { at = i } }
-    select(mut s, at)
+/// `clip`: the selected one. What it asks for waits in `ask` for the main loop.
+pub fn on(mut s: Clipboard, msg: ClipMsg, clip: Option<u64>) -> lx1.Wish {
+    let action = match msg {
+        .NextKind => { s.kind = (s.kind + 1) % KINDS.len(); return .Resort }
+        .Pin => lx1.Action.PinClip
+        .Forget => lx1.Action.Forget
+    }
+    if clip is .Some(clip) { s.ask = ClipAsk.Run { clip, action } }
+    .Wait
 }
 
-fn on_clips(mut s: State, msg: ClipMsg) {
-    match msg {
-        .NextKind => pick_kind(mut s, (s.clip.kind + 1) % KINDS.len())
-        .Pin => ask_clip(mut s, Action.PinClip)
-        .Forget => ask_clip(mut s, Action.Forget)
-    }
+/// Lets go of what the page loaded, and of a picture that is still on its way. The panel frees the pictures. The history stays.
+pub fn leave(mut s: Clipboard) -> Vec<ui.ImageId> {
+    let out: Vec<ui.ImageId> = []
+    for thumb in s.thumbs { out.push(thumb.image) }
+    out.push(s.picture.image)
+    s.thumbs = []
+    s.picture = Picture {}
+    s.stale = s.reads > 0
+    out
 }
 
-fn pick_kind(mut s: State, i: u64) {
-    s.clip.kind = i
-    resort(mut s)
-}
+/// What the page holds, four bytes for each pixel. The history is not in it: see `history_held`. Nor is a picture on
+/// its way: the thread counts that one, up to `PICTURE_LIMIT`, and the one before it stays until it is here.
+pub fn held(s: Clipboard) -> u64 { s.thumbs.len() * THUMB_PX * THUMB_PX * 4 + preview_held(s) }
 
-fn ask_clip(mut s: State, action: Action) {
-    s.menu = Menu {}
-    if selected_clip(s) is .Some(clip) { s.clip.ask = ClipAsk.Run { clip, action } }
-}
+/// The one large picture. It is never larger than its place beside the list.
+pub fn preview_held(s: Clipboard) -> u64 { if s.picture.image.is_none() { 0 } else { s.picture.w * s.picture.h * 4 } }
 
-fn clip_actions(trusted: bool) -> Vec<Action> { [if trusted { Action.Paste } else { Action.AllowPaste }, Action.Copy, Action.PinClip, Action.Forget, Action.ForgetAll] }
-
-/// Does what the view asked for, looks for a new copy, and loads the preview. Returns the
-/// milliseconds until it wants another turn.
-fn run_clipboard(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, Ax, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
-    let now = std.sys.Clock.now()
-    if s.clip.ask != ClipAsk.None {
-        let gone = s.clip.ask is .Run { action, .. } && (action == Action.Forget || action == Action.ForgetAll)
-        do_clip(mut s, now)
-        // A new clip can get the number of a deleted one.
-        if gone { let_go_clip_pictures(mut s) }
-        r.invalidate(Win.Panel)
-    }
-    if s.clip.paste_at > 0 && !s.shown && now >= s.clip.paste_at {
-        s.clip.paste_at = 0
-        let to = s.clip.paste_to
-        s.clip.paste_to = 0
-        if to == 0 || front_pid() == to { press_paste() } else { not_pasted(mut s, "another app came to the front. ⌘V pastes it") }
-    }
-    let wait: u64 = if s.clip.paste_at > 0 { 10 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-    if !s.clip.keeps || !s.features.contains(Feature.Clipboard) {
-        // What is copied while this is off is not taken when it comes back on.
-        s.clip.clips.last_change = .None
-        return wait
-    }
-    // Not while settings are open: ←→ passes the smaller numbers on its way.
-    if !s.shown && s.clip.kept != s.choices[KEEP] {
-        s.clip.kept = s.choices[KEEP]
-        let _ = trim(mut s.clip.clips, s.clip.kept, s.clip.dir)
-        let_go_clip_pictures(mut s)
-    }
-    if now >= s.clip.due && !improve_busy(s) {
-        s.clip.due = now + POLL_NS
-        let seen = selected_clip(s)
-        if poll(mut s.clip.clips, s.clip.dir, s.choices[KEEP]) {
-            if shows_clips(s) {
-                relist_clips(mut s, if s.sel > 0 { seen } else { .None })
-                r.invalidate(Win.Panel)
-            } else if s.clip.clips.list[0].kind == ClipKind.Image {
-                // Made while nothing moves on screen, so that the list scrolls past it without a stop.
-                let _ = thumb_rgba(s.clip.clips.list[0], image_path(s.clip.clips, 0, s.clip.dir), s.clip.dir)
-            }
-        }
-        if shows_clips(s) { s.clip.now = std.sys.Clock.wall().ns / 1_000_000_000 }
-    }
-    if !s.shown && s.clip.small < s.clip.clips.list.len() {
-        // One a turn, while nobody looks.
-        let clip = s.clip.clips.list[s.clip.small]
-        if clip.kind == ClipKind.Image {
-            let _ = thumb_rgba(clip, image_path(s.clip.clips, s.clip.small, s.clip.dir), s.clip.dir)
-        }
-        s.clip.small += 1
-        wait = 20
-    }
-    if s.shown && shows_clips(s) {
-        wait = std.num.min<u64>(wait, load_picture(mut s, mut r, now))
-        if load_thumb(mut s, mut r, now) { wait = 1 }
-        if now >= s.clip.since + REST_NS && count_text(mut s) { r.invalidate(Win.Panel) }
-    }
-    std.num.min<u64>(wait, until(s.clip.due))
-}
-
-fn do_clip(mut s: State, now: u64) needs { Board, Mac, std.sys.Fs, std.sys.Clock } {
-    let ask = s.clip.ask
-    s.clip.ask = ClipAsk.None
-    if ask is .Keep {
-        s.clip.keeps = true
-        s.clip.due = 0
-        write_list("clipboard", ["keep=on"])
-        relist_clips(mut s, .None)
-        return
-    }
-    let .Run { clip, action } = ask else { return }
-    if action == Action.AllowPaste { need_access(mut s, View.Clipboard, .Some(clip)); return }
-    if action == Action.ForgetAll {
-        let gone = forget_all(mut s.clip.clips, s.clip.dir)
-        tell(mut s, gone, "deleted everything", "could not delete all of it", Cue.Delete)
-        relist_clips(mut s, .None)
-        return
-    }
-    let .Some(i) = clip_at(s, clip) else { return }
-    match action {
-        .PinClip => {
-            let pin = !s.clip.clips.list[i].pinned
-            if !set_pinned(mut s.clip.clips, i, pin, s.clip.dir) { refuse(mut s, "could not pin this") }
-            relist_clips(mut s, .None)
-        }
-        .Forget => {
-            if forget(mut s.clip.clips, i, s.clip.dir) { s.cue = .Some(Cue.Delete) } else { refuse(mut s, "could not delete it") }
-            relist_clips(mut s, .None)
-        }
-        _ => {
-            if !put_back(mut s.clip.clips, i, s.clip.dir) { refuse(mut s, "could not read it back"); return }
-            s.cue = .Some(Cue.Done)
-            if action == Action.Paste { s.clip.paste_at = now + PASTE_NS }
-            s.done = true
-        }
-    }
-}
-
-/// The selected image, scaled to the preview. Returns the milliseconds until it is due.
-fn load_picture(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, ui.WindowHost } {
-    let never = ui.app.DEFAULT_IDLE_WAIT_MS
-    let .Some(id) = selected_clip(s) else { return never }
-    if s.clip.resting != id {
-        s.clip.resting = id
-        s.clip.since = now
-    }
-    let .Some(i) = clip_at(s, id) else { return never }
-    if !is_split(s) || s.clip.clips.list[i].kind != ClipKind.Image { return never }
-    let (w, h) = picture_size(s, s.clip.clips.list[i])
-    let old = s.clip.picture
-    if old.clip == id && old.w == w && old.h == h || now < s.picture_retry { return never }
-    if now < s.clip.since + REST_NS { return (s.clip.since + REST_NS - now) / 1_000_000 + 1 }
-    release(mut r, old.image)
-    let rgba = shrunk_rgba(image_path(s.clip.clips, i, s.clip.dir), w, h, std.num.max<u64>(w, h))
-    let image = if rgba.len() > 0 { upload_sized(mut r, rgba, w, h) } else { ui.ImageId.none() }
-    if image.is_none() && rgba.len() > 0 { s.clip.picture = Picture {}; s.picture_retry = now + PICTURE_RETRY; return never }
-    s.clip.picture = Picture { clip: id, w, h, image }
-    r.invalidate(Win.Panel)
-    never
-}
-
-fn line_h(s: State) -> f32 { text_pt(s) + 6.0 }
+/// What stays while LX1 is hidden. It is a number that each change of the list sets, so reading it walks nothing.
+pub fn history_held(s: Clipboard) -> u64 { s.clips.bytes }
 
 /// Pixels of the preview of `clip`: as large as fits, and never larger than the image.
-fn picture_size(s: State, clip: Clip) -> (u64, u64) {
+pub fn picture_size(clip: Clip, room_w: f32, room_h: f32) -> (u64, u64) {
     let w = std.num.max<f32>(1.0, clip.width.to_f32())
     let h = std.num.max<f32>(1.0, clip.height.to_f32())
-    let scale = std.num.min<f32>(1.0, std.num.min<f32>(detail_w(s) * 2.0 / w, detail_h(s) * 2.0 / h))
+    let scale = std.num.min<f32>(1.0, std.num.min<f32>(room_w * 2.0 / w, room_h * 2.0 / h))
     (std.num.max<u64>(1, (w * scale).to_u64()), std.num.max<u64>(1, (h * scale).to_u64()))
 }
 
@@ -253,74 +139,9 @@ fn age_text(seconds: i64) -> str {
     if seconds < 60 { "now" } else if seconds < 3600 { "${seconds / 60}m" } else if seconds < 86400 { "${seconds / 3600}h" } else { "${seconds / 86400}d" }
 }
 
-fn size_text(bytes: u64) -> str {
-    if bytes < 1024 { return "$bytes B" }
-    if bytes >= 1048576 { return "${std.text.fmt_f64_fixed(bytes.to_f64() / 1048576.0, 1)} MB" }
-    if bytes % 1024 == 0 { return "${bytes / 1024} KB" }
-    "${std.text.fmt_f64_fixed(bytes.to_f64() / 1024.0, 1)} KB"
-}
-
-/// `#rgb`, `#rrggbb` or `#rrggbbaa` as a colour, without its alpha.
-fn hex_colour(text: str) -> u32 {
-    let out: u32 = 0
-    let short = text.len() == 4
-    for i in 1..(if short { 4u64 } else { 7u64 }) {
-        let b = lower(std.text.byte(text, i))
-        let n = if b >= 97u8 { b - 87u8 } else { b - 48u8 }
-        out = (out << 4u32) | n.to_u32()
-        if short { out = (out << 4u32) | n.to_u32() }
-    }
-    out
-}
-
-/// What the list files a clip under, `days` after it was copied.
-fn day_group(days: i64) -> str {
-    if days <= 0 { "today" } else if days == 1 { "yesterday" } else if days < 7 { "last 7 days" } else if days < 30 { "last 30 days" } else { "older" }
-}
-
-fn days_since(s: State, at: i64) -> i64 { (s.clip.now + s.clip.zone) / DAY - (at + s.clip.zone) / DAY }
-
-/// `today 15:38`, or the day and the month before yesterday.
-fn copied_text(s: State, at: i64) -> str {
-    let local = std.num.max<i64>(0, at + s.clip.zone)
-    let time = "${two_digits((local % DAY / 3600).to_u64())}:${two_digits((local % 3600 / 60).to_u64())}"
-    let days = days_since(s, at)
-    if days <= 1 { return "${day_group(days)} $time" }
-    let date = std.time.civil_from_days(std.num.min<i64>(local / DAY, 3_000_000))
-    "${date.day.to_u64()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(date.month - 1).to_u64()]} $time"
-}
-
-fn let_go_clip_pictures(mut s: State) {
-    for thumb in s.clip.thumbs { loosen(mut s, thumb.image) }
-    loosen(mut s, s.clip.picture.image)
-    s.clip.thumbs = []
-    s.clip.picture = Picture {}
-}
-
-fn thumb_of(s: State, id: u64) -> Option<ui.ImageId> {
-    for thumb in s.clip.thumbs { if thumb.clip == id { return .Some(thumb.image) } }
+pub fn thumb_of(s: Clipboard, id: u64) -> Option<ui.ImageId> {
+    for thumb in s.thumbs { if thumb.clip == id { return .Some(thumb.image) } }
     .None
-}
-
-/// Loads the next missing thumbnail on screen; false when none is missing.
-fn load_thumb(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> bool needs { Mac, std.sys.Fs, ui.WindowHost } {
-    if now < s.picture_retry { return false }
-    for seat in window_at(list_lay(s), s.slide.at, 1.0).seats {
-        let .Clip(id) = s.rows[seat.i].target else { continue }
-        let .Some(i) = clip_at(s, id) else { continue }
-        if s.clip.clips.list[i].kind != ClipKind.Image || !thumb_of(s, id).is_none() { continue }
-        if s.clip.thumbs.len() >= THUMBS {
-            let old = s.clip.thumbs.remove(0) catch { std.NotFound => return false }
-            release(mut r, old.image)
-        }
-        let rgba = thumb_rgba(s.clip.clips.list[i], image_path(s.clip.clips, i, s.clip.dir), s.clip.dir)
-        let image = if rgba.len() > 0 { upload(mut r, rgba, THUMB_PX) } else { ui.ImageId.none() }
-        if image.is_none() && rgba.len() > 0 { s.picture_retry = now + PICTURE_RETRY; return false }
-        s.clip.thumbs.push(Thumb { clip: id, image })
-        r.invalidate(Win.Panel)
-        return true
-    }
-    false
 }
 
 fn read_thumb(dir: str, id: u64, size: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
@@ -329,13 +150,13 @@ fn read_thumb(dir: str, id: u64, size: u64) -> Option<Vec<u8>> needs { std.sys.F
 }
 
 /// The middle of the image as a small square, kept in a file because a large image takes long to read.
-fn thumb_rgba(clip: Clip, path: str, dir: str) -> Vec<u8> needs { Mac, std.sys.Fs } {
+pub fn thumb_rgba(clip: Clip, path: str, dir: str) -> Vec<u8> needs { lx1.Mac, std.sys.Fs } {
     let size = THUMB_PX * THUMB_PX * 4
     if read_thumb(dir, clip.id, size) is .Some(kept) { return kept }
     let short = std.num.max<u64>(1, std.num.min<u64>(clip.width, clip.height))
     let w = std.num.min<u64>(512, std.num.max<u64>(THUMB_PX, clip.width * THUMB_PX / short))
     let h = std.num.min<u64>(512, std.num.max<u64>(THUMB_PX, clip.height * THUMB_PX / short))
-    let whole = shrunk_rgba(path, w, h, std.num.max<u64>(clip.width, clip.height) * THUMB_PX / short + 1)
+    let whole = lx1.shrunk_rgba(path, w, h, std.num.max<u64>(clip.width, clip.height) * THUMB_PX / short + 1)
     if whole.len() < w * h * 4 { return [] }
     let out: Vec<u8> = []
     for y in 0..THUMB_PX {
@@ -346,234 +167,120 @@ fn thumb_rgba(clip: Clip, path: str, dir: str) -> Vec<u8> needs { Mac, std.sys.F
     out
 }
 
-fn text_counts(text: str) -> (u64, u64) {
-    let chars: u64 = 0
-    let words: u64 = 0
-    let in_word = false
-    for at in 0..text.len() {
-        if splits_char(text, at) { continue }
-        chars += 1
-        let blank = std.text.byte(text, at) <= 32u8
-        if !blank && !in_word { words += 1 }
-        in_word = !blank
-    }
-    (chars, words)
-}
-
 /// True when it counted the text of another clip.
-fn count_text(mut s: State) -> bool needs { std.sys.Fs } {
-    let .Some(id) = selected_clip(s) else { return false }
-    if s.clip.counts.clip == id { return false }
+pub fn count(mut s: Clipboard, id: u64) -> bool needs { std.sys.Fs } {
+    if s.counts.clip == id { return false }
     let .Some(i) = clip_at(s, id) else { return false }
-    let clip = s.clip.clips.list[i]
-    if clip.kind != ClipKind.Text { return false }
-    let (chars, words) = text_counts(if clip.head.len() == clip.bytes { clip.head.clone() } else { full_text(s.clip.clips, i, s.clip.dir) })
-    s.clip.counts = Counts { clip: id, chars, words }
+    let clip = s.clips.list[i]
+    if clip.kind != lx1.ClipKind.Text { return false }
+    let (chars, words) = lx1.text_counts(if clip.head.len() == clip.bytes { clip.head.clone() } else { full_text(s.clips, i, s.dir) })
+    s.counts = Counts { clip: id, chars, words }
     true
 }
 
-/// The app whose colour icon is on screen: the selected one, or the one the selected clip came from.
-fn shown_app(s: State) -> Option<u64> { if selected_app(s) is .Some(a) { .Some(a) } else { source_app(s) } }
-
-fn app_named(s: State, name: str) -> Option<u64> {
-    for a in 0..s.apps.len() { if s.apps[a].name == name { return .Some(a) } }
-    .None
-}
-
-/// The app that the text on screen came from.
-fn source_app(s: State) -> Option<u64> {
-    if shows_improve(s) { return app_named(s, s.improve.app) }
-    let .Some(id) = selected_clip(s) else { return .None }
-    let .Some(i) = clip_at(s, id) else { return .None }
-    app_named(s, s.clip.clips.list[i].from)
-}
-
-fn clip_facts(s: State, clip: Clip) -> Vec<Fact> {
-    let out: Vec<Fact> = []
-    if clip.from.len() > 0 { out.push(Fact { name: "from", value: clip.from.clone(), icon: if source_app(s) is .Some(a) { s.apps[a].icon } else { ui.ImageId.none() } }) }
-    out.push(Fact { name: "type", value: match clip.kind { .Text => "text", .Link => "link", .Colour => "colour", .Image => "image" } })
+fn clip_facts(s: Clipboard, clip: Clip, source: ui.ImageId) -> Vec<lx1.Fact> {
+    let out: Vec<lx1.Fact> = []
+    if clip.from.len() > 0 { out.push(lx1.Fact { name: "from", value: clip.from.clone(), icon: source }) }
+    out.push(lx1.Fact { name: "type", value: match clip.kind { .Text => "text", .Link => "link", .Colour => "colour", .Image => "image" } })
     match clip.kind {
-        .Text => if s.clip.counts.clip == clip.id {
-            out.push(Fact { name: "characters", value: "${s.clip.counts.chars}" })
-            out.push(Fact { name: "words", value: "${s.clip.counts.words}" })
+        .Text => if s.counts.clip == clip.id {
+            out.push(lx1.Fact { name: "characters", value: "${s.counts.chars}" })
+            out.push(lx1.Fact { name: "words", value: "${s.counts.words}" })
         }
         .Image => {
-            out.push(Fact { name: "dimensions", value: "${clip.width} × ${clip.height}" })
-            out.push(Fact { name: "size", value: size_text(clip.bytes) })
+            out.push(lx1.Fact { name: "dimensions", value: "${clip.width} × ${clip.height}" })
+            out.push(lx1.Fact { name: "size", value: lx1.size_text(clip.bytes) })
         }
         .Colour => {
-            let rgb = hex_colour(clip.title)
-            out.push(Fact { name: "rgb", value: "${rgb >> 16u32}, ${(rgb >> 8u32) & 255u32}, ${rgb & 255u32}" })
+            let rgb = lx1.hex_colour(clip.title)
+            out.push(lx1.Fact { name: "rgb", value: "${rgb >> 16u32}, ${(rgb >> 8u32) & 255u32}, ${rgb & 255u32}" })
         }
         .Link => {}
     }
-    out.push(Fact { name: "copied", value: copied_text(s, clip.at) })
+    out.push(lx1.Fact { name: "copied", value: lx1.copied_at(clip.at, s.now, s.zone) })
     out
 }
 
-fn draw_clips(s: State, lk: Look, mut v: ui.View<Msg>) {
-    if !s.clip.keeps { draw_says(s, lk, mut v); return }
-    v.row("clips", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
-        draw_tall_list(s, lk, mut v)
-        if is_split(s) && s.rows.len() > 0 {
-            split_line(lk, mut v)
-            draw_clip(s, lk, mut v)
-        }
-    }
-}
-
-fn clip_row(s: State, i: u64, id: u64, lk: Look, mut v: ui.View<Msg>) {
+pub fn row(s: Clipboard, i: u64, id: u64, split: bool, list_w: f32, lk: lx1.Look, row_st: ui.StyleId, mut v: ui.View<lx1.Msg>) {
     let .Some(k) = clip_at(s, id) else { return }
-    let clip = s.clip.clips.list[k]
-    let age_w = if is_split(s) { 0.0 } else { 5.0 * lk.em }
-    let chars = std.num.max<f32>(4.0, (list_w(s) - 36.0 - TILE * lk.k - age_w) / lk.em).to_u64()
-    v.row("c$id", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+    let clip = s.clips.list[k]
+    let age_w = if split { 0.0 } else { 5.0 * lk.em }
+    let chars = std.num.max<f32>(4.0, (list_w - lx1.ROW_LEFT - lx1.MARK_COL - 16.0 - age_w) / lk.em).to_u64()
+    v.row("c$id", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
         v.on_click(.Select(i))
-        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        v.spacer("gut", .Fixed(lx1.ROW_LEFT), .Fixed(1.0))
         clip_tile(s, clip, lk, mut v)
-        v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
-        v.text("title", cut(clip.title, chars), lk.name)
+        v.spacer("gap", .Fixed(lx1.MARK_COL - lx1.TILE), .Fixed(1.0))
+        v.text("title", lx1.cut_to(clip.title, chars, lk, mut v), lk.name)
         if age_w > 0.0 {
             v.spacer("fill", .Fill, .Fixed(1.0))
-            v.text_box("age", age_text(s.clip.now - clip.at), .Fixed(4.0 * lk.em), .Hug, lk.state)
-            v.spacer("end", .Fixed(8.0), .Fixed(1.0))
+            v.text_box("age", age_text(s.now - clip.at), .Fixed(4.0 * lk.em), .Hug, lk.state)
+            v.spacer("end", .Fixed(lx1.ROW_END), .Fixed(1.0))
         }
     }
 }
 
 /// The image itself, the colour itself, or the sign of the kind.
-fn clip_tile(s: State, clip: Clip, lk: Look, mut v: ui.View<Msg>) {
-    let side = std.f32.round(TILE * lk.k)
+fn clip_tile(s: Clipboard, clip: Clip, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let side = lx1.TILE
     let radius: f32 = 6.0
-    if clip.kind == ClipKind.Image && thumb_of(s, clip.id) is .Some(image) && !image.is_none() {
-        rounded("tile", ui.Size { w: side, h: side }, image, radius, mut v)
+    if clip.kind == lx1.ClipKind.Image && thumb_of(s, clip.id) is .Some(image) && !image.is_none() {
+        lx1.rounded("tile", ui.Size { w: side, h: side }, image, radius, mut v)
         return
     }
-    let bg = if clip.kind == ClipKind.Colour { c(hex_colour(clip.title)) } else { lk.tint(lk.p.ink, 0.08) }
+    let bg = if clip.kind == lx1.ClipKind.Colour { lx1.c(lx1.hex_colour(clip.title)) } else { lk.tint(lk.p.ink, 0.08) }
     let tile = v.style(ui.Style { bg: .Some(bg), radius })
     v.col("tile", ui.Box { style: tile, w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v => kind_mark(clip, lk, mut v) }
 }
 
-/// Lines of text, a chain of two links, or a framed picture.
-fn kind_mark(clip: Clip, lk: Look, mut v: ui.View<Msg>) {
-    let ink = lk.tint(lk.p.muted, 0.9)
-    let line = v.style(ui.Style { bg: .Some(ink) })
-    let ring = v.style(ui.Style { border: .Some(ink), border_w: 1.5, radius: 3.5 })
-    v.decorative()
-    match clip.kind {
-        .Text => v.col("m", ui.Box { w: .Hug, h: .Hug, gap: 2.5 }) { mut v => for i in 0..3u64 { v.rect("l$i", ui.Box { style: line, w: .Fixed(if i == 2 { 7.0 } else { 12.0 }), h: .Fixed(1.5) }) } }
-        .Link => v.row("m", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
-            v.rect("a", ui.Box { style: ring, w: .Fixed(8.0), h: .Fixed(7.0) })
-            v.rect("b", ui.Box { style: ring, w: .Fixed(8.0), h: .Fixed(7.0) })
-        }
-        .Colour => {}
-        .Image => v.col("m", ui.Box { style: v.style(ui.Style { border: .Some(ink), border_w: 1.5, radius: 2.5 }), w: .Fixed(14.0), h: .Fixed(12.0), align: .End, justify: .End, pad: ui.Insets.all(3.0) }) { mut v => v.rect("s", ui.Box { style: line, w: .Fixed(5.0), h: .Fixed(4.0) }) }
-    }
+/// Lines of text, a chain of two links, or a framed picture. A colour shows itself.
+fn kind_mark(clip: Clip, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let mark = match clip.kind { .Text => lx1.Mark.Text, .Link => lx1.Mark.Link, .Image => lx1.Mark.Picture, .Colour => return }
+    lx1.draw_mark("m", mark, 16.0, lk.p.muted, lk, mut v)
 }
 
-/// `text` in lines of `cols` characters, at most `max` of them.
-fn wrapped(text: str, cols: u64, max: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    let at: u64 = 0
-    while at < text.len() && out.len() < max {
-        let before = at
-        let line = ui.tokens.next_wrapped_line(text, std.num.max<u64>(cols, 4), mut at)
-        out.push(std.text.replace(text[line.start..line.end].clone(), "\t", "  "))
-        if at == before { break }
-    }
-    out
-}
-
-fn draw_clip(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let .Some(id) = selected_clip(s) else { return }
+pub fn draw(s: Clipboard, id: u64, pane: Pane, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let .Some(k) = clip_at(s, id) else { return }
-    let clip = s.clip.clips.list[k]
-    v.col("side", ui.Box { w: .Fixed(detail_w(s)), h: .Fill }) { mut v =>
+    let clip = s.clips.list[k]
+    v.col("side", ui.Box { w: .Fixed(pane.w), h: .Fill }) { mut v =>
         match clip.kind {
             .Image => {
-                let (w, h) = picture_size(s, clip)
+                let (w, h) = picture_size(clip, pane.w, pane.h)
                 let size = ui.Size { w: w.to_f32() / 2.0, h: h.to_f32() / 2.0 }
-                let pic = s.clip.picture
+                let pic = s.picture
                 v.row("picw", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
-                    if pic.clip == id && !pic.image.is_none() { rounded("pic", size, pic.image, 8.0, mut v) }
+                    if pic.clip == id && !pic.image.is_none() { lx1.rounded("pic", size, pic.image, 8.0, mut v) } else if pic.clip != id {
+                        // The place of the picture, as large as it will be.
+                        v.row("pic", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center }) { mut v => if pane.sign is .Some(sign) && std.num.min<f32>(size.w, size.h) >= lx1.MEDIA_SIGN { lx1.draw_wait_sign(lx1.MEDIA_SIGN, sign, lk, mut v, true) } }
+                    }
                 }
             }
             .Colour => {
                 v.spacer("top", .Fixed(1.0), .Fixed(4.0))
-                v.rect("swatch", ui.Box { style: v.style(ui.Style { bg: .Some(c(hex_colour(clip.title))), radius: 8.0 }), w: .Fill, h: .Fixed(std.num.min<f32>(140.0, detail_h(s) - 40.0)) })
+                v.rect("swatch", ui.Box { style: v.style(ui.Style { bg: .Some(lx1.c(lx1.hex_colour(clip.title))), radius: 8.0 }), w: .Fill, h: .Fixed(std.num.min<f32>(140.0, pane.h - 40.0)) })
                 v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
                 v.text("hex", clip.title, lk.text)
             }
             _ => {
-                let cols = ((detail_w(s) - 16.0) / lk.em).to_u64()
-                let lines = wrapped(clip.head, cols, (detail_h(s) / line_h(s)).to_u64())
-                v.col("text", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
-                    for i in 0..lines.len() { v.text_box("t$i", lines[i], .Fill, .Fixed(line_h(s)), lk.text) }
+                let cols = ((pane.w - 2.0 * lx1.ROW_LEFT) / lk.em).to_u64()
+                let lines = lx1.wrapped(clip.head, cols, (pane.h / pane.line).to_u64())
+                v.col("text", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(lx1.ROW_LEFT, 6.0) }) { mut v =>
+                    for i in 0..lines.len() { v.text_box("t$i", lines[i], .Fill, .Fixed(pane.line), lk.text) }
                 }
             }
         }
         v.spacer("fill", .Fill, .Fill)
-        facts(s, clip_facts(s, clip), lk, mut v)
+        lx1.draw_facts(pane.fact_room, clip_facts(s, clip, pane.source), pane.w, lk, mut v)
         v.spacer("foot", .Fixed(1.0), .Fixed(8.0))
     }
-}
-
-fn clip_hints(s: State) -> str {
-    if !s.clip.keeps { return "esc not now · ↵ start saving" }
-    if s.rows.len() == 0 { return "esc back" }
-    let what = if !s.clip.trusted { "copy" } else if s.clip.target.len() > 0 { "paste to ${cut(s.clip.target, 20)}" } else { "paste" }
-    "${hint(s, ACTIONS, "actions")}↵ $what"
-}
-
-/// What was copied, newest first: `most` texts from the history, or the clipboard alone without one.
-/// `wanted`: the places to read when it is not empty. The rest stay empty, and so does what comes after `MOST_FILLED`.
-fn copied_texts(s: State, most: u64, wanted: Vec<u64> = []) -> Vec<str> needs { Board, std.sys.Fs } {
-    let out: Vec<str> = []
-    if s.clip.keeps && s.features.contains(Feature.Clipboard) {
-        let size: u64 = 0
-        for i in 0..s.clip.clips.list.len() {
-            if out.len() == most { break }
-            if s.clip.clips.list[i].kind == ClipKind.Image { continue }
-            if wanted.len() > 0 && (size > MOST_FILLED || !wanted.contains(out.len())) { out.push(""); continue }
-            let text = full_text(s.clip.clips, i, s.clip.dir)
-            size += text.len()
-            out.push(move text)
-        }
-        if out.len() > 0 { return out }
-    }
-    out.push(board_words(Board.general(Board.class())))
-    out
-}
-
-test "a clip is filed under the day it was copied" {
-    assert day_group(0) == "today"
-    assert day_group(1) == "yesterday"
-    assert day_group(6) == "last 7 days"
-    assert day_group(400) == "older"
-}
-
-test "the counts of a text are its characters and words" {
-    assert text_counts("một  hai\nba") == (11, 3)
-    assert text_counts("") == (0, 0)
 }
 
 test "an item's age and size are short" {
     assert age_text(5) == "now"
     assert age_text(3700) == "1h"
     assert age_text(200000) == "2d"
-    assert size_text(900) == "900 B"
-    assert size_text(1024) == "1 KB"
-    assert size_text(1548) == "1.5 KB"
-    assert size_text(2 * 1048576) == "2.0 MB"
-}
-
-test "a hex colour reads in all three lengths" {
-    assert hex_colour("#fc0") == 0xffcc00u32
-    assert hex_colour("#1234FE") == 0x1234feu32
-    assert hex_colour("#1234feaa") == 0x1234feu32
-}
-
-test "a preview wraps at words and new lines, up to its height" {
-    assert wrapped("một hai ba\nbốn", 7, 9) == ["một hai", "ba", "bốn"]
-    assert wrapped("a\nb\nc", 7, 2).len() == 2
+    assert lx1.size_text(900) == "900 B"
+    assert lx1.size_text(1024) == "1 KB"
+    assert lx1.size_text(1548) == "1.5 KB"
+    assert lx1.size_text(2 * 1048576) == "2.0 MB"
 }

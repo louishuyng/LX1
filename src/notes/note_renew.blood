@@ -1,0 +1,185 @@
+/// Lays out again only what changed of a note, so that a key in a long note costs no more than in a short one.
+namespace lx1.notes
+
+/// The first row of a line or of a block, which `Spread.add_next` laid out in one go.
+fn NoteRow.opens(r: NoteRow) -> bool { r.first && !(r.shape is .Code || r.shape is .Fence(false)) }
+
+/// The row that opens the line or block with byte `at`.
+fn Spread.opening(sp: Spread, at: u64) -> u64 {
+    let best: u64 = 0
+    for i in 0..sp.rows.len() {
+        if sp.rows[i].line > at { break }
+        if sp.rows[i].opens() { best = i }
+    }
+    best
+}
+
+/// The charts and pictures of the rows before row `i`.
+fn Spread.art_before(sp: Spread, i: u64) -> (u64, u64) {
+    let chart: Option<u64> = .None
+    let media: Option<u64> = .None
+    for k in i..sp.rows.len() {
+        if sp.rows[k].shape is .Chart(n) && chart is .None { chart = .Some(n) }
+        if sp.rows[k].shape is .Media(n) && media is .None { media = .Some(n) }
+    }
+    (chart ?? sp.charts.len(), media ?? sp.media.len())
+}
+
+/// Lays out `text[from..to]`, which was `from..was` before, with the lines and blocks it touches. It goes on until a
+/// line or block starts where one did before: from there on nothing changed but its place.
+fn Spread.renew(mut sp: Spread, text: str, set: Setting, from: u64, was: u64, to: u64) {
+    let first = sp.opening(from)
+    let next = first + 1
+    let part = Spread {}
+    let at = sp.rows[first].line
+    while at <= text.len() {
+        at = part.add_next(text, at, set)
+        if at <= to { continue }
+        while next < sp.rows.len() && (!sp.rows[next].opens() || sp.rows[next].line + to < at + was) { next += 1 }
+        if next < sp.rows.len() && sp.rows[next].line + to == at + was { break }
+    }
+    if at > text.len() { next = sp.rows.len() }
+    let (chart, media) = sp.art_before(first)
+    let (chart_end, media_end) = sp.art_before(next)
+    let (charts, links) = (part.charts.len(), part.media.len())
+    if charts > 0 || chart_end > chart {
+        let rest = sp.charts.slice(chart_end, sp.charts.len())
+        sp.charts.truncate(chart)
+        for c in move part.charts { sp.charts.push(move c) }
+        for c in move rest { sp.charts.push(move c) }
+    }
+    if links > 0 || media_end > media {
+        let rest = sp.media.slice(media_end, sp.media.len())
+        sp.media.truncate(media)
+        for m in move part.media { sp.media.push(move m) }
+        for m in move rest { sp.media.push(move m) }
+    }
+    let tail = first + part.rows.len()
+    if tail == next {
+        let i = first
+        for row in move part.rows { sp.rows[i] = move row; i += 1 }
+    } else {
+        let old = std.mem.take<Vec<NoteRow>>(mut sp.rows)
+        sp.rows = Vec.with_capacity<NoteRow>(old.len() + tail - next)
+        let i: u64 = 0
+        let fresh = move part.rows
+        for row in move old {
+            if i == first { for r in move std.mem.take<Vec<NoteRow>>(mut fresh) { sp.rows.push(move r) } }
+            if i < first || i >= next { sp.rows.push(move row) }
+            i += 1
+        }
+    }
+    let y = if first == 0 { 0.0 } else { sp.rows[first - 1].y + sp.rows[first - 1].h }
+    for i in first..sp.rows.len() {
+        sp.rows[i].y = y
+        y += sp.rows[i].h
+        if i < tail { sp.rows[i].number(chart, 0, media, 0); continue }
+        if was != to { sp.rows[i].shift(was, to) }
+        sp.rows[i].number(chart + charts, chart_end, media + links, media_end)
+    }
+    sp.h = y
+    sp.tasks = NoteTasks {}
+    for r in sp.rows { if r.first && r.shape is .Task(done) { sp.tasks.count(done) } }
+}
+
+/// Moves a row by as much as the text before it grew or shrank.
+fn NoteRow.shift(mut r: NoteRow, was: u64, to: u64) {
+    r.line = r.line + to - was
+    r.from = r.from + to - was
+    r.to = r.to + to - was
+    for i in 0..r.parts.len() {
+        r.parts[i].from = r.parts[i].from + to - was
+        r.parts[i].to = r.parts[i].to + to - was
+    }
+    if r.code is .Some(c) { r.code = .Some(lx1.CodeBlock { open: c.open + to - was, from: c.from + to - was, to: c.to + to - was, end: c.end + to - was }) }
+}
+
+/// Its chart or picture, as the ones before it became more or fewer.
+fn NoteRow.number(mut r: NoteRow, chart: u64, chart_was: u64, media: u64, media_was: u64) {
+    if r.shape is .Chart(n) { r.shape = Shape.Chart(n + chart - chart_was) }
+    if r.shape is .Media(n) { r.shape = Shape.Media(n + media - media_was) }
+}
+
+/// Lays out what was edited, the line the caret left and the one it is in. Returns false when all of it has to be laid out.
+fn renew_sheet(mut sheet: Sheet, was: NoteLaid, set: Setting) -> bool {
+    let .Some((head, tail)) = sheet.pad.kept else { return false }
+    let rows = sheet.view.sp.rows.len()
+    if rows == 0 || was.w != set.w + NOTE_X + NOTE_END || was.pt != set.pt { return false }
+    let len = sheet.pad.text.len()
+    let old = sheet.view.sp.rows[rows - 1].to
+    let edited = sheet.pad.edits != was.edits
+    if !edited && old != len { return false }
+    let left: Option<u64> = if was.front { .Some(was.caret) } else { .None }
+    let done = false
+    if edited {
+        sheet.view.sp.renew(sheet.pad.text, set, head, old - tail, len - tail)
+        if left is .Some(at) && at > head { left = if at > old - tail { .Some(at + len - old) } else { .None } }
+        done = if set.caret is .Some(at) { at >= head && at <= len - tail } else { false }
+    }
+    if left is .Some(at) {
+        let here = if set.caret is .Some(caret) { sheet.view.sp.opening(caret) == sheet.view.sp.opening(at) } else { false }
+        if !here { sheet.view.sp.renew(sheet.pad.text, set, at, at, at) }
+    }
+    if set.caret is .Some(at) && !done { sheet.view.sp.renew(sheet.pad.text, set, at, at, at) }
+    true
+}
+
+fn same_rows(a: Spread, b: Spread) -> bool {
+    if a.rows.len() != b.rows.len() || a.h != b.h || a.tasks.any != b.tasks.any || a.tasks.left != b.tasks.left { return false }
+    if a.charts.len() != b.charts.len() || a.media.len() != b.media.len() { return false }
+    for i in 0..a.charts.len() { if a.charts[i].h != b.charts[i].h || a.charts[i].nodes.len() != b.charts[i].nodes.len() { return false } }
+    for i in 0..a.media.len() { if a.media[i].file != b.media[i].file { return false } }
+    for i in 0..a.rows.len() {
+        let r = a.rows[i]
+        let q = b.rows[i]
+        if r.shape != q.shape || r.line != q.line || r.from != q.from || r.to != q.to || r.indent != q.indent || r.y != q.y || r.h != q.h { return false }
+        if r.k != q.k || r.first != q.first || r.live != q.live || r.code != q.code || r.parts.len() != q.parts.len() { return false }
+        for k in 0..r.parts.len() { if r.parts[k] != q.parts[k] { return false } }
+    }
+    true
+}
+
+test "a note laid out again in part is the same as one laid out from its start" {
+    let text = "# Trip\n\n- [ ] buy milk and a very long row that wraps\n- [x] tickets\n1. one\n2. two\n![Lake](media/lake.png)\n> said\n```js\nlet a = 1\n\nlet b = 2\n```\n---\n```mermaid\nflowchart TD\nA --> B\n```\n**bold** 日本語 👨‍👩‍👧 end\n[Clip](media/lake.mov)\n```mermaid\nflowchart TD\nC --> D\nD --> E\n```\nlast"
+    let words = ["x", "", "\n", "```", "```\n", "\n```\nin code\n```\n", "- [ ] task\n", "![Hill](media/hill.png)\n", "# ", "**", "```mermaid\nflowchart TD\nX --> Y\n```\n", "đường"]
+    let sheet = Sheet { pad: lx1.new_pad(text, 0) }
+    lay_sheet(mut sheet, 240.0, 100.0, 13.0)
+    let seed: u64 = 7
+    let parts: u64 = 0
+    for round in 0..3000u64 {
+        seed = (seed * 48271) % 2147483647
+        let len = sheet.pad.text.len()
+        let at = seed % (len + 1)
+        match seed / 7 % 8 {
+            0 | 1 => { sheet.pad.go(at, false); sheet.pad.write(words[seed / 77 % words.len()]) }
+            2 => { sheet.pad.go(at, false); sheet.pad.go(std.num.min<u64>(at + seed / 91 % 30, len), true); sheet.pad.write(words[seed / 77 % words.len()]) }
+            3 => sheet.pad.undo()
+            4 => sheet.pad.redo()
+            5 => sheet.view.front = !sheet.view.front
+            6 => { sheet.pad.write("a"); sheet.pad.go(at, false); sheet.pad.write("b"); sheet.pad.go(len / 2, false) }
+            _ => sheet.pad.go(at, false)
+        }
+        if sheet.pad.text.len() > 2000 { sheet.pad = lx1.new_pad(text, 0) }
+        let set = Setting { cols: std.num.max<f32>(8.0, (240.0 - NOTE_X - NOTE_END) / (13.0 * lx1.NOTE_EM)).to_u64(), pt: 13.0, w: 240.0 - NOTE_X - NOTE_END, caret: if sheet.view.front { .Some(sheet.cursor()) } else { .None } }
+        let old = Sheet { pad: sheet.pad.clone(), view: sheet.view.clone() }
+        if renew_sheet(mut old, old.view.laid, set) { parts += 1; assert same_rows(old.view.sp, spread_note(sheet.pad.text, set)) }
+        lay_sheet(mut sheet, 240.0, 100.0, 13.0)
+        assert same_rows(sheet.view.sp, spread_note(sheet.pad.text, set))
+    }
+    assert parts > 2900
+}
+
+test "a letter and a caret move in a long note lay out their own lines only" {
+    let sheet = Sheet { pad: lx1.new_pad(std.text.repeat("Milk and eggs\n", 2000), 0) }
+    lay_sheet(mut sheet, 400.0, 300.0, 13.0)
+    // A mark that a row laid out again does not have.
+    for i in 0..sheet.view.sp.rows.len() { sheet.view.sp.rows[i].k = 2.0 }
+    sheet.pad.go(14 * 1000 + 3, false)
+    sheet.pad.write("s")
+    lay_sheet(mut sheet, 400.0, 300.0, 13.0)
+    sheet.pad.go(14 * 1500, false)
+    lay_sheet(mut sheet, 400.0, 300.0, 13.0)
+    let again: u64 = 0
+    for r in sheet.view.sp.rows { if r.k == 1.0 { again += 1 } }
+    assert sheet.view.sp.rows.len() == 2001 && again == 3
+}

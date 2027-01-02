@@ -1,8 +1,8 @@
-# Muỗi docs
+# LX1 docs
 
 | I want to | Read |
 |---|---|
-| Install Muỗi | [Install Muỗi](install.md) |
+| Install LX1 | [Install LX1](install.md) |
 | Select a row or run an action | [The list and its keys](list.md) |
 | Find a file by name | [Find a file](files.md) |
 | Check which app is busy | [Monitor and force quit](monitor.md) |
@@ -19,6 +19,8 @@
 | Choose a network or audio device, keep the Mac awake or eject a disk | [System commands](system-commands.md) |
 | Paste an emoji or a symbol | [Emoji and symbols](emoji.md) |
 | Change the background, theme or sound | [Look and sound](look-and-sound.md) |
+| Use my own colours | [Write a theme](themes.md) |
+| Translate a text on this Mac | [Translate](translate.md) |
 | Change a shortcut or turn off a feature | [Settings](settings.md) |
 | Control update checks | [Updates](updates.md) |
 | Find a shortcut | [Every shortcut](shortcuts.md) |
@@ -28,6 +30,7 @@
 | Report a security problem, or know what protects me | [Security](../SECURITY.md) |
 | See what comes next | [Roadmap](roadmap.md) |
 | Understand the code | [Architecture](architecture.md) |
+| Draw a screen | [Layout, space and type](layout.md) |
 | Know why it works this way | [Decisions](adr/) |
 | Let my AI agent help | [Skills for Claude Code and Codex](skills.md) |
 | Choose what to write | [Function or extension?](make-your-own.md) |

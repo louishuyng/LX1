@@ -1,0 +1,74 @@
+/// The large picture of the selected copy. A screenshot can take long to read, so a thread does it.
+namespace lx1.clipboard
+
+/// The most bytes of a picture on its way. The largest window asks for 6.8 MB.
+pub const PICTURE_LIMIT: u64 = 8 * 1_048_576
+
+/// To the thread and back. An answer has the pixels, or none when the file is not a picture any more.
+pub struct PictureMail { clip: u64, path: str, w: u64, h: u64, rgba: Vec<u8> = [], fault: Option<lx1.Fault> = .None }
+
+pub linear struct PictureWire { ask: std.sync.Sink<PictureMail>, news: std.sync.Channel<PictureMail> }
+
+/// `id` is a picture that is not here yet.
+pub fn lacks_picture(s: Clipboard, id: u64) -> bool {
+    s.picture.clip != id && clip_at(s, id) is .Some(i) && s.clips.list[i].kind == lx1.ClipKind.Image
+}
+
+/// The answer came. False when what it was read for is gone.
+pub fn end_read(mut s: Clipboard) -> bool {
+    let wanted = !s.stale
+    s.reads = 0
+    s.stale = false
+    wanted
+}
+
+/// Asks for the picture of `id`, scaled to `room`, which is none when nothing is beside the list. `retry`: not before.
+/// Returns the milliseconds until it is due.
+pub fn ask_picture(mut s: Clipboard, wire: PictureWire, id: u64, room: Option<(f32, f32)>, retry: u64, now: u64) -> u64 {
+    let never = ui.app.DEFAULT_IDLE_WAIT_MS
+    if s.resting != id {
+        s.resting = id
+        s.since = now
+    }
+    let .Some(i) = clip_at(s, id) else { return never }
+    let .Some((room_w, room_h)) = room else { return never }
+    if s.clips.list[i].kind != lx1.ClipKind.Image { return never }
+    let (w, h) = picture_size(s.clips.list[i], room_w, room_h)
+    let old = s.picture
+    if old.clip == id && old.w == w && old.h == h || now < retry { return never }
+    if now < s.since + REST_NS { return (s.since + REST_NS - now) / 1_000_000 + 1 }
+    // One at a time. The next is asked for when the one before it has come.
+    if s.reads > 0 { return 4 }
+    if wire.ask.try_send(PictureMail { clip: id, path: image_path(s.clips, i, s.dir), w, h }) is .Ok(_) { s.reads = id }
+    4
+}
+
+/// On the thread.
+pub fn read_pictures(work: lx1.WorkCost, asks: std.sync.Channel<PictureMail>, reply: std.sync.Sink<PictureMail>) needs { lx1.Brush, lx1.Shrinker, lx1.WorkHost } {
+    let mark = lx1.work_mark()
+    loop {
+        let ask = asks.recv() catch { std.sync.ChannelClosed => return }
+        let size = ask.w * ask.h * 4
+        let mail = PictureMail { clip: ask.clip, path: ask.path.clone(), w: ask.w, h: ask.h }
+        if !work.goes_on(mut mark, size) {
+            mail.fault = .Some(if size > work.most_bytes { lx1.Fault.Memory } else { lx1.Fault.Work })
+        } else {
+            mail.rgba = lx1.shrunk_art(ask.path, ask.w, ask.h)
+            if !work.goes_on(mut mark, mail.rgba.len()) { mail.rgba = []; mail.fault = .Some(lx1.Fault.Work) }
+        }
+        let _ = reply.try_send(move mail)
+        let _ = work.goes_on(mut mark, 0)
+    }
+}
+
+pub fn picture_wire(move ask: std.sync.Sink<PictureMail>, move news: std.sync.Channel<PictureMail>) -> PictureWire {
+    PictureWire { ask: move ask, news: move news }
+}
+
+pub fn close_picture_wire(move wire: PictureWire) {
+    let PictureWire { ask, news } = move wire
+    ask.close()
+    news.close()
+    ask.release()
+    news.release()
+}

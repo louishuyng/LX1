@@ -1,259 +1,326 @@
 /// Rail setup uses the intro window's textures, not IDs from the launcher.
-namespace muoi
+namespace lx1
 
-/// Upload one app per turn and reuse the two textures until the actual pixels change.
-fn setup_icons(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Mac, ui.WindowHost } {
-    let scale = if r.window(Win.Start) is .Some(w) { w.scale } else { return 4 }
-    let px = app_icon_pixels(s.taste.icon_size, scale)
-    let key = (px, s.taste.theme, s.taste.colour_style, s.taste.icon_colour)
-    if s.start.setup.sample_key != .Some(key) {
+/// Keep the live pair first. A comparison needs its own pair only when the pixels differ.
+fn setup_baseline_icons(s: State) -> bool {
+    if s.start.step != StartStep.Look { return false }
+    let id = setup_item(s)
+    id == ICON_SIZE && s.taste.icon_size != 1 || id == ICON_COLOUR && s.taste.icon_colour != 2
+}
+
+// Setup cannot resolve a Finder icon inside a home folder before the Files answer.
+const SETUP_FOLDERS: str = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources"
+
+fn setup_folder_path(i: u64) -> str {
+    let name = ["DesktopFolderIcon", "DocumentsFolderIcon", "DownloadsFolder"]
+    "$SETUP_FOLDERS/${name[i]}.icns"
+}
+
+fn setup_folder_image(i: u64, px: u64) -> Vec<u8> needs { Mac } {
+    let image = file_rgba(setup_folder_path(i), px, px)
+    if image.len() > 0 { image } else { file_rgba("$SETUP_FOLDERS/GenericFolderIcon.icns", px, px) }
+}
+
+fn setup_icons(mut s: State, mut r: ui.app.Runner<Win, Msg>, scale: f32) -> u64 needs { Mac, ui.WindowHost } {
+    let files = s.start.step == StartStep.Files
+    let apps = s.start.step == StartStep.Look || s.start.step == StartStep.Suggestions
+    let extra = setup_baseline_icons(s)
+    let size = if s.start.step == StartStep.Look { s.taste.icon_size } else { 1 }
+    let px = if files { icon_pixels(60.0, scale) } else { app_icon_pixels(size, scale) }
+    let mode = if s.start.step == StartStep.Look { s.taste.icon_colour } else { 2 }
+    let count: u64 = if files { 3 } else if extra { 4 } else if apps { 2 } else { 0 }
+    let key: (u64, Option<Paint>, u64, f32) = (px, if files { .None } else { .Some(paint(s)) }, mode, scale)
+    if s.start.setup.sample_key != .Some(key) || s.start.setup.sample.len() > count {
         for image in s.start.setup.sample { release_from(mut r, Win.Start, image) }
         s.start.setup.sample = []
         s.start.setup.sample_key = .Some(key)
     }
     let i = s.start.setup.sample.len()
-    if i >= 2 { return ui.app.DEFAULT_IDLE_WAIT_MS }
-    let path = if i == 0 { "/System/Applications/Music.app" } else { "/System/Applications/Notes.app" }
-    let raw = icon_rgba(path, px)
-    let mode = if i == 0 && s.taste.icon_colour == 1 { 2 } else { s.taste.icon_colour }
-    let image = if raw.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Start, list_icon_pixels(move raw, px, style_paint(s.taste.theme, s.taste.colour_style), mode), px, px) }
+    if i >= count { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let baseline = !files && i >= 2
+    let side = if baseline && setup_item(s) == ICON_SIZE { app_icon_pixels(1, scale) } else { px }
+    let colour = if baseline && setup_item(s) == ICON_COLOUR { 2 } else if mode == 1 && i % 2 == 0 { 2 } else { mode }
+    let raw = if files { setup_folder_image(i, side) } else {
+        icon_rgba(if i % 2 == 0 { "/System/Applications/Music.app" } else { "/System/Applications/Notes.app" }, side)
+    }
+    let image = if raw.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Start, list_icon_pixels(move raw, side, paint(s), colour), side, side) }
     s.start.setup.sample.push(image)
     r.invalidate(Win.Start)
     1
 }
 
-fn run_setup(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, std.sys.Fs, ui.WindowHost } {
-    if s.start.step == StartStep.Look && s.start.setup.heads.len() < THEMES.len() {
-        s.start.setup.heads.push(load_card(mut r, Win.Start, s.start.setup.heads.len(), PICK_ROOM))
+fn run_opening(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, ui.WindowHost } {
+    if !start_high(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let px = icon_pixels(opening_art(s.start.frame).icon, display_scale(r, Win.Start))
+    if s.start.setup.music_px != px {
+        release_from(mut r, Win.Start, s.start.setup.music)
+        let raw = icon_rgba("/System/Applications/Music.app", px)
+        s.start.setup.music = if raw.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Start, raw, px, px) }
+        s.start.setup.music_px = px
         r.invalidate(Win.Start)
-        return 1
     }
-    if s.start.step == StartStep.Look && SETUP_ITEMS[s.start.setup.row] == MASCOT_PLACE {
-        let cut = mark_cut(s.taste)
-        if s.start.setup.marked != .Some(cut) {
-            release_from(mut r, Win.Start, s.start.setup.mark)
-            s.start.setup.mark = load_mark(mut r, Win.Start, cut)
-            s.start.setup.marked = .Some(cut)
-            r.invalidate(Win.Start)
-            return 1
-        }
-    }
-    let intro = s.start.step == StartStep.Intro
-    if !start_high(s) || (!intro && s.start.step != StartStep.Look) { return ui.app.DEFAULT_IDLE_WAIT_MS }
-    let theme: u64 = if intro { 0 } else { s.taste.theme }
-    if s.start.setup.preview_theme != .Some(theme) {
-        release_from(mut r, Win.Start, s.start.setup.body)
-        s.start.setup.body = load_mascot(mut r, Win.Start, theme, "body", if intro { INTRO_BUG } else { LOOK_BUG })
-        s.start.setup.preview_theme = .Some(theme)
-        r.invalidate(Win.Start)
-        return 1
-    }
-    let wait = setup_icons(mut s, mut r)
-    if !intro { return wait }
+    if s.start.setup.elapsed >= ONE_KEY_END { return ui.app.DEFAULT_IDLE_WAIT_MS }
     if s.start.setup.began is .None {
         s.start.setup.began = .Some(now)
         s.cue = .Some(Cue.Intro)
     }
-    if s.start.setup.elapsed >= ONE_KEY_END { return wait }
-    let elapsed = std.u64.saturating_sub(now, s.start.setup.began ?? now).to_f32() / 1_000_000_000.0
-    s.start.setup.elapsed = if s.reduced { ONE_KEY_END } else { elapsed }
+    let elapsed = std.u64.saturating_sub(now, s.start.setup.began ?? now)
+    s.start.setup.elapsed = if s.reduced || elapsed >= 3_140_000_000 { ONE_KEY_END } else { elapsed.to_f32() / 1_000_000_000.0 }
     r.invalidate(Win.Start)
-    if s.start.setup.elapsed >= ONE_KEY_END { wait } else { std.num.min<u64>(8, wait) }
+    if s.start.setup.elapsed >= ONE_KEY_END { ui.app.DEFAULT_IDLE_WAIT_MS } else { 8 }
 }
 
-const ONE_KEY_END: f32 = 2.4
-/// The mascot where the intro comes to rest, and over the samples of the Look step.
-const INTRO_BUG: f32 = 136.0
+fn setup_paint(s: State) -> Paint {
+    if s.start.step == StartStep.Dark { return paint_of(0) }
+    paint(s)
+}
+
+/// Only Appearance compares against the system palette rather than the active one.
+fn setup_base_paint(s: State) -> Paint {
+    if setup_item(s) != APPEARANCE || s.taste.appearance == 0 { return paint(s) }
+    let t = s.taste.clone()
+    t.appearance = 0
+    palette(theme_side_for(t, s.themes), t.icon_tint)
+}
+
+fn setup_signs(mut s: State, mut r: ui.app.Runner<Win, Msg>, scale: f32) -> bool needs { ui.WindowHost } {
+    let step = s.start.step
+    let p = setup_paint(s)
+    let side: f32 = match step {
+        .Key | .Works | .Lost | .Dark => 42.0
+        .Leader => 45.0
+        .Raycast => 40.0
+        .Ai => 32.0
+        _ => 0.0
+    }
+    if side == 0.0 || s.start.setup.tabs.scale != scale || s.start.setup.tabs.large != side || s.start.setup.tabs.colours != .Some(p) {
+        if s.start.setup.tabs.visible.len() > 0 { release_setup_tabs(mut s, mut r) }
+        if side == 0.0 { return false }
+        s.start.setup.tabs = Icons { large: side, scale, colours: .Some(p) }
+    }
+    let wanted: Vec<Icon> = []
+    if step == StartStep.Leader { wanted.push(Icon.Notes) }
+    if step == StartStep.Ai { wanted.push(Icon.Ask) }
+    else if step == StartStep.Raycast { wanted = [Icon.Links, Icon.Snippets, Icon.Functions] }
+    else {
+        let chord = if step == StartStep.Leader { mods_text(guide_modifiers(s)[start_row(s)]) } else { start_key(start_chord(s)) }
+        let icons = sign_icons()
+        for sign in key_signs(chord) {
+            if SIGNS.find_index(|x| x == sign) is .Some(i) { wanted.push(icons[i]) }
+        }
+    }
+    for icon in wanted {
+        if s.start.setup.tabs.visible.any(|entry| entry.0 == icon) { continue }
+        let image = load_icon(mut r, Win.Start, icon, if icon == Icon.Notes { 60.0 } else { side }, scale, p)
+        s.start.setup.tabs.visible.push((icon, image))
+        return true
+    }
+    false
+}
+
+/// The second mark is needed only when the comparison has opposite foregrounds.
+fn setup_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, scale: f32) -> bool needs { Mac, std.sys.Fs, ui.WindowHost } {
+    let step = s.start.step
+    let light = paint(s).light
+    let side: f32 = if step == StartStep.Login { 36.0 } else if step == StartStep.Raycast { 60.0 } else { 0.0 }
+    let app = side > 0.0
+    let opposite = step == StartStep.Look && !hides_logo(s) && setup_item(s) == APPEARANCE && setup_base_paint(s).light != light
+    let key: Option<(bool, f32, f32)> = if app { .Some((false, side, scale)) } else if opposite { .Some((!light, mask_place(s.taste).w, scale)) } else { .None }
+    if s.start.setup.preview_key == key { return false }
+    release_from(mut r, Win.Start, s.start.setup.body)
+    s.start.setup.preview_key = key
+    if app {
+        let px = icon_pixels(side, scale)
+        s.start.setup.body = upload_to(mut r, Win.Start, app_icon_art(px), px, px)
+    } else if opposite {
+        s.start.setup.body = load_mark(mut r, Win.Start, mark_cut(s.taste, !light, scale))
+    } else { s.start.setup.body = ui.ImageId.none() }
+    app || opposite
+}
+
+fn run_setup(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { Mac, std.sys.Fs, ui.WindowHost } {
+    let step = s.start.step
+    let tabs = step == StartStep.Look && setup_item(s) == SEARCH_TABS
+    if step != StartStep.Look && s.start.setup.marked.is_some() {
+        release_from(mut r, Win.Start, s.start.setup.mark)
+        s.start.setup.marked = .None
+        s.start.setup.mark = ui.ImageId.none()
+    }
+    if step == StartStep.Intro {
+        if s.start.setup.tabs.visible.len() > 0 { release_setup_tabs(mut s, mut r) }
+        return run_opening(mut s, mut r, now)
+    }
+    if s.start.setup.music_px != 0 {
+        release_from(mut r, Win.Start, s.start.setup.music)
+        s.start.setup.music = ui.ImageId.none()
+        s.start.setup.music_px = 0
+    }
+    let scale = display_scale(r, Win.Start)
+    if step == StartStep.Look {
+        let cut = mark_cut(s.taste, paint(s).light, scale)
+        if s.start.setup.marked != .Some(cut) || s.start.setup.mark_scale != scale {
+            release_from(mut r, Win.Start, s.start.setup.mark)
+            s.start.setup.mark = load_mark(mut r, Win.Start, cut)
+            s.start.setup.marked = .Some(cut)
+            s.start.setup.mark_scale = scale
+            r.invalidate(Win.Start)
+            return 1
+        }
+    }
+    if !start_high(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if step == StartStep.Notify && load_told(mut s, mut r) { r.invalidate(Win.Start); return 1 }
+    if setup_art(mut s, mut r, scale) { r.invalidate(Win.Start); return 1 }
+    if tabs {
+        if load_setup_tab(mut s, mut r, scale) { r.invalidate(Win.Start); return 1 }
+    } else if setup_signs(mut s, mut r, scale) { r.invalidate(Win.Start); return 1 }
+    setup_icons(mut s, mut r, scale)
+}
+
+/// Size used by the older setup scene in site/pictures/scenes0.blood only.
 const LOOK_BUG: f32 = 104.0
-
-fn intro_query(t: f32) -> str {
-    if t < 1.05 { "" } else if t < 1.19 { "m" } else if t < 1.33 { "mu" } else { "mus" }
-}
-
-fn intro_result(s: State, slide: f32, lk: Look, mut v: ui.View<Msg>) {
-    let font = ui.Font.sized(20.0, FONT)
-    v.stack("launcher", ui.Box { w: .Fill, h: .Fixed(54.0), style: v.style(ui.Style { opacity: slide }) }) { mut v =>
-        row_ground("ground", .Fill, .Fill, ROW_CORNER, false, lk, mut v)
-        v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
-            if s.start.setup.sample.len() > 0 && !s.start.setup.sample[0].is_none() {
-                v.image("icon", ui.Size { w: 26.0, h: 26.0 }, s.start.setup.sample[0])
-            }
-            v.row("app", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
-                v.row("highlight", ui.Box { w: .Hug, h: .Hug, style: lk.stamp }) { mut v =>
-                    v.text("match", "Mus", v.style(ui.Style { color: .Some(c(lk.p.bg)), font }))
-                }
-                v.text("tail", "ic", v.style(ui.Style { color: .Some(c(lk.p.ink)), font }))
-            }
-            v.spacer("gap", .Fill, .Fixed(1.0))
-            v.text("action", "Open", v.style(ui.Style { color: .Some(c(lk.p.pop)), font: ui.Font.sized(16.0, FONT) }))
-            raised("return", "↵", 32.0, 32.0, Cap.Main, lk, mut v)
-        }
-    }
-}
-
-fn welcome_rail(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
-    let t = if s.reduced { ONE_KEY_END } else { s.start.setup.elapsed }
-    let press = std.f32.round(7.0 * (glide(part(t, 0.0, 0.08)) - glide(part(t, 0.16, 0.36))))
-    let stretch = glide(part(t, 0.45, 1.05))
-    let slide = glide(part(t, 1.51, 1.65))
-    let width = 164.0 + std.f32.round((l.wide - 164.0) * stretch)
-    let side = 200.0 - std.f32.round((200.0 - INTRO_BUG) * stretch)
-    let left = std.f32.round((l.wide - side) * 0.5 * (1.0 - stretch) + 20.0 * stretch)
-    let typing = t >= 1.05
-    let fill = if typing { lk.mix(lk.p.ink, 0.04) } else { blend(lk.p.accent, lk.p.selection, glide(part(stretch, 0.0, 0.5))) }
-    let face = v.style(ui.Style { bg: .Some(c(fill)), border: .Some(c(if typing { lk.p.divider } else { lk.p.accent })), border_w: 1.5, radius: 9.0 })
-    v.col("welcome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { bottom: 128.0 } }) { mut v =>
-        v.stack("stage", ui.Box { w: .Fixed(l.wide), h: .Fixed(308.0) }) { mut v =>
-            v.decorative()
-            if !typing {
-                v.col("base", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 175.0 } }) { mut v =>
-                    v.rect("shadow", ui.Box { w: .Fixed(width), h: .Fixed(70.0), style: v.style(ui.Style { bg: .Some(lk.tint(lk.p.accent, 0.55)), radius: 9.0 }) })
-                }
-            }
-            v.col("key", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { top: 168.0 + press }, gap: 9.0 + std.f32.round(12.0 * (1.0 - slide)) }) { mut v =>
-                v.row("bar", ui.Box { w: .Fixed(width), h: .Fixed(70.0), style: face, align: .Center, pad: ui.Insets.xy(22.0, 0.0) }) { mut v =>
-                    if typing {
-                        let font = ui.Font.sized(26.0, FONT)
-                        v.text("query", intro_query(t), v.style(ui.Style { color: .Some(c(lk.p.ink)), font }))
-                        v.rect("caret", ui.Box { w: .Fixed(2.0), h: .Fixed(34.0), style: v.style(ui.Style { bg: .Some(c(ACCENT)) }) })
-                        if slide == 1.0 { v.text("completion", "ic", v.style(ui.Style { color: .Some(c(lk.p.muted)), font })) }
-                    } else {
-                        let slash = v.style(ui.Style { color: .Some(c(lk.p.accent)), font: ui.Font.sized(24.0, FONT) })
-                        if stretch > 0.2 { v.text("left", "//", slash) }
-                        start_say("title", "Muỗi", 32.0, c(if stretch < 0.2 { lk.p.bg } else { lk.p.ink }), mut v)
-                        if stretch > 0.2 { v.text("right", "//", slash) }
-                    }
-                }
-                if slide > 0.0 { intro_result(s, slide, lk, mut v) }
-            }
-            if !s.start.setup.body.is_none() {
-                v.col("mascot", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: 168.0 + press - std.f32.round(side * 0.84) } }) { mut v =>
-                    v.image("sticker", ui.Size { w: side, h: side }, s.start.setup.body)
-                }
-            }
-        }
-    }
-}
-
-test "One Key types at 140 ms intervals before the rail arrives" {
-    assert intro_query(1.04) == ""
-    assert intro_query(1.05) == "m" && intro_query(1.18) == "m"
-    assert intro_query(1.19) == "mu" && intro_query(1.32) == "mu"
-    assert intro_query(1.33) == "mus" && intro_query(ONE_KEY_END) == "mus"
-}
 
 fn setup_arrow(id: u64, next: bool, lk: Look, mut v: ui.View<Msg>) {
     v.row(if next { "next" } else { "prev" }, ui.Box { w: .Fixed(34.0), h: .Fill, align: .Center, justify: .Center }) { mut v =>
         v.on_click(.Start(.Adjust(id, next)))
-        button("cap", if next { "›" } else { "‹" }, Cap.Plain, lk, mut v)
+        v.text("cap", if next { "›" } else { "‹" }, setup_type(lk.p.ink, 28.0, mut v))
     }
 }
 
-fn setup_sticker(s: State, side: f32, mut v: ui.View<Msg>) {
-    if s.start.setup.body.is_none() { return }
-    v.col("mascot", ui.Box { w: .Fixed(side), h: .Fixed(side + 12.0), pad: ui.Insets { top: 12.0 } }) { mut v =>
-        v.decorative()
-        v.image("body", ui.Size { w: side, h: side }, s.start.setup.body)
-    }
-}
-
-fn sample_rows(s: State, n: u64, text: ui.StyleId, lk: Look, mut v: ui.View<Msg>) {
-    let side = app_side(s)
+fn sample_rows(s: State, n: u64, text: ui.StyleId, lk: Look, mut v: ui.View<Msg>, baseline: bool = false, row: f32 = 48.0) {
+    let side = if s.start.step == StartStep.Suggestions || baseline && setup_item(s) == ICON_SIZE { ICON_POINTS[1] } else { app_side(s) }
+    let offset: u64 = if baseline && setup_baseline_icons(s) { 2 } else { 0 }
     for i in 0..n {
-        v.stack("app$i", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if i == 0 { row_ground("ground", .Fill, .Fill, row_corner(30.0), false, lk, mut v) }
-            v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
-                if i < s.start.setup.sample.len() && !s.start.setup.sample[i].is_none() {
-                    v.image("icon", ui.Size { w: side, h: side }, s.start.setup.sample[i])
-                }
+        v.stack("app$i", ui.Box { w: .Fill, h: .Fixed(row) }) { mut v =>
+            if i == 0 { row_ground("ground", .Fill, .Fill, 8.0, false, lk, mut v) }
+            v.row("in", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
+                let at = i + offset
+                let image = if at < s.start.setup.sample.len() { s.start.setup.sample[at] } else { ui.ImageId.none() }
+                setup_image("icon", image, side, mut v)
                 v.text("name", if i == 0 { "Music" } else { "Notes" }, text)
             }
         }
     }
 }
 
-const SAMPLE_H: f32 = 152.0
+fn setup_sample_h(l: StartLay) -> f32 { if l.roomy { 234.0 } else { 152.0 } }
 
-/// The top of the launcher with its real measures, as the place and the size of the mascot are what it shows.
-fn place_sample(s: State, l: StartLay, bg: u32, text: ui.StyleId, lk: Look, mut v: ui.View<Msg>) {
-    let m = mask_place(s.taste)
-    let place = s.taste.mascot_place
-    let (left, up): (f32, f32) = (WING, if place == AT_CORNER { -m.y } else { 0.0 })
-    let w = std.num.min<f32>(l.wide - 2.0 * left, 380.0)
-    let (bar, top) = (bar_line(s.taste), sample_top(s.taste))
-    let row = list_row_h(s)
-    let n = std.num.min<u64>(2, rows_in(row, SAMPLE_H - up - bar - 17.0))
-    let h = bar + 17.0 + n.to_f32() * row
-    let words = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.sized(text_pt(s) + 2.0, FONT) })
-    let frame = v.style(ui.Style { bg: .Some(c(bg)), border: .Some(lk.tint(lk.p.ink, 0.2)), border_w: 1.0, radius: CORNER })
-    let drawn = !s.start.setup.mark.is_none() && s.start.setup.marked is .Some(cut) && cut.place == place
-    v.stack("panel", ui.Box { w: .Fixed(w + 2.0 * left), h: .Fixed(h + up) }) { mut v =>
-        v.col("at", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top: up } }) { mut v =>
-            v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame, pad: ui.Insets { left: PAD, right: PAD, top, bottom: 8.0 } }) { mut v =>
-                v.row("query", ui.Box { w: .Fill, h: .Fixed(bar - top), align: .Center, gap: 10.0 }) { mut v =>
-                    v.spacer("mark", .Fixed(sample_mark(s.taste)), .Fixed(1.0))
-                    v.text("prompt", "Search", words)
-                }
-                hairline(lk, mut v, "divider")
-                v.spacer("air", .Fill, .Fixed(8.0))
-                sample_rows(s, n, text, lk, mut v)
-            }
+fn setup_panel_w(t: Taste, room: f32) -> f32 {
+    let w: f32 = if t.window == CUSTOM_WINDOW && panel_points(t.custom.w, t.custom.h) {
+        t.custom.w.to_f32() * 2.0 / 3.0
+    } else if t.window == 0 { 390.0 } else if t.window == 2 { 574.0 } else { 480.0 }
+    std.num.max<f32>(1.0, std.num.min<f32>(w, room - 24.0))
+}
+
+/// The two soft tints fall outside the panel. There is no line around glass.
+fn setup_halo(at: ui.Rect, ink: u32, mut v: ui.View<Msg>) {
+    for (name, blur, spread, alpha) in [("outer", 9.0f32, 1.0f32, 0.25f32), ("inner", 4.0, 0.0, 0.12)] {
+        for i in 0..4u64 {
+            let r = spread + blur * (1.0 - i.to_f32() / 4.0)
+            let rect = ui.Rect { x: at.x - r, y: at.y - r, w: at.w + 2.0 * r, h: at.h + 2.0 * r }
+            block("$name$i", rect, ui.Color.from_rgb(ink, alpha * (i + 1).to_f32() / 10.0), 12.0 + r, mut v)
         }
-        if drawn { placed("mask", left + m.x, up + m.y, mut v) { mut v => v.image("m", ui.Size { w: m.w, h: m.h }, s.start.setup.mark) } }
+    }
+}
+
+fn place_sample(s: State, at: ui.Rect, baseline: bool, pair: bool, lk: Look, mut v: ui.View<Msg>) {
+    let id = setup_item(s)
+    let own = lk
+    if baseline {
+        own.p = setup_base_paint(s)
+        own.mid = own.p.bg
+        own.low = own.p.bg
+        own.blood = own.p.selection
+    }
+    let p = own.p
+    let glass = if baseline && id == BACKGROUND { s.solid_for == SolidFor.Nothing } else { wants_glass(s) }
+    let glow = glass && s.taste.glow && !(baseline && id == GLASS_GLOW)
+    if glow { setup_halo(at, p.accent, mut v) }
+    let bg = if glass { ui.Color.from_rgb(p.bg, 0.78) } else { c(p.bg) }
+    let style = v.style(ui.Style { bg: .Some(bg), radius: 12.0, shadow_blur: if glow { 0.0 } else { 20.0 }, shadow_dy: 5.0, shadow_alpha: if glow { 0.0 } else { 0.2 } })
+    let text = setup_type(p.ink, text_pt(s), mut v)
+    let compact = id == STYLE && s.taste.compact
+    let short = at.h < (if compact { 128.0 } else { 176.0 })
+    let top: f32 = if short { 0.0 } else { 14.0 }
+    let row: f32 = if short { 42.0 } else { 48.0 }
+    let panel = ui.Insets { left: at.x, top: at.y }
+    v.col(if baseline { "base" } else { "panel" }, ui.Box { w: .Fill, h: .Fill, pad: panel }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style, pad: ui.Insets { left: 12.0, right: 12.0, top } }) { mut v =>
+            v.row("query", ui.Box { w: .Fill, h: .Fixed(if short { 52.0 } else { 56.0 }), align: .Center, gap: 8.0, pad: ui.Insets { left: ROW_LEFT } }) { mut v =>
+                if !hides_logo(s) {
+                    let side = mask_place(s.taste).w
+                    let scale = s.start.setup.mark_scale
+                    let mark = if p.light != lk.p.light { s.start.setup.body }
+                        else if s.start.setup.marked == .Some(mark_cut(s.taste, p.light, scale)) { s.start.setup.mark }
+                        else { ui.ImageId.none() }
+                    setup_image("mark", mark, side, mut v)
+                }
+                if id == SEARCH_TABS {
+                    v.row("prompt", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
+                        v.text("typed", "mus", text)
+                        v.rect("cursor", ui.Box { w: .Fixed(2.0), h: .Fixed(text_pt(s) + 4.0), style: lk.stamp })
+                        v.text("rest", "ic", setup_type(p.muted, text_pt(s), mut v))
+                    }
+                    sample_tabs(s, sample_bar_w(s, true, own, mut v) <= at.w, own, mut v)
+                } else if pair {
+                    let label = if id == APPEARANCE { if p.light { "Light" } else { "Dark" } }
+                        else if baseline { taste_text(Taste {}, id) } else { taste_text(s.taste, id) }
+                    v.text("caption", cased(label), setup_type(p.ink, 14.0, mut v))
+                } else { v.text("prompt", "Search", text) }
+            }
+            if !short { v.spacer("air", .Fill, .Fixed(2.0)) }
+            sample_rows(s, if compact { 1 } else { 2 }, text, own, mut v, baseline, row)
+        }
     }
 }
 
 fn setup_sample(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
-    let id = SETUP_ITEMS[s.start.setup.row]
-    let compact = s.taste.compact && id == STYLE
-    let size = requested_size(worn_look(s.taste))
-    let margin: f32 = if id == GLASS_GLOW { 6.0 } else { 0.0 }
-    let w = std.num.min<f32>(l.wide - 104.0 - 2.0 * margin, 138.0 + size.w.to_f32() * 0.255)
-    let side = app_side(s)
-    // The search bar takes 51 points of it. Two rows with their icons need the rest.
-    let h: f32 = if compact { 54.0 } else { std.num.min<f32>(150.0 - 2.0 * margin, std.num.max<f32>(66.0 + size.h.to_f32() * 0.115, 51.0 + 2.0 * (side + 4.0))) }
-    let text = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(text_pt(s), FONT) })
-    // The setup window is opaque. Sample glass over the same middle grey as the panel.
-    let pane = pane_of(s.liquid)
-    let glass = wants_glass(s) || (id == GLASS_GLOW && s.solid_for == SolidFor.Nothing)
-    let bg = if glass { pane.mid(lk.p, glass_tint(lk.p, pane.list)) } else { lk.p.bg }
-    let glow = margin > 0.0 && glass && s.taste.glow
-    let frame = v.style(ui.Style { bg: .Some(c(bg)), radius: CORNER })
-    v.row("sample", ui.Box { w: .Fill, h: .Fixed(SAMPLE_H), justify: .Center, align: .Center }) { mut v =>
+    let id = setup_item(s)
+    let pair = if id == APPEARANCE { setup_base_paint(s).light != lk.p.light }
+        else if id == BACKGROUND { s.taste.solid && s.solid_for == SolidFor.Nothing }
+        else if id == GLASS_GLOW { wants_glass(s) && s.taste.glow }
+        else { setup_baseline_icons(s) }
+    let compact = id == STYLE && s.taste.compact
+    let h = setup_sample_h(l)
+    let w = if pair { std.num.clamp<f32>(std.f32.floor((l.wide - 48.0) / 2.0), 1.0, 314.0) } else { setup_panel_w(s.taste, l.wide) }
+    // A narrow launcher of the user still shows the word and the keys of this step whole.
+    if id == SEARCH_TABS { w = std.num.max<f32>(w, std.num.min<f32>(sample_bar_w(s, true, lk, mut v), l.wide - 24.0)) }
+    let height: f32 = if h == 234.0 { if compact { 128.0 } else { 176.0 } } else if compact { 94.0 } else { 136.0 }
+    let mid = std.f32.floor(l.wide / 2.0)
+    let top = std.f32.floor((h - height) / 2.0)
+    let style = v.style(ui.Style { radius: 14.0, clip_children: true })
+    v.stack("sample", ui.Box { w: .Fill, h: .Fixed(h), style }) { mut v =>
         v.decorative()
-        if id == MASCOT_PLACE { place_sample(s, l, bg, text, lk, mut v); return }
-        setup_sticker(s, LOOK_BUG, mut v)
-        v.stack("panel", ui.Box { w: .Fixed(w + 2.0 * margin), h: .Fixed(h + 2.0 * margin), align: .Center, justify: .Center }) { mut v =>
-            if glow { sample_glow(lk.p, w + 2.0 * margin, h + 2.0 * margin, margin, mut v) }
-            v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style: frame, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
-                v.row("query", ui.Box { w: .Fill, h: .Fixed(34.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                    v.rect("caret", ui.Box { w: .Fixed(2.0), h: .Fixed(text_pt(s) + 4.0), style: lk.stamp })
-                    v.text("prompt", "Search", text)
-                }
-                if compact { return }
-                hairline(lk, mut v, "divider")
-                sample_rows(s, 2, text, lk, mut v)
-            }
-        }
+        setup_wall(l.wide, h, lk.p.light, mut v)
+        if pair { place_sample(s, ui.Rect { x: mid - 8.0 - w, y: top, w, h: height }, true, pair, lk, mut v) }
+        let x = if pair { mid + 8.0 } else { std.f32.floor((l.wide - w) / 2.0) }
+        // Seed only the next screen. An adjustment never replays the entrance.
+        let run = s.start.setup.scroll.run
+        let spring = ui.motion.Spring { duration: if pair { 0.19 } else { 0.33 }, bounce: 0.0 }
+        let token = ui.motion.Token { enter: spring, exit: spring }
+        let _ = v.spring("slide${run + 1}", 1.0, token)
+        let left = if s.reduced { 0.0 } else { v.spring("slide$run", 0.0, token) }
+        let dx = if pair { std.f32.round(-6.0 * left) } else { 0.0 }
+        let dy = if pair { 0.0 } else { std.f32.round(4.0 * left) }
+        place_sample(s, ui.Rect { x: x + dx, y: top + dy, w, h: height }, false, pair, lk, mut v)
     }
 }
 
-/// The two choices of the mascot. ↑ and ↓ go from one to the other.
-fn mascot_rows(s: State, lk: Look, mut v: ui.View<Msg>) {
+/// The two choices of the logo. ↑ and ↓ go from one to the other.
+fn logo_rows(s: State, lk: Look, mut v: ui.View<Msg>) {
     v.col("pair", ui.Box { w: .Fill, h: .Fixed(92.0), gap: 4.0 }) { mut v =>
-        for i in 0..MASCOT_ITEMS.len() {
-            let id = MASCOT_ITEMS[i]
+        for i in 0..LOGO_ITEMS.len() {
+            let id = LOGO_ITEMS[i]
             let on = setup_item(s) == id
-            v.stack("p$i", ui.Box { w: .Fill, h: .Fixed(44.0) }) { mut v =>
+            v.stack("p$i", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, justify: .Center }) { mut v =>
                 v.on_click(.Start(.Pick(i)))
                 v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "${taste_label(id)}, ${setup_value(s.taste, id)}")
-                if on { row_ground("ground", .Fill, .Fill, ROW_CORNER, false, lk, mut v) }
+                if on { row_ground("ground", .Fill, .Fixed(46.0), ROW_CORNER, false, lk, mut v) }
                 v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 12.0, right: 6.0 } }) { mut v =>
                     v.text_box("name", if i == 0 { "Place" } else { "Size" }, .Fixed(60.0), .Hug, if on { lk.text } else { lk.muted })
                     setup_arrow(id, false, lk, mut v)
-                    v.spacer("left", .Fill, .Fixed(1.0))
-                    v.text("choice", cased(setup_value(s.taste, id)), lk.text)
-                    v.spacer("right", .Fill, .Fixed(1.0))
+                    v.row("value", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("choice", cased(setup_value(s.taste, id)), lk.text)
+                    }
                     setup_arrow(id, true, lk, mut v)
                 }
             }
@@ -261,20 +328,21 @@ fn mascot_rows(s: State, lk: Look, mut v: ui.View<Msg>) {
     }
 }
 
+fn setup_controls_h(s: State) -> f32 { if SETUP_ITEMS[s.start.setup.row] == LOGO_PLACE { 124.0 } else { 80.0 } }
+
 fn setup_rows(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
     let row = s.start.setup.row
     let id = SETUP_ITEMS[row]
-    let pair = id == MASCOT_PLACE
-    v.col("controls", ui.Box { w: .Fixed(l.wide), h: .Fixed(if pair { 124.0 } else { 80.0 }), gap: 8.0 }) { mut v =>
-        if pair { mascot_rows(s, lk, mut v) } else {
-            v.stack("r$row", ui.Box { w: .Fill, h: .Fixed(48.0) }) { mut v =>
+    v.col("controls", ui.Box { w: .Fixed(l.wide), h: .Fixed(setup_controls_h(s)), gap: 8.0 }) { mut v =>
+        if id == LOGO_PLACE { logo_rows(s, lk, mut v) } else {
+            v.stack("r$row", ui.Box { w: .Fill, h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v =>
                 v.on_click(.Start(.Pick(row)))
-                v.describe(ui.SELECTED, taste_label(id))
-                row_ground("ground", .Fill, .Fill, ROW_CORNER, false, lk, mut v)
+                v.describe(ui.SELECTED, "${taste_label(id)}, ${setup_value(s.taste, id)}")
+                row_ground("ground", .Fill, .Fixed(46.0), ROW_CORNER, false, lk, mut v)
                 v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
                     setup_arrow(id, false, lk, mut v)
                     v.spacer("left", .Fill, .Fixed(1.0))
-                    setup_control(s, id, s.start.setup.heads, lk, mut v)
+                    if id == TEXT { setup_control(s, id, [], lk, mut v) }
                     v.text("choice", cased(setup_value(s.taste, id)), lk.text)
                     v.spacer("right", .Fill, .Fixed(1.0))
                     setup_arrow(id, true, lk, mut v)
@@ -287,6 +355,32 @@ fn setup_rows(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
                 v.rect("step$i", ui.Box { w: .Fill, h: .Fixed(3.0), style: if i <= row { lk.stamp } else { dim } })
             }
             v.text("count", "${row + 1} / ${SETUP_ITEMS.len()}", lk.muted)
+        }
+    }
+}
+
+test "setup loads both logo rows and notification pictures at the window scale" {
+    provide { Mac, std.sys.Host, ui.WindowHost } {
+        for (backing, scale) in [(ui.BackingScale.Scale1x, 1.0f32), (ui.BackingScale.Retina2x, 2.0)] {
+            let r = ui.app.Runner.open_headless<Win, Msg>(backing)
+            defer r.close()
+            let s = new_start([])
+            s.start.frame = ui.Rect { x: 0.0, y: 0.0, w: 481.0, h: 440.0 }
+            guide_look(mut s, 4)
+            assert r.next(mut s, shell, draw, on)
+            if !r.is_open(Win.Start) { continue }
+            let p = paint(s)
+            for id in LOGO_ITEMS {
+                if id == LOGO_SIZE { send_start(mut s, [.Down, .Adjust(LOGO_SIZE, true)]) }
+                let _ = run_setup(mut s, mut r, 1)
+                assert s.start.setup.marked == .Some(mark_cut(s.taste, p.light, scale))
+                assert s.start.setup.mark_scale == scale && !s.start.setup.mark.is_none()
+            }
+            let _ = run_setup(mut s, mut r, 2)
+            assert s.start.setup.body.is_none() && s.start.setup.preview_key.is_none()
+            start_to(mut s, StartStep.Notify)
+            let _ = run_setup(mut s, mut r, 3)
+            assert s.start.setup.told_look == .Some((p, scale)) && !load_told(mut s, mut r)
         }
     }
 }

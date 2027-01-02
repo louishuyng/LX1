@@ -1,0 +1,111 @@
+/// Run beside the leave proof in a temporary copy, never in the shipped app.
+namespace lx1
+
+extern service RestHeap {
+    fn statistics(zone: u64, @ptr mut out: [u64]) = "malloc_zone_statistics"
+}
+
+fn heap_in_use() -> i64 needs { RestHeap } {
+    // Darwin malloc_statistics_t: block count and padding, live bytes, high water, reserved.
+    let stats = [0u64, 0, 0, 0]
+    RestHeap.statistics(0, mut stats)
+    assert stats[1] > 0
+    stats[1].to_i64()
+}
+
+fn rest_open(mut s: State, name: str, view: View) {
+    let cmds = ui.Cmds.new<Msg>()
+    if name == "start" { begin_start(mut s) }
+    else if name == "calculator" { on(mut s, .Query("22+33"), mut cmds); assert s.rows.any(|r| r.target == Target.Sum) }
+    else if name == "google" { on(mut s, .Query("sample search"), mut cmds); assert offers_google(s) }
+    else if name == "force-quit" { on(mut s, .Force, mut cmds); assert s.menu.open }
+    else if view == View.Improve { open_view(mut s, view) }
+    else { on(mut s, .Go(view), mut cmds) }
+    if view == View.Store { on(mut s, .Shop(.Seen(1080.0, 740.0, true)), mut cmds) }
+    if view == View.Settings { assert s.settings.open } else if view == View.Store { assert lx1.extensions.in_shop(s.shop) && s.shop.found.list.len() > 0 } else { assert s.view == view }
+}
+
+fn rest_frame(s: State, name: str) needs { ui.WindowHost } {
+    let sh = ui.Window.headless(.Dark)
+    if name == "start" {
+        let w = ui.Scene.open<Msg>(1024, 1440.0, 900.0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_start)
+    } else if s.settings.open {
+        let w = ui.Scene.open<Msg>(2048, s.settings.w, s.settings.h)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+    } else if s.shop.open {
+        let w = ui.Scene.open<Msg>(2048, s.shop.w, s.shop.h)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+    } else {
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    }
+}
+
+/// `times`: CPU of this thread, so that what runs beside it on the Mac does not count. `walls`: the same by the wall clock.
+fn rest_case(name: str, view: View) needs { RestHeap, WorkHost, ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    let payload = "missing missing"
+    let times: Vec<u64> = []
+    let walls: Vec<u64> = []
+    let opened: Vec<i64> = []
+    let left: Vec<i64> = []
+    for round in 0..23 {
+        let a = LeaveApp { s: test_state(["Sample"]) }
+        a.s.ai.account = lx1.ai.Account.In("you@example.com")
+        a.s.apps[0].running = true
+        a.s.apps[0].used = a.s.uses.now
+        if name == "force-quit" { a.s.rows = [listed(0, [])] }
+        // The catalogue stays when its window closes. What the window makes of it goes.
+        if view == View.Store { a.s.store.list = [lx1.extensions.test_offer("ports", "1.0")]; a.s.store.list[0].readme = "# Ports\nWhat listens on this Mac." }
+        a.s.shown = true
+        let before = heap_in_use()
+        let (start, mark) = (std.sys.Clock.now(), work_mark())
+        rest_open(mut a.s, name, view)
+        rest_frame(a.s, name)
+        let (elapsed, wall) = (work_mark() - mark, std.sys.Clock.now() - start)
+        if view == View.Settings { a.s.settings.found = find_settings(a.s, "vim") }
+        else if view != View.Open && view != View.Store { a.fill() }
+        let during = heap_in_use() - before
+        let owned = if owned_in(a.s, view) is .Some((bytes, _)) { bytes } else { 0 }
+        if name == "start" { skip_start(mut a.s) }
+        if view == View.Settings { close_settings(mut a.s) }
+        if view == View.Store { close_store(mut a.s) }
+        a.s.shown = false
+        rest_panel(mut a.s)
+        a.s.loose = []
+        let after = heap_in_use() - before
+        let kept = held_in(a.s, view)
+        // Bytes only for a feature that has moved. The leave proof counts items or ids elsewhere.
+        if owned_in(a.s, view) is .Some((stays, _)) { payload = "$owned $stays" } else if name == "calculator" { payload = "0 0" }
+        if kept != 0 || a.s.chat.turns.len() != 0 || a.s.settings.found.len() != 0 {
+            std.sys.Stdio.eprintln("$name: retained state after leaving, limit 0")
+            assert false
+        }
+        if round < 3 { continue }
+        times.push(elapsed)
+        walls.push(wall)
+        opened.push(during)
+        left.push(after)
+    }
+    times.sort()
+    walls.sort()
+    opened.sort()
+    left.sort()
+    let p = (95 * times.len() - 1) / 100
+    std.sys.Stdio.eprintln("rest-case $name ${opened[p]} ${left[p]} ${times[p]} $payload")
+    std.sys.Stdio.eprintln("rest-wall $name ${walls[p]}")
+}
+
+test "feature rest limits" {
+    provide { RestHeap, WorkHost, ui.WindowHost, std.sys.Host } {
+        for feature in all_features() {
+            let view = if feature == Feature.Files { View.Files } else { feature_view(feature) ?? View.Open }
+            rest_case(feature_id(feature), view)
+        }
+        rest_case("settings", View.Settings)
+        rest_case("start", View.Open)
+        rest_case("update", View.News)
+        rest_case("store", View.Store)
+        rest_case("import", View.Import)
+    }
+}

@@ -1,0 +1,556 @@
+/// The store window as it is used: every state and size, by key and by click, and with a long list.
+namespace lx1
+
+const SHOP_STATES: Vec<str> = ["get", "update", "changed", "installed", "own", "busy", "stopped", "needs", "broken", "bare", "filters", "sifted", "none", "both", "loading", "failed", "empty", "last"]
+const SHOP_SIZES: [(f32, f32); 4] = [(1080.0, 740.0), (900.0, 600.0), (700.0, 560.0), (560.0, 440.0)]
+
+/// Two offers with all that an offer can say, as the user gets to the state called `name`.
+fn shop_state(name: str, w: f32, h: f32) -> State {
+    let s = store_state()
+    s.update.version = "1.6"
+    for i in 0..2u64 {
+        s.store.list[i].about = "Shows an invented list that is long enough to need more than one line beside its picture."
+        s.store.list[i].features = ["Find a word in the list.", "Copy a line, or all of them at once, to paste them in any app.", "Keep what you pinned."]
+        s.store.list[i].shots = [lx1.extensions.LIST_LINE.clone(), "{\"show\":\"page\",\"title\":\"result\",\"text\":\"# Done\\nAll is well.\",\"facts\":[{\"name\":\"lines\",\"value\":\"12\"}]}", "{\"show\":\"canvas\",\"title\":\"later\"}"]
+        s.store.list[i].readme = std.text.repeat("# Words\nA line of a README with `code` in it.\n\n- one\n- two\n", 8)
+        s.store.list[i].news = "Lists are faster."
+        s.store.list[i].words = ["sample"]
+    }
+    s.store.list[1].title = "Pull requests"
+    s.store.list[1].uses = ["network", "programs"]
+    match name {
+        "loading" | "failed" | "empty" => s.store.list = []
+        "changed" => {}
+        "installed" => { s.store.list[1].version = "1.0" }
+        "own" => { s.ext.owned = [] }
+        "stopped" => s.store.list[1].stopped = "it sent more than it said"
+        "needs" => s.store.list[1].from = "9.0"
+        "broken" => { s.store.list[1].version = "1.0"; s.ext.list[0].wrong = "it has no lx1.json" }
+        "bare" => { s.store.list[0].features = []; s.store.list[0].shots = []; s.store.list[0].readme = ""; s.store.list[0].news = "" }
+        _ => {}
+    }
+    open_store(mut s)
+    s.reduced = true
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Shop(.Seen(w, h, true)), mut cmds)
+    s.store.wants = false
+    if name != "get" && name != "bare" { on(mut s, .Shop(.Row(1)), mut cmds); s.shop.deep = false }
+    match name {
+        "changed" => s.store.sure = "pulls"
+        "busy" => { s.store.busy = "pulls"; s.store.part = 0.4 }
+        "filters" => on(mut s, .Shop(.Filters), mut cmds)
+        "sifted" => { on(mut s, .Shop(.Tick(0)), mut cmds); on(mut s, .Shop(.Filters), mut cmds) }
+        "none" => on(mut s, .Query("zxqv"), mut cmds)
+        "both" => { on(mut s, .Query("zxqv"), mut cmds); on(mut s, .Shop(.Tick(0)), mut cmds); on(mut s, .Shop(.Filters), mut cmds) }
+        "loading" => s.store.looks = true
+        "failed" | "last" => s.store.wrong = "GitHub gave no answer"
+        _ => {}
+    }
+    let _ = move cmds
+    s
+}
+
+fn shop_trace(s: State) -> str { "${s.shop.open} ${s.shop.query} ${s.shop.at} ${s.shop.sel} ${s.shop.ticks} ${s.shop.tick} ${s.shop.deep} ${s.shop.shot} ${lx1.extensions.sieve_text(s.shop.sieve)} ${s.menu.open} ${s.store.asks.len()} ${s.store.wants} ${s.store.busy} ${s.store.sure} ${s.note} ${s.wanted} ${s.launch} ${s.job is .None} ${in_settings(s)}" }
+
+fn shop_hint_at(w: ui.Scene<Msg>, i: u64) -> Option<ui.Rect> { w.rect_of(ui.key("root").child("main").child("foot").child("hints").child("h$i")) }
+
+fn shop_scene(s: State, mut sh: ui.Window) -> ui.Scene<Msg> needs { ui.WindowHost } {
+    let w = ui.Scene.open<Msg>(2048, s.shop.w, s.shop.h)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+    w
+}
+
+fn click_shop(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) needs { ui.WindowHost } {
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 9 }, mut w, mut s, draw_shop, sent_on) }
+}
+
+test "in every state and size of the store, a click on each hint does what its key does, and something" {
+    let wrong: Vec<str> = []
+    provide { ui.WindowHost } {
+        for name in SHOP_STATES {
+            for (wide, tall) in SHOP_SIZES {
+                for deep in [false, true] {
+                    let i: u64 = 0
+                    loop {
+                        let s = shop_state(name, wide, tall)
+                        if deep && lx1.extensions.shop_split(s.shop, s.taste) { break }
+                        s.shop.deep = deep
+                        let sh = ui.Window.headless(.Dark)
+                        defer sh.close()
+                        let w = shop_scene(s, mut sh)
+                        let .Some(r) = shop_hint_at(w, i) else { if i == 0 { wrong.push("$name $wide has no hints") }; break }
+                        let n: u64 = 0
+                        while shop_hint_at(w, n) is .Some(_) { n += 1 }
+                        let all = std.text.split(shop_hints(s), " · ")
+                        let (key, words) = hint_parts(all[all.len() - n + i])
+                        let (was, by_key) = (shop_trace(s), shop_state(name, wide, tall))
+                        by_key.shop.deep = deep
+                        let .Some(msg) = press_in_shop(by_key, key) else { wrong.push("$name $wide: $key $words does nothing"); i += 1; continue }
+                        on(mut by_key, move msg, mut ui.Cmds.new<Msg>())
+                        click_shop(mut sh, mut w, mut s, r.x + r.w / 2.0, r.y + r.h / 2.0)
+                        if shop_trace(s) != shop_trace(by_key) || shop_trace(s) == was { wrong.push("$name $wide $deep: $key $words: ${shop_trace(s)} but ${shop_trace(by_key)}") }
+                        i += 1
+                    }
+                }
+            }
+        }
+    }
+    for w in wrong { dbg(w.clone()) }
+    assert wrong.len() == 0
+}
+
+test "the smallest window of the store still shows the key that answers and the way out" {
+    provide { ui.WindowHost } {
+        for name in SHOP_STATES {
+            for deep in [false, true] {
+                let s = shop_state(name, 560.0, 440.0)
+                s.shop.deep = deep
+                let sh = ui.Window.headless(.Dark)
+                defer sh.close()
+                let w = shop_scene(s, mut sh)
+                let n: u64 = 0
+                while shop_hint_at(w, n) is .Some(_) { n += 1 }
+                let all = std.text.split(shop_hints(s), " · ")
+                for i in 0..all.len() - n { if all[i].starts_with("↵") || all[i].starts_with("esc") { dbg("$name: ${all[i]}"); assert false } }
+            }
+        }
+    }
+}
+
+test "while the store has nothing to tell, its words push out no key" {
+    provide { ui.WindowHost } {
+        for (name, wide, deep, keys) in [("get", 560.0f32, false, 4u64), ("get", 600.0, true, 4), ("get", 1080.0, false, 5)] {
+            let s = shop_state(name, wide, 700.0)
+            s.shop.deep = deep
+            let sh = ui.Window.headless(.Dark)
+            defer sh.close()
+            let w = shop_scene(s, mut sh)
+            assert shop_label(s) == lx1.extensions.SHOP_IDLE && shop_hint_at(w, keys - 1) is .Some(_)
+        }
+    }
+}
+
+test "a picture of the store is drawn from the line of a program" {
+    let .Some(.List { items, .. }) = lx1.extensions.shot_screen(lx1.extensions.LIST_LINE) else { assert false; return }
+    assert items.len() == 2 && items[0].title == "Keep the drop" && items[0].note == "an"
+    assert items[1].title == "Read twice" && items[1].tag == "ready"
+    let .Some(.Page { text, facts, .. }) = lx1.extensions.shot_screen("{\"show\":\"page\",\"title\":\"62 wpm\",\"text\":\"Your best yet.\",\"facts\":[{\"name\":\"exact\",\"value\":\"98 %\"}]}") else { assert false; return }
+    assert facts.len() == 1 && facts[0].name == "exact" && facts[0].value == "98 %" && text == "Your best yet."
+}
+
+test "the page says what it runs and uses before it is installed" {
+    let s = shop_state("bare", 900.0, 600.0)
+    let side = lx1.extensions.side_told(s.shop, s.store, s.ext, s.store.list[0], 240)
+    assert side.any(|line| std.text.contains(line.text, "It runs as you, as any program you start"))
+    assert lx1.extensions.command_text(["/usr/bin/ruby", "a.rb"]) == "ruby a.rb" && lx1.extensions.uses_text([]) == "nothing" && lx1.extensions.uses_text(["network", "files"]) == "network, files"
+}
+
+test "a README reads well in the store: no name again, no HTML of keys, and a table as a list" {
+    let o = lx1.extensions.test_offer("blood-rush", "1.0")
+    o.readme = "# Blood Rush\n\nPress <kbd>Tab</kbd> for new words.\n\n| Key | What it does |\n|---|---|\n| <kbd>esc</kbd> | Back |\n"
+    assert std.text.trim(lx1.extensions.readme_told(o)) == "Press Tab for new words.\n\n- esc: Back"
+    o.readme = ""
+    assert lx1.extensions.readme_told(o) == "" && lx1.extensions.pack_size(0) == "1 KB" && lx1.extensions.pack_size(24_100) == "24 KB" && lx1.extensions.pack_size(1_250_000).ends_with(" MB")
+}
+
+test "the pictures of the store load one in a turn, and close with its window" {
+    provide { Mac, Board, std.sys.Host, ui.WindowHost } {
+        let s = store_state()
+        for i in 0..2u64 { s.store.list[i].id = ["blood-rush", "homebrew"][i].clone(); s.store.list[i].version = "1.0" }
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        open_store(mut s)
+        for _ in 0..16 {
+            let _ = run_shop(mut s, mut r)
+            let was = s.shop.art.pics.len()
+            let _ = r.next(mut s, shell, draw, on)
+            assert s.shop.art.pics.len() <= was + 1
+        }
+        assert r.is_open(Win.Store) && s.shop.art.pics.len() == 2 && s.shop.art.pics.all(|p| !p.1.is_none()) && s.shop.art.marks.len() > 0 && !s.shop.art.head.image.is_none()
+        let kept = s.loose.len()
+        s.shop.pan.at = 36.0
+        s.shop.horizontal = .Some(true)
+        on(mut s, .Shop(.Close), mut ui.Cmds.new<Msg>())
+        assert s.shop.pan.at == 0.0 && s.shop.horizontal is .None
+        assert r.next(mut s, shell, draw, on) && !r.is_open(Win.Store)
+        let _ = run_shop(mut s, mut r)
+        assert s.shop.art.pics.len() == 0 && s.shop.art.marks.len() == 0 && s.shop.art.face.is_none() && s.shop.art.head.key == "" && s.loose.len() == kept
+        assert s.shop.words.len() == 0 && s.shop.lines.len() == 0 && s.shop.readme == "" && !s.shop.live
+    }
+}
+
+test "what the store shows fits its window at every size of the text, and the page ends with its last line" {
+    for name in SHOP_STATES {
+        for (wide, tall) in SHOP_SIZES {
+            for text in 0..3u64 {
+                let s = shop_state(name, wide, tall)
+                set_taste(mut s.taste, TEXT, text)
+                s.worn = worn_look(s.taste)
+                lx1.extensions.fit_page(mut s.shop, s.store, s.taste)
+                let sides = (if lx1.extensions.shows_offers(s.shop, s.taste) { lx1.extensions.shop_list_w(s.shop, s.taste) } else { 0.0 }) + (if lx1.extensions.shows_page(s.shop, s.taste) { lx1.extensions.offer_w(s.shop, s.taste) } else { 0.0 }) + (if s.shop.ticks { lx1.extensions.shop_ticks_w(s.shop, s.taste) } else { 0.0 })
+                if (sides - wide).abs() > 1.0 { dbg("$name $wide $text: $sides"); assert false }
+                let lay = lx1.extensions.page_lay_of(s.shop, s.store, s.ext, s.taste, s.update.version)
+                for _ in 0..200 { on(mut s, .Shop(.Page(true)), mut ui.Cmds.new<Msg>()) }
+                assert s.shop.read.at == lay.last_stop()
+            }
+        }
+    }
+}
+
+test "an offer without features has no empty heading, and one with them shows each" {
+    let s = shop_state("bare", 1080.0, 740.0)
+    for t in lx1.extensions.page_told(s.shop, s.store, s.ext, s.taste, s.store.list[0]).0 { assert t.text != "what it does" && t.text != "commands and actions" && t.text != "new in 1.0" }
+    s = shop_state("get", 1080.0, 740.0)
+    let (main, side) = lx1.extensions.page_told(s.shop, s.store, s.ext, s.taste, s.store.list[0])
+    assert main[0].text == "what it does" && main.count(|t| t.kind == lx1.extensions.LineSort.Dot && t.value.len() > 0) == 3
+    assert side[0].text == "before you install" && side.any(|t| t.kind is .Like(1))
+}
+
+test "a narrow store shows the list, then the page, and Esc goes back the same way" {
+    let s = shop_state("get", 560.0, 440.0)
+    let cmds = ui.Cmds.new<Msg>()
+    assert !lx1.extensions.shop_split(s.shop, s.taste) && lx1.extensions.shows_offers(s.shop, s.taste) && !lx1.extensions.shows_page(s.shop, s.taste)
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.shows_page(s.shop, s.taste) && !lx1.extensions.shows_offers(s.shop, s.taste) && s.store.asks.len() == 0
+    on(mut s, .Down, mut cmds)
+    assert s.shop.at == "blood-rush" && s.shop.read.at > 0.0
+    on(mut s, .Shop(.Filters), mut cmds)
+    assert !lx1.extensions.shows_page(s.shop, s.taste) && !lx1.extensions.shows_offers(s.shop, s.taste)
+    on(mut s, .Escape, mut cmds)
+    on(mut s, .Escape, mut cmds)
+    assert lx1.extensions.shows_offers(s.shop, s.taste) && s.shop.open
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.store.busy == "blood-rush" && s.store.asks[0] is .Get { .. }
+}
+
+test "Shift plus mouse wheel steps store pictures without moving the page" {
+    provide { ui.WindowHost } {
+        let s = shop_state("get", 1080.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let w = shop_scene(s, mut sh)
+        let x = lx1.extensions.shop_list_w(s.shop, s.taste) + lx1.extensions.PAGE_PAD * zoom(s) + 60.0
+        let y = TITLE_BAR + lx1.extensions.page_lay_of(s.shop, s.store, s.ext, s.taste, s.update.version).seats[lx1.extensions.SHOTS_PART].y + 40.0
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 1 }, mut w, mut s, draw_shop, sent_on)
+        // Shift can arrive with the wheel already transposed by macOS or with a vertical notch.
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 2u32, a: 0, b: -640, t_ns: 2 }, mut w, mut s, draw_shop, sent_on)
+        assert s.shop.shot == 1 && s.shop.read.at == 0.0
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: 2u32, a: 640, b: 0, t_ns: 3 }, mut w, mut s, draw_shop, sent_on)
+        assert s.shop.shot == 0 && s.shop.read.at == 0.0
+    }
+}
+
+test "store swipe follows one axis, settles, clamps and leaves the arrows working" {
+    let s = shop_state("get", 1080.0, 740.0)
+    let cmds = ui.Cmds.new<Msg>()
+    let step = lx1.extensions.shot_size(s.shop, s.taste, 3).0 + lx1.extensions.SHOT_GAP
+    on(mut s, .Shop(.Swipe(step * 0.6, 4.0, false)), mut cmds)
+    let first = s.turns
+    on(mut s, .Shop(.Swipe(1.0, 30.0, false)), mut cmds)
+    on(mut s, .Settle(first), mut cmds)
+    assert s.shop.pan.at == step * 0.6 + 1.0 && s.shop.read.at == 0.0
+    on(mut s, .Settle(s.turns), mut cmds)
+    assert s.shop.shot == 1 && lx1.extensions.shot_offset(s.shop, s.taste, 3) == step
+    on(mut s, .Right, mut cmds)
+    assert s.shop.shot == 2
+    on(mut s, .Shop(.Swipe(9000.0, 0.0, false)), mut cmds)
+    assert s.shop.pan.at == step * 3.0 - lx1.extensions.SHOT_GAP - lx1.extensions.page_in(s.shop, s.taste)
+    on(mut s, .Shop(.Swipe(-9000.0, 0.0, false)), mut cmds)
+    assert s.shop.pan.at == 0.0 && s.shop.shot == 0
+    on(mut s, .Settle(s.turns), mut cmds)
+    on(mut s, .Left, mut cmds)
+    assert s.shop.shot == 2
+    on(mut s, .Right, mut cmds)
+    assert s.shop.shot == 0
+    on(mut s, .Left, mut cmds)
+    on(mut s, .Shop(.Swipe(2.0, 20.0, false)), mut cmds)
+    on(mut s, .Shop(.Swipe(-1000.0, 1.0, false)), mut cmds)
+    assert s.shop.shot == 2 && s.shop.read.at > 0.0
+    assert lx1.extensions.shot_offset(s.shop, s.taste, 1) == 0.0
+    assert side_thumb(300.0, 300.0, 0.0, 4.0) is .None
+    let .Some(r) = side_thumb(300.0, 900.0, 600.0, 4.0) else { assert false; return }
+    assert r.x == 200.0 && r.y == 4.0 && r.w == 100.0 && r.h == 4.0
+}
+
+test "the store strip receives a wheel and clicks track the shifted picture" {
+    provide { ui.WindowHost } {
+        let s = shop_state("get", 1080.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let w = shop_scene(s, mut sh)
+        let x = lx1.extensions.shop_list_w(s.shop, s.taste) + lx1.extensions.PAGE_PAD * zoom(s)
+        let y = TITLE_BAR + lx1.extensions.page_lay_of(s.shop, s.store, s.ext, s.taste, s.update.version).seats[lx1.extensions.SHOTS_PART].y + 40.0
+        let step = lx1.extensions.shot_size(s.shop, s.taste, 3).0 + lx1.extensions.SHOT_GAP
+        w.input_with(mut s, .Wheel { x: x + 60.0, y, dx: step * 0.4, dy: 2.0, precise: true }, draw_shop, sent_on)
+        assert s.shop.pan.at > 0.0 && s.shop.shot == 0 && s.shop.read.at == 0.0
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+        click_shop(mut sh, mut w, mut s, x + step * 0.75, y)
+        assert s.shop.shot == 1 && s.shop.horizontal is .None
+        let .Some(i) = lx1.extensions.picked_at(s.shop) else { assert false; return }
+        s.store.list[i].shots = [lx1.extensions.LIST_LINE.clone()]
+        lx1.extensions.select_shot(mut s.shop, s.store, s.taste, 0)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+        w.input_with(mut s, .Wheel { x: x + 60.0, y, dx: step, dy: 0.0, precise: true }, draw_shop, sent_on)
+        assert s.shop.horizontal is .None && s.shop.shot == 0
+    }
+}
+
+test "store picture scroll performance" {
+    provide { std.sys.Host } {
+        let s = shop_state("get", 1080.0, 740.0)
+        measure_handlers(mut s, "store pictures", [.Shop(.Swipe(20.0, 0.0, false)), .Shop(.Swipe(-20.0, 0.0, false))])
+        assert s.shop.pan.at == 0.0
+    }
+}
+
+test "the pictures step with the arrows until there are words, and always with ⌘] and ⌘[" {
+    provide { ui.WindowHost } {
+        let s = shop_state("get", 1080.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        let w = shop_scene(s, mut sh)
+        w.input_with(mut s, .Focus { id: lx1.extensions.find_offer_id() }, draw_shop, sent_on)
+        w.input_with(mut s, .Key { key: .Right }, draw_shop, sent_on)
+        assert s.shop.shot == 1
+        w.input_with(mut s, .Commit { text: "b" }, draw_shop, sent_on)
+        assert s.shop.query == "b" && !lx1.extensions.steps_shots(s.shop, s.store, s.taste)
+        let at = s.shop.shot
+        w.input_with(mut s, .Key { key: .Left }, draw_shop, sent_on)
+        assert s.shop.shot == at
+        w.input_with(mut s, .Key { key: char_key(93u32), mods: CMD }, draw_shop, sent_on)
+        assert s.shop.shot == (at + 1) % 3
+        w.input_with(mut s, .Key { key: char_key(91u32), mods: CMD }, draw_shop, sent_on)
+        assert s.shop.shot == at
+    }
+}
+
+test "the pictures follow the fingers sideways, rest at the start of one and have a bar" {
+    provide { ui.WindowHost } {
+        for (width, height) in [(560.0f32, 440.0f32), (916.0, 633.0), (1400.0, 900.0)] {
+            let s = shop_state("get", width, height)
+            if !lx1.extensions.shop_split(s.shop, s.taste) { on(mut s, .Open, mut ui.Cmds.new<Msg>()) }
+            let .Some(i) = lx1.extensions.picked_at(s.shop) else { assert false; return }
+            let n = s.store.list[i].shots.len()
+            let end = lx1.extensions.shots_end(s.shop, s.taste, n)
+            assert n == 3 && end > 0.0 && lx1.extensions.shot_stop(s.shop, s.store, s.taste, 0) == 0.0 && lx1.extensions.shot_stop(s.shop, s.store, s.taste, 2) == end
+            let sh = ui.Window.headless(.Dark)
+            let w = shop_scene(s, mut sh)
+            w.input_with(mut s, .Wheel { x: width - 60.0, y: height / 2.0, dx: 0.3 * lx1.extensions.shot_stop(s.shop, s.store, s.taste, 1), dy: 1.0, precise: true }, draw_shop, sent_on)
+            assert s.shop.strip.at == 0.3 * lx1.extensions.shot_stop(s.shop, s.store, s.taste, 1) && s.shop.shot == 0
+            on(mut s, .Settle(s.turns), mut ui.Cmds.new<Msg>())
+            assert s.shop.strip.at == 0.0
+            on(mut s, .Shop(.Roll(width - 60.0, 0.7 * lx1.extensions.shot_stop(s.shop, s.store, s.taste, 1), false)), mut ui.Cmds.new<Msg>())
+            on(mut s, .Settle(s.turns - 1), mut ui.Cmds.new<Msg>())
+            assert s.shop.shot == 1 && s.shop.strip.at < lx1.extensions.shot_stop(s.shop, s.store, s.taste, 1)
+            on(mut s, .Settle(s.turns), mut ui.Cmds.new<Msg>())
+            assert s.shop.strip.at == lx1.extensions.shot_stop(s.shop, s.store, s.taste, 1)
+            on(mut s, .Shop(.Roll(width - 60.0, 90_000.0, false)), mut ui.Cmds.new<Msg>())
+            assert s.shop.shot == 2 && s.shop.strip.at == end
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+            on(mut s, .Shop(.Roll(width - 60.0, -1.0, true)), mut ui.Cmds.new<Msg>())
+            assert s.shop.shot == 1
+            // Over the list nothing goes sideways.
+            if lx1.extensions.shop_split(s.shop, s.taste) { on(mut s, .Shop(.Roll(20.0, 500.0, false)), mut ui.Cmds.new<Msg>()); assert s.shop.shot == 1 }
+        }
+    }
+}
+
+test "the filter key of Files opens the filters, a space ticks after an arrow, and a letter types" {
+    provide { ui.WindowHost } {
+        let s = shop_state("get", 1080.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        let w = shop_scene(s, mut sh)
+        w.input_with(mut s, .Focus { id: lx1.extensions.find_offer_id() }, draw_shop, sent_on)
+        let .Some(k) = s.keys[ALL_FILES] else { assert false; return }
+        w.input_with(mut s, .Key { key: k.key, mods: k.mods }, draw_shop, sent_on)
+        assert s.shop.ticks && lx1.extensions.shows_offers(s.shop, s.taste) && s.shop.found.boxes[0].name == "installed"
+        on(mut s, .Query("p"), mut ui.Cmds.new<Msg>())
+        on(mut s, .Down, mut ui.Cmds.new<Msg>())
+        on(mut s, .Up, mut ui.Cmds.new<Msg>())
+        on(mut s, .Query("p "), mut ui.Cmds.new<Msg>())
+        assert s.shop.query == "p" && lx1.extensions.sieve_text(s.shop.sieve) == "Installed"
+        let (count, by) = lx1.extensions.shop_count(s.shop, s.store)
+        assert count == "1 of 2" && by == "Installed"
+        on(mut s, .Query("pu"), mut ui.Cmds.new<Msg>())
+        on(mut s, .Query("pu "), mut ui.Cmds.new<Msg>())
+        assert s.shop.query == "pu " && s.shop.ticks
+        on(mut s, .Escape, mut ui.Cmds.new<Msg>())
+        assert !s.shop.ticks && shop_hints(s).contains("clear search")
+    }
+}
+
+test "every action of the store has a key that does it with the menu closed, and no two share one" {
+    provide { ui.WindowHost } {
+        let s = shop_state("installed", 1080.0, 740.0)
+        let chords: Vec<Chord> = []
+        for a in selected_actions(s) {
+            if a == Action.Offer(.Do) { continue }
+            let .Some(k) = chord_of(s, a) else { dbg(action_text(s, a, false)); assert false; return }
+            assert !chords.contains(k) && action_text(s, a, false).len() > 0
+            chords.push(k)
+            let p = shop_state("installed", 1080.0, 740.0)
+            let was = shop_trace(p)
+            let sh = ui.Window.headless(.Dark)
+            defer sh.close()
+            let w = shop_scene(p, mut sh)
+            w.input_with(mut p, .Focus { id: lx1.extensions.find_offer_id() }, draw_shop, sent_on)
+            w.input_with(mut p, .Key { key: k.key, mods: k.mods }, draw_shop, sent_on)
+            if shop_trace(p) == was { dbg(action_text(s, a, false)); assert false }
+        }
+        assert chords.len() == 9
+    }
+}
+
+test "the store names the next Esc while loading and in the actions menu" {
+    let cmds = ui.Cmds.new<Msg>()
+    let empty = shop_state("loading", 900.0, 600.0)
+    on(mut empty, .Query("word"), mut cmds)
+    assert shop_hints(empty) == "esc clear search"
+    on(mut empty, .Escape, mut cmds)
+    assert empty.shop.open && shop_hints(empty) == "esc close"
+    let s = shop_state("get", 900.0, 600.0)
+    on(mut s, .Menu, mut cmds)
+    assert s.menu.open && std.text.contains(shop_hints(s), "esc back")
+    on(mut s, .Find("word"), mut cmds)
+    assert std.text.contains(shop_hints(s), "esc clear")
+    on(mut s, .Escape, mut cmds)
+    assert s.menu.open && std.text.contains(shop_hints(s), "esc back")
+    on(mut s, .Escape, mut cmds)
+    assert !s.menu.open && std.text.contains(shop_hints(s), "esc close")
+}
+
+test "⌘K in the store finds an action by its words, and removing asks once more" {
+    let s = shop_state("installed", 1080.0, 740.0)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Menu, mut cmds)
+    assert s.menu.open && menu_title(s) == "Pull requests"
+    on(mut s, .Find("source"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert !s.menu.open && s.launch == lx1.extensions.source_link("pulls")
+    on(mut s, .Act(.Offer(.Remove)), mut cmds)
+    assert s.menu.armed && s.store.asks.len() == 0
+    on(mut s, .Act(.Offer(.Remove)), mut cmds)
+    assert s.store.asks[0] is .Remove(id) && id == "pulls"
+    // In a field with words ⌘⌫ clears them.
+    s = shop_state("installed", 1080.0, 740.0)
+    on(mut s, .Query("pul"), mut cmds)
+    on(mut s, .Act(.Offer(.Remove)), mut cmds)
+    assert s.shop.query == "" && !s.menu.open && s.store.asks.len() == 0
+}
+
+test "a key that is held replaces no changed files and closes no window" {
+    provide { ui.WindowHost } {
+        for key in [13i32, 27] {
+            let s = shop_state("changed", 1080.0, 740.0)
+            let sh = ui.Window.headless(.Dark)
+            let w = shop_scene(s, mut sh)
+            w.input_with(mut s, .Focus { id: lx1.extensions.find_offer_id() }, draw_shop, sent_on)
+            window_press(mut s, mut w, sh, draw_shop, key, true)
+            assert s.store.asks.len() == 0 && s.shop.open && s.store.sure == "pulls"
+        }
+    }
+}
+
+test "a new list keeps the extension that is selected, also when its place changes" {
+    let s = shop_state("update", 1080.0, 740.0)
+    assert s.shop.at == "pulls"
+    let list = s.store.list.clone()
+    list.insert(0, lx1.extensions.test_offer("atlas", "1.0")) catch { std.NotFound => {} }
+    hear_store(mut s, .Listed { list: lx1.extensions.Catalogue { lx1: 1, serial: 9, list }, fresh: true }, 9)
+    assert s.shop.at == "pulls" && s.shop.found.list.len() == 3 && lx1.extensions.shop_pick(s.shop, s.store) is .Some(o) && o.id == "pulls"
+}
+
+test "one that is like another opens, also when a filter hides it" {
+    let s = shop_state("sifted", 1080.0, 740.0)
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.shop.found.list.len() == 1 && s.shop.alike == [0]
+    on(mut s, .Shop(.Like(0)), mut cmds)
+    assert s.shop.at == "blood-rush" && !lx1.extensions.sifts_offers(s.shop.sieve) && s.shop.found.list.len() == 2
+}
+
+test "the store remembers how large it was, and never opens larger than the display" {
+    let s = shop_state("get", 1200.0, 800.0)
+    s.shop.live = true
+    close_store(mut s)
+    assert s.store.changed && lx1.extensions.store_lines(s.store).contains("size=1200x800")
+    let again = test_state([])
+    lx1.extensions.read_store(mut again.store, lx1.extensions.store_lines(s.store))
+    again.shop.room = ui.Rect { x: 0.0, y: 0.0, w: 1600.0, h: 1000.0 }
+    assert lx1.extensions.shop_frame(again.shop, again.store, again.taste).w == 1200.0 && lx1.extensions.shop_frame(again.shop, again.store, again.taste).h == 800.0 && lx1.extensions.shop_frame(again.shop, again.store, again.taste).x == 200.0
+    again.shop.room = ui.Rect { x: 0.0, y: 0.0, w: 800.0, h: 600.0 }
+    assert lx1.extensions.shop_frame(again.shop, again.store, again.taste).w == 760.0 && lx1.extensions.shop_frame(again.shop, again.store, again.taste).h == 560.0
+    for bad in ["size=", "size=0x0", "size=ax9", "size=99999999x10", "size=1x2x3"] {
+        let t = test_state([])
+        lx1.extensions.read_store(mut t.store, [bad.clone()])
+        assert t.store.wide == 0.0
+    }
+}
+
+/// `n` invented offers, each with a README, features and pictures.
+fn long_store(n: u64) -> State {
+    let s = shop_state("get", 1080.0, 740.0)
+    let first = s.store.list[0].clone()
+    let list: Vec<lx1.extensions.Offer> = []
+    for i in 0..n {
+        let o = first.clone()
+        o.id = "sample-$i"
+        o.title = "Sample $i"
+        o.category = lx1.extensions.OFFER_BOXES[1][i % 6].clone()
+        o.words = ["word-${i % 40}", "sample"]
+        o.uses = if i % 3 == 0 { [] } else if i % 3 == 1 { ["network"] } else { ["files", "programs"] }
+        list.push(o)
+    }
+    hear_store(mut s, .Listed { list: lx1.extensions.Catalogue { lx1: 1, serial: 9, list }, fresh: true }, 9)
+    s
+}
+
+test "store performance: 1,000 extensions are searched, sifted and scrolled in time" {
+    provide { std.sys.Host } {
+        let s = long_store(1000)
+        assert s.shop.found.list.len() == 1000
+        measure_handlers(mut s, "store search", [.Query("s"), .Query("sam"), .Query("sample 77"), .Query("word-7"), .Query("")])
+        measure_handlers(mut s, "store filters", [.Shop(.Tick(3)), .Shop(.Tick(9)), .Shop(.Tick(3)), .Shop(.Tick(3)), .Shop(.Tick(9)), .Shop(.Tick(9))])
+        on(mut s, .Escape, mut ui.Cmds.new<Msg>())
+        measure_handlers(mut s, "store list", [.Down, .Down, .Up, .Wheel(20.0, 57.0, false), .Wheel(20.0, -57.0, false)])
+        measure_handlers(mut s, "store page", [.Wheel(800.0, 57.0, false), .Wheel(800.0, 90.0, false), .Wheel(800.0, -147.0, false)])
+    }
+}
+
+test "store performance: a picture of 1,000 extensions is laid out in time" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = long_store(1000)
+        let sh = ui.Window.headless(.Dark)
+        let w = shop_scene(s, mut sh)
+        let (times, slow): (Vec<u64>, u64) = ([], 0)
+        for i in 0..120u64 {
+            on(mut s, if i % 2 == 0 { Msg.Down } else { Msg.Wheel(800.0, 31.0, false) }, mut ui.Cmds.new<Msg>())
+            w.invalidate()
+            let from = std.sys.Clock.now()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_shop)
+            let took = std.sys.Clock.now() - from
+            if took > 5_000_000 { slow += 1 }
+            times.push(took)
+        }
+        times.sort()
+        std.sys.Stdio.eprintln("store frame: ns p50 ${times[60]} p95 ${times[113]} max ${times[119]}, $slow over 5 ms")
+        if std.sys.Env.var("LX1_PERF_GATE") == .Some("1") { assert times[113] < 5_000_000 }
+    }
+}
+
+test "the picture of an extension says in its corner what the store can do with it" {
+    for (stage, mark, cut) in [("get", Corner.Free, IconCut.Whole), ("busy", Corner.Free, IconCut.Filled(0.42))] {
+        let s = shop_state(stage, 1000.0, 700.0)
+        let .Some(i) = lx1.extensions.picked_at(s.shop) else { assert false; return }
+        if stage == "busy" { s.store.part = 0.42 }
+        let art = lx1.extensions.offer_art(s.store, s.ext, s.update.version, s.store.list[i])
+        assert art.0 == mark && art.1 == cut
+        if stage == "get" {
+            s.store.tried = ["${s.store.list[i].id} ${s.store.list[i].version}"]
+            assert lx1.extensions.offer_art(s.store, s.ext, s.update.version, s.store.list[i]).0 == Corner.Failed
+            s.store.list[i].stopped = "it is not safe"
+            assert lx1.extensions.offer_art(s.store, s.ext, s.update.version, s.store.list[i]).1 == IconCut.Filled(0.0)
+        }
+    }
+}

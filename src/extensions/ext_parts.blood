@@ -1,0 +1,109 @@
+/// The parts a list and a page of an extension are made of: pictures, colours, states, a grid and the page beside a list.
+namespace lx1.extensions
+
+/// A file of the extension on the GPU, and its size in points.
+pub struct ExtPicture { file: str, w: f32, h: f32, image: ui.ImageId, bytes: u64 = 0 }
+
+const ASIDE_LETTERS: u64 = 4000
+
+pub fn list_parts(x: ExtScreen) -> (bool, bool) {
+    let .List { items, .. } = x else { return (false, false) }
+    (items.any(|i| !(i.mark is .Null) || i.image.len() > 0 || i.color.len() > 0 || i.icon.len() > 0), items.any(|i| i.page is .Some(_)))
+}
+
+/// `#rrggbb` or `#rgb`. Anything else is no colour.
+pub fn ext_colour(text: str) -> Option<u32> {
+    if text.len() != 4 && text.len() != 7 || !text.starts_with("#") { return .None }
+    for i in 1..text.len() { let b = std.text.byte(text, i); if !(b >= 48u8 && b <= 57u8 || b >= 65u8 && b <= 70u8 || b >= 97u8 && b <= 102u8) { return .None } }
+    .Some(lx1.hex_colour(text))
+}
+
+/// The state that stands for a tone, so that it has the colours of the theme.
+pub fn tone_state(tone: str) -> Option<lx1.ChoreState> { match tone { "good" => .Some(lx1.ChoreState.Done), "warning" | "warn" => .Some(lx1.ChoreState.Running), "bad" => .Some(lx1.ChoreState.Failed), _ => .None } }
+
+pub fn told_facts(told: Vec<ExtFact>) -> Vec<lx1.Fact> {
+    let list: Vec<lx1.Fact> = []
+    for f in told { list.push(lx1.Fact { name: f.name.clone(), value: f.value.clone(), colour: ext_colour(f.color), behind: ext_colour(f.behind), part: if f.progress is .Some(p) { .Some(p.to_f32()) } else { .None }, state: tone_state(f.tone) }) }
+    list
+}
+
+/// The points that a cell of a grid has at least.
+pub fn grid_least(grid: str) -> Option<f32> { match grid { "small" => .Some(96.0), "medium" => .Some(150.0), "large" => .Some(230.0), _ => .None } }
+
+/// What a screen says in the place of its rows: the question before an action, or a state.
+pub fn pane_says(pane: ExtPane) -> Option<lx1.Says> {
+    if pane.again is .Some(p) { return .Some(lx1.Says { head: if p.title == "It" { "It may have run already" } else { "“${lx1.cut(p.title, 30)}” may have run already" }, lines: ["Its program ended before it said how it went.", "Look first, and run it again only if nothing happened."] }) }
+    if pane.asks is .Some(i) && i < ext_actions(pane.screen).len() { return .Some(lx1.Says { head: lx1.cut(ext_actions(pane.screen)[i].sure, 60), lines: [] }) }
+    let .Page { kind, head, title, text, .. } = pane.screen else { return .None }
+    if !(kind == "busy" || kind == "empty" || kind == "failed" || kind == "done" || kind == "asks") { return .None }
+    let lines: Vec<str> = []
+    for line in std.text.split(text, "\n") { if line.trim().len() > 0 && lines.len() < 4 { lines.push(lx1.cut(line.trim(), 160)) } }
+    .Some(lx1.Says { head: lx1.cut(if head.len() > 0 { head } else { title }, 60), lines })
+}
+
+pub fn is_asked(pane: ExtPane) -> bool { pane.asks is .Some(_) || pane.again is .Some(_) }
+
+pub fn ext_picture(exts: Extensions, file: str) -> Option<ExtPicture> {
+    for p in exts.pics { if p.file == file && !p.image.is_none() { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn plain_aside(exts: Extensions, page: ExtAside, w: f32, height: f32, line_h: f32, still: bool, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+        let left = height
+        if scene_ink(page.color, lk) is .Some(rgb) {
+            lx1.plate("colour", rgb, ui.Size { w, h: std.num.min<f32>(130.0 * lk.k, left * 0.6) }, 8.0, lk, mut v)
+            left -= std.num.min<f32>(130.0 * lk.k, left * 0.6) + 10.0
+            v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
+        } else if still && page.image.len() > 0 {
+            // The files of an extension in the store are not here.
+            v.rect("pic", ui.Box { style: v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.08)), radius: 8.0 }), w: .Fixed(w), h: .Fixed(left * 0.5) })
+            left -= left * 0.5 + 10.0
+            v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
+        } else if ext_picture(exts, page.image) is .Some(p) {
+            let k = std.num.min<f32>(1.0, std.num.min<f32>(w / p.w, left * (if page.text.len() > 0 { 0.55 } else { 1.0 }) / p.h))
+            let size = ui.Size { w: std.f32.round(p.w * k), h: std.f32.round(p.h * k) }
+            v.row("pic", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => lx1.rounded("p", size, p.image, 8.0, mut v) }
+            left -= size.h + 10.0
+            v.spacer("gap", .Fixed(1.0), .Fixed(10.0))
+        }
+        let text = page.text[0..lx1.char_before(page.text, std.num.min<u64>(page.text.len(), ASIDE_LETTERS) + 1)]
+        let lines = lx1.markdown(text, std.num.max<f32>(12.0, (w - 2.0 * lx1.ROW_LEFT) / lk.em).to_u64(), false)
+        let heads: Vec<str> = []
+        for line in lines { heads.push(if line.apart { "." } else { "" }) }
+        let lay = lx1.lay_out(heads, line_h, lx1.APART * lk.k, 0.0, left)
+        let shown = lx1.window_at(lay, 0.0, 0.0)
+        v.stack("text", ui.Box { w: .Fill, h: .Fixed(std.num.max<f32>(0.0, left)), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            lx1.draw_code_boxes(lines, shown, 6.0, line_h, w - 12.0, lk, mut v)
+            v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                for seat in shown.seats {
+                    if seat.y + lay.row > left { break }
+                    if seat.head.len() > 0 { v.spacer("g${seat.i}", .Fill, .Fixed(lay.caption)) }
+                    let line = lines[seat.i]
+                    let ink = if line.kind == lx1.LineKind.Title { lk.heading } else { lk.text }
+                    lx1.draw_line(seat.i, line, text, lx1.ROW_LEFT, line_h, [lx1.Cut { to: 0xffff_ffffu64, ink }], [lx1.Cut { to: 0xffff_ffffu64, ink: lk.muted }], lk, mut v)
+                }
+            }
+        }
+}
+
+pub const PAGE_PICTURE: f32 = 0.5
+
+/// The squares of white that a QR code needs on each side.
+pub const QUIET: f32 = 4.0
+
+/// How large one pixel of a picture `n` pixels wide is drawn in `most` points: a whole number of pixels of a Retina screen.
+pub fn square_side(n: f32, most: f32) -> f32 { std.num.max<f32>(0.5, std.f32.floor(2.0 * most / (n + 2.0 * QUIET)) / 2.0) }
+
+pub fn page_picture(exts: Extensions, file: str, w: f32, h: f32, fit: str, mut v: ui.View<lx1.Msg>) {
+    let .Some(p) = ext_picture(exts, file) else { return }
+    if fit == "pixels" {
+        let side = h - 10.0
+        let of = std.f32.round(2.0 * side / (p.w + 2.0 * QUIET)) / 2.0
+        v.row("pic", ui.Box { w: .Fill, h: .Fixed(h), justify: .Center }) { mut v =>
+            v.row("white", ui.Box { style: v.style(ui.Style { bg: .Some(lx1.c(0xffffffu32)), radius: of }), w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v => v.image_styled("p", ui.Size { w: of * p.w, h: of * p.h }, p.image, ui.StyleId.none()) }
+        }
+        return
+    }
+    let k = std.num.min<f32>(1.0, std.num.min<f32>(w / p.w, (h - 10.0) / p.h))
+    v.row("pic", ui.Box { w: .Fill, h: .Fixed(h), justify: .Center }) { mut v => lx1.rounded("p", ui.Size { w: std.f32.round(p.w * k), h: std.f32.round(p.h * k) }, p.image, 8.0, mut v) }
+}

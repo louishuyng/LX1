@@ -1,5 +1,5 @@
 /// A picker belongs to the open launcher. Only an explicit Keep awake session outlives it.
-namespace muoi
+namespace lx1
 
 pub struct ControlPage {
     owner: Option<SystemRow> = .None
@@ -23,6 +23,8 @@ pub struct PendingControl {
     view: View = .Open
     query: str = ""
     sel: u64 = 0
+    /// What was picked, as a new list may have another order.
+    token: str = ""
     show_at: u64 = 0
     slow: bool = false
 }
@@ -43,6 +45,21 @@ pub struct SystemControls {
 fn control_list(s: State) -> bool { s.view == View.Open || s.view == View.System }
 fn control_pending(s: State) -> bool { s.controls.pending.row.is_some() }
 fn control_slow(s: State) -> bool { s.controls.pending.slow }
+
+/// Where the page of `row` says that it waits. Its words may come later than the wait.
+fn control_seat(s: State, row: SystemRow) -> Option<WaitSeat> {
+    let p = s.controls.page
+    let pending = s.controls.pending.row == .Some(row)
+    if p.joins is .Some(_) { return if pending { .Some(.Words) } else { .None } }
+    if p.items.len() > 0 { return if pending && s.controls.pending.token.len() > 0 && p.items.any(|x| x.token == s.controls.pending.token) { .Some(.Row) } else { .None } }
+    if p.access_until > 0 { .Some(.Line) } else if pending { .Some(.Words) } else { .None }
+}
+
+/// The row of the list whose value is read or changed.
+fn waiting_value(s: State) -> Option<SystemRow> {
+    let .Some(row) = s.controls.pending.row else { return .None }
+    if s.controls.page.owner is .None && s.rows.any(|r| r.target is .Deed(k) && system_deed(DEEDS, k) == .Some(row)) { .Some(row) } else { .None }
+}
 
 fn control_moved(s: State) -> bool {
     let .Some(row) = s.controls.pending.row else { return false }
@@ -166,11 +183,6 @@ fn control_readable(row: SystemRow) -> bool {
 }
 
 fn control_value(s: State, row: SystemRow) -> str {
-    if control_slow(s) && s.controls.pending.row == .Some(row) { return "…" }
-    control_setting(s, row)
-}
-
-fn control_setting(s: State, row: SystemRow) -> str {
     if row == SystemRow.KeepAwake { return if s.controls.awake.began > 0 { s.controls.awake.said.clone() } else { "Off" } }
     for v in s.controls.values { if v.row == row { return v.label.clone() } }
     if control_readable(row) { return "…" }
@@ -200,7 +212,7 @@ fn control_name(s: State, row: SystemRow) -> str {
     let name = cased(system_row_name(row))
     let more = match row {
         .KeepAwake => s.controls.awake.began == 0
-        .WifiPower => control_setting(s, row) == "On"
+        .WifiPower => control_value(s, row) == "On"
         .WifiNetworks | .BluetoothDevices | .AudioOutput | .AudioInput | .Volume | .Restart | .LogOut | .ShutDown | .EjectDisks => true
         _ => false
     }
@@ -216,10 +228,12 @@ fn ask_control(mut s: State, row: SystemRow, op: str, token: str) {
     s.menu = Menu {}
     s.note = ""
     s.controls.round += 1
-    s.controls.pending = PendingControl { row: .Some(row), view: s.view, query: s.query.clone(), sel: s.sel }
+    s.controls.pending = PendingControl { row: .Some(row), view: s.view, query: s.query.clone(), sel: s.sel, token: token.clone() }
     if s.controls.page.access_until > 0 {
         s.controls.page.access_until = 0
-        s.controls.page.explanation = if row == SystemRow.WifiNetworks { "Looking for networks…" } else { "Looking for devices…" }
+        s.controls.page.explanation = ""
+        // The page has words already, and the next ones follow at once.
+        s.controls.pending.slow = true
     }
     if row == SystemRow.KeepAwake && token == "stop" { stop_awake(mut s); return }
     s.controls.next = .Some(ControlRequest { id: system_row_id(row), op: op.clone(), round: s.controls.round, token: token.clone() })
@@ -261,7 +275,7 @@ fn begin_control(mut s: State, row: SystemRow) {
             for (title, token) in [("15 minutes", "15"), ("30 minutes", "30"), ("1 hour", "60"), ("2 hours", "120"), ("Until stopped", "0")] {
                 items.push(ControlItem { title: title.clone(), token: token.clone(), action: "Start" })
             }
-            control_page(mut s, row, name, "Display can sleep. Updating Muỗi ends it.", items)
+            control_page(mut s, row, name, "Display can sleep. Updating LX1 ends it.", items)
         }
         .Restart | .ShutDown | .LogOut => confirm_control(mut s, row, "$name?", "Save your work first. This closes your apps.", name, "")
         .ScreenSaver | .SleepDisplays => ask_control(mut s, row, "apply", "")
@@ -332,7 +346,7 @@ fn accept_control(mut s: State, news: ControlNews, now: u64) {
             s.controls.awake.retry_at = now + 30_000_000_000
         }
         if s.controls.pending.row != .Some(SystemRow.KeepAwake) && s.controls.page.owner != .Some(SystemRow.KeepAwake) {
-            if news.round == s.controls.round && s.shown && !s.done && s.controls.page.owner.is_none() && news.error.len() > 0 { s.note = news.error.clone() }
+            if news.round == s.controls.round && s.shown && !s.done && s.controls.page.owner.is_none() && news.error.len() > 0 { say_fault(mut s, news.error) }
             return
         }
     }
@@ -377,7 +391,7 @@ fn accept_control(mut s: State, news: ControlNews, now: u64) {
     }
     s.controls.page = ControlPage {}
     if !had_page && news.error.len() > 0 && news.settings.len() == 0 && control_readable(row) {
-        s.note = news.error.clone()
+        say_fault(mut s, news.error)
         return
     }
     if news.error.len() > 0 || news.settings.len() > 0 || news.op == "refresh" || news.op == "open" && !control_toggle(row) && row != SystemRow.Airdrop {

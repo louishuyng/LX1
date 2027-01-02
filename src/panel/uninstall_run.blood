@@ -1,4 +1,4 @@
-namespace muoi
+namespace lx1
 
 struct UninstallOrder { epoch: u64, path: str, moving: bool, token: str = "", mask: u64 = 0, reviewed: u64 = 0, quit: bool = false, wipe: bool = false, acknowledge: bool = false }
 struct UninstallResult { status: str = "failed", token: str = "", sizes: Vec<i64> = [], bundle: str = "", wipes: bool = false, gone: u64 = 0, torn: u64 = 0 }
@@ -8,10 +8,10 @@ linear struct UninstallWire { ask: std.sync.Sink<UninstallMail>, news: std.sync.
 
 fn uninstall_program() -> Option<str> needs { Mac, Drag, Keys } {
     let bundle = Drag.main_bundle(Drag.bundle_class())
-    if Mac.utf8(Keys.bundle_id(bundle)?) != .Some("dev.louishuyng.muoi") { return .None }
+    if Mac.utf8(Keys.bundle_id(bundle)?) != .Some("sh.lx1.app") { return .None }
     let path = Mac.utf8(Mac.resolved_path(Drag.bundle_path(bundle)))?
     if !path.starts_with("/") || !path.ends_with(".app") { return .None }
-    let program = "$path/Contents/MacOS/MuoiUninstall"
+    let program = "$path/Contents/MacOS/LX1Uninstall"
     let file = ns(program)?
     defer Mac.release(file)
     if Mac.utf8(Mac.resolved_path(file)) != .Some(program.clone()) { return .None }
@@ -42,7 +42,7 @@ fn uninstall_output(stdout: str, moving: bool) -> UninstallResult {
     if fields.len() != 10 || (fields[9] != "0" && fields[9] != "1") || fields[0] != "ok" || !uninstall_token(fields[1]) { return UninstallResult {} }
     let id = fields[8]
     if id.len() > 249 { return UninstallResult {} }
-    // Without an identifier that Muỗi can trust, only the app itself may go.
+    // Without an identifier that LX1 can trust, only the app itself may go.
     if id == "" {
         for i in 3..8 { if fields[i] != "-1" { return UninstallResult {} } }
     } else if !std.text.contains(id, ".") { return UninstallResult {} }
@@ -167,26 +167,52 @@ fn run_uninstall(mut s: State, wire: UninstallWire, mut busy: bool) -> bool {
     true
 }
 
-struct UninstallIcon { path: str = "", image: ui.ImageId = ui.ImageId.none() }
+/// The icon of the app. `rgba`: as macOS gave it, as the app may be gone when the next mark is cut into it. `own`: false
+/// for the Trash in its place. `since`: when its mark came. `draws`: the mark is still being drawn.
+struct UninstallIcon { path: str = "", px: u64 = 0, rgba: Vec<u8> = [], own: bool = false, paint: Option<Paint> = .None, mark: Corner = Corner.Free, cut: IconCut = IconCut.Whole, since: u64 = 0, draws: bool = false, image: ui.ImageId = ui.ImageId.none() }
 
-/// The colour icon for the messages, at their own size. It stays when the app has gone to the Trash.
-fn load_uninstall_icon(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, Mac } {
-    let path = if s.uninstall.open { s.uninstall.path.clone() } else { "" }
-    if path == s.uninstall_icon.path { return }
-    if !s.uninstall_icon.image.is_none() { release(mut r, s.uninstall_icon.image) }
-    s.uninstall_icon = UninstallIcon { path: path.clone() }
-    if path == "" { return }
-    let .Some(panel) = r.window(Win.Panel) else { return }
-    let px = std.f32.round(UNINSTALL_ICON * panel.scale).to_u64()
-    let rgba = icon_rgba(path, px)
-    if rgba.len() == 0 { return }
-    s.uninstall_icon.image = upload(mut r, rgba, px)
+/// Keeps the icon that the page in sight shows, with the mark of this moment. Returns the milliseconds until it wants
+/// another turn.
+fn load_uninstall_icon(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { ui.WindowHost, Mac } {
+    let never = ui.app.DEFAULT_IDLE_WAIT_MS
+    let drop_it = !s.uninstall.open
+    let .Some(panel) = r.window(Win.Panel) else { return never }
+    let (side, mark, cut) = if drop_it { (0.0f32, Corner.Free, IconCut.Whole) } else { uninstall_art(s) }
+    let px = icon_pixels(side, panel.scale)
+    if px == 0 {
+        if s.uninstall_icon.px > 0 { release(mut r, s.uninstall_icon.image); s.uninstall_icon = UninstallIcon {} }
+        return never
+    }
+    let p = paint(s)
+    let same = s.uninstall_icon.px == px && s.uninstall_icon.path == s.uninstall.path
+    if same && s.uninstall_icon.mark == mark && s.uninstall_icon.cut == cut && s.uninstall_icon.paint == .Some(p) {
+        if !s.uninstall_icon.draws { return never }
+        s.uninstall_icon.draws = is_drawn(s, s.uninstall_icon.since, now)
+        r.invalidate(Win.Panel)
+        return if s.uninstall_icon.draws { 16 } else { never }
+    }
+    if !same || !s.uninstall_icon.own && s.uninstall_icon.paint != .Some(p) {
+        let rgba: Vec<u8> = if s.uninstall.path == "" { [] } else { icon_rgba(s.uninstall.path, px) }
+        s.uninstall_icon.own = rgba.len() > 0
+        s.uninstall_icon.rgba = if rgba.len() > 0 { move rgba } else { icon_at(Icon.Trash, side, px, p) }
+    }
+    if !same || s.uninstall_icon.mark != mark { s.uninstall_icon.since = now }
+    release(mut r, s.uninstall_icon.image)
+    s.uninstall_icon.path = s.uninstall.path.clone()
+    s.uninstall_icon.px = px
+    s.uninstall_icon.paint = .Some(p)
+    s.uninstall_icon.mark = mark
+    s.uninstall_icon.cut = cut
+    s.uninstall_icon.draws = (mark == Corner.Done || mark == Corner.Failed) && is_drawn(s, s.uninstall_icon.since, now)
+    let drawn = cut_icon(s.uninstall_icon.rgba, px, mark, UNINSTALL_CORNER, cut, gone_ink(p))
+    s.uninstall_icon.image = if drawn.len() > 0 { upload(mut r, drawn, px) } else { ui.ImageId.none() }
     r.invalidate(Win.Panel)
+    if s.uninstall_icon.draws { 16 } else { never }
 }
 
 priv layer FixtureUninstall: SystemRunner {
     fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
-        assert cmd.program == "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        assert cmd.program == "/fixture/LX1.app/Contents/MacOS/LX1Uninstall"
         if cmd.args[1] == "/fixture/Interrupted.app" { fail std.sys.IoError { kind: .TimedOut, path: cmd.program.clone() } }
         if cmd.args[1] == "/fixture/Incomplete.app" {
             return std.sys.Output { status: .Code(0), stdout: "part", stderr: "" }
@@ -231,7 +257,7 @@ test "uninstall bridge ignores a stale review and passes only the chosen mask" {
     provide { FixtureUninstall, Mac } {
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
-        let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        let helper = "/fixture/LX1.app/Contents/MacOS/LX1Uninstall"
         let s = risky_state(Action.Trash)
         s.apps = []
         s.uninstall = Uninstall { open: true, path: "/fixture/A B.app", status: "scanning" }
@@ -264,12 +290,12 @@ test "uninstall bridge ignores a stale review and passes only the chosen mask" {
 
 test "uninstall interrupted move restores a warning without storing a path or retrying" {
     provide { std.sys.Host, FixtureUninstall } {
-        let tmp = std.test.TempDir.with_prefix("muoi-pending")?
+        let tmp = std.test.TempDir.with_prefix("lx1-pending")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/uninstall"
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
-        let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        let helper = "/fixture/LX1.app/Contents/MacOS/LX1Uninstall"
         let order = UninstallOrder { epoch: 1, path: "/fixture/Interrupted.app", moving: true, token: "ticket" }
         assert guarded_uninstall(helper, "", order, stop).status == "failed"
         assert guarded_uninstall(helper, dir, order, stop).status == "recovery"
@@ -291,7 +317,7 @@ test "uninstall interrupted move restores a warning without storing a path or re
 
 test "uninstall bridge worker delivers failure once and shuts down" {
     provide { std.sys.Host, std.tasks.PoolTasks, FixtureUninstall, Mac } {
-        let tmp = std.test.TempDir.with_prefix("muoi-ack")?
+        let tmp = std.test.TempDir.with_prefix("lx1-ack")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/uninstall"
         assert make_private_dir(dir)
@@ -303,7 +329,7 @@ test "uninstall bridge worker delivers failure once and shuts down" {
         let wire = UninstallWire { ask: move ask, news: move replies }
         let stop = std.tasks.CancelSource.new()
         scope {
-            let worker = fork { uninstall_worker("/fixture/Muoi.app/Contents/MacOS/MuoiUninstall", dir, orders, reply, stop) }
+            let worker = fork { uninstall_worker("/fixture/LX1.app/Contents/MacOS/LX1Uninstall", dir, orders, reply, stop) }
             let s = risky_state(Action.Trash)
             let busy = false
             s.uninstall = Uninstall { open: true, path: "/fixture/Fail.app", status: "scan" }
@@ -337,7 +363,7 @@ test "uninstall bridge reports recovery only for indeterminate moves" {
         defer stop.close()
         for path in ["/fixture/Interrupted.app", "/fixture/Incomplete.app", "/fixture/Fail.app"] {
             let order = UninstallOrder { epoch: 1, path: path.clone(), moving: false, token: "ticket" }
-            let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+            let helper = "/fixture/LX1.app/Contents/MacOS/LX1Uninstall"
             assert uninstall_command(helper, order, stop).status == "failed"
             order.moving = true
             assert uninstall_command(helper, order, stop).status == "recovery"
@@ -367,7 +393,7 @@ test "uninstall bridge validates the entire reply" {
     for status in ["denied", "blocked", "protected"] {
         let result = uninstall_output("$status\n", false)
         assert result.status == status
-        let .Some(say) = uninstall_says(Uninstall { name: "Fieldnote", status: result.status.clone() }) else { assert false; return }
+        let .Some(say) = uninstall_says(Uninstall { name: "Fieldnote", status: result.status.clone() }, "Fieldnote") else { assert false; return }
         assert std.text.contains("${say.title} ${say.line}", "macOS") == (status != "denied")
     }
 }
@@ -376,7 +402,7 @@ test "uninstall quits the app only when asked and then goes on to the review" {
     provide { FixtureUninstall, Mac } {
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
-        let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        let helper = "/fixture/LX1.app/Contents/MacOS/LX1Uninstall"
         for (path, after) in [("/fixture/A B.app", "ready"), ("/fixture/Open.app", "stuck")] {
             let s = risky_state(Action.Trash)
             s.shown = true
@@ -390,7 +416,7 @@ test "uninstall quits the app only when asked and then goes on to the review" {
             s.uninstall.reviewed = 1
             let old = uninstall_action(s, .Quit)
             act_uninstall(mut s, old.clone(), mut cmds)
-            assert s.uninstall.status == "quit" && s.uninstall.picked == 0 && needs_muoi_up(s, 0)
+            assert s.uninstall.status == "quit" && s.uninstall.picked == 0 && needs_lx1_up(s, 0)
             // The app may take the keyboard to ask about unsaved work.
             act_uninstall(mut s, .Focus(false), mut cmds)
             act_uninstall(mut s, old, mut cmds)
@@ -406,20 +432,20 @@ test "uninstall quits the app only when asked and then goes on to the review" {
 
 test "an interrupted delete keeps its own warning and says what has gone" {
     provide { std.sys.Host, FixtureUninstall, Mac } {
-        let tmp = std.test.TempDir.with_prefix("muoi-delete")?
+        let tmp = std.test.TempDir.with_prefix("lx1-delete")?
         defer std.test.TempDir.close_quiet(move tmp)
         let dir = "${tmp.path()}/uninstall"
         let stop = std.tasks.CancelSource.new()
         defer stop.close()
-        let helper = "/fixture/Muoi.app/Contents/MacOS/MuoiUninstall"
+        let helper = "/fixture/LX1.app/Contents/MacOS/LX1Uninstall"
         let order = UninstallOrder { epoch: 0, path: "/fixture/Interrupted.app", moving: true, token: "ticket", wipe: true }
         assert guarded_uninstall(helper, dir, order, stop).status == "recovery"
         assert std.sys.Fs.read_text("$dir/uninstallPending")? == "2"
         let s = test_state([])
         restore_uninstall(mut s, dir)
         assert s.uninstall.wipe && s.uninstall.path == ""
-        let .Some(say) = uninstall_says(s.uninstall) else { assert false; return }
-        assert std.text.contains(say.line, "deleted for good") && std.text.contains(say.line, "Muoi Recovery")
+        let .Some(say) = uninstall_says(s.uninstall, s.uninstall.name) else { assert false; return }
+        assert std.text.contains(say.line, "deleted for good") && std.text.contains(say.line, "LX1 Recovery")
         // What cannot be read may have been a delete, so the warning takes the worst.
         for (kind, wipe) in [(std.bytes.of_str("1"), false), (std.bytes.of_str("2"), true), (std.bytes.of_str("3"), true), (std.bytes.of_str(""), true), (std.bytes.of_str("1\n"), true), ([255u8, 254u8], true)] {
             std.sys.Fs.write_atomic("$dir/uninstallPending", kind)?
@@ -438,7 +464,7 @@ test "an interrupted delete keeps its own warning and says what has gone" {
         assert !accept_uninstall(mut s, news)
         s.uninstall.wipe = true
         assert accept_uninstall(mut s, news) && !uninstall_pending(dir)
-        let .Some(after) = uninstall_says(s.uninstall) else { assert false; return }
+        let .Some(after) = uninstall_says(s.uninstall, s.uninstall.name) else { assert false; return }
         assert after.line == "Deleted for good: Fieldnote. Partly deleted: Application Support. Still here: Containers."
     }
 }

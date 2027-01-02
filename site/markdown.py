@@ -4,14 +4,32 @@ import html
 import json
 import re
 
-LANGUAGES = {"": "text", "text": "files", "sh": "terminal", "json": "JSON", "python": "Python", "ruby": "Ruby"}
+LANGUAGES = {"": "Text", "text": "Files", "sh": "Shell", "bash": "Bash", "zsh": "Zsh", "fish": "Fish",
+             "json": "JSON", "python": "Python", "ruby": "Ruby", "js": "JavaScript", "jsx": "JavaScript", "ts": "TypeScript",
+             "tsx": "TypeScript", "blood": "Blood", "go": "Go", "rust": "Rust", "swift": "Swift",
+             "java": "Java", "c": "C", "cpp": "C++", "cs": "C#", "kotlin": "Kotlin", "sql": "SQL"}
+ALIASES = {"shell": "sh", "py": "python", "python3": "python", "javascript": "js", "typescript": "ts",
+           "golang": "go", "rs": "rust", "c++": "cpp", "csharp": "cs", "c#": "cs", "kt": "kotlin"}
+SHELLS = {"sh", "bash", "zsh", "fish"}
+SCRIPTS = {"js", "jsx", "ts", "tsx"}
+BRACES = {"blood", "go", "rust", "swift", "java", "c", "cpp", "cs", "kotlin"}
 KEYWORDS = {
-    "python": "import from for in if elif else print def return while with as not and or None True False",
-    "ruby": "require while do end case when then puts if elsif else def return each",
-    "sh": "brew make claude codex mkdir ln echo git defaults rm chmod cd",
+    "common": "if else for in while return break continue try import as async await class yield match case",
+    "python": "from finally def with except raise pass elif lambda and or not is assert",
+    "ruby": "require do end when then elsif def unless begin rescue ensure module",
+    "shell": "if then else elif fi for in do done while case esac function return export local end set",
+    "braces": "const let var function fn func mut pub struct enum type interface export switch default new public private static catch throw extends guard impl use package namespace defer",
+    "sql": "select from where join on insert into values update delete set order group by limit as and or not is in create table distinct left inner desc asc",
+}
+TYPES = {
+    "common": "int float str bool String Int Bool Double Float u8 u32 u64 i32 i64 f32 f64",
+    "python": "dict list",
+    "braces": "number string boolean void char double long any unknown",
+    "sql": "int text varchar",
 }
 ITEM = re.compile(r"([-*]|\d+\.) +(?=\S)")
 BLOCK = re.compile(r"```|#{1,6} |\||> ?|[-*] |\d+\. |:::")
+CALL_NEXT = re.compile(r"[ \t]*\(")
 
 
 class Stop(Exception):
@@ -49,26 +67,50 @@ def headings(lines):
 
 
 def paint(code, lang):
-    """White, two greys, and one red for strings."""
-    if lang == "text":
-        return re.sub(r"(  +)(\S.*)$", r"\1<i>\2</i>", esc(code), flags=re.M)
-    if lang == "":
+    """Add token spans to escaped code without changing the clipboard text."""
+    if lang not in LANGUAGES or lang in ("", "text"):
         return esc(code)
-    strings = r'"(?:\\.|[^"\\\n])*"' + ("" if lang == "json" else r"|'(?:\\.|[^'\\\n])*'")
+    strings = r'"(?:\\[^\n]|[^"\\\n])*"?'
+    if lang != "json":
+        strings += r"|'(?:\\[^\n]|[^'\\\n])*'?"
+    if lang in SCRIPTS:
+        strings += r'|\x60(?:\\[\s\S]|[^\x60\\])*\x60?'
+    comments = (r"\#[^\n]*" if lang in SHELLS | {"python", "ruby"} else r"--[^\n]*|/\*[\s\S]*?(?:\*/|\Z)" if lang == "sql"
+                else r"//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)" if lang in BRACES | SCRIPTS else r"(?!)")
+    family = ("shell" if lang in SHELLS else "braces" if lang in BRACES | SCRIPTS else lang)
+    common = family not in ("shell", "sql", "json")
+    keywords = set(KEYWORDS.get(family, "").split())
+    types = set(TYPES.get(family, "").split())
+    if common:
+        keywords.update(KEYWORDS["common"].split())
+        types.update(TYPES["common"].split())
+    if lang in SCRIPTS:
+        keywords.update(("from", "finally"))
+    values = {"true", "false", "null"}
+    values.update({"True", "False", "None"} if lang == "python" else {"undefined", "nil"} if common else set())
     out, at = [], 0
-    for m in re.finditer(r"(?P<s>%s)|(?P<c>(?<!\S)#.*$)|(?P<w>[^\W\d][\w-]*)|(?P<p>[^\w\s])" % strings, code, re.M):
+    pattern = r"(?P<string>%s)|(?P<comment>%s)|(?P<number>[0-9][\w$]*(?:\.[0-9]+)?)|(?P<word>[\w$]+)" % (strings, comments)
+    for m in re.finditer(pattern, code):
         out.append(esc(code[at:m.start()]))
-        at, text = m.end(), m[0]
-        if m["s"] and lang != "json" and text[1:3] == '{"':
-            out.append("<i>%s</i>%s<i>%s</i>" % (esc(text[0]), paint(text[1:-1], "json"), esc(text[-1])))
-        elif m["s"]:
-            key = lang == "json" and re.match(r"\s*:", code[at:])
-            out.append(esc(text) if key else "<s>%s</s>" % esc(text))
-        elif m["c"] or m["p"]:
-            out.append("<i>%s</i>" % esc(text))
-        else:
-            out.append("<b>%s</b>" % text if text in KEYWORDS.get(lang, "").split() else esc(text))
+        at, value, tone = m.end(), m[0], m.lastgroup
+        if tone == "word":
+            word = value.lower() if lang == "sql" else value
+            tone = ("keyword" if word in keywords else "number" if word in values else
+                    "type" if word in types else "call" if family not in ("shell", "json") and CALL_NEXT.match(code, at) else
+                    "type" if common and "A" <= value[0] <= "Z" else "")
+        words = esc(value)
+        out.append('<span class="syntax-%s">%s</span>' % (tone, words) if tone else words)
     return "".join(out) + esc(code[at:])
+
+
+def code_block(code, lang, line=None):
+    """One code block for docs, release notes, and samples from extensions."""
+    lang = ALIASES.get(lang.lower(), lang.lower())
+    copy_line = ' data-line="%s"' % esc(line) if line is not None else ""
+    return ('<div class="code"><div class="cap"><span class="file">%s</span><button type="button" class="wrap" '
+            'aria-pressed="false" hidden>Wrap</button><button type="button" class="copy"%s>%s</button></div>'
+            '<pre><code>%s</code></pre></div>') % (LANGUAGES.get(lang, "Text"), copy_line,
+                                                "Copy line" if copy_line else "Copy", paint(code, lang))
 
 
 class Reader:
@@ -156,7 +198,8 @@ class Reader:
             level, name, inner, name, level)
 
     def code(self, lines, i, out):
-        n, lang = lines[i][0], lines[i][1][3:].strip()
+        n, lang = lines[i][0], lines[i][1][3:].strip().lower()
+        lang = ALIASES.get(lang, lang)
         body, i = [], i + 1
         while i < len(lines) and not lines[i][1].startswith("```"):
             body.append(lines[i][1])
@@ -168,23 +211,17 @@ class Reader:
             if not self.loose:
                 self.stop(n, "code in “%s”: known are %s" % (lang, ", ".join(k for k in LANGUAGES if k)))
             lang = ""
-        if self.still:
-            out.append("<pre>%s</pre>" % esc(code))
-            return i + 1
-        line = ""
+        line = None
         if lang == "json" and not self.loose:
             value = self.json(code, n)
             if isinstance(value, dict) and ("show" in value or "on" in value):
                 # The extension protocol reads one object per line, even for nested screens.
-                line = ' data-line="%s"' % esc(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+                line = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
                 if self.screen and "show" in value:
                     out.append('<figure class="shot">%s<figcaption>Drawn from the JSON below.</figcaption></figure>' % self.screen(value))
             if "\n" not in code:
                 code = json.dumps(value, ensure_ascii=False, indent=2)
-        out.append('<div class="code"><div class="cap"><span class="file">%s</span><button type="button" class="wrap" '
-                   'aria-pressed="false" hidden>wrap</button><button type="button" class="copy"%s>%s</button></div>'
-                   "<pre><code%s>%s</code></pre></div>" % (LANGUAGES[lang], line, "Copy line" if line else "copy",
-                                                          ' class="json"' if lang == "json" else "", paint(code, lang)))
+        out.append(code_block(code, lang, line))
         return i + 1
 
     def json(self, code, n):

@@ -1,0 +1,130 @@
+/// The window of the Store over its limit, left on every way out, and answered too late. The catalogue stays each time.
+namespace lx1
+
+/// The Store in front with two offers, one of them selected, and a picture of it.
+fn shop_open() -> State {
+    let s = shop_state("get", 1080.0, 740.0)
+    s.apps = test_state(["Sample"]).apps
+    s.shop.art.pics = [("pulls", ui.ImageId { raw: 7u32 })]
+    assert s.shop.open && lx1.extensions.shop_held(s.shop) > lx1.extensions.PIC_PX * lx1.extensions.PIC_PX * 4
+    s
+}
+
+test "the Store holds nothing on every way out, and its catalogue stays" {
+    provide { Mac, Board, std.sys.Host, ui.WindowHost } {
+        for way in ["close", "esc", "off", "fault", "memory"] {
+            let s = shop_open()
+            let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+            defer r.close()
+            s.shop.live = true
+            match way {
+                "close" => on(mut s, .Shop(.Close), mut ui.Cmds.new<Msg>())
+                "esc" => on(mut s, .Escape, mut ui.Cmds.new<Msg>())
+                "off" => { s.features.retain(|f| f != Feature.Extensions); let _ = run_shop(mut s, mut r) }
+                "fault" => halt_shop(mut s, Fault.Failed)
+                _ => {
+                    s.shop.room = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+                    let _ = r.next(mut s, shell, draw, on)
+                    s.shop.word_bytes = lx1.extensions.MOST_SHOP
+                    let _ = run_shop(mut s, mut r)
+                }
+            }
+            assert !s.shop.open && s.shop.query == "" && s.shop.readme == "" && s.shop.lines.len() + s.shop.words.len() + s.shop.found.list.len() == 0
+            // The pictures are textures of the window, and go in the turn after it closed.
+            s.shop.live = true
+            s.shown = true
+            let _ = r.next(mut s, shell, draw, on)
+            let _ = run_shop(mut s, mut r)
+            assert lx1.extensions.shop_held(s.shop) == 0 && !s.shop.live
+            assert s.store.list.len() == 2
+        }
+    }
+}
+
+test "the Store over its memory closes alone, and the launcher answers" {
+    let s = shop_open()
+    assert !guard_shop(mut s) && s.shop.open
+    s.shop.word_bytes = lx1.extensions.MOST_SHOP
+    assert guard_shop(mut s) && !s.shop.open && !guard_shop(mut s)
+    assert s.store.list.len() == 2
+    s.shown = true
+    launcher_answers(mut s)
+    assert s.note == ""
+    open_store(mut s)
+    assert s.shop.open && s.note == fault_words(View.Store, Fault.Memory) && !guard_shop(mut s)
+    close_store(mut s)
+    open_store(mut s)
+    assert s.note == ""
+}
+
+/// As many offers as a file of 4 MiB holds, which is the most that is read.
+fn store_full_of(o: lx1.extensions.Offer) -> State {
+    let s = test_state([])
+    let n = lx1.extensions.MOST_STORE_BYTES / (std.json.encode(o).len() + 1)
+    for i in 0..n { let x = o.clone(); x.id = "tool-${1000 + i}"; x.title = "Tool ${1000 + i}"; s.store.list.push(move x) }
+    open_store(mut s)
+    on(mut s, .Shop(.Seen(1800.0, 1100.0, true)), mut ui.Cmds.new<Msg>())
+    for i in 0..lx1.extensions.MOST_PICS { s.shop.art.pics.push(("$i", ui.ImageId { raw: (i + 1).to_u32() })) }
+    s.shop.art.head.rgba = Vec.filled<u8>(lx1.extensions.PIC_PX * lx1.extensions.PIC_PX * 4, 0u8)
+    s.shop.art.head.image = ui.ImageId { raw: 99u32 }
+    assert s.shop.open && s.shop.found.list.len() == n && !guard_shop(mut s)
+    s
+}
+
+test "the largest real data of the Store stays under its limits, and above half of them" {
+    // Short offers make the longest list. Long ones have the most words to search and the longest page.
+    let short = lx1.extensions.test_offer("tool-1000", "1.0")
+    short.words = ["sample", "word"]
+    let long = lx1.extensions.test_offer("tool-1000", "1.0")
+    long.about = std.text.repeat("a", 120)
+    for _ in 0..8 { long.words.push("sample word"); long.features.push("Finds a word in the list and copies it.") }
+    long.readme = std.text.repeat("# Words\nA line of a README with `code` in it.\n\n- one\n- two\n\n", 80)
+    long.icon = std.text.repeat("i", 5000)
+    long.shots = [lx1.extensions.LIST_LINE.clone(), lx1.extensions.LIST_LINE.clone(), lx1.extensions.LIST_LINE.clone()]
+    let most_kept: u64 = 0
+    let most_held: u64 = 0
+    for o in [short, long] {
+        let s = store_full_of(o)
+        let (kept, held) = (lx1.extensions.catalogue_bytes(s.store.list), lx1.extensions.shop_held(s.shop))
+        provide { std.sys.Host } { std.sys.Stdio.eprintln("the largest Store: ${s.store.list.len()} offers, catalogue $kept of ${lx1.extensions.MOST_CATALOGUE}, window $held of ${lx1.extensions.MOST_SHOP} bytes, page ${s.shop.line_bytes}, words ${s.shop.word_bytes}") }
+        assert kept < lx1.extensions.MOST_CATALOGUE && held < lx1.extensions.MOST_SHOP && s.shop.word_bytes > s.store.list.len() * 60
+        most_kept = std.num.max<u64>(most_kept, kept)
+        most_held = std.num.max<u64>(most_held, held)
+    }
+    assert 2 * most_kept > lx1.extensions.MOST_CATALOGUE && 2 * most_held > lx1.extensions.MOST_SHOP
+}
+
+test "a list that is too large for the worker of the Store is dropped, and its next look works" {
+    provide { WorkHost } {
+        let work = new_work(2000)
+        let mark = work_mark()
+        let big = lx1.extensions.test_offer("ports", "1.0")
+        big.readme = std.text.repeat("a", 2000)
+        let late = lx1.extensions.weighed(.Listed { list: lx1.extensions.Catalogue { lx1: 1, serial: 2, list: [big] }, fresh: true }, work, mut mark)
+        assert late is .NoAnswer(why) && why == "the list took too much memory" && work.cost().1 == 0
+        // The last list stays, and so does the launcher.
+        let s = shop_open()
+        s.store.looks = true
+        hear_store(mut s, move late, 900_000)
+        assert !s.store.looks && s.store.list.len() == 2 && s.shop.open
+        let next = lx1.extensions.weighed(.Listed { list: lx1.extensions.Catalogue { lx1: 1, serial: 2, list: [lx1.extensions.test_offer("ports", "1.0")] }, fresh: true }, work, mut mark)
+        assert next is .Listed { .. }
+        hear_store(mut s, move next, 900_001)
+        assert s.store.list.len() == 1 && s.store.wrong == "" && s.shop.found.list.len() == 1
+    }
+}
+
+test "what the Store hears after its window closed fills no window, and a download outlasts it" {
+    let s = shop_open()
+    s.store.busy = "blood-rush"
+    close_store(mut s)
+    s.shop = lx1.extensions.Shop {}
+    let rows = s.rows.map(|x| x.target)
+    hear_store(mut s, .Getting { id: "blood-rush", part: 0.5 }, 9)
+    assert s.store.busy == "blood-rush" && s.store.part == 0.5
+    hear_store(mut s, .Listed { list: lx1.extensions.Catalogue { lx1: 1, serial: 2, list: s.store.list.clone() }, fresh: true }, 9)
+    hear_store(mut s, .Changed("pulls"), 9)
+    hear_store(mut s, .Got(lx1.extensions.test_offer("blood-rush", "1.0")), 9)
+    assert !s.shop.open && lx1.extensions.shop_held(s.shop) == 0 && s.note == "" && s.rows.map(|x| x.target) == rows
+    assert lx1.extensions.owned(s.ext, "blood-rush").version == "1.0" && s.store.list.len() == 2
+}

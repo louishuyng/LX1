@@ -1,9 +1,12 @@
 /// Draws the real panel headlessly with invented data.
-namespace muoi
+namespace lx1
 
 const SHOW: str = "__DRAW_OUTPUT__"
 
-struct ShowBeat { frames: u64, input: Option<ui.Input> = .None, settle: bool = false, files: Option<Vec<str>> = .None, emoji: Option<Vec<str>> = .None, screen: Option<ExtScreen> = .None, fn_step: Option<FnStep> = .None, reading: bool = false }
+struct ShowBeat { frames: u64, input: Option<ui.Input> = .None, settle: bool = false, files: Option<Vec<str>> = .None, emoji: Option<Vec<str>> = .None, screen: Option<lx1.extensions.ExtScreen> = .None, fn_step: Option<lx1.functions.FnStep> = .None, told: Option<ShowTold> = .None, reading: bool = false }
+
+/// `asked`: what the app has to send to the program for the input of this beat. `lines`: what the program answers.
+struct ShowTold { asked: str, lines: Vec<str> }
 
 /// The small window, or for a `phone` the least a user can choose, with 15 pt text. All are real settings, so that a
 /// picture 350 px wide can be read.
@@ -22,35 +25,36 @@ fn show_stage(names: Vec<str>, phone: bool) -> State {
     s.taste.size = 15
     s.taste.icon_colour = 2
     s.worn = worn_look(s.taste)
-    s.improve.ai.account = Account.In("you@example.com")
-    s.improve.ai.defaults = AiDefaults { profiles: [AiProfile { client_id: "a", sub: "1", email: "you@example.com" }], active: "a" }
+    s.ai.account = lx1.ai.Account.In("you@example.com")
+    s.ai.defaults = lx1.ai.AiDefaults { profiles: [lx1.ai.AiProfile { client_id: "a", sub: "1", email: "you@example.com" }], active: "a" }
     s
 }
 
-fn stage_mascot(mut sh: ui.Window, theme: u64, part: str, side: f32) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs, Mac } {
-    let px = (2.0 * side).to_u64()
-    let rgba = mascot_rgba(theme, part, px)
-    assert rgba.len() == px * px * 4
-    sh.upload_image(rgba, px, px)
+/// Opens the first start, as large as its window on a Mac. For a phone it is as narrow as on a small display.
+fn show_first(mut s: State, phone: bool) {
+    begin_start(mut s)
+    s.start.frame = ui.Rect { x: 0.0, y: 0.0, w: if phone { 480.0 } else { 900.0 }, h: if phone { 560.0 } else { 600.0 } }
+}
+
+/// A window holds 256 pictures. The next one would be missing without a word.
+fn show_image(mut sh: ui.Window, rgba: Vec<u8>, w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
+    let image = sh.upload_image(rgba, w, h)
+    assert !image.is_none()
+    image
 }
 
 fn stage_mark(mut sh: ui.Window, cut: MarkCut) -> ui.ImageId needs { ui.WindowHost, std.sys.Fs, Mac } {
     if cut.w == 0 { return ui.ImageId.none() }
-    let rgba = mask_rgba(cut.theme, cut.w, cut.h)
+    let rgba = logo_pixels(cut.light, cut.w, cut.h, cut.small, cut.hole)
     assert rgba.len() == cut.w * cut.h * 4
-    sh.upload_image(rgba, cut.w, cut.h)
-}
-
-fn stage_cards(mut sh: ui.Window, room: (f32, f32)) -> Vec<ui.ImageId> needs { ui.WindowHost, std.sys.Fs, Mac } {
-    let cards: Vec<ui.ImageId> = []
-    for theme in 0..THEMES.len() {
-        let at = card_place(theme, room.0, room.1)
-        cards.push(stage_mark(mut sh, cut_of(theme, IN_BAR, ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h })))
-    }
-    cards
+    show_image(mut sh, rgba, cut.w, cut.h)
 }
 
 fn show_bring(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac, Brush } {
+    if holds_note(s) && s.notes.page.file == "hills.md" {
+        let image = show_image(mut sh, file_rgba("$SHOW/hills.png", 800, 500), 800, 500)
+        seed_media_picture(mut s, "sunrise.mov", image)
+    }
     let _ = sh.font(FONT, FONT_NAME, 0u8)
     let _ = sh.font(HEADING_FACE, "JetBrainsMono-Bold", 0u8)
     let _ = sh.font(SLANTED_FACE, "JetBrainsMono-Italic", 0u8)
@@ -59,73 +63,211 @@ fn show_bring(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs
     for a in 0..s.apps.len() {
         let rgba = icon_rgba(s.apps[a].path, pixels)
         if rgba.len() == 0 { std.sys.Stdio.eprintln("no icon ${s.apps[a].path}"); continue }
-        s.apps[a].icon = sh.upload_image(rgba, pixels, pixels)
-        s.apps[a].dither = sh.upload_image(list_icon_pixels(move rgba, pixels, paint(s), s.taste.icon_colour), pixels, pixels)
+        s.apps[a].icon = show_image(mut sh, rgba, pixels, pixels)
+        s.apps[a].dither = show_image(mut sh, list_icon_pixels(move rgba, pixels, paint(s), s.taste.icon_colour), pixels, pixels)
     }
-    s.icons = Icons { theme: s.worn.theme, size: s.taste.size, large: if in_settings(s) { std.f32.round(32.0 * zoom(s)) } else { row_side(s) } }
+    s.icons = Icons { scale: 2.0, colours: s.worn.colours, theme: s.worn.theme, size: s.taste.size, large: if in_settings(s) { std.f32.round(32.0 * zoom(s)) } else { row_side(s) } }
     for icon in all_icons() { for large in [false, true] {
         if large && sign_icons().contains(icon) { s.icons.sides.push(ui.ImageId.none()); continue }
-        let px = 2 * (if large { s.icons.large } else { icon_side(icon, zoom(s)) }).to_u64()
+        let px = 2 * (if large { large_side(icon, s.icons.large) } else { icon_side(icon, zoom(s)) }).to_u64()
         let rgba = icon_picture(icon, px, paint(s))
-        s.icons.sides.push(if rgba.len() == 0 { ui.ImageId.none() } else { sh.upload_image(rgba, px, px) })
+        s.icons.sides.push(if rgba.len() == 0 { ui.ImageId.none() } else { show_image(mut sh, rgba, px, px) })
     } }
     s.notes.signs = []
     for icon in sign_icons() {
         let px = 2 * icon_side(icon, zoom(s)).to_u64()
         let rgba = icon_picture(icon, px, paint(s))
-        s.notes.signs.push(if rgba.len() == 0 { ui.ImageId.none() } else { sh.upload_image(rgba, px, px) })
+        s.notes.signs.push(if rgba.len() == 0 { ui.ImageId.none() } else { show_image(mut sh, rgba, px, px) })
     }
-    s.start.setup.heads = stage_cards(mut sh, PICK_ROOM)
     if s.settings.open {
         // One headless window draws both, so the settings can show the launcher's pictures.
         let samples: Vec<ui.ImageId> = []
         for i in preview_apps(s, SAMPLES) { samples.push(s.apps[i].dither) }
-        s.art = SettingsArt { live: true, icons: s.icons.clone(), heads: stage_cards(mut sh, TILE_ROOM), face: stage_mark(mut sh, mark_cut(worn_taste(s))), faced: .Some(mark_cut(worn_taste(s))), samples }
+        s.art = SettingsArt { live: true, icons: s.icons.clone(), face: stage_mark(mut sh, mark_cut(worn_taste(s), paint(s).light)), faced: .Some(mark_cut(worn_taste(s), paint(s).light)), samples }
     }
-    s.mascot = Mascot { theme: .Some(s.worn.theme) }
+    if lx1.extensions.in_shop(s.shop) { show_shop(mut s, "extensions", mut sh) }
+    s.mascot = Mascot { light: .Some(paint(s).light) }
     if s.notes.made && note_cut(s) is .Some(cut) { s.notes.face = stage_mark(mut sh, cut); s.notes.cut = .Some(cut) }
     if bar_cut(s) is .Some(cut) { s.bar_mask = BarMask { image: stage_mark(mut sh, cut), cut: .Some(cut) } }
     show_late(mut s, mut sh, 1_000_000_000)
     if s.view == View.Clipboard {
         let sunset = "$SHOW/sunset.png"
         for clip in s.clip.clips.list { if clip.kind == ClipKind.Image {
-            s.clip.thumbs.push(Thumb { clip: clip.id, image: sh.upload_image(file_rgba(sunset, THUMB_PX, THUMB_PX), THUMB_PX, THUMB_PX) })
+            s.clip.thumbs.push(lx1.clipboard.Thumb { clip: clip.id, image: show_image(mut sh, file_rgba(sunset, lx1.clipboard.THUMB_PX, lx1.clipboard.THUMB_PX), lx1.clipboard.THUMB_PX, lx1.clipboard.THUMB_PX) })
             let (pw, ph) = picture_size(s, clip)
-            s.clip.picture = Picture { clip: clip.id, w: pw, h: ph, image: sh.upload_image(file_rgba(sunset, pw, ph), pw, ph) }
+            s.clip.picture = lx1.clipboard.Picture { clip: clip.id, w: pw, h: ph, image: show_image(mut sh, file_rgba(sunset, pw, ph), pw, ph) }
         } }
     }
 }
 
-/// What the main loop would load for the screen that is open now: the mosquito, the icons of files and the faces of
-/// functions.
+/// The pictures of the store window. `icons`: the folder of the extensions that are on offer.
+fn show_shop(mut s: State, icons: str, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, Mac } {
+    for icon in lx1.extensions.shop_marks() {
+        let px = 2 * (if icon == Icon.Extensions { lx1.extensions.head_pic(s.taste) } else { icon_side(icon, zoom(s)) }).to_u64()
+        s.shop.art.marks.push(show_image(mut sh, icon_picture(icon, px, paint(s)), px, px))
+    }
+    for o in s.store.list {
+        let rgba = file_rgba("$icons/${o.id}/icon.png", lx1.extensions.PIC_PX, lx1.extensions.PIC_PX)
+        if rgba.len() > 0 { s.shop.art.pics.push((lx1.extensions.offer_pic(s.shop, s.store, s.taste, o), show_image(mut sh, rgba, lx1.extensions.PIC_PX, lx1.extensions.PIC_PX))) }
+    }
+    if shop_situation(s) is .Some(it) {
+        let px = icon_pixels(SITUATION_SIDE, 2.0)
+        s.shop.art.face = show_image(mut sh, situation_picture(it, SITUATION_SIDE, px, paint(s), solid_ground(paint(s).bg)), px, px)
+    }
+}
+
+/// What the main loop would load for the screen that is open now: the picture of a page and the icons of files.
 fn show_late(mut s: State, mut sh: ui.Window, now: u64) needs { ui.WindowHost, std.sys.Fs, Mac, Brush } {
     let _ = move_stage(mut s, now)
     let _ = move_stage(mut s, now + 1_000_000_000)
     let side = mascot_side(s)
-    if side > 0.0 && s.mascot.size != side { s.mascot.image = stage_mascot(mut sh, s.worn.theme, "body", side) }
+    let shows = situation_of(s)
+    let showed: Option<Situation> = if s.mascot.art is .Some(art) { .Some(art.0) } else { .None }
+    if side > 0.0 && (s.mascot.size != side || showed != shows) {
+        s.mascot.art = if shows is .Some(it) { .Some((it, paint(s), page_ground(s, paint(s)))) } else { .None }
+        s.mascot.image = if shows is .Some(it) {
+            let px = icon_pixels(side, 2.0)
+            show_image(mut sh, situation_picture(it, side, px, paint(s), page_ground(s, paint(s))), px, px)
+        } else {
+            let cut = cut_of(paint(s).light, IN_BAR, ui.Rect { x: 0.0, y: 0.0, w: side, h: side })
+            cut.hole = offer_hole(s)
+            stage_mark(mut sh, cut)
+        }
+    }
     s.mascot.size = side
     let px = app_icon_pixels(s.taste.icon_size, 2.0)
     for kind in kinds_in_sight(s) {
         if s.files.icons.any(|i| i.kind == kind) { continue }
         // The folders in the pictures are invented, so macOS knows them only as folders.
-        let rgba = file_icon_rgba(if kind.starts_with("/") { ANY_FOLDER } else { kind }, px)
-        s.files.icons.push(FileIcon { kind: kind.clone(), image: if rgba.len() == 0 { ui.ImageId.none() } else { sh.upload_image(rgba, px, px) } })
+        let rgba = file_icon_rgba(if kind.starts_with("/") { lx1.files.ANY_FOLDER } else { kind }, px)
+        s.files.icons.push(lx1.files.FileIcon { kind: kind.clone(), image: if rgba.len() == 0 { ui.ImageId.none() } else { show_image(mut sh, rgba, px, px) } })
     }
-    for k in 0..s.fns.runs.len() {
-        let held = shown_run(s) == .Some(k)
-        let (frame, _) = run_frame(s.fns.runs[k], held, now + 1_000_000_000, true)
-        s.fns.runs[k].face = frame
-        for large in [true, false] {
-            let size = 2 * (if large { s.icons.large } else { icon_side(Icon.Functions, zoom(s)) }).to_u64()
-            s.fns.faces.pics.push(FnPicture { win: Win.Panel, frame, large, image: sh.upload_image(art_picture(fn_art(frame), size, paint(s)), size, size) })
+    // The signs of a list stand in its rows, and a floating note has pictures of its own.
+    for (float, wanted) in [(false, panel_stickers(s)), (true, offer_signs(s, true))] { for icon in wanted {
+        let side = row_side(s)
+        let have = if float { s.notes.art.visible.any(|e| e.0 == icon) } else { s.icons.visible.any(|e| e.0 == icon) }
+        if !(float || icon is .Listed(_)) || have { continue }
+        let art_px = icon_pixels(side, 2.0)
+        let image = show_image(mut sh, icon_at(icon, side, art_px, panel_paint(s)), art_px, art_px)
+        if float { s.notes.art.large = side; s.notes.art.visible.push((icon, image)) } else { s.icons.visible.push((icon, image)) }
+    } }
+    show_page_art(mut s, mut sh)
+    show_ext_art(mut s, mut sh)
+    // The next moment when both strokes of a running sign are whole.
+    let round = SIGN_LOOP_MS * 1_000_000
+    s.signs.now = (now / round + 1) * round + round / 4
+    if version_sign(s) is .Some(sign) { s.signs.version = .Some((sign, 0, false)) }
+}
+
+/// What `run_setup` would load for the step of the first start that is open now. It knows the steps that the docs show.
+fn show_start_art(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, Mac } {
+    let p = setup_paint(s)
+    let wanted: Vec<(Icon, f32)> = []
+    s.start.drew = true
+    match s.start.step {
+        .Intro => {
+            let px = icon_pixels(opening_art(s.start.frame).icon, 2.0)
+            s.start.setup.music = show_image(mut sh, icon_rgba("/System/Applications/Music.app", px), px, px)
+            s.start.setup.elapsed = ONE_KEY_END
+        }
+        .Key => {
+            let icons = sign_icons()
+            for sign in key_signs(start_key(start_chord(s))) { if SIGNS.find_index(|x| x == sign) is .Some(i) { wanted.push((icons[i], 42.0)) } }
+            s.start.setup.tabs = Icons { large: 42.0, scale: 2.0, colours: .Some(p) }
+        }
+        .Notify => {
+            let card = card_place(0, TOLD_MASK.0, TOLD_MASK.1)
+            s.start.setup.told_by = stage_mark(mut sh, cut_of(false, IN_BAR, ui.Rect { x: 0.0, y: 0.0, w: card.w, h: card.h }))
+        }
+        .Look => {
+            // These two pages compare two looks and need more pictures.
+            assert setup_item(s) != APPEARANCE && !setup_baseline_icons(s)
+            let cut = mark_cut(s.taste, p.light)
+            s.start.setup.mark = stage_mark(mut sh, cut)
+            s.start.setup.marked = .Some(cut)
+            s.start.setup.mark_scale = 2.0
+            s.start.setup.sample = []
+            for a in s.apps { s.start.setup.sample.push(a.dither) }
+            if setup_item(s) == SEARCH_TABS {
+                for icon in [Icon.Google, Icon.Ask] { wanted.push((icon, tab_side(s))) }
+                wanted.push((Icon.Leader, icon_side(.Leader, 1.0)))
+                for icon in sign_icons() { wanted.push((icon, icon_side(icon, 1.0))) }
+                s.start.setup.tabs = Icons { large: tab_side(s), scale: 2.0, colours: .Some(p) }
+            }
+        }
+        _ => assert false
+    }
+    for (icon, side) in wanted {
+        let px = icon_pixels(side, 2.0)
+        s.start.setup.tabs.visible.push((icon, show_image(mut sh, icon_at(icon, side, px, p), px, px)))
+    }
+}
+
+/// The drawings of a page that shows something: a scene, letters, and the icons of apps and extensions.
+fn show_page_art(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, Mac, Brush } {
+    let p = paint(s)
+    if picked_news(s) is .Some(k) && scene_room(s, k) is .Some(room) && lx1.update.scene_fit(lx1.update.scene_of(k), room) is .Some(fit) {
+        s.news.at = lx1.update.SCENE_MS
+        s.news.art = lx1.update.SceneArt { of: .Some((lx1.update.scene_of(k), fit, p, 2.0)) }
+        for (art, w, h, size) in lx1.update.scene_drawings(lx1.update.scene_of(k), fit) {
+            let (pw, ph) = (icon_pixels(size.w, 2.0), icon_pixels(size.h, 2.0))
+            s.news.art.images.push(show_image(mut sh, if art.len() == 0 { logo_pixels(p.light, pw, ph) } else { scene_pixels(art, w, h, pw, ph, p) }, pw, ph))
         }
     }
-    s.fns.faces.small = icon_side(Icon.Functions, zoom(s))
-    s.fns.faces.badge = badge_of(s, now + 1_000_000_000)
-    if s.fns.faces.badge is .Some(b) {
-        let size = (2.0 * sign_side(s)).to_u64()
-        s.fns.faces.pics.push(FnPicture { win: Win.Panel, frame: FN_BADGES + b.kind, large: true, image: sh.upload_image(art_picture(badge_art(b.kind, s.worn.theme), size, paint(s)), size, size) })
+    s.letters = lx1.translate.Letters {}
+    for right in [false, true] {
+        let .Some(a) = sample_of(s, right) else { continue }
+        let (rgb, alpha) = if a.hollow { (p.ink, 1.0f32) } else { tone(page_ground(s, p), p.ink, 0.18) }
+        let l = letter_pixels(a.text, "JetBrainsMono-Bold", a.pt.to_f64(), a.h.to_f64(), 2.0, a.hollow, rgb, alpha)
+        s.letters.drawn.push(lx1.translate.DrawnLetter { right, image: show_image(mut sh, l.rgba, l.w, l.h), size: ui.Size { w: l.w.to_f32() / 2.0, h: l.h.to_f32() / 2.0 } })
     }
+    if s.uninstall.open {
+        let (side, mark, cut) = uninstall_art(s)
+        let px = icon_pixels(side, 2.0)
+        // The app in the picture is invented, so it has the plain icon of an app.
+        let rgba = icon_rgba("/System/Applications/Notes.app", px)
+        let drawn = cut_icon(rgba, px, mark, UNINSTALL_CORNER, cut, gone_ink(p))
+        s.uninstall_icon = UninstallIcon { path: s.uninstall.path.clone(), px, own: true, mark, cut, image: if drawn.len() > 0 { show_image(mut sh, drawn, px, px) } else { ui.ImageId.none() } }
+    }
+    if s.art.live && shows_version(s) {
+        s.art.app_px = icon_pixels(std.f32.round(VERSION_ICON * zoom(s)), 2.0)
+        s.art.app = show_image(mut sh, app_icon_art(s.art.app_px), s.art.app_px, s.art.app_px)
+    }
+    for ext in s.ext.list {
+        let rgba = file_rgba("${ext.dir}/icon.png", lx1.extensions.PIC_PX, lx1.extensions.PIC_PX)
+        if rgba.len() == 0 { continue }
+        if s.store.pics.any(|p| p.0 == installed_pic(s, ext)) { continue }
+        let image = show_image(mut sh, rgba, lx1.extensions.PIC_PX, lx1.extensions.PIC_PX)
+        s.store.pics.push((installed_pic(s, ext), image))
+        if s.art.live { s.art.pics.push((installed_pic(s, ext, true), image)) }
+    }
+}
+
+/// A picture that the program of an extension wrote, as the code of QR Code. A script leaves it in SHOW.
+fn show_ext_art(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Fs, Mac } {
+    for want in wanted_art(s) {
+        if !want.sharp || s.ext.pics.any(|p| p.file == want.file) { continue }
+        let path = "$SHOW/${want.file}"
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
+        let .Some((w, h)) = png_size(bytes.view_of()) else { continue }
+        // Each pixel becomes a square, as in the app, so that the window blurs only its edge.
+        let small = file_rgba(path, w, h)
+        let by = std.num.max<u64>(1, 1024 / std.num.max<u64>(w, h))
+        let rgba: Vec<u8> = []
+        for y in 0..h * by { for x in 0..w * by { let at = (y / by * w + x / by) * 4; for i in 0..4u64 { rgba.push(small[at + i]) } } }
+        s.ext.pics.push(lx1.extensions.ExtPicture { file: want.file.clone(), w: w.to_f32(), h: h.to_f32(), image: show_image(mut sh, rgba, w * by, h * by) })
+    }
+}
+
+/// Gives the app the answer of a program to what it just sent, and does what `run_extensions` does then, without the clipboard.
+fn show_heard(mut s: State, told: ShowTold) {
+    assert s.ext.asks.len() == 1
+    assert s.ext.asks[0] is .Tell { line, .. } && line.starts_with(told.asked[0..told.asked.len() - 1])
+    s.ext.asks = []
+    hear_lines(mut s, told.lines)
+    if s.ext.wish is .Some(.Copy { .. }) { s.ext.wish = .None; tell(mut s, true, "copied", "", Cue.Done) }
+    assert s.ext.wish is .None && s.ext.wrong == "" && !s.ext.waits && !lx1.extensions.picks_colour(s.ext)
+    let _ = lay_ext_page(mut s)
 }
 
 /// The pictures that the emoji worker makes for the rows on screen.
@@ -133,14 +275,14 @@ fn show_emoji(mut s: State, entries: Vec<str>, mut sh: ui.Window) needs { ui.Win
     let sheet = emoji_sheet(s, s.emoji.columns, 2.0)
     let (w, h) = sheet.pixels()
     s.emoji.pictures = []
-    for t in draw_emoji_rows(entries, s.emoji.lines, sheet, 0, 14) { s.emoji.pictures.push(EmojiPicture { row: t.row, sheet, image: if t.rgba.len() == 0 { ui.ImageId.none() } else { sh.upload_image(t.rgba, w, h) } }) }
+    for t in lx1.emoji.draw_emoji_rows(entries, s.emoji.lines, sheet, 0, 14) { s.emoji.pictures.push(lx1.emoji.EmojiPicture { row: t.row, sheet, image: if t.rgba.len() == 0 { ui.ImageId.none() } else { show_image(mut sh, t.rgba, w, h) } }) }
 }
 
 fn show_size(s: State) -> (f32, f32) {
-    if in_settings(s) { (s.settings.w, s.settings.h) } else if s.notes.made { (s.notes.frame.w, s.notes.frame.h) } else { (win_w(s), win_h(s)) }
+    if starts(s) { (s.start.frame.w, s.start.frame.h) } else if lx1.extensions.in_shop(s.shop) { (s.shop.w, s.shop.h) } else if in_settings(s) { (s.settings.w, s.settings.h) } else if s.notes.made { (s.notes.frame.w, s.notes.frame.h) } else { (win_w(s), win_h(s)) }
 }
 
-/// macOS draws these on the title bar of the settings window. Headless there is no title bar.
+/// macOS draws these on the title bar of the settings and the store. Headless there is no title bar.
 fn show_buttons(mut px: Vec<u8>, width: f32) {
     let row = (2.0 * width).to_u64()
     for (x, blue, green, red) in [(52.0f32, 94.0f32, 106.0f32, 237.0f32), (98.0, 79.0, 191.0, 245.0), (144.0, 84.0, 197.0, 98.0)] {
@@ -156,69 +298,21 @@ fn show_buttons(mut px: Vec<u8>, width: f32) {
 }
 
 fn show_draw(s: State, mut v: ui.View<Msg>) {
-    if in_settings(s) { draw_settings(s, mut v) } else if s.notes.made { draw_note_window(s, mut v) } else { draw_panel(s, mut v) }
+    if starts(s) { draw_start(s, mut v) } else if lx1.extensions.in_shop(s.shop) { draw_shop(s, mut v) } else if in_settings(s) { draw_settings(s, mut v) } else if s.notes.made { draw_note_window(s, mut v) } else { draw_panel(s, mut v) }
 }
 
-/// The points around the launcher in a picture. The Mask of the mascot reaches into them.
-const SHOW_ROOM: u64 = 16
-
-/// The Improve box and the settings wear no Mask outside themselves, so they get no room for one.
-fn show_roomy(s: State) -> bool { !starts(s) && !in_settings(s) && !is_box(s) }
-
-/// Where the Mask lies over the window of the picture.
-fn show_mask(s: State) -> Option<ui.Rect> {
-    if s.notes.made { return if on_corner(s) { note_mask(s) } else { .None } }
-    if !wears_mask(s) { return .None }
-    let m = mask_seat(s)
-    .Some(ui.Rect { x: m.x, y: m.y, w: m.w, h: m.h })
-}
-
-fn show_over(mut out: Vec<u8>, full: u64, rgba: Vec<u8>, x: f32, y: f32, w: u64) {
-    let room = SHOW_ROOM.to_f32()
-    let (left, top) = ((2.0 * (x + room)).to_i64(), (2.0 * (y + room)).to_i64())
-    for i in 0..rgba.len() / 4 {
-        let (at_x, at_y) = (left + (i % w).to_i64(), top + (i / w).to_i64())
-        if at_x < 0 || at_y < 0 { continue }
-        let at = (at_y.to_u64() * full + at_x.to_u64()) * 4
-        let alpha = rgba[i * 4 + 3].to_u64()
-        for (to, from) in [(0u64, 2u64), (1, 1), (2, 0), (3, 3)] {
-            let ink = if from == 3 { 255u64 } else { rgba[i * 4 + from].to_u64() }
-            out[at + to] = ((ink * alpha + out[at + to].to_u64() * (255 - alpha) + 127) / 255).to_u8()
-        }
-    }
-}
-
-/// What macOS shows: the launcher or a note, and over its corner the Mask, which is a window of its own.
-fn show_masked(s: State, px: Vec<u8>, width: f32, height: f32) -> Vec<u8> needs { std.sys.Fs, Mac, Brush } {
-    let (w, h, room) = (width.to_u64() * 2, height.to_u64() * 2, SHOW_ROOM * 2)
-    let full = w + 2 * room
-    let out = Vec.filled<u8>(full * (h + 2 * room) * 4, 0)
-    for y in 0..h {
-        let (from, to) = (y * w * 4, ((y + room) * full + room) * 4)
-        for i in 0..w * 4 { out[to + i] = px[from + i] }
-    }
-    let .Some(m) = show_mask(s) else { return out }
-    let (mw, mh) = ((2.0 * m.w).to_u64(), (2.0 * m.h).to_u64())
-    let face = mask_rgba(s.worn.theme, mw, mh)
-    assert face.len() == mw * mh * 4
-    if !s.notes.made && mask_badge(s) is .Some(b) {
-        let m = mask_seat(s)
-        let (up, right, fall) = badge_place(b)
-        let side = (2.0 * m.b).to_u64()
-        show_over(mut out, full, face, m.x + right, m.y - up, mw)
-        show_over(mut out, full, art_picture(badge_art(b.kind, s.worn.theme), side, paint(s)), m.bx + right, m.by - up - fall, side)
-    } else { show_over(mut out, full, face, m.x, m.y, mw) }
-    out
+/// Writes a picture for draw.py: its width in pixels in two bytes, then its pixels as BGRA.
+fn show_keep(path: str, px: Vec<u8>, width: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = Vec.filled<u8>(px.len() + 2, 0)
+    out[0] = (width % 256).to_u8()
+    out[1] = (width / 256).to_u8()
+    out.copy_from_slice(2, px, 0, px.len())
+    std.sys.Fs.write(path, out)?
 }
 
 /// Plays `beats` at 60 frames a second and writes each picture that differs, and which picture each frame shows.
 fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac, Brush } fails { std.sys.IoError } {
-    if name.starts_with("notes-") || name.starts_with("vim-") { s.taste.theme = 1 }
-    if name.starts_with("calculator-") || name.starts_with("emoji-") { s.taste.theme = 2 }
-    if name.starts_with("ask-") || name.starts_with("clipboard-") { s.taste.theme = 3 }
-    if name.starts_with("monitor-") || name.starts_with("files-") { s.taste.theme = 4 }
-    s.worn.theme = s.taste.theme
-    s.mask.there = true
+    s.worn = resolved_look(s.taste, s.themes, Worn {})
     s.open_n = s.apps.count(|a| a.running)
     let (width, height) = show_size(s)
     let sh = ui.Window.open(width, height, "show", .Dark, .Headless { scale: .Retina2x })
@@ -235,9 +329,8 @@ fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHos
         let _ = w.step_host_with(s, mut sh, show_draw)
         let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
     }
-    if !s.notes.made && !in_settings(s) { w.input_with(mut s, .Focus { id: if holds_note(s) { pad_id(false) } else { bar_id(s) } }, show_draw, sent_on) }
+    if !s.notes.made && !in_settings(s) && !lx1.extensions.in_shop(s.shop) { w.input_with(mut s, .Focus { id: if holds_note(s) { lx1.notes.pad_id(false) } else { bar_id(s) } }, show_draw, sent_on) }
     let last: Vec<u8> = []
-    let over = ""
     let list = ""
     let kept: u64 = 0
     for beat in beats {
@@ -252,19 +345,23 @@ fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHos
             take_screen(mut s, screen.clone())
             let _ = lay_ext_page(mut s)
         }
+        if beat.told is .Some(told) {
+            show_heard(mut s, told)
+            for _ in 0..2 { now += 1_000_000_000; let _ = run_scenes(mut s, now) }
+        }
         if beat.fn_step is .Some(step) { let id = s.fns.id.clone(); turn_to(mut s, step, id) }
         if s.view == View.Notes { lay_notes(mut s) }
         if beat.files is .Some(paths) {
-            let list: Vec<FoundFile> = []
-            for path in paths { list.push(FoundFile { path: path.clone() }) }
+            let list: Vec<lx1.files.FoundFile> = []
+            for path in paths { list.push(lx1.files.FoundFile { path: path.clone() }) }
             s.files.asked = s.query.clone()
             s.files.all = list.len()
             place_files(mut s, move list)
         }
         if beat.emoji is .Some(entries) {
-            let words = emoji_word_index(entries.clone())
-            let (lines, recent) = emoji_lines(entries.clone(), words, s.query, "", [], emoji_columns(s))
-            s.emoji.fields = emoji_display_fields(entries.clone())
+            let words = lx1.emoji.emoji_word_index(entries.clone())
+            let (lines, recent) = lx1.emoji.emoji_lines(entries.clone(), words, s.query, "", [], emoji_columns(s))
+            s.emoji.fields = lx1.emoji.emoji_display_fields(entries.clone())
             s.emoji.lines = move lines
             s.emoji.recent_lines = recent
             s.emoji.columns = emoji_columns(s)
@@ -293,13 +390,12 @@ fn show_play(mut s: State, name: str, beats: Vec<ShowBeat>) needs { ui.WindowHos
             let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
             let px = Vec.filled<u8>(sh.pixel_size().byte_len(), 0)
             assert sh.read_pixels(mut px) == px.len()
-            if in_settings(s) { show_buttons(mut px, width) }
-            let mask = if !show_roomy(s) || show_mask(s) is .None { "" } else if mask_badge(s) is .Some(b) { "${b.kind} ${b.way}" } else { "face" }
-            if px != last || mask != over {
+            if in_settings(s) || lx1.extensions.in_shop(s.shop) { show_buttons(mut px, width) }
+            if px != last {
                 kept += 1
-                std.sys.Fs.write("$SHOW/$name-$kept.bgra", if show_roomy(s) { show_masked(s, px, width, height) } else { px.clone() })?
+                let path = "$SHOW/$name-$kept.bgra"
+                show_keep(path, px, width.to_u64() * 2)?
                 last = move px
-                over = mask
             }
             list.push("$kept\n")
         }

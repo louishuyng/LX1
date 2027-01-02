@@ -1,35 +1,34 @@
-/// Filling in while typing, with the real macOS: which app Muỗi may listen to, and doing what `Swap` says.
+/// Filling in while typing, with the real macOS: which app LX1 may listen to, and doing what `Swap` says.
 /// Nothing that was typed goes anywhere from here.
-namespace muoi
+namespace lx1.snippets
 
 /// The screen that asks for the password of the Mac.
 const LOGIN_APP: str = "com.apple.loginwindow"
 /// How long quitting waits for a paste that is on its way.
-const LAST_PASTE_MS: u64 = 800
+pub const LAST_PASTE_MS: u64 = 800
 
 /// How long an answer about the permission holds. Asking macOS can take some milliseconds.
 const TRUST_NS: u64 = 1_000_000_000
 /// How often to ask which app is in front while no key and no event came. Each time asks another process.
 const FRONT_ASK_NS: u64 = 250_000_000
 
-/// Asks what stands before the caret of `pid`, and brings back what was `said`.
-pub struct NearMail { serial: u64, pid: i32 = 0, units: u64 = 0, said: Nearby = Nearby.Closed }
-pub linear struct NearWire { ask: std.sync.Sink<NearMail>, news: std.sync.Channel<NearMail> }
+/// Asks what stands before the caret of `pid`, and brings back what was `said`, or why the thread gave up.
+pub struct NearMail { serial: u64, pid: i32 = 0, units: u64 = 0, said: lx1.Nearby = lx1.Nearby.Closed, fault: Option<lx1.Fault> = .None }
 
-/// `pid` and `front`: the app the keys go to. `into`: the app the snippet goes to, also after another came to the front. `fails`: macOS did not let Muỗi hear, so it asks only when the app changes. `asked`: when macOS last said which app is in front.
-pub struct Typing { ears: Ears = Ears {}, tail: Tail = Tail {}, words: Vec<Keyword> = [], swap: Swap = Swap {}, pid: i32 = 0, into: i32 = 0, front: str = "", away: bool = false, fails: bool = false, asked: u64 = 0, trust: Trust = Trust {} }
+/// `pid` and `front`: the app the keys go to. `into`: the app the snippet goes to, also after another came to the front. `fails`: macOS did not let LX1 hear, so it asks only when the app changes. `asked`: when macOS last said which app is in front.
+pub struct Typing { ears: lx1.Ears = lx1.Ears {}, tail: Tail = Tail {}, words: Vec<Keyword> = [], swap: Swap = Swap {}, pid: i32 = 0, into: i32 = 0, front: str = "", away: bool = false, fails: bool = false, asked: u64 = 0, trust: Trust = Trust {} }
 
-/// Whether macOS let Muỗi hear and press keys when it was asked last, and when to ask again.
+/// Whether macOS let LX1 hear and press keys when it was asked last, and when to ask again.
 @derive(Copy)
 pub struct Trust { yes: bool = false, due: u64 = 0 }
 
-fn Trust.told(mut t: Trust, yes: bool, now: u64) -> bool {
+pub fn Trust.told(mut t: Trust, yes: bool, now: u64) -> bool {
     t = Trust { yes, due: now + TRUST_NS }
     yes
 }
 
 @derive(Copy)
-struct Facts { on: bool, words: bool, trusted: bool, shown: bool, away: bool }
+pub struct Facts { on: bool, words: bool, trusted: bool, shown: bool, away: bool }
 
 fn is_left_alone(id: str, quiet: Vec<QuietApp>) -> bool {
     if id == "" || id == LOGIN_APP { return true }
@@ -41,7 +40,7 @@ fn is_left_alone(id: str, quiet: Vec<QuietApp>) -> bool {
 }
 
 /// Takes which app is in front. True when it has to be looked at: it is a new one, or another came in between.
-fn Typing.faces(mut t: Typing, pid: i32, moved: bool) -> bool {
+pub fn Typing.faces(mut t: Typing, pid: i32, moved: bool) -> bool {
     if !moved && pid == t.pid { return false }
     t.fails = false
     t.pid = pid
@@ -49,197 +48,76 @@ fn Typing.faces(mut t: Typing, pid: i32, moved: bool) -> bool {
 }
 
 /// Whether to ask macOS now which app is in front. Always before a key counts and while a snippet is on its way.
-fn Typing.asks_front(mut t: Typing, heard: bool, now: u64) -> bool {
+pub fn Typing.asks_front(mut t: Typing, heard: bool, now: u64) -> bool {
     if !heard && !t.swap.busy() && t.pid != 0 && now < t.asked + FRONT_ASK_NS { return false }
     t.asked = now
     true
 }
 
+/// Drops all that was typed and looked for. The number of the last look stays, so a late answer fits none.
+pub fn Typing.let_go(mut t: Typing) {
+    t.tail.wipe()
+    t.tail = Tail {}
+    t.words = []
+    t.swap = Swap { serial: t.swap.serial }
+    t.front = ""
+}
+
+/// Nobody waits for the keyword any more, so looking for it may not take long. A paste on its way still arrives.
+pub fn Typing.drop_keyword(mut t: Typing, work: lx1.WorkCost) {
+    let looked = t.swap.busy()
+    t.tail.wipe()
+    t.swap.disturb()
+    if looked && !t.swap.busy() { work.rest(SPARE_NS) }
+}
+
+pub fn Typing.awaits(t: Typing, serial: u64) -> bool { t.swap.busy() && t.swap.waits && t.swap.serial == serial }
+
 /// Filling in was turned off. Turned on again, it looks at the app in front anew.
-fn Typing.turn_off(mut t: Typing, now: u64) needs { Keys, Ender } {
+pub fn Typing.turn_off(mut t: Typing, now: u64) needs { lx1.Keys, lx1.Ender } {
     t.ears.end(now)
     t.pid = 0
+    t.let_go()
 }
 
-/// Snippets that are off in the settings do no work, whatever this switch says.
-fn wants_typing(s: State) -> bool { s.snips.fills && s.features.contains(Feature.Snippets) }
-
-/// Whether Muỗi may hear keys now. When not, Muỗi ends its listener.
-fn may_hear(f: Facts, front: str, quiet: Vec<QuietApp>) -> bool { f.on && f.words && f.trusted && !f.shown && !f.away && !is_left_alone(front, quiet) }
+/// Whether LX1 may hear keys now. When not, LX1 ends its listener.
+pub fn may_hear(f: Facts, front: str, quiet: Vec<QuietApp>) -> bool { f.on && f.words && f.trusted && !f.shown && !f.away && !is_left_alone(front, quiet) }
 
 /// Answers what stands before a caret until `asks` closes.
-pub fn look_near(asks: std.sync.Channel<NearMail>, news: std.sync.Sink<NearMail>) needs { Near } {
+pub fn look_near(asks: std.sync.Channel<NearMail>, news: std.sync.Sink<NearMail>, work: lx1.WorkCost) needs { lx1.Near, lx1.WorkHost } {
+    answer_looks(asks, news, work) { (pid: i32, units: u64) -> lx1.Nearby => lx1.near_caret(pid, units) }
+}
+
+/// `read`: what an app says, so that a test can put a made-up app in its place.
+pub fn answer_looks(asks: std.sync.Channel<NearMail>, news: std.sync.Sink<NearMail>, work: lx1.WorkCost, read: (i32, u64) -> lx1.Nearby) needs { lx1.WorkHost } {
+    let mark = lx1.work_mark()
     while true {
         let ask = asks.recv() catch { std.sync.ChannelClosed => return }
-        if news.send(NearMail { serial: ask.serial, said: near_caret(ask.pid, ask.units) }) is .Err(_) { return }
+        let said = read(ask.pid, ask.units)
+        let held = nearby_held(said)
+        let fault: Option<lx1.Fault> = .None
+        if !work.goes_on(mut mark, held) {
+            fault = .Some(if held > work.most_bytes { lx1.Fault.Memory } else { lx1.Fault.Work })
+            said = lx1.Nearby.Closed
+        }
+        if news.send(NearMail { serial: ask.serial, said, fault }) is .Err(_) { return }
+        let _ = work.goes_on(mut mark, 0)
     }
 }
 
-pub fn close_near_wire(move wire: NearWire) {
-    let NearWire { ask, news } = move wire
-    ask.close()
-    news.close()
-    ask.release()
-    news.release()
-}
-
-fn typed_parts(s: State, id: u64) -> Option<Vec<Part>> {
+pub fn typed_parts(s: Snippets, id: u64) -> Option<Vec<lx1.Part>> {
     let .Some(k) = snippet_place(s, id) else { return .None }
-    let .Some(parts) = snippet_parts(s.snips.list[k].text, |name| {
-        for l in s.snips.list { if l.name == name { return .Some(l.text.clone()) } }
+    let .Some(parts) = lx1.snippet_parts(s.list[k].text, |name| {
+        for l in s.list { if l.name == name { return .Some(l.text.clone()) } }
         .None
     }) else { return .None }
-    if values_error(parts) == "" { .Some(parts) } else { .None }
-}
-
-/// The text of a snippet that asks nothing. None when there is nothing to paste.
-fn typed_body(s: State, id: u64) -> Option<str> needs { Board, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
-    let .Some(parts) = typed_parts(s, id) else { return .None }
-    let known = Known { typed: answers(part_questions(parts), ""), at: std.sys.Clock.wall().ns / 1_000_000_000 }
-    let clips = asked_copies(parts)
-    if clips.len() > 0 {
-        let most = 0u64
-        for nth in clips { most = std.num.max<u64>(most, nth + 1) }
-        known.clips = copied_texts(s, most, clips)
-    }
-    let (body, _) = fill_parts(parts, known, false)
-    if body.len() == 0 || body.len() > MOST_FILLED { .None } else { .Some(body) }
-}
-
-/// The user's clipboard is borrowed the way `improve` borrows it. The length of what was pasted, or none.
-fn put_body(mut s: State, mut t: Typing, letters: u64) -> Option<u64> needs { Board, Mac, Keys, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
-    if !can_paste() { return .None }
-    let .Some(body) = typed_body(s, t.swap.call.hit.id) else { return .None }
-    let board = Board.general(Board.class())
-    s.improve.borrowed = borrow_board(board)
-    let .Some(change) = write_board(board, std.bytes.of_str(body), false) else { return_board(mut s); return .None }
-    own_change(mut s, change)
-    press_erase(letters)
-    press_cmd(KEY_V)
-    t.start_over()
-    .Some(wide(body))
+    if lx1.values_error(parts) == "" { .Some(parts) } else { .None }
 }
 
 /// The keyword is gone, so a sign typed next begins a new one.
-fn Typing.start_over(mut t: Typing) needs { Keys } {
+pub fn Typing.start_over(mut t: Typing) needs { lx1.Keys } {
     t.tail.wipe()
     t.ears.forget()
-}
-
-fn do_typing(mut s: State, mut t: Typing, wire: NearWire, what: Do, now: u64) needs { Board, Mac, Keys, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
-    match what {
-        .Nothing => {}
-        .Look { serial, units } => { let _ = wire.ask.try_send(NearMail { pid: t.into, serial, units }) }
-        .Erase(n) => if can_paste() && (t.swap.call.asks || typed_body(s, t.swap.call.hit.id) is .Some(_)) { press_erase(n); t.start_over() } else { t.swap.disturb() }
-        .Fill(n) => { let units = put_body(mut s, mut t, n); t.swap.filled(units, now) }
-        .Open => ask_the_rest(mut s, t.swap.call.hit.id)
-        .GiveBack { landed } => {
-            // Someone may have copied something in the meantime.
-            if Board.change(Board.general(Board.class())) == s.improve.change { return_board(mut s) } else { drop_borrowed(mut s) }
-            if landed { count_snippet(mut s, t.swap.call.hit.id, std.sys.Clock.wall().ns / 1_000_000_000) }
-        }
-    }
-}
-
-/// Opens the panel with the keyword typed, where the answer goes.
-fn ask_the_rest(mut s: State, id: u64) {
-    let .Some(k) = snippet_place(s, id) else { return }
-    let .Some(parts) = typed_parts(s, id) else { return }
-    let asks = part_questions(parts)
-    if unanswered(asks, answers(asks, "")) is .Some(i) { s.links.say = question(asks[i]) }
-    s.links.prefill = "${s.snips.list[k].keyword} "
-    s.next = View.Open
-    s.wanted = true
-}
-
-/// Does what the page and the question about filling in asked for, and saves it.
-fn run_fill_page(mut s: State) needs { Board, Mac, Keys } {
-    if s.snips.adds.clone() is .Some((name, path)) {
-        s.snips.adds = .None
-        add_quiet(mut s, bundle_at(path), name)
-    }
-    if s.snips.waits && s.access.step == AccessStep.Idle {
-        // After ten minutes without an answer the panel does not come up by itself.
-        let yes = can_paste()
-        if yes || s.shown { end_wait(mut s, yes) } else { s.snips.waits = false }
-    }
-    if s.snips.typing_changed {
-        s.snips.typing_changed = false
-        write_list("typing", typing_lines(s.snips))
-    }
-}
-
-/// Muỗi uses the clipboard for something else, so a keyword stays as it was typed.
-fn board_in_use(s: State) -> bool { improve_busy(s) || s.clip.paste_at > 0 || s.snips.paste is .Some(_) || s.links.copying }
-
-/// Returns the milliseconds until it wants another turn.
-fn run_typing(mut s: State, mut t: Typing, wire: NearWire, now: u64) -> u64 needs { Board, Mac, Keys, Ender, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
-    s.snips.lends = t.swap.stage is .Landing { .. }
-    let on = wants_typing(s)
-    if !on && t.ears.store is .None { return ui.app.DEFAULT_IDLE_WAIT_MS }
-    let (caught, moved, away) = t.ears.take()
-    t.away = away
-    let changed = t.asks_front(moved || caught.len() > 0, now) && t.faces(front_pid(), moved)
-    if changed { t.front = front_id() }
-    if changed || s.shown {
-        // Whatever was typed belongs to the app before.
-        t.ears.close(now)
-        t.tail.wipe()
-        t.swap.disturb()
-        caught.clear()
-    }
-    // Asked again while Muỗi hears, so taking the permission away ends it.
-    if t.ears.hears && now >= t.trust.due { let _ = t.trust.told(can_paste(), now) }
-    let trusted = !t.ears.hears || t.trust.yes
-    let facts = Facts { on, words: s.snips.list.any(|l| l.keyword != ""), trusted, shown: s.shown, away: t.away }
-    if !may_hear(facts, t.front, s.snips.quiet) {
-        t.ears.close(now)
-        t.tail.wipe()
-        t.swap.disturb()
-        caught.clear()
-        if on { t.ears.watch_apps() } else if !t.swap.busy() { t.turn_off(now); return t.ears.wait(on) }
-    } else if !t.ears.hears && !t.fails {
-        t.ears.watch_apps()
-        t.words = keywords(s.snips.list)
-        // Without the permission macOS gives no keys, so Muỗi does not listen for them either.
-        t.fails = !t.trust.told(can_paste(), now) || !t.ears.open()
-    } else if !t.ears.hears {
-        t.ears.close(now)
-    }
-    for c in caught {
-        t.swap.disturb()
-        let .Some(hit) = t.tail.take(c, t.words) else { continue }
-        if board_in_use(s) { continue }
-        let .Some(parts) = typed_parts(s, hit.id) else { continue }
-        let asks = part_questions(parts)
-        let call = Call { hit, asks: unanswered(asks, answers(asks, "")) is .Some(_), composing: input_composes() }
-        if !t.swap.busy() { t.into = t.pid }
-        let what = t.swap.begin(move call, now)
-        do_typing(mut s, mut t, wire, what, now)
-    }
-    while wire.news.try_recv() is .Ok(news) {
-        let what = t.swap.told(news.serial, news.said, now)
-        do_typing(mut s, mut t, wire, what, now)
-    }
-    let what = t.swap.tick(now)
-    do_typing(mut s, mut t, wire, what, now)
-    s.snips.lends = t.swap.stage is .Landing { .. }
-    if t.swap.busy() || what != Do.Nothing { 4 } else { t.ears.wait(on) }
-}
-
-/// Muỗi quits: a paste that is on its way gets its text, and the clipboard comes back.
-fn end_typing(mut s: State, mut t: Typing, wire: NearWire) needs { Board, Mac, Keys, Ender, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
-    t.ears.end(std.sys.Clock.now())
-    t.swap.disturb()
-    for _ in 0..LAST_PASTE_MS / 4 {
-        if !t.swap.busy() { return }
-        std.sys.Clock.sleep(std.time.millis(4))
-        let now = std.sys.Clock.now()
-        while wire.news.try_recv() is .Ok(news) { let what = t.swap.told(news.serial, news.said, now); do_typing(mut s, mut t, wire, what, now) }
-        let what = t.swap.tick(now)
-        do_typing(mut s, mut t, wire, what, now)
-    }
-    if t.swap.busy() { do_typing(mut s, mut t, wire, .GiveBack { landed: false }, std.sys.Clock.now()) }
 }
 
 test "the app in front is looked at only when it changed" {
@@ -251,7 +129,7 @@ test "the app in front is looked at only when it changed" {
 }
 
 test "turned off and on again in the same app, it asks macOS again" {
-    provide { Keys, Ender.Live } {
+    provide { lx1.Keys, lx1.Ender.Live } {
         let t = Typing {}
         let _ = t.faces(7, false)
         t.fails = true
@@ -267,21 +145,6 @@ test "a permission that is taken away ends the hearing with the next answer, a s
     assert t.due == 5 + TRUST_NS && may_hear(facts, "com.apple.TextEdit", password_apps())
     facts.trusted = t.told(false, t.due)
     assert !may_hear(facts, "com.apple.TextEdit", password_apps())
-}
-
-test "Muỗi hears keys only when everything allows it" {
-    let s = test_state([])
-    assert s.features.contains(Feature.Snippets) && !wants_typing(s)
-    s.snips.fills = true
-    assert wants_typing(s)
-    s.features.retain(|f| f != Feature.Snippets)
-    assert !wants_typing(s)
-    let yes = Facts { on: true, words: true, trusted: true, shown: false, away: false }
-    let quiet = password_apps()
-    assert may_hear(yes, "com.apple.TextEdit", quiet)
-    for no in [Facts { on: false, ..yes }, Facts { words: false, ..yes }, Facts { trusted: false, ..yes }, Facts { shown: true, ..yes }, Facts { away: true, ..yes }] { assert !may_hear(no, "com.apple.TextEdit", quiet) }
-    for id in ["", "com.apple.loginwindow", "com.1password.1password", "com.apple.Passwords", "com.apple.Passwords.MenuBarExtra", "com.apple.keychainaccess", "com.bitwarden.desktop", "com.agilebits.onepassword7"] { assert !may_hear(yes, id, quiet) }
-    assert may_hear(yes, "com.apple.PasswordsLater", quiet) && !may_hear(yes, "com.apple.TextEdit", [QuietApp { id: "com.apple.TextEdit", name: "TextEdit" }])
 }
 
 test "macOS is asked which app is in front before each key, and four times a second at rest" {

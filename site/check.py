@@ -125,11 +125,14 @@ def check(out, address):
                 wrong.append("%s: the canonical address is %s" % (at, page.canonical))
             wrong += ["%s: no %s" % (at, name) for name in SOCIAL if not page.meta.get(name)]
             page.loads.append((page.meta.get("og:image") or "").replace(host, "", 1))
+        kinds = []
         for text in page.data:
             try:
-                json.loads(text)
-            except ValueError:
-                wrong.append("%s: the data for search engines is not JSON" % at)
+                kinds += [node["@type"] for node in json.loads(text)["@graph"]]
+            except (ValueError, KeyError, TypeError):
+                wrong.append("%s: the data for search engines cannot be read" % at)
+        if at != "/404.html" and not set(kinds) - {"BreadcrumbList"}:
+            wrong.append("%s: nothing tells a search engine what this page is" % at)
         graph[at] = set()
         for url in page.links:
             if re.match(r"https?://", url) and not url.startswith(address + "/"):

@@ -1,0 +1,85 @@
+/// A theme file supplies one or both palettes. An error leaves neither usable.
+namespace lx1
+
+@derive(Eq) pub struct UserTheme { id: str, name: str, light: Option<ThemeSide>, dark: Option<ThemeSide>, error: str, source: str = "", warning: str = "" }
+
+const MOST_THEMES: u64 = 50
+const MOST_THEME_BYTES: u64 = 16_384
+
+fn read_themes(home: str) -> Vec<UserTheme> needs { std.sys.Fs } {
+    if home.len() == 0 { return [] }
+    let dir = "$home/.config/lx1/themes"
+    let info = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => return [] }
+    if !(info.kind is .Dir) { return [] }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let out: Vec<UserTheme> = []
+    for e in entries {
+        if out.len() >= MOST_THEMES { break }
+        if !e.name.ends_with(".json") { continue }
+        let id = e.name[0..e.name.len()-5].clone()
+        out.push(read_theme_file("$dir/${e.name}", id))
+    }
+    out
+}
+
+fn theme_name_error(name: str) -> str {
+    if name.len() == 0 || std.text.char_count(name) > 40 { return "Use 1 to 40 characters for name" }
+    for c in name.chars() {
+        if c < 32 || c >= 127 && c <= 159 { return "Remove control characters from name" }
+    }
+    ""
+}
+
+fn broken_theme(id: str, why: str) -> UserTheme {
+    let name = if theme_name_error(id) == "" { id.clone() } else { "Invalid theme" }
+    UserTheme { id: id.clone(), name, light: .None, dark: .None, error: why.clone() }
+}
+
+fn read_theme_file(path: str, id: str) -> UserTheme needs { std.sys.Fs } {
+    if id.len() == 0 { return broken_theme(id, "Give the file a name before .json") }
+    for c in id.chars() {
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45) { return broken_theme(id, "Use only a–z, 0–9 and - before .json") }
+    }
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return broken_theme(id, "Cannot read the file") }
+    if !(info.kind is .File) { return broken_theme(id, "Use a regular file, not a link or folder") }
+    if info.len > MOST_THEME_BYTES { return broken_theme(id, "Keep the file within 16 KB") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MOST_THEME_BYTES) catch { std.sys.IoError { .. } => return broken_theme(id, "Cannot read the file") }
+    let text = std.bytes.to_str(bytes.view_of()) catch { std.Malformed => return broken_theme(id, "Save the file as UTF-8") }
+    parse_theme(id, text)
+}
+
+fn parse_theme(id: str, text: str) -> UserTheme {
+    let root = std.json.Value.parse(text) catch { std.json.Bad { .. } => return broken_theme(id, "Check the JSON syntax") }
+    let name = json_text(root, "name")
+    let why = theme_name_error(name)
+    if why != "" { return broken_theme(id, why) }
+    let light = match theme_side(root, "light") { .Ok(side) => side, .Err(why) => return broken_theme(id, why) }
+    let dark = match theme_side(root, "dark") { .Ok(side) => side, .Err(why) => return broken_theme(id, why) }
+    if light.is_none() && dark.is_none() { return broken_theme(id, "Add light, dark or both") }
+    let warning = if light is .Some(side) && contrast(side.ink, side.surface) < 4.5 {
+        "Low light ink contrast (below 4.5:1)."
+    } else if dark is .Some(side) && contrast(side.ink, side.surface) < 4.5 {
+        "Low dark ink contrast (below 4.5:1)."
+    } else { "" }
+    UserTheme { id: id.clone(), name, light, dark, error: "", warning, source: text.clone() }
+}
+
+fn theme_side(root: std.json.Value, key: str) -> Result<Option<ThemeSide>, str> {
+    let side = root.get(key) catch { std.NotFound => return .Ok(.None) }
+    let .Some(surface) = theme_rgb(json_text(side, "surface")) else { return .Err("Give $key surface as #rrggbb") }
+    let .Some(ink) = theme_rgb(json_text(side, "ink")) else { return .Err("Give $key ink as #rrggbb") }
+    let .Some(accent) = theme_rgb(json_text(side, "accent")) else { return .Err("Give $key accent as #rrggbb") }
+    let keys = side.get("keyInk") catch { std.NotFound => json_get(side, "ink") }
+    let .Some(key_ink) = theme_rgb(keys.as_str() ?? "") else { return .Err("Give $key keyInk as #rrggbb") }
+    if contrast(accent, surface) < 3.0 { return .Err("Raise $key accent contrast to 3:1") }
+    .Ok(.Some(ThemeSide { surface, ink, accent, key_ink }))
+}
+
+fn theme_rgb(text: str) -> Option<u32> {
+    if text.len() != 7 || !text.starts_with("#") { return .None }
+    let rgb: [u8; 3] = [0u8; 3]
+    let n = std.enc.hex_decode(text[1..7].clone(), mut rgb) catch { std.Malformed { .. } => return .None }
+    if n != 3 { return .None }
+    .Some((rgb[0].to_u32() << 16u32) | (rgb[1].to_u32() << 8u32) | rgb[2].to_u32())
+}

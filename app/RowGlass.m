@@ -2,58 +2,60 @@
 // draws, and each frame finds those holes and puts a glass there. The glass of the window is cut too, so that the row
 // shows the frost under it. Below macOS 26 the app cuts no hole.
 #include "../ui_clips.h"
+#include "SharpSides.h"
 
-enum { MuoiMostRows = 4 };
+enum { LX1MostRows = 4 };
 // Every other hole the app cuts is as large as its window and has corners of 4 points or none.
-static const float MuoiRowCorner = 6;
+static const float LX1RowCorner = 6;
 
-typedef struct { CGRect row, clip; CGFloat radius; } MuoiRow;
+typedef struct { CGRect row, clip; CGFloat radius; } LX1Row;
 
-@interface MuoiRowGlass : NSView {
+@interface LX1RowGlass : NSView {
 @public
-    MuoiRow shown[MuoiMostRows];
+    LX1Row shown[LX1MostRows];
     uint32_t count;
     BOOL light, cut, bare;
     CGSize room;
 }
 @end
-@implementation MuoiRowGlass
+@implementation LX1RowGlass
 - (BOOL)isFlipped { return YES; }
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 @end
 
 // Holds the window's glass, so that a mask can cut it.
-@interface MuoiPane : NSView
+@interface LX1Pane : NSView
 @end
-@implementation MuoiPane
+@implementation LX1Pane
 - (BOOL)isFlipped { return YES; }
 @end
 
-static CGRect MuoiRect(blood_f32x4 r, CGFloat k) { return CGRectMake(r[0] * k, r[1] * k, r[2] * k, r[3] * k); }
+static CGRect LX1Rect(blood_f32x4 r, CGFloat k) { return CGRectMake(r[0] * k, r[1] * k, r[2] * k, r[3] * k); }
 
-static uint32_t MuoiFindRows(const QuadInst *quads, uint32_t qn, const ClipRect *clips, uint32_t cn, CGFloat k, MuoiRow *out) {
+static uint32_t LX1FindRows(const QuadInst *quads, uint32_t qn, const ClipRect *clips, uint32_t cn, CGFloat k, float scale, LX1Row *out) {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < qn && n < MuoiMostRows; i++) {
+    for (uint32_t i = 0; i < qn && n < LX1MostRows; i++) {
         const QuadInst *q = &quads[i];
-        if (q->kind != 1u || q->radii[0] <= MuoiRowCorner) continue;
+        if (q->kind != 1u || q->radii[0] <= LX1RowCorner) continue;
         uint32_t slot = q->flags >> 16;
         BOOL indexed = (q->flags & UI_FLAG_CLIP_INDEX) && slot < cn;
-        CGRect row = MuoiRect(q->rect, k), clip = MuoiRect(indexed ? clips[slot].rect : q->clip, k);
+        // On the pixels where the hole is drawn.
+        CGRect row = LX1Rect(LX1Sharp(q->rect, scale), k), clip = LX1Rect(LX1Sharp(indexed ? clips[slot].rect : q->clip, scale), k);
         // All zeros is a quad that nothing cuts.
         clip = CGRectEqualToRect(clip, CGRectZero) ? row : CGRectIntersection(row, clip);
         if (CGRectIsEmpty(clip)) continue;
-        out[n++] = (MuoiRow){ row, clip, q->radii[0] * k };
+        out[n++] = (LX1Row){ row, clip, q->radii[0] * k };
     }
     return n;
 }
 
-static void MuoiCutPane(MacShell *s, MuoiRowGlass *rows) {
+static void LX1CutPane(MacShell *s, LX1RowGlass *rows) {
     NSView *glass = s->glass_view;
     if (!glass) return;
     NSView *pane = glass.superview;
-    if (![pane isKindOfClass:MuoiPane.class]) {
+    if (![pane isKindOfClass:LX1Pane.class]) {
         NSView *root = pane;
-        pane = [[MuoiPane alloc] initWithFrame:root.bounds];
+        pane = [[LX1Pane alloc] initWithFrame:root.bounds];
         pane.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         pane.wantsLayer = YES;
         [root addSubview:pane positioned:NSWindowBelow relativeTo:glass];
@@ -63,7 +65,7 @@ static void MuoiCutPane(MacShell *s, MuoiRowGlass *rows) {
     CGMutablePathRef path = CGPathCreateMutable();
     CGPathAddRect(path, NULL, pane.bounds);
     for (uint32_t i = 0; i < rows->count; i++) {
-        MuoiRow r = rows->shown[i];
+        LX1Row r = rows->shown[i];
         // Only the end of a list cuts a row, and there a straight edge is right.
         CGRect hole = CGRectIntersection(r.row, r.clip);
         CGFloat radius = MIN(r.radius, MIN(hole.size.width, hole.size.height) / 2);
@@ -80,17 +82,45 @@ static void MuoiCutPane(MacShell *s, MuoiRowGlass *rows) {
     CGPathRelease(path);
 }
 
+// At the edge of a light Solid panel, sRGB encoding can take a colour channel above
+// coverage. Give Metal an opaque ground and let the layer cut the silhouette once.
+static BOOL LX1MaskPanel(MacShell *s, const QuadInst *quads, uint32_t qn) {
+    if (!s->is_panel || !s->metal_view) return NO;
+    CALayer *layer = s->metal_view.layer;
+    if (!layer) return NO;
+    CGFloat radius = 0;
+    for (uint32_t i = 0; i < qn; i++) {
+        const QuadInst *q = &quads[i];
+        if (q->kind == 1u) continue; // The transparent hole before the pane.
+        if (q->kind == 0u && q->border[3] == 0)
+            radius = LX1PanelRadius(q->rect, __builtin_convertvector(q->radii, LX1Box),
+                                     q->fill[3], s->w_pt, s->h_pt);
+        break;
+    }
+    radius *= s->ui_scale > 0 ? s->ui_scale : 1;
+    if (layer.cornerRadius != radius || layer.masksToBounds != (radius > 0)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        layer.cornerRadius = radius;
+        layer.masksToBounds = radius > 0;
+        [CATransaction commit];
+        s->sync_next_present = true;
+    }
+    return radius > 0;
+}
+
 // True when a glass moved, so that this frame and the glass reach the screen together.
-static BOOL MuoiPlaceRows(MacShell *s, const QuadInst *quads, uint32_t qn, const ClipRect *clips, uint32_t cn) {
+static BOOL LX1PlaceRows(MacShell *s, const QuadInst *quads, uint32_t qn, const ClipRect *clips, uint32_t cn) {
     if (s->headless || !s->window || !s->metal_view) return NO;
     Class glass_class = NSClassFromString(@"NSGlassEffectView");
     NSView *root = s->window.contentView;
     if (!glass_class || !root) return NO;
-    MuoiRow found[MuoiMostRows];
+    LX1Row found[LX1MostRows];
     memset(found, 0, sizeof found);
-    uint32_t n = MuoiFindRows(quads, qn, clips, cn, s->ui_scale > 0 ? s->ui_scale : 1, found);
-    MuoiRowGlass *rows = nil;
-    for (NSView *view in root.subviews) if ([view isKindOfClass:MuoiRowGlass.class]) rows = (MuoiRowGlass *)view;
+    CGFloat k = s->ui_scale > 0 ? s->ui_scale : 1;
+    uint32_t n = LX1FindRows(quads, qn, clips, cn, k, (float)(s->window.backingScaleFactor * k), found);
+    LX1RowGlass *rows = nil;
+    for (NSView *view in root.subviews) if ([view isKindOfClass:LX1RowGlass.class]) rows = (LX1RowGlass *)view;
     if (!rows && n == 0) return NO;
     // The host shows the backing again whenever it changes the window's glass.
     if (n > 0 && s->content_bg && !s->content_bg.hidden) s->content_bg.hidden = YES;
@@ -99,7 +129,7 @@ static BOOL MuoiPlaceRows(MacShell *s, const QuadInst *quads, uint32_t qn, const
         s->window.backgroundColor = NSColor.clearColor;
     }
     BOOL light = s->glass.appearance == GlassAppearance_Light || s->theme_light;
-    BOOL cut = s->glass_view != nil && [s->glass_view.superview isKindOfClass:MuoiPane.class];
+    BOOL cut = s->glass_view != nil && [s->glass_view.superview isKindOfClass:LX1Pane.class];
     // A window without frost, such as Settings, gets some under each row: glass this small hardly blurs.
     BOOL bare = !s->frost_view || s->frost_view.hidden;
     if (rows && rows->count == n && rows->light == light && rows->bare == bare && rows->cut == cut && (cut || !s->glass_view) &&
@@ -108,7 +138,7 @@ static BOOL MuoiPlaceRows(MacShell *s, const QuadInst *quads, uint32_t qn, const
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (!rows) {
-        rows = [[MuoiRowGlass alloc] initWithFrame:root.bounds];
+        rows = [[LX1RowGlass alloc] initWithFrame:root.bounds];
         rows.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         rows.wantsLayer = YES;
         [root addSubview:rows positioned:NSWindowBelow relativeTo:s->metal_view];
@@ -120,7 +150,7 @@ static BOOL MuoiPlaceRows(MacShell *s, const QuadInst *quads, uint32_t qn, const
     rows->room = root.bounds.size;
     while (rows.subviews.count > n) [rows.subviews.lastObject removeFromSuperview];
     while (rows.subviews.count < n) {
-        NSView *frame = [[MuoiPane alloc] initWithFrame:NSZeroRect];
+        NSView *frame = [[LX1Pane alloc] initWithFrame:NSZeroRect];
         frame.wantsLayer = YES;
         NSVisualEffectView *frost = [[NSVisualEffectView alloc] initWithFrame:NSZeroRect];
         frost.material = NSVisualEffectMaterialFullScreenUI;
@@ -147,7 +177,7 @@ static BOOL MuoiPlaceRows(MacShell *s, const QuadInst *quads, uint32_t qn, const
         if (![glass.appearance.name isEqualToString:look.name]) frost.appearance = glass.appearance = look;
         set_glass_kvc_safe(glass, @(found[i].radius), @"cornerRadius", @"setCornerRadius:");
     }
-    MuoiCutPane(s, rows);
+    LX1CutPane(s, rows);
     rows->cut = s->glass_view != nil;
     [CATransaction commit];
     return YES;

@@ -1,0 +1,61 @@
+namespace lx1.extensions
+
+test "an extension stop also catches a child that changed group before the first sample" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, lx1.Brush, lx1.Shrinker, lx1.Keychain, lx1.ProgramSys } {
+        let mark = "lx1-early-${std.sys.Clock.now()}"
+        let script = "read line; /usr/bin/ruby -e 'Process.setpgrp; puts %q({\"show\":\"page\",\"title\":\"ready\"}); STDOUT.flush; sleep 5' $mark & wait"
+        let reply = heard_from(script, ["(stop)"], 1)?
+        let cmd = std.sys.command("/usr/bin/pgrep")
+        cmd.args = ["-f", mark]
+        let gone = std.sys.Process.run_status(cmd)?
+        assert reply == ["ready"] && gone.status is .Code(1)
+    }
+}
+
+test "an extension below the memory limit answers after a sample, with no automatic restart" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, lx1.Brush, lx1.Shrinker, lx1.Keychain, lx1.ProgramSys } {
+        let script = "say() { $TEST_SCREEN; }\nread line; sleep 1.2; say done; read line"
+        assert heard_from(script, [], 1, 64 * 1_048_576)? == ["done"]
+    }
+}
+
+test "extension memory includes a child in its own group and stops the whole tree before reporting" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, lx1.Brush, lx1.Shrinker, lx1.Keychain, lx1.ProgramSys } {
+        let mark = "lx1-child-${std.sys.Clock.now()}"
+        let script = "read line; /usr/bin/ruby -e 'Process.setpgrp; a = 32.times.map { \"a\" * 1048576 }; sleep 15' $mark & /bin/sleep 15 & wait"
+        let reply = heard_from(script, [], 1, 16 * 1_048_576)?
+        let cmd = std.sys.command("/usr/bin/pgrep")
+        cmd.args = ["-f", mark]
+        let gone = std.sys.Process.run_status(cmd)?
+        assert reply == ["memory A|true"] && gone.status is .Code(1)
+    }
+}
+
+test "an extension action left running is still subject to the memory limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, lx1.Brush, lx1.Shrinker, lx1.Keychain, lx1.ProgramSys } {
+        let script = "say() { $TEST_SCREEN; }\nread line; say list; read line; /bin/sleep 15 & wait"
+        assert heard_from(script, ["run (leave)"], 2, 1)? == ["list", "memory A|true"]
+    }
+}
+
+test "extension memory samples once per second, skips an exited child, and stops on leave" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, lx1.ProgramSys } {
+        let .Some(pipes) = start_pipes(["/bin/sleep", "15"], "/private/tmp", []) else { assert false; return }
+        let group = pipes.pid
+        let p = Program { pipes: move pipes, limit: 64 * 1_048_576, sample_at: EXT_SAMPLE_NS }
+        p.members.push(ExtProcess { pid: group, born: 0 })
+        let early = over_memory(mut p, EXT_SAMPLE_NS - 1)
+        let before = p.sample_at
+        let under = over_memory(mut p, EXT_SAMPLE_NS)
+        let count = p.members.len()
+        p.limit = 1
+        let skipped = over_memory(mut p, 2 * EXT_SAMPLE_NS - 1)
+        let late = over_memory(mut p, 2 * EXT_SAMPLE_NS)
+        let left = Vec.new_linear<Program>()
+        leave_program(move p, mut left, 2 * EXT_SAMPLE_NS)
+        let empty = left.is_empty_linear()
+        Vec.drain_with(move left) { move q => let _ = end_program(move q) }
+        assert !early && before == EXT_SAMPLE_NS && !under && count == 1
+        assert !skipped && late && empty && process_charge(group) is .None
+    }
+}

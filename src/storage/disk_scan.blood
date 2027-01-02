@@ -1,11 +1,11 @@
 /// Measures a folder on the disk: sizes, dates and names, never what is in a file. It follows no link, stays on one
 /// disk and opens nothing that iCloud would have to fetch first.
-namespace muoi
+namespace lx1.storage
 
 /// The parts of the disk that the first screen shows, in the order they are measured.
 @derive(Copy, Eq) pub enum DiskPlace { Logs, Caches, Developer, Downloads, Papers, Media, Apps, Kept, Drives }
 
-shareable extern service DiskSys {
+pub shareable extern service DiskSys {
     /// Name, kind, date and size of everything in one folder, a chunk at a time.
     fn list(fd: i32, @ptr wants: [u32], @ptr mut out: [u8], size: u64, options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk"
     /// How large a disk is and what is free on it. `path` ends in 0.
@@ -35,7 +35,7 @@ const DISK_STEP_NS: u64 = 5_000_000
 pub struct DiskRoot { path: str, rule: DiskRule = DiskRule.Own, skip: Vec<str> = [], loose: bool = false, dots: bool = false, place: DiskPlace = DiskPlace.Papers, guarded: bool = false, shut: bool = false, kind: DiskKind = DiskKind.Plain }
 
 pub enum DiskAsk {
-    /// Everything that Muỗi may look at, Home first.
+    /// Everything that LX1 may look at, Home first.
     Scan { serial: u64, home: str }
     /// Only this once more, each part of a root of the scan with that number.
     Again { serial: u64, parts: Vec<(u64, DiskRoot)>, full: bool }
@@ -59,6 +59,8 @@ pub enum DiskNews {
     /// What is at `path` in that root now, or nothing.
     Again { serial: u64, root: u64, path: str, tree: Option<DiskTree> }
     Over { serial: u64, stopped: bool }
+    /// The scan ended, as it took too much. What it had found is gone.
+    Failed { serial: u64, fault: lx1.Fault }
 }
 
 /// Endings and what they are.
@@ -89,7 +91,7 @@ fn kind_by_ending(name: [u8]) -> DiskKind {
 }
 
 /// Whether what is in a folder of this kind comes back by itself, so nothing in it is the user's own work.
-fn comes_back(kind: DiskKind) -> bool { kind == DiskKind.Build || kind == DiskKind.Package || kind == DiskKind.Cache || kind == DiskKind.Log }
+pub fn comes_back(kind: DiskKind) -> bool { kind == DiskKind.Build || kind == DiskKind.Package || kind == DiskKind.Cache || kind == DiskKind.Log }
 
 /// The history of a project. Losing it cannot be undone from anywhere on this Mac.
 const HISTORIES: Vec<str> = [".git", ".hg", ".svn", ".jj"]
@@ -135,9 +137,9 @@ fn folder_rule(rule: DiskRule, up: DiskKind, path: str, name: str, beside: (bool
 const ASKS_IN_LIBRARY: Vec<str> = ["Containers", "Group Containers", "Daemon Containers", "Mobile Documents", "CloudStorage", "Calendars", "Reminders", "Mail", "Messages", "Photos"]
 const ASKS_IN_SUPPORT: Vec<str> = ["AddressBook", "MobileSync"]
 
-/// macOS asks about these before anyone looks in, so without Full Disk Access Muỗi leaves them alone.
+/// macOS asks about these before anyone looks in, so without Full Disk Access LX1 leaves them alone.
 fn asks_first(rule: DiskRule, path: str, name: str) -> bool {
-    LIBRARIES.any(|l| name.ends_with(l)) || is_library(std.bytes.of_str(path), std.bytes.of_str(name)) || rule == DiskRule.Kept && (path != "/Library" && path.ends_with("/Library") && ASKS_IN_LIBRARY.contains(name) || path.ends_with("/Library/Application Support") && ASKS_IN_SUPPORT.contains(name))
+    LIBRARIES.any(|l| name.ends_with(l)) || lx1.files.is_library(std.bytes.of_str(path), std.bytes.of_str(name)) || rule == DiskRule.Kept && (path != "/Library" && path.ends_with("/Library") && ASKS_IN_LIBRARY.contains(name) || path.ends_with("/Library/Application Support") && ASKS_IN_SUPPORT.contains(name))
 }
 
 fn disk_file_kind(rule: DiskRule, up: DiskKind, name: [u8]) -> DiskKind {
@@ -152,7 +154,8 @@ fn is_off(path: [u8], disk: u32) -> bool needs { std.os.Libc } {
 
 /// Asks macOS for each guarded folder, one after the other, so that no thread of a scan waits for the user. `true`: it
 /// may be read.
-fn ask_doors(asks: std.sync.Channel<str>, said: std.sync.Sink<(str, bool)>) needs { DiskSys, DiskDoor, std.os.Libc } {
+fn ask_doors(asks: std.sync.Channel<str>, said: std.sync.Sink<(str, bool)>, work: lx1.WorkCost) needs { DiskSys, DiskDoor, std.os.Libc, lx1.WorkHost } {
+    let mark = lx1.work_mark()
     let few = Vec.filled<u8>(DISK_CHUNK, 0u8)
     loop {
         let path = asks.recv() catch { std.sync.ChannelClosed => break }
@@ -162,30 +165,36 @@ fn ask_doors(asks: std.sync.Channel<str>, said: std.sync.Sink<(str, bool)>) need
             dir.close_quiet()
             n >= 0i32
         } catch { std.os.Errno { .. } => false }
+        // It holds nothing, and a question that macOS asks is not work, so this only counts.
+        let _ = work.goes_on(mut mark, work.cost().1)
         let _ = said.send((path, open))
     }
 }
 
+/// Days since 1970, or 0 for a time that no file has.
+fn day_of(seconds: i64) -> u16 { if seconds <= 0 { 0u16 } else { std.num.min<u64>(seconds.to_u64() / lx1.DAY_S, 65535).to_u16() } }
+
 /// The first folder of root `r`, and whether it can be read now.
 fn start_root(mut t: DiskTable, r: u64, root: DiskRoot, full: bool) -> bool needs { std.os.Libc } {
     let bytes: [u8] = std.bytes.of_str(root.path)
-    let slot = add_slot(mut t, DiskSlot { id: path_id(root.path), root: r.to_u16(), mark: IS_FOLDER | IS_HELD, kind: root.kind, whole: root.kind != DiskKind.Plain && BUNDLES.any(|x| root.path.ends_with(x)) }, bytes)
+    let slot = add_slot(mut t, DiskSlot { id: path_id(root.path), root: r.to_u16(), mark: IS_FOLDER | IS_HELD, kind: root.kind, whole: root.kind != DiskKind.Plain && lx1.files.BUNDLES.any(|x| root.path.ends_with(x)) }, bytes)
     t.roots[r].slot = slot
     if root.shut && !full { shut_slot(mut t, slot, .Access); close_slot(mut t, slot); return false }
     let st = std.os.lstat_bytes(bytes) catch { std.os.Errno { .. } => { close_slot(mut t, slot); return false } }
     t.roots[r].disk = std.sys.stat_dev(st).to_u32()
+    lift_slot(mut t, slot, 0, 0u32, day_of(std.sys.stat_mtime(st).sec))
     if root.guarded && !full { t.roots[r].waits = true; return false }
-    t.roots[r].jobs.push(DiskJob { slot, path: root.path.clone() })
+    add_job(mut t, r, DiskJob { slot, path: root.path.clone() })
     true
 }
 
 /// Measures the roots with that many threads of the crew. Each root is told as soon as it is done, so its place can be
 /// used at once. Returns what was asked meanwhile and is for later. It waits for no thread that is kept in a folder.
-fn scan_disk(serial: u64, roots: Vec<DiskRoot>, full: bool, crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>, workers: u64, far: u32, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, door: std.sync.Sink<str>, opened: std.sync.Channel<(str, bool)>) -> Vec<DiskAsk> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock } {
+fn scan_disk(serial: u64, roots: Vec<DiskRoot>, full: bool, crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>, workers: u64, far: u32, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, door: std.sync.Sink<str>, opened: std.sync.Channel<(str, bool)>, work: lx1.WorkCost) -> Vec<DiskAsk> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, lx1.WorkHost } {
     let t = new_disk_table(roots.len())
     let jobs: u64 = 0
     for r in 0..roots.len() { if start_root(mut t, r, roots[r], full) { jobs += 1 } else if t.roots[r].waits { let _ = door.send(roots[r].path.clone()) } }
-    let gate = DiskGate { roots: roots.clone(), full, far, jobs: std.sync.Semaphore.new(jobs), hands: std.sync.Atomic.new<u64>(0), paused: std.sync.Atomic.new(false), stopped: std.sync.Atomic.new(false) }
+    let gate = DiskGate { roots: roots.clone(), full, far, jobs: std.sync.Semaphore.new(jobs), hands: std.sync.Atomic.new<u64>(0), paused: std.sync.Atomic.new(false), stopped: std.sync.Atomic.new(false), held: std.sync.Atomic.new<u64>(table_bytes(t)), fault: std.sync.Atomic.new<u64>(0) }
     let pool = DiskPool { table: std.sync.Shared.new_mutex(move t), gate: std.sync.Shared.new(move gate) }
     busy.with { b => { let _ = b.fetch_add(workers, .AcqRel) } }
     for _ in 0..workers {
@@ -195,15 +204,16 @@ fn scan_disk(serial: u64, roots: Vec<DiskRoot>, full: bool, crew: std.sync.Chann
             .Err(.Full { item }) => DiskPool.release(move item),
         }
     }
-    let later = pool.gate.with { g => lead_scan(serial, pool, g, roots, asks, news, opened) }
+    let later = pool.gate.with { g => lead_scan(serial, pool, g, roots, asks, news, opened, work) }
     pool.finish(workers)
     later
 }
 
 /// Goes between the panel and the threads that read, until all is told or the panel says stop.
-fn lead_scan(serial: u64, pool: DiskPool, g: DiskGate, roots: Vec<DiskRoot>, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, opened: std.sync.Channel<(str, bool)>) -> Vec<DiskAsk> needs { DiskSys, std.os.Libc, std.sys.Clock } {
+fn lead_scan(serial: u64, pool: DiskPool, g: DiskGate, roots: Vec<DiskRoot>, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, opened: std.sync.Channel<(str, bool)>, work: lx1.WorkCost) -> Vec<DiskAsk> needs { DiskSys, std.os.Libc, std.sys.Clock, lx1.WorkHost } {
     let (later, waiting): (Vec<DiskAsk>, Vec<DiskNews>) = ([], [])
     let says = std.sys.Clock.now() + DISK_FIRST_NS
+    let mark = lx1.work_mark()
     loop {
         match asks.recv_timeout(DISK_STEP_NS) {
             .Ok(ask) => match move ask {
@@ -226,13 +236,19 @@ fn lead_scan(serial: u64, pool: DiskPool, g: DiskGate, roots: Vec<DiskRoot>, ask
                     if !t.roots[r].waits { return false }
                     t.roots[r].waits = false
                     let slot = t.roots[r].slot
-                    if may { t.roots[r].jobs.push(DiskJob { slot, path: path.clone() }) } else { shut_slot(mut t, slot, .Denied); close_slot(mut t, slot) }
+                    if may { add_job(mut t, r, DiskJob { slot, path: path.clone() }) } else { shut_slot(mut t, slot, .Denied); close_slot(mut t, slot) }
                     may
                 } }
                 if job { g.jobs.release(1) }
             }
         }
-        let (ready, left) = pool.table.with_mutex { mut t => (ready_roots(t), t.left) }
+        let (ready, left) = pool.table.with_mutex { mut t => { g.held.store(table_bytes(t), .Release); (ready_roots(t), t.left) } }
+        let own: u64 = 0
+        for n in waiting { if n is .Read { tree, .. } { own += tree_bytes(tree) } }
+        if !g.goes_on(work, mut mark, own) {
+            let _ = news.send(.Failed { serial, fault: if g.fault.load(.Acquire) == OVER_MEMORY { lx1.Fault.Memory } else { lx1.Fault.Work } })
+            return later
+        }
         for r in ready {
             let (part, floor, unread, projects, disk, slot) = pool.table.with_mutex { mut t => { let slot = t.slots[t.roots[r].slot.to_u64()]; let x = (take_root(mut t, r), t.floor, t.roots[r].unread, t.roots[r].projects, t.roots[r].disk, slot); x } }
             let tree = part_tree(part, floor, unread, projects)
@@ -260,17 +276,17 @@ fn near_in(t: DiskTable) -> str { for x in t.roots { if x.jobs.len() > 0 { retur
 
 /// Measures one part of a root again, by itself. Nothing when it is gone. `later`: what was asked meanwhile. `whole`:
 /// whether it came to its end.
-fn scan_again(root: DiskRoot, full: bool, crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>, asks: std.sync.Channel<DiskAsk>, mut later: Vec<DiskAsk>) -> (Option<DiskTree>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock } {
-    if !is_plain_folder(root.path) { return (.None, true) }
+fn scan_again(root: DiskRoot, full: bool, crew: std.sync.Channel<DiskPool>, busy: std.sync.Shared<std.sync.Atomic<u64>>, asks: std.sync.Channel<DiskAsk>, mut later: Vec<DiskAsk>, work: lx1.WorkCost) -> (Option<DiskTree>, bool, Option<lx1.Fault>) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, lx1.WorkHost } {
+    if !is_plain_folder(root.path) { return (.None, true, .None) }
     let news = std.sync.Channel.unbounded<DiskNews>()
     let doors = std.sync.Channel.unbounded<str>()
     let opened = std.sync.Channel.unbounded<(str, bool)>()
     let (tell, door) = (news.sink(), doors.sink())
-    for a in scan_disk(0, [DiskRoot { path: root.path.clone(), rule: root.rule, kind: root.kind }], full, crew, busy, 2, FAR_AWAY, asks, tell, door, opened) { later.push(a.clone()) }
-    let (found, whole): (Option<DiskTree>, bool) = (.None, false)
-    while news.try_recv() is .Ok(n) { match move n { .Read { tree, lost, .. } => { whole = true; if !lost { found = .Some(move tree) } }, _ => {} } }
+    for a in scan_disk(0, [DiskRoot { path: root.path.clone(), rule: root.rule, kind: root.kind }], full, crew, busy, 2, FAR_AWAY, asks, tell, door, opened, work) { later.push(a.clone()) }
+    let (found, whole, fault): (Option<DiskTree>, bool, Option<lx1.Fault>) = (.None, false, .None)
+    while news.try_recv() is .Ok(n) { match move n { .Read { tree, lost, .. } => { whole = true; if !lost { found = .Some(move tree) } }, .Failed { fault: f, .. } => fault = .Some(f), _ => {} } }
     tell.release(); door.release(); news.release(); doors.release(); opened.release()
-    (move found, whole)
+    (move found, whole, fault)
 }
 
 /// Makes files with invented content: a path below `root`, and after `=` its size in KB.
@@ -288,14 +304,14 @@ fn put_disk(root: str, list: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
-fn test_place(name: str) -> str needs { std.sys.Env, std.sys.Clock } { "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-$name-${std.sys.Clock.now()}" }
+fn test_place(name: str) -> str needs { std.sys.Env, std.sys.Clock } { "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}lx1-$name-${std.sys.Clock.now()}" }
 
 /// A scan with a crew of its own, which is let go after it.
-fn scan_alone(serial: u64, roots: Vec<DiskRoot>, full: bool, workers: u64, far: u32, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, door: std.sync.Sink<str>, opened: std.sync.Channel<(str, bool)>) -> Vec<DiskAsk> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+fn scan_alone(serial: u64, roots: Vec<DiskRoot>, full: bool, workers: u64, far: u32, asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, door: std.sync.Sink<str>, opened: std.sync.Channel<(str, bool)>, work: lx1.WorkCost) -> Vec<DiskAsk> needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks, lx1.WorkHost } {
     let (crew, busy) = (std.sync.Channel.unbounded<DiskPool>(), std.sync.Shared.new(std.sync.Atomic.new<u64>(0)))
     let later = std.tasks.run_workers(workers + 1, |k| -> Vec<DiskAsk> {
-        if k > 0 { read_on(crew, busy); return [] }
-        let rest = scan_disk(serial, roots, full, crew, busy, workers, far, asks, news, door, opened)
+        if k > 0 { read_on(crew, busy, work); return [] }
+        let rest = scan_disk(serial, roots, full, crew, busy, workers, far, asks, news, door, opened, work)
         crew.close()
         rest
     })
@@ -304,13 +320,14 @@ fn scan_alone(serial: u64, roots: Vec<DiskRoot>, full: bool, workers: u64, far: 
 }
 
 /// What a scan of `roots` with that many threads tells, with the trees in the order of the roots.
-fn test_scan_with(roots: Vec<DiskRoot>, workers: u64, far: u32, move first: Vec<DiskAsk>) -> (Vec<DiskTree>, Vec<bool>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+fn test_scan_with(roots: Vec<DiskRoot>, workers: u64, far: u32, move first: Vec<DiskAsk>) -> (Vec<DiskTree>, Vec<bool>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks, lx1.WorkHost } {
     let asks = std.sync.Channel.new<DiskAsk>(8)
     let news = std.sync.Channel.unbounded<DiskNews>()
     let (doors, opened) = (std.sync.Channel.new<str>(8), std.sync.Channel.new<(str, bool)>(8))
     let (ask, tell, door) = (asks.sink(), news.sink(), doors.sink())
     for a in move first { let _ = ask.send(move a) }
-    let _ = scan_alone(1, roots, false, workers, far, asks, tell, door, opened)
+    let work = lx1.new_work(SCAN_LIMIT)
+    let _ = scan_alone(1, roots, false, workers, far, asks, tell, door, opened, work)
     let (trees, lost, stopped): (Vec<DiskTree>, Vec<bool>, bool) = ([], [], false)
     for _ in roots { trees.push(new_disk_tree("", 0u16, DISK_FLOOR)); lost.push(false) }
     let told: u64 = 0
@@ -320,10 +337,10 @@ fn test_scan_with(roots: Vec<DiskRoot>, workers: u64, far: u32, move first: Vec<
     (move trees, move lost, stopped)
 }
 
-fn test_scan(roots: Vec<DiskRoot>, move first: Vec<DiskAsk>) -> (Vec<DiskTree>, Vec<bool>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks } { test_scan_with(roots, 4, FAR_AWAY, move first) }
+fn test_scan(roots: Vec<DiskRoot>, move first: Vec<DiskAsk>) -> (Vec<DiskTree>, Vec<bool>, bool) needs { DiskSys, DiskDoor, std.os.Libc, std.sys.Clock, std.tasks.Tasks, lx1.WorkHost } { test_scan_with(roots, 4, FAR_AWAY, move first) }
 
 test "a scan counts what a folder takes on the disk, each file once, and follows no link" {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
         let made = test_place("scan")
         put_disk(made, ["in/film.mov=2048", "in/shop/package.json=1", "in/shop/node_modules/next/a.js=1500", "in/shop/.git/objects/pack=1200", "in/plain/node_modules/a=1300", "in/small.txt=3", "far/big.zip=4096"])
         std.sys.Fs.symlink("$made/far", "$made/in/link") catch { std.sys.IoError { .. } => {} }
@@ -347,7 +364,7 @@ test "a scan counts what a folder takes on the disk, each file once, and follows
 }
 
 test "a scan leaves out what it is told to, stops when asked and goes on after a pause" {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
         let made = test_place("ask")
         put_disk(made, ["Downloads/a.zip=1100", "code/b.zip=1200", "c.zip=1300"])
         let (all, _, _) = test_scan([DiskRoot { path: made.clone(), skip: ["Downloads"] }, DiskRoot { path: made.clone(), loose: true }], [DiskAsk.Pause, DiskAsk.Resume])
@@ -361,7 +378,7 @@ test "a scan leaves out what it is told to, stops when asked and goes on after a
 }
 
 test "what macOS keeps closed is counted as closed, and holds the folder around it" {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
         let made = test_place("shut")
         put_disk(made, ["open/a.zip=1100", "open/kept/b.zip=1100", "Photos Library.photoslibrary/c=1100"])
         let kept = std.os.DirFd.open_dir_nofollow("$made/open/kept")?
@@ -392,7 +409,7 @@ test "the libraries of Music and TV stay, wherever they were moved to" {
 }
 
 test "a media folder with a name of its own stays, with what is in it and what is around it" {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
         let made = test_place("media")
         let list: Vec<str> = []
         for sign in MEDIA_SIGNS { list.push("box/$sign songs/$sign/x=1"); list.push("box/$sign songs/Band/song.m4a=1500") }
@@ -409,7 +426,7 @@ test "a media folder with a name of its own stays, with what is in it and what i
 }
 
 test "a build with a history in it can go, and what is around the build cannot" {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
         let made = test_place("inner")
         put_disk(made, ["old/shop/package.json=1", "old/shop/node_modules/kit/.git/pack=1500", "old/plan.pdf=1500", "tree/shop/package.json=1", "tree/shop/node_modules/kit/.git=1", "tree/shop/node_modules/a.js=1500", "clean/shop/package.json=1", "clean/shop/node_modules/a.js=1500"])
         let (trees, _, _) = test_scan([DiskRoot { path: made.clone() }], [])
@@ -424,11 +441,11 @@ test "a build with a history in it can go, and what is around the build cannot" 
 }
 
 test "a folder that holds something only in iCloud does not go as a whole" {
-    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, DiskSys, DiskDoor.Live, std.tasks.PoolTasks, lx1.WorkHost } {
         let made = test_place("far")
         put_disk(made, ["trip/film.mov=1500", "trip/away/page=1", "work/deep/film.mov=1500", "work/deep/far.txt=1", "near/film.mov=1500"])
         // Only iCloud can set its own mark, so another one stands for it here.
-        assert run_tool(["/usr/bin/chflags", "hidden", "$made/trip/away", "$made/work/deep/far.txt"]) is .Some(_)
+        assert lx1.run_tool(["/usr/bin/chflags", "hidden", "$made/trip/away", "$made/work/deep/far.txt"]) is .Some(_)
         let (trees, _, _) = test_scan_with([DiskRoot { path: made.clone() }], 4, 0x8000u32, [])
         std.sys.Fs.remove_tree(made) catch { std.sys.IoError { .. } => {} }
         let t = trees[0].clone()
@@ -463,17 +480,17 @@ test "known folders get their kind, and the folders that must stay are held" {
     assert folder_rule(DiskRule.Apps, DiskKind.Plain, "/Applications", "Example.app", none) == (DiskKind.App, IS_LOCKED)
 }
 
-/// Opt in on a Mac, with a folder in `MUOI_SCAN_ROOT`. Only totals leave it.
+/// Opt in on a Mac, with a folder in `LX1_SCAN_ROOT`. Only totals leave it.
 test "disk scan memory" {
-    provide { std.sys.Host, std.os.Libc, DiskSys, DiskDoor.Live, Proc, Ax, std.tasks.PoolTasks } {
-        if std.sys.Env.var("MUOI_SCAN_ROOT") is .Some(path) {
-            let (before, after) = (zeros64(40), zeros64(40))
-            let _ = Proc.usage(Ax.own_pid(), 4i32, mut before)
+    provide { std.sys.Host, std.os.Libc, DiskSys, DiskDoor.Live, lx1.Proc, lx1.Ax, std.tasks.PoolTasks, lx1.WorkHost } {
+        if std.sys.Env.var("LX1_SCAN_ROOT") is .Some(path) {
+            let (before, after) = (lx1.zeros64(40), lx1.zeros64(40))
+            let _ = lx1.Proc.usage(lx1.Ax.own_pid(), 4i32, mut before)
             let began = std.sys.Clock.now()
             let (trees, _, _) = test_scan([DiskRoot { path }], [])
-            let _ = Proc.usage(Ax.own_pid(), 4i32, mut after)
+            let _ = lx1.Proc.usage(lx1.Ax.own_pid(), 4i32, mut after)
             let t = trees[0].clone()
-            std.sys.Stdio.eprintln("files ${t.files[0]}, nodes ${nodes(t)}, names ${t.names.len()} bytes, tree ${tree_bytes(t)} bytes, floor ${t.floor}, not read ${t.unread.all()}, on disk ${t.bytes[0] / 1048576} MB, process +${(after[R_FOOTPRINT] - std.num.min<u64>(before[R_FOOTPRINT], after[R_FOOTPRINT])) / 1024} KB, ${(std.sys.Clock.now() - began) / 1_000_000_000} s")
+            std.sys.Stdio.eprintln("files ${t.files[0]}, nodes ${nodes(t)}, names ${t.names.len()} bytes, tree ${tree_bytes(t)} bytes, floor ${t.floor}, not read ${t.unread.all()}, on disk ${t.bytes[0] / 1048576} MB, process +${(after[lx1.R_FOOTPRINT] - std.num.min<u64>(before[lx1.R_FOOTPRINT], after[lx1.R_FOOTPRINT])) / 1024} KB, ${(std.sys.Clock.now() - began) / 1_000_000_000} s")
             assert tree_bytes(t) < DISK_MOST
         }
     }

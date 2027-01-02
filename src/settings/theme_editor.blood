@@ -1,0 +1,153 @@
+/// Commands offered on the Theme row, never on a neighbouring setting.
+namespace lx1
+
+@derive(Copy, Eq)
+pub enum ThemeAction { Add, Edit, Duplicate, Reveal, Trash }
+
+fn theme_row(s: State) -> bool {
+    in_settings(s) && !s.settings.tabs && !s.settings.recording && !s.settings.finding && s.settings.query == "" && !s.fonts.picking && s.themes.editor.is_none() && !s.themes.saving && open_item(s) == .Some(Item.Taste(THEME))
+}
+
+fn theme_actions(s: State) -> Vec<Action> {
+    if !theme_row(s) { return [] }
+    let out: Vec<Action> = [Action.Theme(.Add)]
+    if s.themes.inspecting.is_some() { return out }
+    let user = s.taste.user_theme != "" && s.themes.chosen is .Some(file) && file.error == ""
+    if user { out.push(.Theme(.Edit)) }
+    out.push(.Theme(.Duplicate))
+    if user { out.push(.Theme(.Reveal)); out.push(.Theme(.Trash)) }
+    out
+}
+
+fn theme_action_name(a: ThemeAction, armed: bool) -> str {
+    match a {
+        .Add => "add theme"
+        .Edit => "edit theme"
+        .Duplicate => "duplicate theme"
+        .Reveal => "show in Finder"
+        .Trash => if armed { "move theme to Trash?" } else { "move theme to Trash" }
+    }
+}
+
+fn theme_chord(s: State, a: ThemeAction) -> Option<Chord> {
+    let key = match a { .Add => char_key(110u32), .Edit => char_key(101u32), .Duplicate => char_key(100u32), .Reveal => char_key(114u32), .Trash => ui.KeyIn.Backspace }
+    let k = Chord { key, mods: ui.Mods { cmd: true, shift: a == ThemeAction.Reveal } }
+    if list_keys(s).any(|pair| pair.0 == k) { .None } else { .Some(k) }
+}
+
+fn theme_menu_key(s: State) -> bool {
+    theme_row(s) && !list_keys(s).any(|pair| pair.0 == Chord { key: char_key(107u32), mods: CMD })
+}
+
+fn theme_keys(s: State, mut v: ui.View<Msg>) {
+    if theme_menu_key(s) { v.key(char_key(107u32), CMD, .Menu) }
+    for a in theme_actions(s) {
+        if chord_of(s, a) is .Some(k) { v.key(k.key, k.mods, .Act(a)) }
+    }
+}
+
+fn do_theme(mut s: State, a: ThemeAction) {
+    if !theme_actions(s).contains(Action.Theme(a)) { return }
+    s.note = ""
+    if a == ThemeAction.Reveal || a == ThemeAction.Trash {
+        let .Some(file) = s.themes.chosen else { return }
+        let task = if a == ThemeAction.Reveal { ThemeTask.Reveal(file.id.clone()) } else { ThemeTask.Trash(file.id.clone(), file.source.clone()) }
+        request_theme(mut s, move task)
+        return
+    }
+    let fields: Vec<str> = [if a == ThemeAction.Edit { theme_caption(s) } else if a == ThemeAction.Duplicate { "${theme_caption(s)} copy" } else { "" }]
+    let id = ""
+    let source = ""
+    let pair = PAIRS[s.taste.theme]
+    let (light, dark) = (Option<ThemeSide>.Some(pair.0), Option<ThemeSide>.Some(pair.1))
+    if s.themes.chosen is .Some(file) && file.error == "" {
+        light = file.light
+        dark = file.dark
+        source = file.source.clone()
+        if a == ThemeAction.Edit { id = file.id.clone() }
+    }
+    for side in [light, dark] {
+        if side is .Some(p) {
+            fields.push(hex(p.surface)); fields.push(hex(p.ink)); fields.push(hex(p.accent))
+        } else { fields.push(""); fields.push(""); fields.push("") }
+    }
+    s.themes.editor = .Some(ThemeDraft { id, source, original: fields.clone(), fields })
+}
+
+fn theme_editor_label(s: State) -> str {
+    if s.themes.saving { return "Saving theme…" }
+    if s.themes.editor is .Some(d) && d.asking { return "Discard your changes?" }
+    if s.note != "" { return s.note.clone() }
+    "Leave a side blank to omit it."
+}
+
+fn theme_editor_hints(s: State) -> str {
+    if s.themes.saving { return "" }
+    if s.themes.editor is .Some(d) && d.asking { return "esc keep editing · ⌘⌫ discard" }
+    "esc cancel · ⌘S save"
+}
+
+fn theme_editor_keys(s: State, mut v: ui.View<Msg>) {
+    let .Some(d) = s.themes.editor else { return }
+    if s.themes.saving { return }
+    v.key(ui.KeyIn.Escape, NO_KEYS, .Escape)
+    if d.asking { v.key(ui.KeyIn.Backspace, CMD, .Settings(.ThemeDiscard)); return }
+    v.key(char_key(115u32), CMD, .Settings(.ThemeSave))
+    bind_list_keys(list_keys(s), .Settings(.ThemeField(step(d.at, true, d.fields.len()))), .Settings(.ThemeField(step(d.at, false, d.fields.len()))), mut v)
+    for next in [true, false] {
+        v.key(ui.KeyIn.Tab, ui.Mods { shift: !next }, .Settings(.ThemeField(cycle_value(d.at, next, d.fields.len()))))
+    }
+}
+
+fn change_draft(mut s: State, at: u64, text: Option<str>) {
+    let .Some(d) = s.themes.editor else { return }
+    if d.asking || s.themes.saving || at >= d.fields.len() { return }
+    let edited = d.clone()
+    edited.at = at
+    if text is .Some(value) { edited.fields[at] = value.clone(); s.note = "" }
+    s.themes.editor = .Some(move edited)
+}
+
+fn cancel_draft(mut s: State) {
+    let .Some(d) = s.themes.editor else { return }
+    if s.themes.saving { return }
+    if d.fields == d.original { s.themes.editor = .None } else {
+        let edited = d.clone()
+        edited.asking = !edited.asking
+        s.themes.editor = .Some(move edited)
+    }
+    s.note = ""
+}
+
+fn save_draft(mut s: State) {
+    let .Some(d) = s.themes.editor else { return }
+    if d.asking || s.themes.saving { return }
+    let json = theme_document(d)
+    if json.len() > MOST_THEME_BYTES { say_fault(mut s, "Keep the theme within 16 KB."); return }
+    let file = parse_theme(d.id, json)
+    if file.error != "" { say_fault(mut s, file.error); return }
+    let task = if d.id == "" { ThemeTask.Create(move json) } else { ThemeTask.Edit(d.id.clone(), d.source.clone(), move json) }
+    request_theme(mut s, move task)
+}
+
+fn step_theme(mut s: State, next: bool) {
+    let at = s.taste.theme
+    for i in 0..s.themes.choices.len() {
+        if s.themes.inspecting == .Some(i) || s.themes.inspecting.is_none() && s.taste.user_theme != "" && s.themes.choices[i].id == s.taste.user_theme { at = THEMES.len() + i; break }
+    }
+    let pick = cycle_value(at, next, THEMES.len() + s.themes.choices.len())
+    s.themes.inspecting = .None
+    if pick < THEMES.len() {
+        set_taste(mut s.taste, THEME, pick)
+        s.themes.chosen = .None
+    } else {
+        let i = pick - THEMES.len()
+        let file = s.themes.choices[i].clone()
+        if file.error != "" { s.themes.inspecting = .Some(i); return }
+        s.taste.user_theme = file.id.clone()
+        s.taste.theme = 0
+        s.themes.chosen = .Some(move file)
+    }
+    s.themes.warned = ""
+    s.taste_changed = true
+}

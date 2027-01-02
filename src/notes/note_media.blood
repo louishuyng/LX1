@@ -1,0 +1,164 @@
+/// Pictures and videos of notes: copies in the folder `media` beside them, named after what they hold, so that
+/// the same picture in two notes is one file.
+namespace lx1.notes
+
+const NOTE_MEDIA: str = "media"
+const VIDEO_FILES: [str; 3] = [".mov", ".mp4", ".m4v"]
+const NOTE_PICTURE_MAX: u64 = lx1.BOARD_IMAGE_MAX
+const NOTE_VIDEO_MAX: u64 = 500 * 1024 * 1024
+
+@derive(Copy, Eq)
+enum MediaKind { Picture, Video }
+
+/// `text`: the Markdown to put in the note.
+@derive(Eq)
+enum KeptMedia { Kept { text: str, file: str }, No(str) }
+
+/// What a file called `name` is, with its ending in small letters.
+pub fn media_kind(name: str) -> Option<(MediaKind, str)> {
+    let small = lx1.plain(name)
+    for end in lx1.IMAGE_FILES { if small.ends_with(end) { return .Some((MediaKind.Picture, end.clone())) } }
+    for end in VIDEO_FILES { if small.ends_with(end) { return .Some((MediaKind.Video, end.clone())) } }
+    .None
+}
+
+/// A name that cannot end its link early.
+fn link_words(name: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < name.len() {
+        let end = lx1.char_end(name, at)
+        let b = std.text.byte(name, at)
+        out.push(if b == 91u8 || b == 93u8 || b == 92u8 || b == 96u8 || b < 32u8 { " " } else { name[at..end] })
+        at = end
+    }
+    std.text.trim(out).clone()
+}
+
+pub fn media_text(kind: MediaKind, name: str, file: str) -> str {
+    "${if kind == MediaKind.Picture { "!" } else { "" }}[${link_words(name)}]($NOTE_MEDIA/$file)"
+}
+
+/// The files in `media` that a note links to, each once. Only plain names: a link cannot lead out of the folder.
+pub fn media_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lead = "]($NOTE_MEDIA/"
+    let at: u64 = 0
+    while std.text.find_sub_in(text, at, text.len(), lead) is .Some(found) {
+        at = found + lead.len()
+        let end = lx1.next_mark(text, ")", at, lx1.line_to(text, at))
+        let name = std.text.trim(text[at..lx1.next_mark(text, " \"", at, end)]).clone()
+        if name.len() > 0 && !name.starts_with(".") && !name.contains("/") && !out.contains(name) { out.push(name) }
+        at = end
+    }
+    out
+}
+
+/// The media of `text` that go with it when its note is deleted: what no text in `rest` names, not even in words.
+fn media_to_drop(text: str, rest: Vec<str>) -> Vec<str> {
+    let out = media_in(text)
+    out.retain(|name| !rest.any(|t| t.contains(name)))
+    out
+}
+
+fn hash_of(path: str) -> Option<str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { std.sys.IoError { .. } => return .None }
+    let sum = std.crypto.Sha256.new()
+    let part = std.bytes.Bytes.with_capacity(1024 * 1024)
+    let whole = try {
+        while std.sys.Fs.read_some(fd, mut part)? > 0 { sum.update(part.view_of()); part.clear() }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.close(move fd) catch { std.sys.IoError { .. } => {} }
+    if whole { .Some(std.enc.hex_str(sum.finish())) } else { .None }
+}
+
+/// Exercises the same atomic store as the clipboard worker with invented bytes, before decoding.
+fn keep_bytes(notes: str, path: str, body: Vec<u8>) -> KeptMedia needs { lx1.Board, PasteHost } {
+    let pool = lx1.Board.push_pool()
+    defer lx1.Board.pop_pool(pool)
+    let .Some(class) = PasteHost.paste_class(c"LX1Paste") else { return .No("media unavailable") }
+    let .Some(dir) = lx1.board_string(notes) else { return .No("invalid folder") }
+    defer lx1.Board.cf_release(dir)
+    let .Some(source) = lx1.board_string(path) else { return .No("invalid file") }
+    defer lx1.Board.cf_release(source)
+    let data = lx1.Board.new_data(lx1.Board.data_class(), body.view_of(), body.len())
+    let reply = PasteHost.keep(class, dir, if path.len() == 0 { .None } else { .Some(source) }, data)
+    if lx1.Board.count(reply) < 2 { return .No((lx1.Board.utf8(lx1.Board.item(reply, 0)) ?? "could not paste").clone()) }
+    let row = lx1.Board.item(reply, 1)
+    let .Some(file) = lx1.Board.utf8(lx1.Board.item(row, 0)) else { return .No("invalid file") }
+    let .Some((kind, _)) = media_kind(file) else { return .No("unknown file type") }
+    .Kept { text: media_text(kind, lx1.Board.utf8(lx1.Board.item(row, 1)) ?? "", file), file: file.clone() }
+}
+
+fn keep_picture(notes: str, body: Vec<u8>) -> KeptMedia needs { lx1.Board, PasteHost } { keep_bytes(notes, "", body) }
+
+fn keep_file(notes: str, path: str) -> KeptMedia needs { lx1.Board, PasteHost } { keep_bytes(notes, path, []) }
+
+/// Puts `text` on a line of its own as one step to undo, with the caret below it.
+pub fn put_media(mut p: lx1.Pad, text: str) {
+    p.settle()
+    let (from, _) = p.range()
+    let before = if lx1.has_words(p.text, lx1.line_from(p.text, from), from) { "\n" } else { "" }
+    p.paste("$before$text\n")
+}
+
+test "a link to media names one file in the folder and never one outside it" {
+    let text = "![a](media/a-1.png) and [b](media/b-2.mov \"Title\")\n![a](media/a-1.png)\n![x](media/../x.png) ![y](media/.y.png) ![z](media/sub/z.png) ![](media/) ![w](https://example.com/media/w.png)"
+    assert media_in(text) == ["a-1.png", "b-2.mov"]
+    assert media_in("[open](media/a.png") == ["a.png"] && media_in("") == []
+    assert media_kind("Trip.MOV") == .Some((MediaKind.Video, ".mov")) && media_kind("a.JPG") == .Some((MediaKind.Picture, ".jpg")) && media_kind("a.pdf") is .None
+    assert media_text(MediaKind.Video, "a[1]`b", "a.mov") == "[a 1  b](media/a.mov)"
+}
+
+test "media go with their note only when no note names them any more" {
+    let text = "![a](media/a.png)\n![b](media/b.png)\n![c](media/c.png)"
+    assert media_to_drop(text, []) == ["a.png", "b.png", "c.png"]
+    assert media_to_drop(text, ["see `media/a.png`", "![c](media/c.png)"]) == ["b.png"]
+}
+
+test "a pasted picture is one step to undo, on a line of its own" {
+    for (start, want) in [("Plan|", "Plan\n![p](media/p.png)\n|"), ("Plan\n|", "Plan\n![p](media/p.png)\n|"), ("Pl|an", "Pl\n![p](media/p.png)\n|an"), ("|", "![p](media/p.png)\n|")] {
+        let p = lx1.pad_from(start)
+        put_media(mut p, "![p](media/p.png)")
+        assert lx1.pad_text(p) == want
+        p.undo()
+        assert lx1.pad_text(p) == start
+    }
+}
+
+test "the same picture is kept once, whatever its name, and a file keeps its kind" {
+    provide { std.sys.Host, lx1.Board, PasteHost } {
+        let tmp = std.test.TempDir.with_prefix("lx1-media")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let (notes, away) = ("${tmp.path()}/notes", "${tmp.path()}/away")
+        std.sys.Fs.make_dir_all(away)?
+        std.sys.Fs.write("$away/Chợ Lớn.JPG", std.bytes.of_str("one picture"))?
+        std.sys.Fs.write("$away/twin.jpg", std.bytes.of_str("one picture"))?
+        std.sys.Fs.write("$away/trip.mov", std.bytes.of_str("a video"))?
+        std.sys.Fs.write("$away/words.pdf", std.bytes.of_str("no picture"))?
+        std.sys.Fs.write("$away/empty.png", [])?
+        let first = keep_file(notes, "$away/Chợ Lớn.JPG")
+        assert first is .Kept { text, file } && file.starts_with("cho-lon-") && file.ends_with(".jpg") && text == "![Chợ Lớn](media/$file)"
+        assert keep_file(notes, "$away/twin.jpg") is .Kept { text, file } && file.starts_with("cho-lon-") && text.starts_with("![twin]")
+        assert keep_file(notes, "$away/trip.mov") is .Kept { text, file: _ } && text.starts_with("[trip](media/trip-")
+        assert keep_picture(notes, std.bytes.of_str("pixels")) is .Kept { text, file: _ } && text.starts_with("![picture](media/picture-")
+        for bad in ["../away/twin.jpg", "words.pdf", "empty.png", "gone.png"] { assert keep_file(notes, "$away/$bad") is .No(_) }
+        // Three files, nothing half done, and the source is untouched.
+        assert std.sys.Fs.list("$notes/media")?.len() == 3 && std.sys.Fs.exists("$away/Chợ Lớn.JPG")?
+        // The folder of media is no note.
+        let n = Shelf { dir: notes }
+        assert !n.read() && n.list.len() == 0
+    }
+}
+
+test "a folder that cannot be written refuses media and says so" {
+    provide { std.sys.Host, lx1.Board, PasteHost } {
+        let tmp = std.test.TempDir.with_prefix("lx1-media-no")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.write("${tmp.path()}/a.png", std.bytes.of_str("x"))?
+        std.sys.Fs.write("${tmp.path()}/taken", std.bytes.of_str("a file, not a folder"))?
+        assert keep_file("${tmp.path()}/taken", "${tmp.path()}/a.png") == .No("could not write to the notes folder")
+        assert keep_picture("${tmp.path()}/taken", std.bytes.of_str("x")) == .No("could not write to the notes folder")
+    }
+}

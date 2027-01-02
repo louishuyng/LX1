@@ -1,0 +1,112 @@
+namespace lx1.notes
+
+/// Only files we pasted, or links from a note just moved to Trash. Never sweep a directory by age.
+pub struct NoteCopy { dir: str, text: str = "", files: Vec<str> = [] }
+
+pub fn track_media(mut s: Notes, dir: str, file: str) {
+    if s.media_checks.find_index(|item| item.dir == dir && item.text.len() == 0) is .Some(i) {
+        if !s.media_checks[i].files.contains(file) { s.media_checks[i].files.push(file.clone()) }
+    } else { s.media_checks.push(NoteCopy { dir: dir.clone(), files: [file.clone()] }) }
+}
+
+/// Keep redo working while editing. A failed save or a sheet changing windows can still own a copy.
+pub fn copies_ready(s: Notes) -> bool {
+    s.media_checks.len() > 0 && !media_pasting(s) && s.landing.id == 0 &&
+        s.shelf.closed.len() == 0 && s.templates.shelf.closed.len() == 0 &&
+        s.templates.jobs.len() == 0 && s.page.due == 0 && s.float.due == 0 &&
+        (s.page.id == 0 && !floats(s) || s.media_checks.any(|item| item.text.len() > 0))
+}
+
+pub fn sweep_copies(mut s: Notes, wire: DeskWire) -> bool {
+    if !copies_ready(s) { return false }
+    let idle = s.page.id == 0 && !floats(s)
+    let .Some(i) = s.media_checks.find_index(|item| idle || item.text.len() > 0) else { return false }
+    let item = s.media_checks.remove(i) catch { std.NotFound => return false }
+    if wire.ask.try_send(.Clean { dir: item.dir.clone(), text: item.text.clone(), files: item.files.clone() }) is .Ok(_) {
+        s.sending = true
+        return true
+    }
+    s.media_checks.push(item)
+    false
+}
+
+fn media_directory(path: str) -> bool needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return false }
+    info.kind is .Dir
+}
+
+/// Do not use the capped search index. Even a hidden note, a template or an unreadable file can own a link.
+fn unclaimed_media(dir: str, files: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let left = files.clone()
+    for root in [dir.clone(), "$dir/$TEMPLATES_DIR"] {
+        if root != dir && !(std.sys.Fs.exists(root) catch { std.sys.IoError { .. } => return [] }) { continue }
+        if !media_directory(root) { return [] }
+        let entries = std.sys.Fs.list(root) catch { std.sys.IoError { .. } => return [] }
+        for entry in entries {
+            if !lx1.plain(entry.name).ends_with(".md") { continue }
+            if !(entry.kind is .File) { return [] }
+            let .Some(body) = read_note("$root/${entry.name}") else { return [] }
+            let words = std.text.ascii_lower_str(body)
+            if words.contains("media/") && words.contains("%") { return [] }
+            left.retain(|file| !words.contains(file))
+            if left.len() == 0 { return [] }
+        }
+    }
+    left
+}
+
+/// A pasted file carries the first 16 hex digits of its contents. Leave hand-written links and replaced files alone.
+fn intact_copy(dir: str, file: str) -> bool needs { std.sys.Fs } {
+    if file.starts_with(".") || file.contains("/") || !media_directory(dir) { return false }
+    let .Some((kind, end)) = media_kind(file) else { return false }
+    if file.len() <= end.len() + 17 { return false }
+    let path = "$dir/$file"
+    let .Some((stamp, size)) = note_stamp(path) else { return false }
+    if size == 0 || size > (if kind == MediaKind.Picture { NOTE_PICTURE_MAX } else { NOTE_VIDEO_MAX }) { return false }
+    let .Some(hash) = hash_of(path) else { return false }
+    file.ends_with("-${hash[0..16]}$end") && note_stamp(path) == .Some((stamp, size))
+}
+
+fn clean_note_media(dir: str, files: Vec<str>) needs { std.sys.Fs, std.sys.Process } {
+    if files.len() == 0 { return }
+    let folder = "$dir/$NOTE_MEDIA"
+    // Hashing a large video can outlast another editor's save. Check ownership again afterwards.
+    let candidates = unclaimed_media(dir, files)
+    let checked: Vec<(str, i64, u64)> = []
+    for file in candidates {
+        if file.starts_with(".") || file.contains("/") || !media_directory(folder) { continue }
+        let .Some((stamp, size)) = note_stamp("$folder/$file") else { continue }
+        if intact_copy(folder, file) { checked.push((file.clone(), stamp, size)) }
+    }
+    if checked.len() == 0 { return }
+    let left = unclaimed_media(dir, candidates)
+    for (file, stamp, size) in checked {
+        if left.contains(file) && media_directory(folder) && note_stamp("$folder/$file") == .Some((stamp, size)) {
+            let _ = to_trash("$folder/$file")
+        }
+    }
+}
+
+test "media cleanup reads fresh templates and notes, refusing uncertain or replaced copies" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-unclaimed")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        std.sys.Fs.make_dir_all("$dir/templates")?
+        std.sys.Fs.make_dir_all("$dir/media")?
+        let file = "a-ba7816bf8f01cfea.png"
+        std.sys.Fs.write("$dir/media/$file", std.bytes.of_str("abc"))?
+        assert intact_copy("$dir/media", file)
+        assert !intact_copy("$dir/media", "../$file")
+        assert unclaimed_media(dir, [file.clone()]) == [file.clone()]
+        std.sys.Fs.write("$dir/templates/t.md", std.bytes.of_str("![x](media/$file)"))?
+        assert unclaimed_media(dir, [file.clone()]).len() == 0
+        std.sys.Fs.write("$dir/templates/t.md", [])?
+        std.sys.Fs.write("$dir/second.md", std.bytes.of_str("![x](media/$file)"))?
+        assert unclaimed_media(dir, [file.clone()]).len() == 0
+        std.sys.Fs.write("$dir/second.md", [255u8])?
+        assert unclaimed_media(dir, [file.clone()]).len() == 0
+        std.sys.Fs.write("$dir/media/$file", std.bytes.of_str("changed"))?
+        assert !intact_copy("$dir/media", file)
+    }
+}

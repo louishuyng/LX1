@@ -1,18 +1,25 @@
 # Extensions
 
-Each folder here is one extension in the store of Muỗi.
+Each folder here contains an extension for the LX1 Store.
 
 | Extension | What it does |
 |---|---|
-| [Blood Rush](blood-rush) | Tests how fast and how exactly you type, and keeps your best results |
-| [Homebrew](homebrew) | Shows what you installed with Homebrew, updates first |
-| [Ports](ports) | Shows which programs listen on a port, and stops one |
+| [Blood Rush](blood-rush) | Measure typing speed and accuracy and keep a best score for each duration |
+| [Case Converter](case-converter) | Copy a name or phrase in four common naming styles |
+| [Color Picker](color-picker) | Pick one colour, check contrast and copy its CSS values |
+| [Git Worktrees](git-worktrees) | Find a checkout in a repository and copy its path |
+| [Homebrew](homebrew) | Browse installed packages and copy upgrade commands |
+| [JSON Tools](json-tools) | Validate, format and minify JSON without dropping duplicate keys |
+| [Ports](ports) | Inspect TCP listeners and confirm before stopping one |
+| [QR Code](qr-code) | Make a scannable code from text or a link |
+| [Time Zones](time-zones) | Compare local meeting times across cities |
+| [Unix Time](unix-time) | Convert timestamps between seconds, milliseconds and ISO dates |
 
 ## Add yours
 
 ```sh
 make extension id=my-tool        # copies _template to my-tool
-make try id=my-tool              # links it into Muỗi on this Mac
+make try id=my-tool              # links it into LX1 on this Mac
 make check-extension id=my-tool  # says what to change
 ```
 

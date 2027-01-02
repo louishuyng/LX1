@@ -1,0 +1,148 @@
+/// What a list asks its program for, and what comes back.
+namespace lx1
+
+fn rows_line(ids: Vec<str>, rest: str) -> str {
+    let out = "{\"show\":\"list\",\"id\":\"found\",\"title\":\"found\",\"actions\":[{\"id\":\"open\",\"title\":\"Open\"}],\"items\":["
+    for i in 0..ids.len() { out.push("${if i > 0 { "," } else { "" }}{\"id\":\"${ids[i]}\",\"title\":\"row ${ids[i]}\"}") }
+    out.push("]$rest}")
+    out
+}
+
+/// A list with `rest` behind its rows, that has the keys.
+fn found_state(ids: Vec<str>, rest: str) -> State {
+    let s = listed_ext()
+    s.shown = true
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    let _ = move cmds
+    hear_lines(mut s, [rows_line(ids, rest)])
+    assert s.ext.panes.len() == 2
+    s.ext.asks = []
+    s
+}
+
+/// An answer to what the list asked for last.
+fn answer_rows(mut s: State, ids: Vec<str>, rest: str) { hear_lines(mut s, [rows_line(ids, "$rest,\"n\":${s.ext.rows.n}")]) }
+
+fn row_titles(s: State) -> Vec<str> { let out: Vec<str> = []; for r in s.rows { if r.target is .Item(i) { out.push(lx1.extensions.ext_row_title(s.ext, true, i)) } }; out }
+
+test "a list searched by its program gets the words after a short rest, and only the newest answer counts" {
+    let s = found_state(["a", "b"], ",\"filter\":\"program\"")
+    let cmds = ui.Cmds.new<Msg>()
+    // Without a word there is nothing to ask.
+    let _ = run_rows(mut s, 1000 * MS)
+    assert s.ext.asks.len() == 0
+    on(mut s, .Query("t"), mut cmds)
+    let _ = run_rows(mut s, 1000 * MS)
+    on(mut s, .Query("te"), mut cmds)
+    assert run_rows(mut s, 1100 * MS) == 121 && run_rows(mut s, 1219 * MS) == 2 && s.ext.asks.len() == 0
+    // The rows stay until new ones come, and none is left out by its name.
+    assert row_titles(s) == ["row a", "row b"]
+    let _ = run_rows(mut s, 1220 * MS)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"search\",\"screen\":\"found\",\"text\":\"te\"}" && s.ext.rows.waits && !s.ext.waits
+    let old = s.ext.rows.n
+    on(mut s, .Query("tea"), mut cmds)
+    let _ = run_rows(mut s, 1300 * MS)
+    let _ = run_rows(mut s, 1420 * MS)
+    assert lx1.extensions.told_ext(mut s.ext).contains("\"text\":\"tea\"")
+    hear_lines(mut s, [rows_line(["old"], ",\"filter\":\"program\",\"n\":$old")])
+    assert row_titles(s) == ["row a", "row b"]
+    answer_rows(mut s, ["z", "y"], ",\"filter\":\"program\"")
+    assert row_titles(s) == ["row z", "row y"] && s.query == "tea" && s.sel == 0 && !s.ext.rows.waits && s.ext.panes.len() == 2
+    // The same words are not asked for again.
+    let _ = run_rows(mut s, 9000 * MS)
+    assert s.ext.asks.len() == 0
+    // An action says for which words it was pressed.
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"pick\",\"screen\":\"found\",\"id\":\"z\",\"action\":\"open\",\"text\":\"tea\"}"
+}
+
+test "words stay in LX1 for every list that does not ask for them, and for a slash" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = found_state(["a", "b"], "")
+    on(mut s, .Query("row b"), mut cmds)
+    let _ = run_rows(mut s, 1000 * MS)
+    let _ = run_rows(mut s, 9000 * MS)
+    assert s.ext.asks.len() == 0 && row_titles(s) == ["row b"]
+    s = found_state(["a", "b"], ",\"filter\":\"program\"")
+    on(mut s, .Query("/tr"), mut cmds)
+    let _ = run_rows(mut s, 1000 * MS)
+    let _ = run_rows(mut s, 9000 * MS)
+    assert s.ext.asks.len() == 0
+}
+
+test "near its end a list asks for more once, and the rows join at the end" {
+    let ids: Vec<str> = []
+    for i in 0..50u64 { ids.push("$i") }
+    let s = found_state(ids, ",\"more\":true")
+    let _ = run_rows(mut s, 1000 * MS)
+    assert s.ext.asks.len() == 0
+    select(mut s, 35)
+    let _ = run_rows(mut s, 1000 * MS)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"more\",\"screen\":\"found\",\"after\":\"49\"}"
+    let _ = run_rows(mut s, 1100 * MS)
+    assert s.ext.asks.len() == 0
+    answer_rows(mut s, ["50", "51"], ",\"add\":true,\"more\":true")
+    assert s.rows.len() == 52 && s.sel == 35 && row_titles(s)[51] == "row 51"
+    let _ = run_rows(mut s, 1200 * MS)
+    assert lx1.extensions.told_ext(mut s.ext).contains("\"after\":\"51\"")
+    // No `more` in the answer is the end.
+    answer_rows(mut s, ["52"], ",\"add\":true")
+    let _ = run_rows(mut s, 1300 * MS)
+    assert s.rows.len() == 53 && s.ext.asks.len() == 0
+    // A program that failed is not asked again and again.
+    s = found_state(["a"], ",\"more\":true")
+    let _ = run_rows(mut s, 1000 * MS)
+    s.ext.asks = []
+    hear_extension(mut s, .Failed { serial: s.ext.serial, why: "it ended without an answer", said: "" })
+    let _ = run_rows(mut s, 1100 * MS)
+    assert s.ext.asks.len() == 0 && !s.ext.rows.waits && s.rows.len() == 1
+}
+
+test "a row changes, joins or leaves by its id, and the user stays on theirs" {
+    let s = found_state(["a", "b", "c"], "")
+    select(mut s, 2)
+    hear_lines(mut s, ["{\"show\":\"list\",\"id\":\"found\",\"add\":true,\"items\":[{\"id\":\"a\",\"gone\":true},{\"id\":\"b\",\"title\":\"new b\"},{\"id\":\"d\",\"title\":\"row d\"},{\"id\":\"x\",\"gone\":true}]}"])
+    assert row_titles(s) == ["new b", "row c", "row d"] && s.sel == 1 && deeds(s).len() == 1
+    // Work in the background answers no press.
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    hear_lines(mut s, ["{\"show\":\"list\",\"id\":\"found\",\"add\":true,\"items\":[{\"id\":\"e\",\"title\":\"row e\"}]}"])
+    assert s.ext.waits && s.rows.len() == 4
+    hear_lines(mut s, ["{\"show\":\"list\",\"id\":\"elsewhere\",\"add\":true,\"items\":[{\"id\":\"f\",\"title\":\"row f\"}]}"])
+    assert s.rows.len() == 4
+    hear_lines(mut s, ["{\"show\":\"list\",\"id\":\"found\",\"add\":true,\"items\":[{\"id\":\"b\",\"gone\":true},{\"id\":\"c\",\"gone\":true},{\"id\":\"d\",\"gone\":true},{\"id\":\"e\",\"gone\":true}]}"])
+    assert s.rows.len() == 0 && s.sel == 0 && stage_words(s) is .Some(_)
+    assert lx1.extensions.read_ext_line("{\"show\":\"list\",\"items\":[]}") is .Refused(_) && lx1.extensions.read_ext_line("{\"show\":\"list\",\"title\":\"a\",\"items\":[{\"id\":\"b\"}]}") is .Refused(_)
+}
+
+test "more rows than a list can have are refused in words, and the list stays" {
+    let ids: Vec<str> = []
+    for i in 0..lx1.extensions.MOST_ITEMS { ids.push("$i") }
+    let s = found_state(ids, "")
+    hear_lines(mut s, ["{\"show\":\"list\",\"id\":\"found\",\"add\":true,\"items\":[{\"id\":\"one\",\"title\":\"one more\"}]}"])
+    assert s.rows.len() == lx1.extensions.MOST_ITEMS && s.note == "more than ${lx1.extensions.MOST_ITEMS} rows, which is the most"
+}
+
+test "a switch is yes or no, and a long form keeps its field in sight" {
+    let s = listed_ext()
+    s.shown = true
+    let line = "{\"show\":\"form\",\"id\":\"f\",\"title\":\"f\",\"fields\":[{\"id\":\"on\",\"label\":\"On\",\"kind\":\"switch\"}"
+    for i in 1..40u64 { line.push(",{\"id\":\"f$i\",\"label\":\"Field $i\"}") }
+    line.push("]}")
+    hear_lines(mut s, [line])
+    s.ext.asks = []
+    let cmds = ui.Cmds.new<Msg>()
+    assert ext_form(s) is .Some(pane) && pane.values[0] == "no"
+    on(mut s, .Right, mut cmds)
+    assert ext_form(s) is .Some(pane) && pane.values[0] == "yes"
+    on(mut s, .Query(" "), mut cmds)
+    assert ext_form(s) is .Some(pane) && pane.values[0] == "no"
+    on(mut s, .Left, mut cmds)
+    for _ in 0..39 { on(mut s, .Down, mut cmds) }
+    let .Some(pane) = ext_form(s) else { assert false; return }
+    let lay = ext_form_lay(s, pane.values.len())
+    assert pane.field == 39 && pane.slide.at > 0.0 && lay.row_end(39) <= pane.slide.at + lay.h + 0.5
+    on(mut s, .Ext(.Send), mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext).contains("\"on\":\"yes\"")
+}

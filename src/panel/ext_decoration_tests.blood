@@ -1,0 +1,88 @@
+namespace lx1
+
+test "optional row art keeps source words, icons and facts when an author makes a mistake" {
+    for field in ["\"mark\":42", "\"mark\":\"abcde\"", "\"titleRuns\":[{\"text\":\"tea\",\"tone\":\"#abcabc\"}]", "\"titleRuns\":\"tea\"", "\"mark\":{\"kind\":\"canvas\",\"id\":\"t\",\"box\":[32,32],\"shapes\":[{\"id\":\"t\",\"click\":\"copy\"}]}"] {
+        let line = "{\"show\":\"list\",\"title\":\"Drinks\",\"items\":[{\"title\":\"tea\",\"id\":\"a\",\"icon\":\"clock\",$field}]}"
+        assert lx1.extensions.hear_line(line, [], true).1 is .Refused(reason) && reason.contains("items[0]")
+        assert lx1.extensions.read_ext_line(line) is .Show(.List { items, .. }) && items[0].title == "tea" && items[0].icon == "clock" && !lx1.extensions.has_decoration(items[0])
+    }
+    for parts in ["false", "[{\"kind\":\"scroll\"}]", "[{\"kind\":\"list\",\"items\":[{}]}]", "[{\"kind\":\"text\",\"tone\":\"#aabbcc\"}]", "[{\"kind\":\"canvas\",\"id\":\"x\",\"shapes\":[{\"id\":\"b\",\"name\":\"select\"}]}]"] {
+        let line = "{\"show\":\"list\",\"title\":\"Drinks\",\"items\":[{\"id\":\"one\",\"title\":\"tea\",\"page\":{\"text\":\"plain\",\"facts\":[{\"name\":\"Weight\",\"value\":\"1 kg\"}],\"parts\":$parts}}]}"
+        assert lx1.extensions.hear_line(line, [], true).1 is .Refused(reason) && reason.contains("page.parts")
+        assert lx1.extensions.read_ext_line(line) is .Show(.List { items, .. }) && items[0].page is .Some(p) && p.text == "plain" && p.parts is .Null && p.facts[0].value == "1 kg"
+    }
+}
+
+test "row clock hands contrast on day and night through every theme and style" {
+    let day = 0xffd688u32
+    let night = 0x234c8eu32
+    assert contrast(day, night) > 3.0
+    // Light and dark ink for each of the ten approved presets, including those not in this build.
+    for ink in [0x18191du32, 0xf4f4f5u32, 0x4c4f69u32, 0xcdd6f4u32, 0x383a42u32, 0xabb2bfu32, 0x1f1f1fu32, 0xf8f8f2u32, 0x2f53a4u32, 0xc0caf5u32, 0x3c3836u32, 0xebdbb2u32, 0x2e3440u32, 0xd8dee9u32, 0x54666du32, 0x94a3a5u32, 0x1f2328u32, 0xf0f6fcu32, 0x464261u32, 0xe0def4u32] {
+        for face in [day, night] { assert contrast(lx1.extensions.hand_ink(ink, face), face) >= 3.0 }
+    }
+    let shapes = ""
+    for i in 0..9u64 {
+        if i > 0 { shapes.push(",") }
+        shapes.push("{\"kind\":\"box\",\"id\":\"s$i\",\"w\":32,\"h\":32,\"fill\":\"day\"}")
+        assert lx1.extensions.good_mark(json_value("{\"kind\":\"canvas\",\"id\":\"clock\",\"box\":[32,32],\"shapes\":[$shapes]}")) == (i < 8)
+    }
+    assert lx1.extensions.good_mark(json_value("\"+7\"")) && lx1.extensions.ROW_DRAWINGS * 8 == 192
+}
+
+test "a list and its added details share a decoration budget and leave together" {
+    let part = "{\"kind\":\"canvas\",\"id\":\"axis\",\"box\":[32,32],\"shapes\":[{\"kind\":\"box\",\"id\":\"moon\",\"w\":30,\"h\":30,\"fill\":\"night\"}]}"
+    let s = parts_state(["{\"show\":\"list\",\"title\":\"Time\",\"id\":\"t\",\"more\":true,\"items\":[{\"id\":\"r\",\"title\":\"Rome\",\"note\":\"Evening\",\"page\":{\"text\":\"Nine\",\"parts\":[$part]}}]}"])
+    assert lx1.extensions.ext_item(s.ext, 0) is .Some(x) && lx1.extensions.has_decoration(x) && lx1.extensions.spoken_row(x) == "Rome, Evening"
+    let new: Vec<lx1.extensions.ExtItem> = []
+    for i in 0..8u64 { new.push(lx1.extensions.ExtItem { id: "city$i", title: "City", page: .Some(lx1.extensions.ExtAside { text: "Eight", parts: json_value("[$part]") }) }) }
+    add_rows(mut s, lx1.extensions.ExtScreen.List { id: "t", items: new, add: true })
+    assert lx1.extensions.ext_item(s.ext, 7) is .Some(x) && lx1.extensions.has_decoration(x)
+    assert lx1.extensions.ext_item(s.ext, 8) is .Some(x) && x.page is .Some(p) && p.text == "Eight" && p.parts is .Null
+    open_view(mut s, View.Open)
+    assert s.ext.panes.len() == 0 && s.ext.open.is_none()
+}
+
+test "row art follows the new list and cannot leave an old face in the same place" {
+    let clock = "{\"kind\":\"canvas\",\"id\":\"face\",\"box\":[32,32],\"shapes\":[{\"id\":\"sky\",\"w\":32,\"h\":32,\"fill\":\"night\"}]}"
+    let s = parts_state(["{\"show\":\"list\",\"id\":\"clocks\",\"title\":\"Time\",\"items\":[{\"id\":\"a\",\"title\":\"London\",\"mark\":$clock}]}"])
+    assert s.ext.panes[0].faces.len() == 1 && s.ext.panes[0].faces[0].shapes[0].to.fill == "night"
+    add_rows(mut s, lx1.extensions.ExtScreen.List { id: "clocks", items: [lx1.extensions.ExtItem { id: "a", title: "London", icon: "clock" }], add: true })
+    assert s.ext.panes[0].faces.len() == 0 && s.ext.panes[0].details.len() == 0
+}
+
+test "the extension header waits 350 ms and stays on through a busy reply only" {
+    let s = parts_state([])
+    s.shown = true
+    s.rolled = false
+    time_extension_work(mut s, 1_000_000_000)
+    s.ext.clock = 1_349_999_999
+    assert extension_running_since(s).is_none()
+    hear_lines(mut s, ["{\"show\":\"list\",\"title\":\"Soon\",\"id\":\"t\",\"busy\":true}"])
+    s.ext.clock = 1_350_000_000
+    time_extension_work(mut s, 1_350_000_000)
+    assert extension_running_since(s) == .Some(1_000_000_000)
+    hear_lines(mut s, ["{\"show\":\"list\",\"title\":\"Now\",\"id\":\"t\"}"])
+    assert extension_running_since(s).is_none()
+    time_extension_work(mut s, 1_600_000_000)
+    assert s.ext.running_since == 0
+    s.ext.waits = true
+    time_extension_work(mut s, 2_000_000_000)
+    s.ext.clock = 3_000_000_000
+    assert extension_running_since(s).is_some()
+    halt_ext(mut s)
+    assert extension_running_since(s).is_none()
+    close_extension(mut s)
+    assert s.ext.running_since == 0
+}
+
+test "leaving a running extension clears the shared header immediately without another timer tick" {
+    let s = parts_state([])
+    s.shown = true
+    s.rolled = false
+    time_extension_work(mut s, 2_000_000_000)
+    s.ext.clock = 2_350_000_000
+    assert extension_running_since(s) == .Some(2_000_000_000)
+    open_view(mut s, View.Open)
+    assert extension_running_since(s).is_none() && s.ext.running_since == 0
+}

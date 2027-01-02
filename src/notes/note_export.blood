@@ -1,0 +1,235 @@
+/// A note on its way out of LX1: as Markdown with its pictures and videos, or as the blocks that
+/// `app/LX1Paper.m` prints to a PDF.
+namespace lx1.notes
+
+/// `missing`: the media that the note names and the folder no longer has.
+@derive(Eq)
+enum Exported { Done { path: str, missing: u64 }, Failed }
+
+/// `app/LX1Paper.m` draws into a PDF of its own and touches no window, and nobody else holds the two texts.
+pub shareable extern service Paper {
+    fn make_text(allocator: Option<lx1.Obj>, @ptr bytes: [u8], length: i64, encoding: u32, external: bool) -> Option<lx1.Obj> = "CFStringCreateWithBytes"
+    fn drop_text(text: lx1.Obj) = "CFRelease"
+    fn paper_class(name: std.ffi.CStr) -> Option<lx1.Obj> = "objc_getClass"
+    @objc("printNote:to:") fn print(class: lx1.Obj, blocks: lx1.Obj, path: lx1.Obj) -> bool
+    @objc("createExport:") fn create_export(class: lx1.Obj, folder: lx1.Obj) -> bool
+    @objc("exportMedia:to:") fn export_media(class: lx1.Obj, path: lx1.Obj, output: lx1.Obj) -> u64
+}
+
+/// Takes as long as the note is long, so only a thread of its own calls it.
+fn print_paper(blocks: str, path: str) -> bool needs { Paper } {
+    let .Some(class) = Paper.paper_class(c"LX1Paper") else { return false }
+    let .Some(json) = paper_text(blocks) else { return false }
+    defer Paper.drop_text(json)
+    let .Some(file) = paper_text(path) else { return false }
+    defer Paper.drop_text(file)
+    Paper.print(class, json, file)
+}
+
+fn paper_text(text: str) -> Option<lx1.Obj> needs { Paper } {
+    let bytes = std.bytes.of_str(text)
+    Paper.make_text(.None, bytes, bytes.len().to_i64(), 0x0800_0100u32, false)
+}
+
+/// Pictures use ![name](path), movies use [name](path).
+fn picture_line(text: str, from: u64, to: u64) -> Option<(str, str)> {
+    let at = from
+    while at < to && lx1.is_blank(std.text.byte(text, at)) { at += 1 }
+    let picture = text[at..to].starts_with("![")
+    if !picture && !text[at..to].starts_with("[") { return .None }
+    at += if picture { 2 } else { 1 }
+    let shut = std.text.find_sub_in(text, at, to, "](")?
+    let end = lx1.next_mark(text, ")", shut, to)
+    if end == to || lx1.has_words(text, end + 1, to) { return .None }
+    let address = std.text.trim(text[shut + 2..lx1.next_mark(text, " \"", shut, end)]).clone()
+    let .Some((kind, _)) = media_kind(address) else { return .None }
+    if picture != (kind == MediaKind.Picture) { return .None }
+    .Some((text[at..shut].clone(), address))
+}
+
+/// The file in the notes folder that a picture names. A note from elsewhere must not print a file outside it.
+fn picture_path(dir: str, address: str) -> Option<str> {
+    if !address.starts_with("$NOTE_MEDIA/") || address.contains(":") || address.contains("\\") { return .None }
+    let file = address[NOTE_MEDIA.len() + 1..address.len()]
+    if file.len() == 0 || file.starts_with(".") || file.contains("/") || file.contains("%2e") || file.contains("%2E") { return .None }
+    .Some("$dir/${std.text.replace(address, "%20", " ")}")
+}
+
+/// `text[from..to]` of the line at `line` as runs of one tone each, without the marks.
+fn paper_runs(text: str, line: u64, from: u64, to: u64) -> str {
+    let tones = tones_of(text, line, lx1.line_to(text, line))
+    let out = "["
+    let at = from
+    while at < to {
+        let tone = tones[at - line]
+        let end = at
+        while end < to && tones[end - line] == tone { end += 1 }
+        if tone & SIGN == 0u8 {
+            if out.len() > 1 { out.push(",") }
+            out.push("{\"text\":${std.json.encode(text[at..end].clone())},\"tone\":$tone")
+            if tone & LINKED != 0u8 && address_at(text, at) is .Some(address) { out.push(",\"link\":${std.json.encode(address)}") }
+            out.push("}")
+        }
+        at = end
+    }
+    out.push("]")
+    out
+}
+
+fn paper_block(kind: str, level: u64, sign: str, runs: str) -> str { "{\"kind\":\"$kind\",\"level\":$level,\"sign\":${std.json.encode(sign)},\"runs\":$runs}" }
+
+/// One line outside code. `.None` for one without words.
+fn paper_line(text: str, from: u64, to: u64, dir: str) -> Option<str> {
+    if !lx1.has_words(text, from, to) { return .None }
+    if picture_line(text, from, to) is .Some((name, address)) {
+        if picture_path(dir, address) is .Some(path) {
+            let label = if name.len() > 0 { name } else { lx1.files.file_name(path) }
+            let video = !std.text.trim(text[from..to]).starts_with("!")
+            let kind = if video { "video" } else { "image" }
+            let caption = if video { label } else { "Picture not found: $label" }
+            return .Some("{\"kind\":\"$kind\",\"path\":${std.json.encode(path)},\"name\":${std.json.encode(caption)}}")
+        }
+    }
+    if lx1.is_rule(text[from..to]) { return .Some(paper_block("rule", 0, "", "[]")) }
+    let head = lx1.line_head(text, from, to)
+    let runs = paper_runs(text, from, head.body, to)
+    if head.body == head.sign { return .Some(paper_block("text", 0, "", runs)) }
+    let first = std.text.byte(text, head.sign)
+    let level = std.num.min<u64>(lx1.columns(text[from..head.sign]) / 2, 8)
+    if first == 35u8 { return .Some(paper_block("title", head.box - 1 - head.sign, "", runs)) }
+    if first == 62u8 { return .Some(paper_block("quote", 0, "", runs)) }
+    if head.number is .Some(_) { return .Some(paper_block("item", level, text[head.sign..head.box - 1], runs)) }
+    if head.body > head.box { return .Some(paper_block("task", level, if std.text.byte(text, head.box + 1) == 32u8 { " " } else { "x" }, runs)) }
+    .Some(paper_block("item", level, "", runs))
+}
+
+/// The note as JSON for `LX1Paper`. An empty line between two paragraphs stays.
+fn paper_of(text: str, title: str, dir: str) -> str {
+    let blocks: Vec<str> = []
+    let empty = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = lx1.line_to(text, at)
+        if lx1.is_fence(text, at, end) {
+            let n: u64 = 0
+            at = end + 1
+            while at < text.len() && !lx1.is_fence(text, at, lx1.line_to(text, at)) {
+                let to = lx1.line_to(text, at)
+                blocks.push(paper_block("code", n, "", "[{\"text\":${std.json.encode(std.text.replace(text[at..to].clone(), "\t", "    "))},\"tone\":0}]"))
+                n += 1
+                at = to + 1
+            }
+            if at < text.len() { at = lx1.line_to(text, at) + 1 }
+            empty = false
+            continue
+        }
+        if paper_line(text, at, end, dir) is .Some(block) {
+            if empty && block.starts_with("{\"kind\":\"text\"") && blocks.len() > 0 && blocks[blocks.len() - 1].starts_with("{\"kind\":\"text\"") { blocks.push(paper_block("text", 0, "", "[]")) }
+            blocks.push(block)
+            empty = false
+        } else { empty = true }
+        at = end + 1
+    }
+    "{\"title\":${std.json.encode(title)},\"blocks\":[${std.text.join(blocks, ",")}]}"
+}
+
+/// Writes the note to `path`, which the user chose. One with media becomes a folder of that name with both in it, and never
+/// goes into a folder that is there.
+fn export_markdown(text: str, notes: str, path: str) -> Exported needs { Paper, std.sys.Fs } {
+    let media = media_in(text)
+    if media.len() == 0 {
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => return .Failed }
+        return .Done { path: path.clone(), missing: 0 }
+    }
+    let stem = if path.ends_with(".md") { path[0..path.len() - 3].clone() } else { path.clone() }
+    let folder = ""
+    for i in 1..1000u64 {
+        let name = if i == 1 { stem.clone() } else { "$stem $i" }
+        let taken = std.sys.Fs.exists(name) catch { std.sys.IoError { .. } => return .Failed }
+        if !taken { folder = name; break }
+    }
+    if folder.len() == 0 { return .Failed }
+    let .Some(class) = Paper.paper_class(c"LX1Paper") else { return .Failed }
+    let .Some(target) = paper_text(folder) else { return .Failed }
+    defer Paper.drop_text(target)
+    if !Paper.create_export(class, target) { return .Failed }
+    let missing: u64 = 0
+    try {
+        std.sys.Fs.make_dir_all("$folder/$NOTE_MEDIA")?
+        for file in media {
+            let .Some(source) = picture_path(notes, "$NOTE_MEDIA/$file") else { missing += 1; continue }
+            let .Some(input) = paper_text(source) else { return .Failed }
+            defer Paper.drop_text(input)
+            let .Some(output) = paper_text("$folder/$NOTE_MEDIA/${lx1.files.file_name(source)}") else { return .Failed }
+            defer Paper.drop_text(output)
+            let result = Paper.export_media(class, input, output)
+            if result == 0 { missing += 1 }
+            if result == 2 {
+                std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => {} }
+                return .Failed
+            }
+        }
+        std.sys.Fs.write_atomic("$folder/${lx1.files.file_name(stem)}.md", std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => {
+        // Only what this export made.
+        std.sys.Fs.remove_tree(folder) catch { std.sys.IoError { .. } => {} }
+        return .Failed
+    } }
+    .Done { path: folder, missing }
+}
+
+@derive(std.Json) struct PaperRun { text: str, tone: u64, link: str = "" }
+@derive(std.Json) struct PaperBlock { kind: str, level: u64 = 0, sign: str = "", path: str = "", name: str = "", runs: Vec<PaperRun> = [] }
+@derive(std.Json) struct PaperNote { title: str, blocks: Vec<PaperBlock> }
+
+test "a note becomes the blocks of a page, without its marks" {
+    let text = "# Trà \"chiều\"\nBring **warm** clothes, see [the list](https://example.com/a) or `make`.\n\nSecond part\n- [ ] Buy tea\n  - [x] Boil\n12. Twelfth\n> Leave early\n---\n![Map](media/map-1.png)\n```ts\n# not a title\n\n\tindented\n```\n![](media/../../secret.png)\nEnd"
+    let note = std.json.decode<PaperNote>(paper_of(text, "Trà \"chiều\"", "/n"))?
+    let kinds: Vec<str> = []
+    for b in note.blocks { kinds.push("${b.kind}${b.level}") }
+    assert note.title == "Trà \"chiều\"" && kinds == ["title1", "text0", "text0", "text0", "task0", "task1", "item0", "quote0", "rule0", "image0", "code0", "code1", "code2", "text0", "text0"]
+    let line = note.blocks[1].runs
+    assert line[1].text == "warm" && line[1].tone == STRONG.to_u64() && line[3].text == "the list" && line[3].link == "https://example.com/a" && line[5].tone == CODED.to_u64()
+    assert note.blocks[2].runs.len() == 0 && note.blocks[4].sign == " " && note.blocks[5].sign == "x" && note.blocks[6].sign == "12."
+    assert note.blocks[9].path == "/n/media/map-1.png" && note.blocks[9].name == "Picture not found: Map" && note.blocks[10].runs[0].text == "# not a title" && note.blocks[12].runs[0].text == "    indented"
+    assert std.json.decode<PaperNote>(paper_of("", "", "/n"))?.blocks.len() == 0
+    // A block of code that never ends.
+    assert std.json.decode<PaperNote>(paper_of("```\nx", "", "/n"))?.blocks.len() == 1
+}
+
+test "a picture on paper comes from the notes folder only" {
+    assert picture_path("/n", "media/a%20b.png") == .Some("/n/media/a b.png")
+    assert picture_path("/n", "a.png") is .None && picture_path("/n", "media/sub/a.png") is .None
+    let movie = std.json.decode<PaperNote>(paper_of("[Trip](media/trip.mov)", "Trip", "/n"))?.blocks[0]
+    assert movie.kind == "video" && movie.name == "Trip" && movie.path == "/n/media/trip.mov"
+    for bad in ["/etc/a.png", "~/a.png", "../a.png", "media/../../a.png", "https://example.com/a.png", "file:///a.png", ""] { assert picture_path("/n", bad) is .None }
+    assert picture_line("  ![a](b.png \"T\") ", 0, 18) == .Some(("a", "b.png"))
+    for bad in ["![a](b.png) and more", "[a](b.png)", "![a]", "![a](b.png"] { assert picture_line(bad, 0, bad.len()) is .None }
+}
+
+test "a note with pictures is exported as a folder, and one without as a file" {
+    provide { std.sys.Host, Paper } {
+        let tmp = std.test.TempDir.with_prefix("lx1-export")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let (notes, out) = ("${tmp.path()}/notes", "${tmp.path()}/out")
+        std.sys.Fs.make_dir_all("$notes/media")?
+        std.sys.Fs.make_dir_all(out)?
+        std.sys.Fs.write("$notes/media/a.gif", std.bytes.of_str("GIF89a pixels"))?
+        assert export_markdown("Plan\nđi chợ", notes, "$out/plan.md") == .Done { path: "$out/plan.md", missing: 0 }
+        assert std.sys.Fs.read_text("$out/plan.md")? == "Plan\nđi chợ"
+        let text = "Trip\n![a](media/a.gif)\n![b](media/gone.png)"
+        assert export_markdown(text, notes, "$out/trip.md") == .Done { path: "$out/trip", missing: 1 }
+        assert std.sys.Fs.read_text("$out/trip/trip.md")? == text && std.sys.Fs.read_text("$out/trip/media/a.gif")? == "GIF89a pixels"
+        // A second export leaves the first one alone.
+        assert export_markdown(text, notes, "$out/trip.md") == .Done { path: "$out/trip 2", missing: 1 } && std.sys.Fs.exists("$out/trip 2/trip.md")?
+        assert export_markdown(text, notes, "$out/plan.md/x.md") == .Failed && export_markdown("x", notes, "$out/none/x.md") == .Failed
+        assert std.sys.Fs.read_text("$out/plan.md")? == "Plan\nđi chợ"
+    }
+}
+
+test "performance: a note of 1 MB becomes blocks" {
+    let text = std.text.repeat("- [ ] Bring **warm** clothes and [the list](https://example.com/a)\n", 15_000)
+    let start = std.perf.now_ns()
+    assert paper_of(text, "Long", "/n").len() > text.len()
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("note to blocks: ${(std.perf.now_ns() - start) / 1_000_000} ms for ${text.len() / 1024} KB") }
+}

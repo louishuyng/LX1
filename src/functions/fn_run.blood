@@ -1,15 +1,10 @@
 /// Runs functions on a thread of its own, up to eight at once, and reads what they print. Unlike an
 /// extension, a function goes on when the user looks away.
-namespace muoi
-
-/// `known`: the hash that the user said yes to. `answers` are dropped once the script has them.
-pub enum FnAsk { LinkFile(Vec<QuickLink>, str, bool), Import(ImportWork), Snippets(SnippetJob), Look, Run { serial: u64, script: Function, known: str, answers: Vec<str> }, Stop(u64), Make { name: str, text: str } }
-
-pub enum FnNews { LinkFile(Vec<QuickLink>, u64, str), Import(ImportWork), Snippets(SnippetResult), Found(Vec<Function>), Changed { serial: u64, hash: str }, Refused { serial: u64, why: str }, Said { serial: u64, text: str }, Ended { serial: u64, how: FnEnd }, Made { name: str, text: str, why: str } }
+namespace lx1.functions
 
 @derive(Copy, Eq) pub enum FnEnd { Code(u8), Killed, Stopped }
 
-const MOST_RUNS: u64 = 8
+pub const MOST_RUNS: u64 = 8
 const FN_HEAR_NS: u64 = 4_000_000
 const FN_QUIET_NS: u64 = 40_000_000
 /// How often it reads on after the script ended, when something the script started still prints.
@@ -37,7 +32,7 @@ fn code_end(b: [u8], i: u64) -> Option<u64> {
 
 /// Plain text out of what a script printed. A carriage return stays, for it takes a line back. What is
 /// not whole yet waits in `half`.
-fn plain_output(mut half: Vec<u8>, more: [u8]) -> str {
+pub fn plain_output(mut half: Vec<u8>, more: [u8]) -> str {
     for b in more { half.push(b) }
     let all = half.clone()
     half.clear()
@@ -70,8 +65,8 @@ fn plain_output(mut half: Vec<u8>, more: [u8]) -> str {
     std.text.from_utf8_lossy(out)
 }
 
-/// What it printed since the last call.
-fn FnProgram.hear(mut p: FnProgram) -> str {
+/// What it printed since the last call, and how many bytes at the end of that came as an error.
+fn FnProgram.hear(mut p: FnProgram) -> (str, u64) {
     // Asked first, so that what it printed before its end is read below.
     if p.over is .None {
         let exit = p.child.try_wait() catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
@@ -82,9 +77,10 @@ fn FnProgram.hear(mut p: FnProgram) -> str {
     let text = plain_output(mut p.out, chunk.view_of())
     let wrong = std.bytes.Bytes.new()
     let _ = p.child.read_stderr_within(mut wrong, 0) catch { std.sys.IoError { .. } => 0u64 }
-    text.push(plain_output(mut p.err, wrong.view_of()))
+    let bad = plain_output(mut p.err, wrong.view_of())
+    text.push(bad)
     if p.over is .Some(_) { p.reads = if chunk.view_of().len + wrong.view_of().len == 0 { LAST_READS } else { p.reads + 1 } }
-    text
+    (text, bad.len())
 }
 
 /// What it left running in the background goes on.
@@ -106,7 +102,7 @@ fn stop_program(move p: FnProgram) needs { std.sys.Process } {
 fn start_function(serial: u64, script: Function, known: str, answers: Vec<str>, home: str, env: Vec<str>, me: Option<str>, out: std.sync.Sink<FnNews>) -> Option<FnProgram> needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
     let .Some(real) = script_path(script.path) else { let _ = out.send(.Refused { serial, why: "its file is gone" }); return .None }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(real, MOST_FN_BYTES) catch { std.sys.IoError { kind, .. } => {
-        let _ = out.send(.Refused { serial, why: if kind is .NotFound { "its file is gone" } else { "Muỗi cannot read its file" } })
+        let _ = out.send(.Refused { serial, why: if kind is .NotFound { "its file is gone" } else { "LX1 cannot read its file" } })
         return .None
     } }
     let linked = real != script.path
@@ -118,7 +114,7 @@ fn start_function(serial: u64, script: Function, known: str, answers: Vec<str>, 
     if why.len() > 0 { let _ = out.send(.Refused { serial, why }); return .None }
     let argv: Vec<str> = [real]
     for a in answers { argv.push(a.clone()) }
-    let .Some(child) = start_alone(argv, dir, env, me) else { let _ = out.send(.Refused { serial, why: "it could not start" }); return .None }
+    let .Some(child) = lx1.extensions.start_alone(argv, dir, env, me) else { let _ = out.send(.Refused { serial, why: "it could not start" }); return .None }
     // A script that waits for typing gets an end instead.
     child.close_stdin()
     .Some(FnProgram { serial, child: move child })
@@ -129,68 +125,17 @@ fn has_dir(dir: str) -> bool needs { std.sys.Fs } {
     true
 }
 
-pub fn run_functions(home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<FnAsk>, out: std.sync.Sink<FnNews>) needs { std.sys.Fs, std.sys.Process, std.os.Libc } {
-    let runs: Vec<FnProgram> = []
-    let heard = false
-    while true {
-        let ask: Option<FnAsk> = .None
-        if runs.len() == 0 { ask = .Some(inbox.recv() catch { std.sync.ChannelClosed => break }) } else {
-            let next = inbox.recv_timeout(if heard { FN_HEAR_NS } else { FN_QUIET_NS })
-            if next is .Err(.Closed) { break }
-            ask = move next.ok()
-        }
-        match move ask {
-            .Some(.LinkFile(list, path, saves)) => {
-                let before = list.len()
-                let note = use_file(mut list, path, saves)
-                let _ = out.send(.LinkFile(move list, before, note))
-            }
-            .Some(.Import(w)) => { let _ = out.send(.Import(work_on_import(move w, home))) }
-            .Some(.Snippets(job)) => { let _ = out.send(.Snippets(work_on_snippets(move job))) }
-            .Some(.Look) => { let _ = out.send(.Found(scan_functions(home))) }
-            .Some(.Make { name, text }) => {
-                let why = write_function(home, name, text)
-                let _ = out.send(.Made { name, text, why })
-                let _ = out.send(.Found(scan_functions(home)))
-            }
-            .Some(.Run { serial, script, known, answers }) => if runs.len() >= MOST_RUNS { let _ = out.send(.Refused { serial, why: "eight functions run already" }) } else if start_function(serial, script, known, answers, home, env, me, out) is .Some(p) { runs.push(move p) }
-            .Some(.Stop(serial)) => for i in 0..runs.len() {
-                if runs[i].serial != serial { continue }
-                let p = runs.remove(i) catch { std.NotFound => break }
-                stop_program(move p)
-                let _ = out.send(.Ended { serial, how: .Stopped })
-                break
-            }
-            .None => {}
-        }
-        heard = false
-        let i: u64 = 0
-        while i < runs.len() {
-            let text = runs[i].hear()
-            if text.len() > 0 { heard = true; let _ = out.send(.Said { serial: runs[i].serial, text }) }
-            if runs[i].over is .Some(how) && runs[i].reads >= LAST_READS {
-                let p = runs.remove(i) catch { std.NotFound => break }
-                let _ = out.send(.Ended { serial: p.serial, how })
-                let_go(move p)
-                continue
-            }
-            i += 1
-        }
-    }
-    // Muỗi quits, and so does all that it runs.
-    for p in move runs { stop_program(move p) }
-}
-
 /// All that a script printed and how it ended, after `stop_after` things came when that is not 0.
-fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64, stop_mark: str = "") -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+fn told_by(home: str, body: str, answers: Vec<str>, stop_after: u64, stop_mark: str = "") -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks, lx1.WorkHost } fails { std.sys.IoError } {
     let root = functions_dir(home)
     std.sys.Fs.make_dir_all(root)?
     std.sys.Fs.write("$root/a.sh", std.bytes.of_str("#!/bin/sh\n# @raycast.title A\n$body\n"))?
     let all = scan_functions(home)
+    if all.len() == 0 { return "[missing]" }
     run_sample(home, all[0], answers, stop_after, stop_mark)
 }
 
-fn run_sample(home: str, script: Function, answers: Vec<str>, stop_after: u64, stop_mark: str = "") -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+fn run_sample(home: str, script: Function, answers: Vec<str>, stop_after: u64, stop_mark: str = "") -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, std.tasks.Tasks, lx1.WorkHost } {
     let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin"]
     let told = ""
     scope {
@@ -199,7 +144,7 @@ fn run_sample(home: str, script: Function, answers: Vec<str>, stop_after: u64, s
         let ask = inbox.sink()
         let tell = news.sink()
         let fixture: Option<str> = .None
-        let job = fork { run_functions(home, env, fixture, inbox, tell) }
+        let job = fork { run_functions(home, env, fixture, inbox, tell, lx1.new_work(SCAN_LIMIT), lx1.new_work(MOST_FN_TEXT)) }
         let _ = ask.send(.Run { serial: 1, script: script.clone(), known: script.hash.clone(), answers: answers.clone() })
         let n: u64 = 0
         while true {
@@ -231,15 +176,15 @@ fn run_sample(home: str, script: Function, answers: Vec<str>, stop_after: u64, s
 }
 
 test "a function gets each answer as it is, prints as it goes, and says how it ended" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.test.TempDir.with_prefix("muoi-fnrun")?
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, lx1.WorkHost } {
+        let tmp = std.test.TempDir.with_prefix("lx1-fnrun")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
         let odd = "a; rm -rf $$HOME \"b\" * `id`"
         assert told_by(home, "printf '%s|' \"$$#\" \"$$1\" \"$$2\"", [odd.clone(), ""], 0)? == "2|$odd||[0]"
         assert told_by(home, "echo out; echo bad >&2; exit 3", [], 0)?.ends_with("[3]")
         // Nothing to read, a folder of its own to stand in, and only the variables that are promised.
-        assert told_by(home, "read x || pwd -P | sed 's/.*muoi.//'; env | cut -d= -f1 | grep -c SECRET", [], 0)? == "functions\n0\n[1]"
+        assert told_by(home, "read x || pwd -P | sed 's/.*lx1.//'; env | cut -d= -f1 | grep -c SECRET", [], 0)? == "functions\n0\n[1]"
         assert told_by(home, "# @raycast.currentDirectoryPath nowhere", [], 0)? == "there is no folder ${functions_dir(home)}/nowhere"
         assert told_by(home, "kill -9 $$$$", [], 0)? == "[killed]"
     }
@@ -262,8 +207,8 @@ fn wait_for_sleep(mark: str, present: bool) -> bool needs { std.sys.Process, std
 }
 
 test "stopping a function ends all it started, and one that ends leaves its background work alone" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.test.TempDir.with_prefix("muoi-fnstop")?
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, lx1.WorkHost } {
+        let tmp = std.test.TempDir.with_prefix("lx1-fnstop")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
         let stop_tag = "${std.sys.Clock.now() % 100_000_000}"
@@ -293,8 +238,8 @@ test "colours go, and a letter or a code that comes in two parts stays whole" {
 }
 
 test "a linked script finds its neighbours by working folder and by its own name" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.test.TempDir.with_prefix("muoi-linked")?
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, lx1.WorkHost } {
+        let tmp = std.test.TempDir.with_prefix("lx1-linked")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
         let root = functions_dir(home)
@@ -321,8 +266,8 @@ test "a linked script finds its neighbours by working folder and by its own name
 }
 
 test "a linked script asks again after a switch and says when its file is gone" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let tmp = std.test.TempDir.with_prefix("muoi-switch")?
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, lx1.WorkHost } {
+        let tmp = std.test.TempDir.with_prefix("lx1-switch")?
         defer std.test.TempDir.close_quiet(move tmp)
         let home = tmp.path()
         let root = functions_dir(home)

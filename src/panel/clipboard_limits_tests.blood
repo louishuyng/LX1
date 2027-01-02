@@ -1,0 +1,230 @@
+/// The clipboard over its limit, left on every way out, and asked too late. Its history stays each time.
+namespace lx1
+
+/// A page with `n` small pictures and a large one of `w` by `h`.
+fn load_clip_page(mut s: State, n: u64, w: u64, h: u64) {
+    open_view(mut s, View.Clipboard)
+    for i in 0..n { s.clip.thumbs.push(lx1.clipboard.Thumb { clip: i + 1, image: ui.ImageId { raw: (i + 1).to_u32() } }) }
+    s.clip.picture = lx1.clipboard.Picture { clip: 1, w, h, image: ui.ImageId { raw: (n + 1).to_u32() } }
+}
+
+fn clip_page_state(dir: str) -> State needs { std.sys.Fs, std.sys.Clock } {
+    let s = test_state(["Sample"])
+    s.shown = true
+    s.clip.keeps = true
+    s.clip.dir = dir.clone()
+    for text in ["first", "second"] { assert lx1.clipboard.remember(mut s.clip.clips, dir, 300, BoardCopy { body: std.bytes.of_str(text) }, "Sample") }
+    s
+}
+
+test "every way out of the clipboard frees its pictures and keeps the history" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = clip_page_state("${tmp.path()}/clipboard")
+        let history = lx1.clipboard.history_held(s.clip)
+        assert history > 0
+        for way in 0..4u64 {
+            s.loose = []
+            s.shown = true
+            load_clip_page(mut s, 2, 10, 10)
+            assert lx1.clipboard.held(s.clip) == 2 * 12_544 + 400
+            match way {
+                0 => open_view(mut s, View.Open)
+                1 => open_view(mut s, View.Monitor)
+                2 => { s.shown = false; rest_panel(mut s) }
+                _ => halt(mut s, View.Clipboard, Fault.Failed)
+            }
+            assert s.view != View.Clipboard && lx1.clipboard.held(s.clip) == 0
+            assert s.loose.len() == 3
+            assert lx1.clipboard.history_held(s.clip) == history && s.clip.clips.list.len() == 2
+        }
+    }
+}
+
+test "the largest window with all its pictures is under the limit of the clipboard" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = clip_page_state("${tmp.path()}/clipboard")
+        s.taste.window = CUSTOM_WINDOW
+        s.taste.custom = PanelSize { w: 1200, h: 900 }
+        s.worn = worn_look(s.taste)
+        // The smallest text leaves the most room, and this shape fills it.
+        s.taste.size = SIZES[0]
+        let large = lx1.clipboard.Clip { id: 9, kind: ClipKind.Image, title: "Image", head: "", bytes: 4, width: 13280, height: 12800, from: "", at: 0, pinned: false }
+        let (w, h) = picture_size(s, large)
+        load_clip_page(mut s, lx1.clipboard.THUMBS, w, h)
+        std.sys.Stdio.eprintln("clipboard page at 1200 x 900: picture $w x $h, ${lx1.clipboard.preview_held(s.clip)} bytes, all ${lx1.clipboard.held(s.clip)} bytes; history ${lx1.clipboard.history_held(s.clip)} bytes")
+        assert !guard_open(mut s) && s.view == View.Clipboard
+        assert w * h * 4 <= lx1.clipboard.PICTURE_LIMIT
+    }
+}
+
+test "a clipboard over its memory closes alone, and what was lent comes back whole" {
+    provide { Board, Mac, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("halted") else { assert false; return }
+        defer Board.release_board(board)
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = clip_page_state("${tmp.path()}/clipboard")
+        write_values(board, [(BOARD_TEXT, "một"), (BOARD_URL, "https://example.com")], .None)
+        s.improve.borrowed = borrow_board(board)
+        s.snips.lends = true
+        write_values(board, [(BOARD_TEXT, "hai")], .None)
+
+        load_clip_page(mut s, 700, 10, 10)
+        assert guard_open(mut s)
+        assert s.view == View.Open && lx1.clipboard.held(s.clip) == 0
+        assert s.note == "clipboard took too much memory and was closed"
+        launcher_answers(mut s)
+        open_view(mut s, View.Clipboard)
+        assert s.note == "" && s.rows.len() == 2 && !guard_open(mut s)
+
+        assert s.snips.lends && s.improve.borrowed.len() == 1
+        let _ = give_back(board, s.improve.borrowed)
+        s.improve.borrowed = []
+        assert board_words(board) == "một"
+    }
+}
+
+test "a copy made while the launcher is hidden is there on opening, and a secret one is not" {
+    provide { Board, Mac, ui.WindowHost, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("hidden") else { assert false; return }
+        defer Board.release_board(board)
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = clip_page_state("${tmp.path()}/clipboard")
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        load_clip_page(mut s, 2, 10, 10)
+        s.shown = false
+        rest_panel(mut s)
+        look_at_board(mut s, mut r, board, true, false, 1)
+        write_fixture(board, .Some("from a different app"), .None, BOARD_PNG, "")
+        look_at_board(mut s, mut r, board, true, false, 2)
+        let history = lx1.clipboard.history_held(s.clip)
+        write_fixture(board, .Some("synthetic secret"), .None, BOARD_PNG, "org.nspasteboard.ConcealedType")
+        look_at_board(mut s, mut r, board, true, false, 3)
+        assert lx1.clipboard.history_held(s.clip) == history && lx1.clipboard.held(s.clip) == 0
+        s.shown = true
+        open_view(mut s, View.Clipboard)
+        assert s.rows.len() == 3 && s.clip.clips.list[0].title == "from a different app"
+        assert selected_clip(s) == .Some(s.clip.clips.list[0].id)
+    }
+}
+
+test "what the clipboard is asked too late changes nothing" {
+    provide { Board, Mac, ui.WindowHost, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = clip_page_state("${tmp.path()}/clipboard")
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        load_clip_page(mut s, 2, 10, 10)
+        open_view(mut s, View.Open)
+        let history = lx1.clipboard.history_held(s.clip)
+        // The clip went away before the main loop came to it. None of these reaches the pasteboard.
+        for action in [Action.PinClip, Action.Forget, Action.Copy, Action.Paste] {
+            s.clip.ask = lx1.clipboard.ClipAsk.Run { clip: 99, action }
+            do_clip(mut s, 1)
+            assert s.clip.ask is .None && !s.done && s.clip.paste_at == 0 && s.note == ""
+        }
+        let asks = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let news = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let (ask, reply) = (asks.sink(), news.sink())
+        let wire = lx1.clipboard.picture_wire(move ask, move news)
+        assert ask_picture(mut s, wire, 1_000_000_000) == ui.app.DEFAULT_IDLE_WAIT_MS
+        assert !load_thumb(mut s, mut r, 1_000_000_000)
+        assert s.view == View.Open && lx1.clipboard.held(s.clip) == 0 && lx1.clipboard.history_held(s.clip) == history
+        // A picture that was read for a page that was shut, also when the page is open again on the same copy.
+        for again in [false, true] {
+            open_view(mut s, View.Clipboard)
+            let .Some(id) = selected_clip(s) else { assert false; return }
+            s.clip.reads = id
+            halt(mut s, View.Clipboard, Fault.Failed)
+            if again { open_view(mut s, View.Clipboard) }
+            let _ = reply.try_send(lx1.clipboard.PictureMail { clip: id, path: "", w: 2, h: 2 })
+            assert take_picture(mut s, mut r, wire, 1_000_000_000) == ui.app.DEFAULT_IDLE_WAIT_MS
+            assert s.clip.reads == 0 && !s.clip.stale && s.clip.picture.clip == 0
+        }
+        lx1.clipboard.close_picture_wire(move wire)
+        reply.release()
+        asks.release()
+    }
+}
+
+test "a picture over the limit of its thread is dropped, and the next one is read" {
+    provide { WorkHost, Brush, Shrinker, std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/blue.bmp"
+        let (w, h) = (80u64, 40u64)
+        let raw: Vec<u8> = [66u8, 77]
+        for n in [54 + w * h * 4, 0u64, 54, 40, w, h, 1 + (32 << 16), 0, w * h * 4, 2835, 2835, 0, 0] { for k in 0..4u64 { raw.push((n >> (k * 8) & 255).to_u8()) } }
+        for _ in 0..w * h { for b in [255u8, 0, 0, 0] { raw.push(b) } }
+        std.sys.Fs.write_atomic(path, raw)?
+        let work = new_work(4096)
+        let asks = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let news = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let ask = asks.sink()
+        let reply = news.sink()
+        let dropped = true
+        let next: u64 = 0
+        scope {
+            let reader = fork { lx1.clipboard.read_pictures(work, asks, reply) }
+            for fault in [Fault.Memory, Fault.Work] {
+                if fault == Fault.Work { work.rest(0) }
+                let side: u64 = if fault == Fault.Memory { 64 } else { 20 }
+                let _ = ask.send(lx1.clipboard.PictureMail { clip: 1, path: path.clone(), w: side, h: side })
+                let mail = news.recv() catch { std.sync.ChannelClosed => lx1.clipboard.PictureMail { clip: 0, path: "", w: 0, h: 0 } }
+                if mail.fault != .Some(fault) || mail.rgba.len() != 0 { dropped = false }
+                work.wake()
+            }
+            let _ = ask.send(lx1.clipboard.PictureMail { clip: 2, path: path.clone(), w: 20, h: 10 })
+            let mail = news.recv() catch { std.sync.ChannelClosed => lx1.clipboard.PictureMail { clip: 0, path: "", w: 0, h: 0 } }
+            if mail.fault is .None { next = mail.rgba.len() }
+            ask.close()
+            reader.join_ok()
+        }
+        assert dropped && next == 20 * 10 * 4
+        reply.release()
+        ask.release()
+        asks.release()
+        news.release()
+    }
+}
+
+test "a picture that failed closes the clipboard and says so, and one for a different copy does not" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-clipboard")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let s = clip_page_state("${tmp.path()}/clipboard")
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let asks = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let news = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let (ask, reply) = (asks.sink(), news.sink())
+        let wire = lx1.clipboard.picture_wire(move ask, move news)
+        for fault in [Fault.Memory, Fault.Work] {
+            open_view(mut s, View.Clipboard)
+            let .Some(id) = selected_clip(s) else { assert false; return }
+            for clip in [id + 100, id] {
+                assert s.view == View.Clipboard && s.note == ""
+                s.clip.reads = clip
+                let _ = reply.try_send(lx1.clipboard.PictureMail { clip, path: "", w: 2, h: 2, fault: .Some(fault) })
+                assert take_picture(mut s, mut r, wire, 1_000_000_000) == ui.app.DEFAULT_IDLE_WAIT_MS
+            }
+            assert s.view == View.Open && s.note == fault_words(View.Clipboard, fault)
+            assert lx1.clipboard.held(s.clip) == 0 && s.clip.clips.list.len() == 2
+            launcher_answers(mut s)
+        }
+        lx1.clipboard.close_picture_wire(move wire)
+        reply.release()
+        asks.release()
+    }
+}

@@ -1,0 +1,704 @@
+/// What Snippets needs of the panel: its state, the main loop, the clipboard and the app in front. The feature itself
+/// is in `src/snippets/` and takes none of them.
+namespace lx1
+
+fn snippet_bar(s: State) -> str {
+    let .Some(f) = s.snips.form else { return s.query.clone() }
+    match f.sel { 0 => f.name.pad.text.clone(), 1 => f.keyword.clone(), _ => "" }
+}
+
+/// Whether the keys go to the name or the text of a snippet, which take whatever the user writes with. A keyword is
+/// found by plain letters.
+fn writes_snippet(s: State) -> bool { s.snips.form is .Some(f) && f.sel != 1 }
+
+fn shows_snippets(s: State) -> bool { s.view == View.Snippets && !is_slash(s.query) }
+
+fn selected_snippet(s: State) -> Option<u64> {
+    if s.sel < s.rows.len() && s.rows[s.sel].target is .Snippet(id) { .Some(id) } else { .None }
+}
+
+fn relist_snippets(mut s: State, id: u64) {
+    s.snips.failed = false
+    s.snips.changed = true
+    s.rows = list_rows(s)
+    count_to(mut s, counted(s), true)
+    let at = s.sel
+    for i in 0..s.rows.len() { if s.rows[i].target == Target.Snippet(id) { at = i; break } }
+    select(mut s, at)
+}
+
+/// Why `item` was not saved, empty when it was.
+fn save_snippet(mut s: State, item: lx1.snippets.Snippet) -> str {
+    let (no, wants) = lx1.snippets.check_snippet(s.snips.list, item)
+    if no != "" { return no }
+    let saved = item.clone()
+    saved.name = std.text.trim(item.name)
+    saved.changed = s.uses.now
+    saved.wants = wants
+    if item.id == 0 {
+        if s.snips.list.len() >= lx1.snippets.SNIPPET_FILE_ROWS { return "up to 1,000 snippets" }
+        saved.id = 1
+        for l in s.snips.list { saved.id = std.num.max<u64>(saved.id, l.id + 1) }
+        if saved.id == std.u64.MAX { return "could not add this snippet" }
+        s.snips.list.push(saved.clone())
+    } else if snippet_place(s, item.id) is .Some(k) {
+        // The draft may be older than the last use.
+        saved.favorite = s.snips.list[k].favorite
+        saved.uses = s.snips.list[k].uses
+        saved.last = s.snips.list[k].last
+        s.snips.list[k] = saved.clone()
+    } else { return "that snippet is gone" }
+    relist_snippets(mut s, saved.id)
+    tell(mut s, true, "saved ${cut(saved.name, 24)}", "", Cue.Done)
+    ""
+}
+
+fn do_snippet(mut s: State, action: Action) {
+    if action == Action.NewSnippet { open_snippet_form(mut s, lx1.snippets.Snippet {}); return }
+    if s.snips.off != "" { refuse(mut s, s.snips.off); return }
+    if action == Action.ImportSnippets { s.snips.ask = lx1.snippets.SnippetAsk.Import; return }
+    if action == Action.ExportSnippets { s.snips.ask = lx1.snippets.SnippetAsk.Export; return }
+    let .Some(id) = selected_snippet(s) else { return }
+    let .Some(k) = snippet_place(s, id) else { return }
+    let item = s.snips.list[k].clone()
+    match action {
+        .EditSnippet => open_snippet_form(mut s, item)
+        .DuplicateSnippet => open_snippet_form(mut s, lx1.snippets.Snippet { name: "${item.name} copy", text: item.text.clone() })
+        .FavoriteSnippet => { s.snips.list[k].favorite = !item.favorite; relist_snippets(mut s, id) }
+        .DeleteSnippet => { s.uses.list.retain(|u| u.id != "snippet:$id"); s.uses.changed = true; s.snips.list.retain(|l| l.id != id); relist_snippets(mut s, 0); tell(mut s, true, "deleted ${cut(item.name, 24)}", "", Cue.Delete) }
+        _ => {}
+    }
+}
+
+fn use_snippet(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(k) = snippet_place(s, id) else { return }
+    let item = s.snips.list[k].clone()
+    let .Some(parts) = snippet_parts(item.text, |name| lx1.snippets.snippet_named(s.snips.list, name)) else { refuse(mut s, "check the snippet inside this one"); return }
+    let much = values_error(parts)
+    if much != "" { refuse(mut s, much); return }
+    let asks = part_questions(parts)
+    let head = lx1.snippets.snippet_head(item, s.query)
+    let typed = answers(asks, if head is .Some(end) { s.query[end + 1..s.query.len()].clone() } else { "" })
+    if unanswered(asks, typed) is .Some(i) {
+        if head is .None {
+            if s.view != View.Open { open_view(mut s, View.Open) }
+            let word = if item.keyword != "" { item.keyword.clone() } else { item.name.clone() }
+            set_query(mut s, "$word ", mut cmds)
+            for at in 0..s.rows.len() { if s.rows[at].target == Target.Snippet(id) { select(mut s, at); break } }
+        }
+        s.note = question(asks[i])
+        return
+    }
+    if !s.clip.trusted && !s.access.later && !s.snips.later { s.snips.asking = .Some(id); need_access(mut s, View.Snippets, .None); return }
+    s.snips.paste = .Some(lx1.snippets.SnippetPaste { id, parts, typed })
+    s.done = true
+}
+
+fn count_snippet(mut s: State, id: u64, at: i64) {
+    if snippet_place(s, id) is .Some(k) {
+        if s.snips.list[k].uses < std.u64.MAX { s.snips.list[k].uses += 1 }
+        s.snips.list[k].last = at
+        s.snips.failed = false
+        s.snips.changed = true
+    }
+    if s.features.contains(Feature.Suggestions) {
+        note_use(mut s.uses.list, "snippet:$id", "", at)
+        s.uses.changed = true
+    }
+}
+
+fn hear_snippets(mut s: State, move reply: lx1.snippets.SnippetResult) {
+    s.snips.busy = false
+    match move reply {
+        .Saved(ok) => if !ok {
+            s.snips.failed = !s.snips.changed
+            s.snips.changed = true
+            refuse(mut s, "could not save your snippets")
+        }
+        .Read(list, note) => {
+            s.snips.say = note.clone()
+            if s.snips.changed { s.snips.say = "snippets changed, try again" } else if list.len() > s.snips.list.len() {
+                s.snips.list = move list
+                s.snips.changed = true
+            }
+            s.next = View.Snippets
+            s.wanted = true
+        }
+    }
+}
+
+fn not_pasted(mut s: State, why: str) {
+    s.snips.say = why.clone()
+    s.next = View.Snippets
+    s.wanted = true
+}
+
+/// Fills the snippet in and puts it on `board` once the panel is away. `front`: the app in front, 0 for LX1 itself.
+fn paste_snippet(mut s: State, board: Obj, front: i32, now: u64) -> u64 needs { Board, Mac, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let .Some(paste) = s.snips.paste.clone() else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.wanted || s.shown {
+        // The panel is back, so this paste is over. The user's clipboard is given back first.
+        if s.links.copying && behind_text(mut s, now) is .None { return 4 }
+        s.snips.paste = .None
+        return 4
+    }
+    // A keyword filled in just now still has the clipboard on loan. Its return would overwrite this snippet.
+    if s.snips.lends { return 4 }
+    let known = Known { typed: paste.typed.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }
+    let clips = lx1.snippets.asked_copies(paste.parts)
+    let selection = paste.parts.any(|p| p is .Fill(b) && b.source == Origin.Selection)
+    if selection {
+        if paste.due == 0 { paste.due = now + BEHIND_NS; paste.pid = front; s.snips.paste = .Some(paste); return 4 }
+        if now < paste.due { return 4 }
+        if paste.pid == 0 { paste.pid = front; s.snips.paste = .Some(paste.clone()) }
+        if front == paste.pid || s.links.copying {
+            let .Some(text) = behind_text(mut s, now) else { return 4 }
+            known.selection = text.clone()
+        }
+        if front != paste.pid {
+            s.snips.paste = .None
+            not_pasted(mut s, "another app came to the front, nothing was pasted")
+            return 4
+        }
+    }
+    s.snips.paste = .None
+    if clips.len() > 0 {
+        let most = 0u64
+        for nth in clips { most = std.num.max<u64>(most, nth + 1) }
+        known.clips = copied_texts(s, most, clips)
+    }
+    let (body, _) = fill_parts(paste.parts, known, false)
+    if body.len() > MOST_FILLED { not_pasted(mut s, "filled in, it is over 1 MB. Nothing was pasted"); return 4 }
+    if body.len() > 0 && write_board(board, std.bytes.of_str(body), false) is .Some(change) {
+        own_change(mut s, change)
+        if s.clip.trusted { s.clip.paste_at = now + PASTE_NS; s.clip.paste_to = front }
+        count_snippet(mut s, paste.id, known.at)
+        s.cue = .Some(Cue.Done)
+    } else { not_pasted(mut s, "could not copy this snippet") }
+    4
+}
+
+fn fill_about(s: State) -> str { if s.snips.fills && !s.clip.trusted { "waits for Accessibility in macOS" } else { "hears keys in every app, saves none" } }
+
+fn quiet_about(s: State, k: u64) -> str { if s.snips.sure == s.snips.quiet[k].id { "again, LX1 will hear keys there" } else { "" } }
+
+fn fill_groups(s: State) -> Vec<Group> {
+    let apps: Vec<Item> = []
+    for k in 0..s.snips.quiet.len() { apps.push(Item.Quiet(k)) }
+    apps.push(Item.AddQuiet)
+    [Group { name: "fill in", items: [Item.FillIn] }, Group { name: "apps where LX1 does not listen", items: apps }]
+}
+
+/// The switch in the settings.
+fn flip_fill(mut s: State) {
+    s.snips.asked = true
+    s.snips.typing_changed = true
+    if !s.snips.fills { turn_fill_on(mut s, View.Settings); return }
+    s.snips.fills = false
+    s.note = lx1.snippets.fill_note(false)
+}
+
+/// Takes an app out of the list. One for passwords needs a second press.
+fn drop_quiet(mut s: State, k: u64) {
+    let app = s.snips.quiet[k].clone()
+    if s.snips.sure != app.id && lx1.snippets.password_apps().any(|q| q.id == app.id) { s.snips.sure = app.id; return }
+    s.snips.sure = ""
+    s.snips.quiet.retain(|q| q.id != app.id)
+    s.snips.typing_changed = true
+    s.note = "removed ${cut(app.name, 24)}"
+}
+
+/// Opens the menu with the apps that are not in the list yet, by name.
+fn choose_quiet(mut s: State) {
+    let names: Vec<(str, u64)> = []
+    for i in 0..s.apps.len() { if !s.apps[i].gone && !s.snips.quiet.any(|q| q.name == s.apps[i].name) { names.push((plain(s.apps[i].name), i)) } }
+    names.sort()
+    let apps: Vec<u64> = []
+    for (_, i) in names { apps.push(i) }
+    if apps.len() > 0 { s.menu = Menu { open: true, apps } }
+}
+
+fn snippet_label(s: State) -> str {
+    if s.snips.question { return "asked once. settings can change it" }
+    if s.snips.form is .Some(f) { return if f.was.id == 0 { "new snippet" } else { "edit snippet" } }
+    if counted(s) == 1 { " snippet" } else { " snippets" }
+}
+
+fn snippet_frame(s: State) -> lx1.snippets.Frame {
+    lx1.snippets.Frame {
+        win_w: win_w(s), inner_w: inner_w(s), room: room(s), detail_w: detail_w(s), is_split: is_split(s), fact_room: fact_room(s)
+        head_h: head_h(s), head_top: head_top(s), head_row: head_row(s), mark_side: mark_side(s), mark_w: mark_w(s)
+        text_pt: text_pt(s), zoom: zoom(s), row_h: row_h(s), line_h: line_h(s)
+        selected: selected_snippet(s), fills: fills_now(s)
+    }
+}
+
+fn snippet_place(s: State, id: u64) -> Option<u64> { lx1.snippets.snippet_place(s.snips, id) }
+
+fn snippet_rows(s: State) -> Vec<Row> { lx1.snippets.rows(s.snips, s.query) }
+
+fn snippet_broke(mut s: State) -> bool { lx1.snippets.snippet_broke(mut s.snips) }
+
+fn snippet_caret(s: State) -> ui.Rect { lx1.snippets.snippet_caret(s.snips, snippet_frame(s)) }
+
+fn snippet_row(s: State, i: u64, id: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    lx1.snippets.snippet_row(s.snips, s.query, s.rows[i].hits, snippet_frame(s), i, id, lk, row_st, mark_box(s), mut v) { mut v => draw_icon(s, Icon.Snippets, true, false, lk, mut v) }
+}
+
+fn draw_snippets(s: State, lk: Look, mut v: ui.View<Msg>) {
+    if s.snips.form is .None && s.snips.question { draw_says(s, lk, mut v); return }
+    let info: Vec<Fact> = if selected_snippet(s) is .Some(id) && snippet_place(s, id) is .Some(k) { snippet_facts(s, s.snips.list[k]) } else { [] }
+    lx1.snippets.draw(s.snips, snippet_frame(s), info, lk, mut v) { mut v => draw_tall_list(s, lk, mut v) }
+}
+
+/// What ↵ does with a snippet.
+fn paste_words(s: State) -> str { if !s.clip.trusted { "copy" } else if s.clip.target.len() > 0 { "paste to ${cut(s.clip.target, 20)}" } else { "paste" } }
+
+fn snippets_hint(s: State) -> str {
+    if s.snips.question { return "esc not now · ↵ turn on" }
+    if s.snips.form is .Some(f) {
+        return if f.sel == 2 { "esc back · ↵ new line · ⌘↵ save" } else { "esc back · ↵ next · ⌘↵ save" }
+    }
+    let keys = "${hint(s, ACTIONS, "actions")}${hint(s, NEW_SNIPPET, "new")}"
+    if selected_snippet(s) is .None { return "esc ${if s.query.len() > 0 { "clear" } else { "back" }} · ↵ new snippet" }
+    "${keys}↵ ${paste_words(s)}"
+}
+
+fn snippet_facts(s: State, item: lx1.snippets.Snippet) -> Vec<Fact> {
+    let out: Vec<Fact> = []
+    if item.keyword != "" {
+        out.push(Fact { name: "keyword", value: item.keyword.clone() })
+        out.push(Fact { name: "fill in while you type", value: if fills_now(s) { "on" } else { "off" } })
+    }
+    out.push(Fact { name: "used", value: if item.uses == 0 { "not yet" } else { "${copied_text(s, item.last)}, ${item.uses}×" } })
+    out.push(Fact { name: "changed", value: copied_text(s, item.changed) })
+    out
+}
+
+/// What the keys go to when nothing lies over the page: the search bar, or the field of a snippet.
+fn bar_id(s: State) -> ui.Id {
+    let .Some(f) = s.snips.form else { return field_id() }
+    match f.sel { 0 => ui.key("root").child("main").child("in").child("hdr").child("qwrap").child("name"), 1 => field_id(), _ => lx1.snippets.snippet_pad_id() }
+}
+
+fn open_snippet_form(mut s: State, item: lx1.snippets.Snippet) {
+    if s.view != View.Snippets { open_view(mut s, View.Snippets) }
+    s.menu = Menu {}
+    if s.snips.off != "" { refuse(mut s, s.snips.off); return }
+    if s.snips.form is .Some(f) && f.changed() {
+        if f.was.id != item.id || item.id == 0 { refuse(mut s, "save or drop your draft first") }
+        return
+    }
+    s.query = ""
+    s.note = ""
+    s.snips.form = .Some(lx1.snippets.new_snippet_form(item))
+}
+
+fn in_snippet_form(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(f) = std.mem.replace<Option<lx1.snippets.SnippetForm>>(mut s.snips.form, .None) else { return false }
+    let closes = hear_form(mut s, mut f, msg)
+    if closes != .Some(true) {
+        if closes is .Some(_) {
+            f.sure = msg is .Escape
+            if f.sel != 1 { f.checked = true }
+            if f.sel == 2 && !(msg is .Snip(.Turn(_)) || msg is .Snip(.Lift)) { lx1.snippets.turn_text(snippet_frame(s), mut f.text, 0.0, true) }
+            f.name.top = lx1.snippets.name_sight(snippet_frame(s), f.name).0
+            f.stirred = 0
+            f.dark = false
+        }
+        s.snips.form = .Some(move f)
+    }
+    if closes is .Some(_) { cmds.focus(bar_id(s)) }
+    closes is .Some(_)
+}
+
+/// Whether the form closes, or none when `msg` is not for it.
+fn hear_form(mut s: State, mut f: lx1.snippets.SnippetForm, msg: Msg) -> Option<bool> {
+    let note = ""
+    // A name goes on in one line, however long it is.
+    let cols = if f.sel == 0 { 1_000_000 } else { lx1.snippets.snip_cols(snippet_frame(s)) }
+    match msg {
+        .Query(text) => if f.sel == 1 { f.keyword = text.clone(); f.checked = false }
+        .Snip(.Field(i)) => { f.settle(); f.sel = std.num.min<u64>(i, 2) }
+        .Snip(.Press(i, at, clicks, shift)) => {
+            f.settle()
+            f.sel = i
+            f.edit { mut b =>
+                b.goal = .None
+                match clicks { 2 => b.pad.pick_word(at), 3 => b.pad.pick_line(at), _ => { b.pad.go(at, shift); b.held = true } }
+            }
+        }
+        .Snip(.Pull(at)) => f.edit { mut b => if b.held && at != b.pad.caret { b.pad.go(at, true) } }
+        .Snip(.Lift) => { f.name.held = false; f.text.held = false }
+        .Snip(.Turn(by)) => lx1.snippets.turn_text(snippet_frame(s), mut f.text, by, false)
+        .Snip(.Compose(text, caret)) => f.edit { mut b =>
+            b.goal = .None
+            if b.has_room(text.len()) { b.pad.compose(text, caret) } else { b.pad.settle(); note = b.limit() }
+        }
+        .Snip(.Write(text)) | .Snip(.Paste(text)) => {
+            let new = unix_text(text)
+            if f.sel == 0 { new = std.text.replace(new, "\n", " ") }
+            f.edit { mut b =>
+                b.goal = .None
+                if !b.has_room(new.len()) { b.pad.settle(); note = b.limit() } else if msg is .Snip(.Paste(_)) { b.pad.paste(new) } else { b.pad.write(new) }
+            }
+        }
+        .Snip(.Key(c)) => {
+            let letter = if c.key is .Char { ch } && c.mods.cmd && !c.mods.shift { ch } else { 0u32 }
+            if letter == 99u32 || letter == 118u32 || letter == 120u32 { f.settle(); s.snips.board = letter } else {
+                let leaves = false
+                f.edit { mut b => if (c.key is .Space || c.key is .Enter) && !b.has_room(1) { note = b.limit() } else { leaves = lx1.snippets.snip_key(mut b, c, cols) } }
+                if leaves { f.sel = 1 }
+            }
+        }
+        .Down => { f.settle(); f.sel = std.num.min<u64>(f.sel + 1, 2) }
+        .Up => { f.settle(); f.sel = std.num.max<u64>(f.sel, 1) - 1 }
+        .Complete => { f.settle(); f.sel = (f.sel + 1) % 3 }
+        .Open => { f.settle(); f.checked = true; if f.sel == 1 && lx1.snippets.keyword_refusal(s.snips.list, f.was.id, f.keyword) != "" { () } else if f.sel < 2 { f.sel += 1 } else if f.text.has_room(1) { f.text.pad.new_line() } else { note = f.text.limit() } }
+        .Snip(.Save) => {
+            f.settle()
+            let item = f.was.clone()
+            item.name = f.name.pad.text.clone()
+            item.keyword = f.keyword.clone()
+            item.text = f.text.pad.text.clone()
+            f.checked = true
+            note = save_snippet(mut s, item)
+            if note == "" { ask_fill(mut s, item.keyword); return .Some(true) }
+            f.sel = if lx1.snippets.name_refusal(s.snips.list, item) != "" { 0 } else if lx1.snippets.keyword_refusal(s.snips.list, item.id, item.keyword) != "" { 1 } else { 2 }
+            // The keyword says it in its own place.
+            if f.sel == 1 { note = "" }
+            s.cue = .Some(Cue.No)
+        }
+        .Escape => {
+            f.settle()
+            if !f.changed() || f.sure {
+                s.note = ""
+                s.rows = snippet_rows(s)
+                count_to(mut s, counted(s), true)
+                let i = s.sel
+                select(mut s, i)
+                return .Some(true)
+            }
+            note = "esc again to drop it"
+        }
+        // The panel goes away, and the input method then drops what it still composes.
+        .Toggle | .Focus(false) => { f.rest(); return .None }
+        .Erase | .OpenNth(_) | .Select(_) | .Menu | .Force | .Google | .Act(_) => {}
+        _ => return .None
+    }
+    // Said while the words still stand there, not first when they are to be saved.
+    f.edit { mut b => if note == "" && b.pad.text.len() > b.most { note = b.limit() } }
+    s.note = note
+    .Some(false)
+}
+
+fn snippet_file_box(mut s: State, wire: FnWire, turns: u64) -> u64 needs { Mac } {
+    if s.shown { s.done = true; return 1 }
+    if turns < 3 { return turns + 1 }
+    if s.snips.busy || s.snips.changed && !s.snips.failed { return turns }
+    let saves = s.snips.ask is .Export
+    s.snips.ask = lx1.snippets.SnippetAsk.None
+    let file = if saves { ask_file("Export your snippets", "snippets.json", "json") } else { ask_file("Choose the file of snippets that Raycast or LX1 exported", "", "json") }
+    if file is .Some(path) && send_snippet_job(wire, .File(s.snips.list.clone(), path.clone(), saves, s.uses.now)) {
+        s.snips.busy = true
+    } else {
+        if file is .Some(_) { s.snips.say = "could not open that file" }
+        s.next = View.Snippets
+        s.wanted = true
+    }
+    0
+}
+
+/// Lets the caret of the form blink. True when it has to be drawn again, and the milliseconds until the next time.
+fn blink_form(mut s: State, now: u64) -> (bool, u64) {
+    if !s.shown || !writes_snippet(s) { return (false, ui.app.DEFAULT_IDLE_WAIT_MS) }
+    let .Some(f) = std.mem.replace<Option<lx1.snippets.SnippetForm>>(mut s.snips.form, .None) else { return (false, ui.app.DEFAULT_IDLE_WAIT_MS) }
+    let was = f.dark
+    if f.stirred == 0 { f.stirred = now }
+    f.dark = !s.reduced && blinks(now, f.stirred)
+    let (turned, wait) = (f.dark != was, blink_wait(now, f.stirred))
+    s.snips.form = .Some(move f)
+    (turned, wait)
+}
+
+/// ⌘C, ⌘X and ⌘V in the form.
+fn use_form_board(mut s: State, board: Obj) needs { Board } {
+    let ask = s.snips.board
+    s.snips.board = 0
+    let .Some(f) = s.snips.form else { return }
+    let said = if ask == 118 { lx1.snippets.SnipMsg.Paste(board_words(board)) } else { lx1.snippets.SnipMsg.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS }) }
+    if said is .Paste(text) { if text.len() == 0 { return } } else {
+        let words = (if f.sel == 0 { f.name } else { f.text }).pad.selected()
+        if words.len() == 0 || write_board(board, std.bytes.of_str(words), false) is .None || ask == 99 { return }
+    }
+    let _ = in_snippet_form(mut s, .Snip(said), mut ui.Cmds.new<Msg>())
+}
+
+fn run_snippets(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, dir: str, mut turns: u64) -> u64 needs { Board, Mac, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    if s.snips.board != 0 { use_form_board(mut s, Board.general(Board.class())); r.invalidate(Win.Panel) }
+    if !(s.snips.ask is .None) { turns = snippet_file_box(mut s, wire, turns) }
+    if s.snips.paste is .Some(_) {
+        let front = front_pid()
+        // What it counts is saved in the next turn: both together take too long.
+        return paste_snippet(mut s, Board.general(Board.class()), if front == Ax.own_pid() { 0 } else { front }, std.sys.Clock.now())
+    }
+    if s.snips.off == "" && s.snips.changed && !s.snips.failed && !s.snips.busy && send_snippet_job(wire, .Save(dir.clone(), s.snips.list.clone())) {
+        s.snips.changed = false
+        s.snips.busy = true
+    }
+    let (turned, wait) = blink_form(mut s, std.sys.Clock.now())
+    if turned { r.invalidate(Win.Panel) }
+    wait = std.num.min<u64>(wait, time_early(mut s.snips.early, std.sys.Clock.now()))
+    if s.snips.busy { 16 } else { wait }
+}
+
+/// Sends what is not saved yet before LX1 quits. The thread takes its jobs in order and ends only after the last one.
+fn keep_snippets(s: State, wire: FnWire, dir: str) {
+    if s.snips.off != "" || !s.snips.changed { return }
+    // Nobody listens any more, and a thread that waits to be heard would never take this job.
+    wire.news.close()
+    let _ = wire.ask.send(.Snippets(.Save(dir.clone(), s.snips.list.clone())))
+}
+
+/// Whether a keyword fills in now: the user wants it, and macOS lets LX1.
+fn fills_now(s: State) -> bool { s.snips.fills && s.clip.trusted }
+
+/// At once, or after a yes of macOS. `from`: where to go back to then.
+fn turn_fill_on(mut s: State, from: View) {
+    s.snips.typing_changed = true
+    if s.clip.trusted { s.snips.fills = true; s.note = lx1.snippets.fill_note(true); return }
+    s.snips.waits = true
+    s.access.view = from
+    s.access.clip = .None
+    s.access.app = if from == View.Settings { "" } else { s.uses.front.clone() }
+    s.access.step = AccessStep.Leaving
+}
+
+/// macOS said yes, or the user stopped.
+fn end_wait(mut s: State, yes: bool) {
+    s.snips.waits = false
+    if yes { s.snips.fills = true; s.snips.typing_changed = true }
+    if s.shown { s.note = lx1.snippets.fill_note(yes); return }
+    s.snips.say = lx1.snippets.fill_note(yes)
+    s.snips.lands = true
+    s.next = s.access.view
+    s.wanted = true
+}
+
+/// The panel is back after macOS was asked: on the switch, or on the snippet that was saved.
+fn land_fill(mut s: State) {
+    if !s.snips.lands { return }
+    s.snips.lands = false
+    if in_settings(s) { show_folder(mut s, Page.Of(Feature.Snippets), Item.FillIn); return }
+    for i in 0..s.rows.len() { if s.rows[i].target == Target.Snippet(s.snips.after) { select(mut s, i); return } }
+}
+
+fn add_quiet(mut s: State, id: str, name: str) {
+    if id == "" { refuse(mut s, "could not add ${cut(name, 24)}"); return }
+    if !s.snips.quiet.any(|q| q.id == id) {
+        let known = lx1.snippets.password_apps()
+        s.snips.quiet.push(if known.find_index(|q| q.id == id) is .Some(i) { known[i].clone() } else { lx1.snippets.QuietApp { id: id.clone(), name: name.clone() } })
+        s.snips.typing_changed = true
+    }
+    s.note = "added ${cut(name, 24)}"
+}
+
+/// The first snippet with a keyword was saved: asks once, whatever the answer will be.
+fn ask_fill(mut s: State, keyword: str) {
+    if keyword == "" || s.snips.asked { return }
+    s.snips.asked = true
+    s.snips.typing_changed = true
+    s.snips.question = true
+    s.snips.early = .Some(0)
+    s.snips.after = selected_snippet(s) ?? 0
+    s.note = ""
+}
+
+/// True when `msg` was for the question.
+fn in_fill_question(mut s: State, msg: Msg) -> bool {
+    match msg {
+        .Open => { if s.snips.early is .None { s.snips.question = false; turn_fill_on(mut s, View.Snippets) }; true }
+        .Escape => { s.snips.question = false; s.note = lx1.snippets.fill_note(false); true }
+        .Toggle | .Focus(false) => { s.snips.question = false; false }
+        .Query(_) | .Up | .Down | .OpenNth(_) | .Complete | .Erase | .Menu | .Act(_) | .Force | .Google | .Send(_) | .Select(_) | .Snip(_) => true
+        _ => false
+    }
+}
+
+/// Snippets that are off in the settings do no work, whatever this switch says.
+fn wants_typing(s: State) -> bool { s.snips.fills && s.features.contains(Feature.Snippets) }
+
+/// The text of a snippet that asks nothing. None when there is nothing to paste.
+fn typed_body(s: State, id: u64) -> Option<str> needs { Board, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    let .Some(parts) = lx1.snippets.typed_parts(s.snips, id) else { return .None }
+    let known = Known { typed: answers(part_questions(parts), ""), at: std.sys.Clock.wall().ns / 1_000_000_000 }
+    let clips = lx1.snippets.asked_copies(parts)
+    if clips.len() > 0 {
+        let most = 0u64
+        for nth in clips { most = std.num.max<u64>(most, nth + 1) }
+        known.clips = copied_texts(s, most, clips)
+    }
+    let (body, _) = fill_parts(parts, known, false)
+    if body.len() == 0 || body.len() > MOST_FILLED { .None } else { .Some(body) }
+}
+
+/// The user's clipboard is borrowed the way `improve` borrows it. The length of what was pasted, or none.
+fn put_body(mut s: State, mut t: lx1.snippets.Typing, letters: u64) -> Option<u64> needs { Board, Mac, Keys, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    if !can_paste() { return .None }
+    let .Some(body) = typed_body(s, t.swap.call.hit.id) else { return .None }
+    let board = Board.general(Board.class())
+    s.improve.borrowed = borrow_board(board)
+    let .Some(change) = write_board(board, std.bytes.of_str(body), false) else { return_board(mut s); return .None }
+    own_change(mut s, change)
+    press_erase(letters)
+    press_cmd(KEY_V)
+    t.start_over()
+    .Some(wide(body))
+}
+
+fn do_typing(mut s: State, mut t: lx1.snippets.Typing, wire: NearWire, what: lx1.snippets.Do, now: u64) needs { Board, Mac, Keys, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    match what {
+        .Nothing => {}
+        .Look { serial, units } => { wire.work.wake(); let _ = wire.ask.try_send(lx1.snippets.NearMail { pid: t.into, serial, units }) }
+        .Erase(n) => if can_paste() && (t.swap.call.asks || typed_body(s, t.swap.call.hit.id) is .Some(_)) { press_erase(n); t.start_over() } else { t.swap.disturb() }
+        .Fill(n) => { let units = put_body(mut s, mut t, n); t.swap.filled(units, now) }
+        .Open => ask_the_rest(mut s, t.swap.call.hit.id)
+        .GiveBack { landed } => {
+            give_typed_back(mut s, Board.general(Board.class()))
+            if landed { count_snippet(mut s, t.swap.call.hit.id, std.sys.Clock.wall().ns / 1_000_000_000) }
+        }
+    }
+}
+
+/// Opens the panel with the keyword typed, where the answer goes.
+fn ask_the_rest(mut s: State, id: u64) {
+    let .Some(k) = snippet_place(s, id) else { return }
+    let .Some(parts) = lx1.snippets.typed_parts(s.snips, id) else { return }
+    let asks = part_questions(parts)
+    if unanswered(asks, answers(asks, "")) is .Some(i) { s.links.say = question(asks[i]) }
+    s.links.prefill = "${s.snips.list[k].keyword} "
+    s.next = View.Open
+    s.wanted = true
+}
+
+/// Does what the page and the question about filling in asked for, and saves it.
+fn run_fill_page(mut s: State) needs { Board, Mac, Keys } {
+    if s.snips.adds.clone() is .Some((name, path)) {
+        s.snips.adds = .None
+        add_quiet(mut s, bundle_at(path), name)
+    }
+    if s.snips.waits && s.access.step == AccessStep.Idle {
+        // After ten minutes without an answer the panel does not come up by itself.
+        let yes = can_paste()
+        if yes || s.shown { end_wait(mut s, yes) } else { s.snips.waits = false }
+    }
+    if s.snips.typing_changed {
+        s.snips.typing_changed = false
+        write_list("typing", lx1.snippets.typing_lines(s.snips))
+    }
+}
+
+/// To and from the thread that looks at a caret, with what it may cost.
+linear struct NearWire { ask: std.sync.Sink<lx1.snippets.NearMail>, news: std.sync.Channel<lx1.snippets.NearMail>, work: view WorkCost }
+
+fn close_near_wire(move wire: NearWire) {
+    let NearWire { ask, news, .. } = move wire
+    ask.close()
+    news.close()
+    ask.release()
+    news.release()
+}
+
+/// LX1 uses the clipboard for something else, so a keyword stays as it was typed.
+fn board_in_use(s: State) -> bool { improve_busy(s) || s.clip.paste_at > 0 || s.snips.paste is .Some(_) || s.links.copying }
+
+/// Returns the milliseconds until it wants another turn.
+fn run_typing(mut s: State, mut t: lx1.snippets.Typing, wire: NearWire, now: u64) -> u64 needs { Board, Mac, Keys, Ender, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    s.snips.lends = t.swap.stage is .Landing { .. }
+    let on = wants_typing(s)
+    if !on && t.ears.store is .None && !t.swap.busy() { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let (caught, moved, away) = t.ears.take()
+    t.away = away
+    let changed = t.asks_front(moved || caught.len() > 0, now) && t.faces(front_pid(), moved)
+    if changed { t.front = front_id() }
+    if changed || s.shown {
+        // Whatever was typed belongs to the app before.
+        t.ears.close(now)
+        t.drop_keyword(wire.work)
+        caught.clear()
+    }
+    // Asked again while LX1 hears, so taking the permission away ends it.
+    if t.ears.hears && now >= t.trust.due { let _ = t.trust.told(can_paste(), now) }
+    let trusted = !t.ears.hears || t.trust.yes
+    let facts = lx1.snippets.Facts { on, words: s.snips.list.any(|l| l.keyword != ""), trusted, shown: s.shown, away: t.away }
+    if !lx1.snippets.may_hear(facts, t.front, s.snips.quiet) {
+        t.ears.close(now)
+        t.drop_keyword(wire.work)
+        caught.clear()
+        if on { t.ears.watch_apps() } else if !t.swap.busy() { t.turn_off(now); return t.ears.wait(on) }
+    } else if !t.ears.hears && !t.fails {
+        t.ears.watch_apps()
+        t.words = lx1.snippets.keywords(s.snips.list)
+        // Without the permission macOS gives no keys, so LX1 does not listen for them either.
+        t.fails = !t.trust.told(can_paste(), now) || !t.ears.open()
+    } else if !t.ears.hears {
+        t.ears.close(now)
+    }
+    for c in caught {
+        t.swap.disturb()
+        let .Some(hit) = t.tail.take(c, t.words) else { continue }
+        if board_in_use(s) { continue }
+        let .Some(parts) = lx1.snippets.typed_parts(s.snips, hit.id) else { continue }
+        let asks = part_questions(parts)
+        let call = lx1.snippets.Call { hit, asks: unanswered(asks, answers(asks, "")) is .Some(_), composing: input_composes() }
+        if !t.swap.busy() { t.into = t.pid }
+        let what = t.swap.begin(move call, now)
+        do_typing(mut s, mut t, wire, what, now)
+    }
+    while wire.news.try_recv() is .Ok(news) {
+        if news.fault is .Some(fault) && t.awaits(news.serial) { stop_typing(mut s, mut t, Board.general(Board.class()), fault, now); continue }
+        let what = t.swap.told(news.serial, news.said, now)
+        do_typing(mut s, mut t, wire, what, now)
+    }
+    let what = t.swap.tick(now)
+    do_typing(mut s, mut t, wire, what, now)
+    guard_typing(mut s, mut t, Board.general(Board.class()), now)
+    s.snips.lends = t.swap.stage is .Landing { .. }
+    if t.swap.busy() || what != lx1.snippets.Do.Nothing { 4 } else { t.ears.wait(on) }
+}
+
+/// The user's clipboard comes back, unless someone copied something in the meantime.
+fn give_typed_back(mut s: State, board: Obj) needs { Board, Mac } {
+    if Board.change(board) == s.improve.change { return_to(mut s, board) } else { drop_borrowed(mut s) }
+}
+
+/// Ends filling in after a fault, the clipboard first. Nothing that was typed stays. LX1 listens again once another
+/// app comes to the front, and Snippets says what happened when it opens next.
+fn stop_typing(mut s: State, mut t: lx1.snippets.Typing, board: Obj, fault: Fault, now: u64) needs { Board, Mac, Keys, Ender } {
+    if t.swap.stage is .Landing { .. } { give_typed_back(mut s, board) }
+    s.snips.lends = false
+    t.ears.close(now)
+    t.let_go()
+    t.fails = true
+    s.halted = .Some((View.Snippets, fault))
+}
+
+/// Filling in works while LX1 is hidden, so the guard of the open feature never sees it.
+fn guard_typing(mut s: State, mut t: lx1.snippets.Typing, board: Obj, now: u64) needs { Board, Mac, Keys, Ender } {
+    if t.held() > lx1.snippets.MOST_TYPING { stop_typing(mut s, mut t, board, Fault.Memory, now) }
+}
+
+/// LX1 quits: a paste that is on its way gets its text, and the clipboard comes back.
+fn end_typing(mut s: State, mut t: lx1.snippets.Typing, wire: NearWire) needs { Board, Mac, Keys, Ender, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock } {
+    t.ears.end(std.sys.Clock.now())
+    t.swap.disturb()
+    for _ in 0..lx1.snippets.LAST_PASTE_MS / 4 {
+        if !t.swap.busy() { return }
+        std.sys.Clock.sleep(std.time.millis(4))
+        let now = std.sys.Clock.now()
+        while wire.news.try_recv() is .Ok(news) { let what = t.swap.told(news.serial, news.said, now); do_typing(mut s, mut t, wire, what, now) }
+        let what = t.swap.tick(now)
+        do_typing(mut s, mut t, wire, what, now)
+    }
+    if t.swap.busy() { do_typing(mut s, mut t, wire, .GiveBack { landed: false }, std.sys.Clock.now()) }
+}

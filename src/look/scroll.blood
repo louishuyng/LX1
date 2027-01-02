@@ -1,14 +1,16 @@
 /// How every list scrolls, by key, wheel or trackpad. It rests where it is left, and its last row ends at the edge.
-namespace muoi
+namespace lx1
 
 const GLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.09, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.09, bounce: 0.0 } }
 const SOFT_H: f32 = 18.0
+/// A row that is cut by less than this is only partly faded, so that nothing jumps when it is cut.
+const SOFT_CUT: f32 = 6.0
 
-/// Where one row of a list with titles goes. `head`: the title over it.
-pub struct Seat { i: u64, y: f32, head: str, h: f32 = 0.0 }
+/// Where one row of a list with titles goes. `head`: the title over it. `lead`: the height of what stands over that.
+pub struct Seat { i: u64, y: f32, head: str, h: f32 = 0.0, lead: f32 = 0.0 }
 
-/// All rows of a list, and the height `h` it shows of them.
-pub struct Lay { seats: Vec<Seat>, row: f32, caption: f32, h: f32 }
+/// All rows of a list, and the height `h` it shows of them. `tail`: what comes under the last one.
+pub struct Lay { seats: Vec<Seat>, row: f32, caption: f32, h: f32, tail: f32 = 0.0 }
 
 /// Points scrolled. `run` changes when the list is a new one, which starts without a glide. `turns`
 /// counts the wheel events.
@@ -16,8 +18,9 @@ pub struct Lay { seats: Vec<Seat>, row: f32, caption: f32, h: f32 }
 pub struct Slide { at: f32 = 0.0, run: u64 = 0, turns: u64 = 0 }
 
 /// The rows on screen. `base`: how far down the list the first of them starts, `shift`: how much of it
-/// is already above the edge. `loose`: 1 while the list moves.
-pub struct Window { seats: Vec<Seat>, base: f32, shift: f32, loose: f32 }
+/// is already above the edge, `over`: how much of the last one is below the other edge. `loose`: 1 while the
+/// list moves.
+pub struct Window { seats: Vec<Seat>, base: f32, shift: f32, loose: f32, over: f32 = 0.0, all: f32 = 0.0 }
 
 /// `heads`: the title over each row, or "".
 fn lay_out(heads: Vec<str>, row: f32, caption: f32, gap: f32, h: f32) -> Lay {
@@ -37,6 +40,12 @@ fn lay_rows(heads: Vec<str>, row: f32, caption: f32, gap: f32, h: f32, taller: V
     Lay { seats, row, caption, h }
 }
 
+/// Makes room of `h` over the title of row `at`.
+fn Lay.raise(mut l: Lay, at: u64, h: f32) {
+    l.seats[at].lead = h
+    for i in at..l.seats.len() { l.seats[i].y += h }
+}
+
 /// The title of each group over its first row only.
 fn first_titles(titles: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
@@ -49,10 +58,10 @@ fn Lay.row_end(l: Lay, i: u64) -> f32 {
     s.y + (if s.h > 0.0 { s.h } else { l.row })
 }
 
-fn Lay.len_all(l: Lay) -> f32 { if l.seats.len() == 0 { 0.0 } else { l.row_end(l.seats.len() - 1) } }
+fn Lay.len_all(l: Lay) -> f32 { if l.seats.len() == 0 { 0.0 } else { l.row_end(l.seats.len() - 1) + l.tail } }
 
 /// Where row `i` starts, with its title.
-fn Lay.stop(l: Lay, i: u64) -> f32 { l.seats[i].y - (if l.seats[i].head.len() > 0 { l.caption } else { 0.0 }) }
+fn Lay.stop(l: Lay, i: u64) -> f32 { l.seats[i].y - (if l.seats[i].head.len() > 0 { l.caption + l.seats[i].lead } else { 0.0 }) }
 
 /// The place where the end of the list shows.
 fn Lay.last_stop(l: Lay) -> f32 { std.num.max<f32>(0.0, l.len_all() - l.h) }
@@ -67,7 +76,8 @@ fn reveal_row(mut slide: Slide, l: Lay, sel: u64) {
     if sel >= l.seats.len() { slide.at = 0.0; return }
     let at = l.nearest_stop(slide.at)
     let top = if sel == 0 { 0.0 } else { l.stop(sel) }
-    if l.row_end(sel) > at + l.h { at = l.row_end(sel) - l.h }
+    let end = l.row_end(sel) + (if sel + 1 == l.seats.len() { l.tail } else { 0.0 })
+    if end > at + l.h { at = end - l.h }
     if top < at { at = if l.row_end(sel) - top > l.h { l.seats[sel].y } else { top } }
     slide.at = std.num.min<f32>(at, l.last_stop())
 }
@@ -116,9 +126,10 @@ fn window_at(l: Lay, at: f32, loose: f32) -> Window {
     for i in first..l.seats.len() {
         let y = l.seats[i].y - base
         if out.len() > 0 && l.stop(i) - base >= l.h + shift { break }
-        out.push(Seat { i, y, head: l.seats[i].head.clone(), h: l.seats[i].h })
+        out.push(Seat { i, y, head: l.seats[i].head.clone(), h: l.seats[i].h, lead: l.seats[i].lead })
     }
-    Window { seats: out, base, shift, loose }
+    let over = if out.len() == 0 { 0.0 } else { std.num.max<f32>(0.0, l.row_end(out[out.len() - 1].i) - base - shift - l.h) }
+    Window { seats: out, base, shift, loose, over, all: l.len_all() }
 }
 
 /// A new spring starts at its target. Wheel input sets the baseline for the next keyboard glide.
@@ -141,16 +152,75 @@ fn strip(h: f32) -> ui.Box { ui.Box { w: .Fill, h: .Fixed(h) } }
 
 fn slid(w: Window) -> ui.ListAt { ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - w.shift, sticky: .None, count: 1 } }
 
-/// While the list moves, a cut row fades into the edge. On glass there is no colour to fade to, so it ends at
-/// the line.
+@derive(Copy, Eq)
+pub enum ScrollRoute { Wheel, Translation(bool), Offers(bool), Snippet, Part(u64) }
+
+/// Full-width lists use the window margin. Nested lists reserve this lane even when they fit.
+const GRIP_W: f32 = 10.0
+
+fn scroll_bar(w: f32, h: f32, all: f32, at: f32, route: ScrollRoute, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(r) = scroll_thumb(h, all, at, w - 6.0) else { return }
+    let travel = h - r.h
+    if travel <= 0.0 { return }
+    let end = all - h
+    let scale = end / travel
+    let style = v.style(ui.Style { bg: .Some(lk.line(0.5, 0.65)), radius: 2.0 })
+    v.col("scroll", ui.Box { w: .Fixed(w), h: .Fill, pad: ui.Insets { left: std.f32.round(w) - GRIP_W, top: std.f32.round(r.y) } }) { mut v =>
+        v.row("grip", ui.Box { w: .Fixed(GRIP_W), h: .Fixed(r.h), pad: ui.Insets { left: 4.0 } }) { mut v =>
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                if ev.kind == ui.DragKind.Cancel { .None } else { .Some(Msg.Grip(route, ev.kind == ui.DragKind.Start, ev.start_x, at, std.num.clamp<f32>(ev.dy * scale, 0.0 - end, end))) }
+            })
+            v.rect("r", ui.Box { style, w: .Fixed(4.0), h: .Fill })
+        }
+    }
+}
+
+fn list_edges(shown: Window, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>, route: ScrollRoute = .Wheel) {
+    soft_edges(shown, h, lk, mut v)
+    scroll_bar(w + GRIP_W, h, shown.all, shown.base + shown.shift, route, lk, mut v)
+}
+
+/// A row that an edge cuts fades into it, as no line says where the list ends. On glass there is no colour to
+/// fade to: pkg/ui can lay a tint over the words or take them away whole, and nothing between. There the rows go
+/// under the calm surface of the search and the footer, and `Window.shows` makes them faint on their way.
 fn soft_edges(w: Window, h: f32, lk: Look, mut v: ui.View<Msg>) {
-    if w.loose <= 0.01 || lk.glass > 0.0 { return }
-    let ground = c(lk.p.bg)
+    if lk.glass > 0.0 { return }
+    let above = if w.base + w.shift > 0.5 { std.num.max<f32>(w.loose, ui.clamp01(w.shift / SOFT_CUT)) } else { 0.0 }
+    soft_cuts(above, std.num.max<f32>(w.loose, ui.clamp01(w.over / SOFT_CUT)), h, lk, mut v)
+}
+
+/// How strong row `seat` of a list of height `h` is on glass: all of it while only its rim is cut, and none when
+/// little more than its rim is left.
+fn Window.shows(w: Window, seat: Seat, row: f32, h: f32) -> f32 {
+    let tall = if seat.h > 0.0 { seat.h } else { row }
+    line_shows(seat.y, tall, w.shift, h)
+}
+
+/// The same for a line `tall` high at `y`, in a page that is turned by `shift`. A line higher than the page is all there when it fills it.
+fn line_shows(y: f32, tall: f32, shift: f32, h: f32) -> f32 {
+    let left = std.num.min<f32>(h + shift, y + tall) - std.num.max<f32>(shift, y)
+    ui.clamp01((left / std.num.min<f32>(tall, h) - 0.3) * 2.0)
+}
+
+/// The style of a row in a list of height `h`, which makes it faint as an edge takes it.
+fn cut_row(w: Window, seat: Seat, h: f32, lk: Look, mut v: ui.View<Msg>) -> ui.StyleId {
+    if lk.glass <= 0.0 { ui.StyleId.none() } else { v.style(ui.Style { opacity: w.shows(seat, lk.row, h) }) }
+}
+
+/// `cut_row` for a line of a page, see `line_shows`.
+fn cut_line(y: f32, tall: f32, shift: f32, h: f32, lk: Look, mut v: ui.View<Msg>) -> ui.StyleId {
+    if lk.glass <= 0.0 { ui.StyleId.none() } else { v.style(ui.Style { opacity: line_shows(y, tall, shift, h) }) }
+}
+
+/// `above` and `below`: how much of the fade each edge of a list of height `h` shows, from 0 to 1.
+fn soft_cuts(above: f32, below: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    let ground = c(lk.low)
     let none = ground.with_alpha(0.0)
-    if w.shift > 0.5 { v.rect("soft_top", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ground, to: none, vertical: true }), opacity: w.loose }), w: .Fill, h: .Fixed(SOFT_H) }) }
+    if above > 0.01 { v.rect("soft_top", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: ground, to: none, vertical: true }), opacity: above }), w: .Fill, h: .Fixed(SOFT_H) }) }
+    if below <= 0.01 { return }
     v.col("soft_end", ui.Box { w: .Fill, h: .Fixed(h), justify: .End }) { mut v =>
         v.decorative()
-        v.rect("r", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: ground, vertical: true }), opacity: w.loose }), w: .Fill, h: .Fixed(SOFT_H) })
+        v.rect("r", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: ground, vertical: true }), opacity: below }), w: .Fill, h: .Fixed(SOFT_H) })
     }
 }
 
@@ -216,5 +286,65 @@ test "a list left between two pixels is drawn on a whole one, wherever a trackpa
     for at in [0.0f32, 0.1, 7.3, 33.26, 40.0, 61.49] {
         let shown = window_at(plain_lay(20, 100.0), on_pixel(at), 0.0)
         assert std.f32.round(shown.shift * 2.0) == shown.shift * 2.0 && (shown.base + shown.shift - at).abs() <= 0.25
+    }
+}
+
+test "only a row that an edge cuts fades" {
+    let l = plain_lay(20, 100.0)
+    let top = window_at(l, 0.0, 0.0)
+    assert top.shift == 0.0 && top.over == 20.0
+    let end = window_at(l, l.last_stop(), 0.0)
+    assert end.over == 0.0 && end.shift > 0.0
+    assert window_at(plain_lay(3, 100.0), 0.0, 0.0).over == 0.0 && window_at(plain_lay(20, 90.0), 0.0, 0.0).over == 0.0
+}
+
+test "on glass a row grows faint as an edge takes it" {
+    let l = plain_lay(20, 100.0)
+    let w = window_at(l, 15.0, 0.0)
+    assert w.seats.len() == 4 && w.shift == 15.0
+    assert (w.shows(w.seats[0], 30.0, 100.0) - 0.4).abs() < 0.001
+    assert w.shows(w.seats[1], 30.0, 100.0) == 1.0 && w.shows(w.seats[2], 30.0, 100.0) == 1.0
+    // The last row has 25 of its 30 points on screen.
+    assert w.shows(w.seats[3], 30.0, 100.0) == 1.0
+    let end = window_at(l, 0.0, 0.0)
+    assert end.shows(end.seats[3], 30.0, 98.0) < 0.1
+}
+
+test "a cut row is gone at the edge, and the ground beside it stays as it is" {
+    provide { ui.WindowHost } {
+        for theme in 0..THEMES.len() {
+            let s = test_state([])
+            s.worn.theme = theme
+            let bare = faded_pixels(s)
+            s.slide.at = 1.0
+            let px = faded_pixels(s)
+            for y in 0..200u64 { for k in 0..4u64 { assert (px[y * 320 + k].to_f32() - bare[y * 320 + k].to_f32()).abs() <= 1.0 } }
+            assert words_left(px, 199) < words_left(px, 180) && words_left(px, 180) < words_left(px, 100)
+            assert words_left(px, 199) < 0.2 * words_left(px, 100) && words_left(px, 0) < 0.2 * words_left(px, 100)
+        }
+    }
+}
+
+/// How far the words in the middle column stand out from the ground, in row `y` of the picture.
+fn words_left(px: Vec<u8>, y: u64) -> f32 { (px[y * 320 + 161].to_f32() - px[y * 320 + 1].to_f32()).abs() }
+
+fn faded_pixels(s: State) -> Vec<u8> needs { ui.WindowHost } {
+    let win = ui.Window.open(40.0, 100.0, "", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    defer win.close()
+    let scene = ui.Scene.open<Msg>(128, 40.0, 100.0)
+    let _ = scene.step_host_with(s, mut win, draw_faded_words)
+    let _ = win.flush_sync(scene.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
+    let px: Vec<u8> = []
+    for _ in 0..64000u64 { px.push(0u8) }
+    let _ = win.read_pixels(mut px)
+    px
+}
+
+fn draw_faded_words(s: State, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("pane", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)) }), w: .Fill, h: .Fill })
+        block("words", ui.Rect { x: 15.0, y: 0.0, w: 10.0, h: 100.0 }, c(lk.p.ink), 0.0, mut v)
+        soft_cuts(s.slide.at, s.slide.at, 100.0, lk, mut v)
     }
 }

@@ -1,5 +1,5 @@
 /// The intro window and its setup pages.
-namespace muoi
+namespace lx1
 
 /// How often the display is measured again: it can change its size, or go.
 const START_LOOKS_NS: u64 = 1_000_000_000
@@ -79,7 +79,6 @@ test "explicitly reopening an intro does not prove its shortcut" {
 }
 
 fn part(t: f32, a: f32, b: f32) -> f32 { ui.clamp01((t - a) / (b - a)) }
-fn glide(u: f32) -> f32 { if u < 0.5 { 4.0 * u * u * u } else { let v = 2.0 - 2.0 * u; 1.0 - v * v * v / 2.0 } }
 
 /// What VoiceOver has not read yet: a new screen with its chosen answer, or only the answer.
 fn start_news(mut s: State) -> Option<str> {
@@ -114,7 +113,7 @@ fn start_high(s: State) -> bool { s.start.front || !s.start.seen }
 
 fn start_list_keys(s: State) -> Vec<(Chord, u64)> {
     match s.start.step {
-        .Lost | .Leader | .Look | .Files | .Suggestions | .Login | .Ai | .Raycast => list_keys(s)
+        .Lost | .Leader | .Look | .Files | .Suggestions | .Login | .Notify | .Ai | .Raycast => list_keys(s)
         .Off | .Intro | .Key | .Dark | .Works => []
     }
 }
@@ -134,10 +133,20 @@ fn start_press(keys: Vec<(Chord, u64)>, key: ui.KeyIn, mods: ui.Mods, repeat: bo
 }
 
 /// Sizes in points: the words, the title, the small words, and how wide they may run.
-struct StartLay { text: f32, title: f32, small: f32, wide: f32, row: f32, foot: f32 }
+struct StartLay { text: f32, title: f32, small: f32, wide: f32, row: f32, foot: f32, roomy: bool = false }
 
-fn start_lay(f: ui.Rect) -> StartLay {
-    StartLay { text: 15.0, title: 24.0, small: 13.0, wide: std.num.max<f32>(1.0, std.num.min<f32>(560.0, f.w - 32.0)), row: 48.0, foot: 16.0 }
+const START_GAP: f32 = 8.0
+const START_FOOT_H: f32 = 44.0
+
+fn start_lay(f: ui.Rect, step: StartStep = StartStep.Look) -> StartLay {
+    if step == StartStep.Look || step == StartStep.Dark || setup_scene_h(step) > 0.0 {
+        let wide = std.num.max<f32>(1.0, std.num.min<f32>(690.0, f.w - 32.0))
+        if f.h >= 560.0 && wide >= 680.0 {
+            return StartLay { text: 18.0, title: SETUP_PT, small: 16.0, wide, row: 46.0, foot: 32.0, roomy: true }
+        }
+        return StartLay { text: 15.0, title: SETUP_PT, small: 13.0, wide, row: 48.0, foot: 16.0 }
+    }
+    StartLay { text: 15.0, title: SETUP_PT, small: 13.0, wide: std.num.max<f32>(1.0, std.num.min<f32>(560.0, f.w - 32.0)), row: 48.0, foot: 16.0 }
 }
 
 fn answer_wrap(l: StartLay, name: str, about: str) -> bool {
@@ -145,26 +154,81 @@ fn answer_wrap(l: StartLay, name: str, about: str) -> bool {
     columns(name).to_f32() * l.text * 0.62 > width || columns(about).to_f32() * l.small * 0.62 > width
 }
 
+/// Reserve room for the line box as well as the glyphs of wrapped text.
+fn start_text_room(words: str, pt: f32, wide: f32) -> f32 {
+    let cols = std.num.max<f32>(4.0, wide / (pt * 0.62)).to_u64()
+    std.f32.ceil(pt * 1.35) * wrapped(words, cols, words.len()).len().to_f32()
+}
+
+fn start_answer_room(l: StartLay, name: str, about: str) -> f32 {
+    if !answer_wrap(l, name, about) { return l.row }
+    start_text_room(name, l.text, l.wide - 48.0) + start_text_room(about, l.small, l.wide - 48.0) + 12.0
+}
+
+fn start_scroll(s: State, l: StartLay) -> Lay {
+    let h = std.num.max<f32>(1.0, s.start.frame.h - l.foot - START_FOOT_H - START_GAP)
+    let step = s.start.step
+    if s.start.frame.h <= 0.0 || step == StartStep.Dark || step == StartStep.Off { return lay_out([], 0.0, 0.0, 0.0, h) }
+    let words = start_words(s)
+    let all: f32 = 0.0
+    for (text, pt) in [(words.title, l.title), (words.line, if step == StartStep.Look { l.small } else { l.text }), (words.note, l.text)] {
+        if text.len() > 0 { all += start_text_room(text, pt, l.wide) + START_GAP }
+    }
+    if step == StartStep.Look {
+        all += setup_sample_h(l) + setup_controls_h(s) + 2.0 * START_GAP
+        if l.roomy { all += 40.0 }
+    } else {
+        for (name, about) in start_rows(s) { all += start_answer_room(l, name, about) + START_GAP }
+        if step == StartStep.Intro { all += WELCOME_H + START_GAP }
+        if step == StartStep.Key || step == StartStep.Works || step == StartStep.Lost || step == StartStep.Notify { all += 92.0 + START_GAP }
+        if setup_scene_h(step) > 0.0 { all += setup_scene_h(step) + START_GAP }
+    }
+    lay_out([""], all, 0.0, 0.0, h)
+}
+
+fn turn_start(mut s: State, dy: f32) {
+    let layout = start_scroll(s, start_lay(s.start.frame, s.start.step))
+    if layout.last_stop() > 0.0 { turn(mut s.start.setup.scroll, layout, dy, false) }
+}
+
+fn reveal_start(mut s: State) {
+    let l = start_lay(s.start.frame, s.start.step)
+    let layout = start_scroll(s, l)
+    if layout.last_stop() == 0.0 { return }
+    let end = layout.len_all()
+    let top = end
+    let bottom = end
+    if s.start.step == StartStep.Look {
+        top -= setup_controls_h(s)
+        if setup_item(s) == LOGO_SIZE { top += 48.0 }
+        bottom = top + (if SETUP_ITEMS[s.start.setup.row] == LOGO_PLACE { 44.0 } else { 48.0 })
+    } else {
+        let rows = start_rows(s)
+        let sel = start_row(s)
+        if sel >= rows.len() { return }
+        for i in sel + 1..rows.len() { bottom -= start_answer_room(l, rows[i].0, rows[i].1) + START_GAP }
+        top = bottom - start_answer_room(l, rows[sel].0, rows[sel].1)
+    }
+    let at = layout.nearest_stop(s.start.setup.scroll.at)
+    s.start.setup.scroll.at = layout.nearest_stop(std.num.min<f32>(top, std.num.max<f32>(at, bottom - layout.h)))
+}
+
 /// Only the shortcut trial dims the stage. Panel image IDs belong to a different window.
 fn stage_look(s: State, l: StartLay, mut v: ui.View<Msg>) -> Look {
     let lk = look(s, mut v)
-    if s.start.drew && s.start.step != StartStep.Dark {
-        lk.theme = s.taste.theme
-        lk.p = style_paint(lk.theme, s.taste.colour_style)
-    } else {
-        lk.p = paint_of(0)
-        lk.p.muted = GLASS_MUTED[0]
-    }
+    if s.start.step == StartStep.Dark { lk.p = setup_paint(s) }
     lk.blood = lk.p.selection
     lk.stamp = v.style(ui.Style { bg: .Some(c(lk.p.accent)) })
     lk.low = lk.p.bg
     lk.mid = lk.p.bg
     let f = ui.Font.sized(l.small, FONT)
+    lk.key_label = v.style(ui.Style { color: .Some(c(lk.p.key_ink)), font: ui.Font.sized(13.0, FONT) })
     lk.text = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: f })
     lk.muted = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: f })
     lk.about = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.sized(l.small, SLANTED_FACE) })
     lk.about_ink = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(l.small, SLANTED_FACE) })
     lk.em = v.measure_text("0", f)
+    lk.pt = l.small
     lk.k = 1.0
     let none = ui.ImageId.none()
     lk.sign = none
@@ -178,37 +242,32 @@ fn draw_start(s: State, mut v: ui.View<Msg>) {
     bind_list_keys(keys, .Start(.Down), .Start(.Up), mut v)
     for (key, mods, m) in [(ui.KeyIn.Escape, NO_KEYS, StartMsg.Back), (ui.KeyIn.Enter, NO_KEYS, StartMsg.Next), (char_key(115u32), CMD, StartMsg.Skip), (char_key(113u32), CMD, StartMsg.Quit)] { v.key(key, mods, .Start(m)) }
     let step = s.start.step
-    let l = start_lay(s.start.frame)
+    let l = start_lay(s.start.frame, step)
+    let layout = start_scroll(s, l)
+    let scrolling = layout.last_stop() > 0.0
+    if scrolling && step != StartStep.Key {
+        for (key, dy) in [(ui.KeyIn.PageUp, 0.0 - layout.h / 2.0), (ui.KeyIn.PageDown, layout.h / 2.0)] {
+            if !keys.any(|k| k.0 == Chord { key, mods: NO_KEYS }) { v.key(key, NO_KEYS, .Start(.Turn(dy))) }
+        }
+    }
     let lk = stage_look(s, l, mut v)
     v.stack("start", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.bg)), radius: CORNER, clip_children: true }), w: .Fill, h: .Fill }) { mut v =>
         // The first words of a window take as long as opening it, so they come a turn later. Until then it is black.
         if !s.start.drew { return }
         let dark = step == StartStep.Dark
-        if step == StartStep.Intro { welcome_rail(s, l, lk, mut v) }
+        if step == StartStep.Intro && !scrolling { welcome_rail(s, s.start.frame.h, lk, mut v) }
         if step == StartStep.Off { return }
-        v.col("page", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if dark { .Center } else { .End }, pad: ui.Insets { bottom: if dark { 0.0 } else { l.foot } } }) { mut v =>
-            if !dark && step != StartStep.Intro { start_preview(s, l, lk, mut v) }
-            v.col("talk", ui.Box { w: .Fixed(l.wide), h: .Hug, gap: 8.0 }) { mut v =>
-                let words = start_words(s)
-                let titled = words.title.len() > 0
-                if step == StartStep.Look {
-                    v.text("title", words.title, v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(l.title, HEADING_FACE) }))
-                    v.text_box("line", words.line, .Fill, .Hug, lk.about)
-                    setup_sample(s, l, lk, mut v)
-                    hairline(lk, mut v, "divider")
-                } else {
-                    start_say("title", words.title, l.title, c(lk.p.ink), mut v, HEADING_FACE)
-                    start_say("line", words.line, l.text, if titled { lk.tint(lk.p.ink, 0.85) } else { c(lk.p.ink) }, mut v)
-                    start_say("note", words.note, l.text, c(lk.p.muted), mut v)
-                }
-                if dark { return }
-                if step == StartStep.Look { setup_rows(s, l, lk, mut v) } else { start_answers(s, l, lk, mut v) }
-                v.row("foot", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, gap: 4.0 }) { mut v =>
-                    if step != StartStep.Intro { foot_key("back", ["esc"], .Back, lk, mut v) }
-                    foot_key("skip", ["⌘", "S"], .Skip, lk, mut v)
-                    v.spacer("sp", .Fill, .Fixed(1.0))
-                    foot_key("Next", ["↵"], .Next, lk, mut v)
-                }
+        let room = l.roomy
+        let top: f32 = if room && !scrolling && setup_scene_h(step) > 0.0 { 48.0 } else { 0.0 }
+        let stage = v.style(ui.Style { opacity: if dark { 0.76 } else { 1.0 } })
+        v.col("page", ui.Box { w: .Fill, h: .Fill, style: stage, align: .Center, justify: if dark { .Center } else { .End }, pad: ui.Insets { top, bottom: if dark { 0.0 } else { l.foot } } }) { mut v =>
+            if scrolling { draw_start_scroll(s, l, layout, lk, mut v); return }
+            if step != StartStep.Intro { start_preview(s, l, lk, mut v) }
+            let gap: f32 = if dark { 16.0 } else if step == StartStep.Intro || room && step == StartStep.Look { 14.0 } else if room { 0.0 } else { START_GAP }
+            v.col("talk", ui.Box { w: .Fixed(l.wide), h: .Hug, gap }) { mut v =>
+                start_talk(s, l, lk, mut v)
+                if room && !dark && step != StartStep.Look { v.spacer("air", .Fill, .Fixed(17.0)) }
+                if !dark { start_foot(step, lk, mut v) }
             }
         }
     }
@@ -220,8 +279,67 @@ fn draw_start(s: State, mut v: ui.View<Msg>) {
             } else if start_press(keys, key, ev.mods, repeat) is .Some(m) { .Send(Msg.Start(m)) } else { .Take }
             .Text { text } => if text.len() == 1 { .Send(Msg.Start(.Press(Chord { key: char_key(std.text.byte(text, 0).to_u32()), mods: ev.mods }))) } else { .Take }
             .Mods => .Send(Msg.Start(.Hold(ev.mods)))
+            .Wheel { dy, precise, .. } => if scrolling && dy != 0.0 && ev.y < layout.h {
+                .Send(Msg.Start(.Turn(if precise { dy } else if dy > 0.0 { std.num.max<f32>(dy, 30.0) } else { std.num.min<f32>(dy, -30.0) })))
+            } else { .Pass }
             _ => .Pass
         }
+    }
+}
+
+fn draw_start_scroll(s: State, l: StartLay, layout: Lay, lk: Look, mut v: ui.View<Msg>) {
+    let slide = s.start.setup.scroll
+    slide.at = layout.nearest_stop(slide.at)
+    let shown = window("start_body", layout, slide, mut v)
+    let all = layout.len_all()
+    v.stack("body", strip(layout.h)) { mut v =>
+        v.list("over", strip(layout.h), slid(shown)) { mut v =>
+            v.col("in", ui.Box { w: .Fill, h: .Fixed(all), align: .Center, justify: .End }) { mut v =>
+                if s.start.step == StartStep.Intro { welcome_rail(s, WELCOME_H, lk, mut v) }
+                else { start_preview(s, l, lk, mut v) }
+                v.col("talk", ui.Box { w: .Fixed(l.wide), h: .Hug, gap: START_GAP }) { mut v => start_talk(s, l, lk, mut v) }
+            }
+        }
+        soft_edges(shown, layout.h, lk, mut v)
+        if scroll_thumb(layout.h, all, shown.shift, s.start.frame.w - 10.0) is .Some(rect) { draw_thumb(rect, lk, mut v) }
+    }
+    v.spacer("gap", .Fill, .Fixed(START_GAP))
+    v.col("nav", ui.Box { w: .Fixed(l.wide), h: .Fixed(START_FOOT_H) }) { mut v => start_foot(s.start.step, lk, mut v) }
+}
+
+fn start_talk(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
+    let words = start_words(s)
+    if s.start.step == StartStep.Intro {
+        let font = ui.Font.aligned(l.text, FONT, ui.TextAlign.Center)
+        v.text_box("line", words.line, .Fill, if v.measure_text(words.line, font) <= l.wide { .Fixed(24.0) } else { .Hug }, v.style(ui.Style { color: .Some(c(lk.p.ink)), font }))
+        return
+    }
+    if s.start.step == StartStep.Look {
+        v.text("title", words.title, v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(l.title, HEADING_FACE) }))
+        v.text_box("line", words.line, .Fill, .Hug, lk.text)
+        if l.roomy { v.spacer("space", .Fill, .Fixed(0.0)) }
+        setup_sample(s, l, lk, mut v)
+        setup_rows(s, l, lk, mut v)
+    } else {
+        let wide = l.roomy && s.start.step != StartStep.Dark
+        start_say("title", words.title, l.title, c(lk.p.ink), mut v, HEADING_FACE)
+        if wide { v.spacer("before", .Fill, .Fixed(14.0)) }
+        if s.start.step == StartStep.Dark {
+            let st = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.aligned(l.text, FONT, ui.TextAlign.Center) })
+            waiting_words("line", words.line, l.wide, l.text, FONT, st, shows_seat(s, Win.Start, .Line), s, lk, mut v, true)
+        } else { start_say("line", words.line, l.text, if words.title.len() > 0 { lk.tint(lk.p.ink, 0.85) } else { c(lk.p.ink) }, mut v) }
+        start_say("note", words.note, l.text, c(lk.p.muted), mut v)
+        if wide { v.spacer("after", .Fill, .Fixed(13.0)) }
+        if s.start.step != StartStep.Dark { start_answers(s, l, lk, mut v) }
+    }
+}
+
+fn start_foot(step: StartStep, lk: Look, mut v: ui.View<Msg>) {
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(START_FOOT_H), align: .Center, gap: 4.0 }) { mut v =>
+        if step != StartStep.Intro { foot_key("back", ["esc"], .Back, lk, mut v) }
+        foot_key("skip", ["⌘", "S"], .Skip, lk, mut v)
+        v.spacer("sp", .Fill, .Fixed(1.0))
+        foot_key("Next", ["↵"], .Next, lk, mut v)
     }
 }
 
@@ -242,6 +360,13 @@ fn start_answers(s: State, l: StartLay, lk: Look, mut v: ui.View<Msg>) {
             v.row("in", ui.Box { w: .Fill, h: if wrap { .Hug } else { .Fill }, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, if wrap { 6.0 } else { 0.0 }) }) { mut v =>
                 v.on_click(.Start(.Pick(i)))
                 v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "")
+                if l.roomy && !wrap && (columns(rows[i].0) + columns(rows[i].1)).to_f32() * l.small * 0.62 < l.wide - 40.0 {
+                    if s.start.step == StartStep.Leader { key_caps("leader", rows[i].0, NO_KEYS, false, lk, mut v) }
+                    else { v.text("name", cased(rows[i].0), lk.text) }
+                    v.spacer("gap", .Fill, .Fixed(1.0))
+                    v.text("about", cased(rows[i].1), lk.muted)
+                    return
+                }
                 v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                     v.text_box("name", cased(rows[i].0), .Fill, .Hug, if on { chosen } else { name })
                     v.text_box("about", cased(rows[i].1), .Fill, .Hug, lk.on_row(on).about)
@@ -331,7 +456,7 @@ test "the keys walk through the window, and a held one counts once" {
 
 test "esc, skip and quit work on every screen, in the dark too" {
     provide { ui.WindowHost } {
-        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Leader, StartStep.Look, StartStep.Files, StartStep.Suggestions, StartStep.Login, StartStep.Ai, StartStep.Raycast] {
+        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Leader, StartStep.Look, StartStep.Files, StartStep.Suggestions, StartStep.Login, StartStep.Notify, StartStep.Ai, StartStep.Raycast] {
             let s = new_start(["Raycast"])
             s.start.step = step
             let (skipped, quit) = (s.clone(), s.clone())
@@ -357,7 +482,7 @@ test "intro motion pauses when another app has the keyboard" {
 test "VoiceOver hears every screen and every answer once, in the dark too" {
     let s = new_start([])
     send_start(mut s, [.Next])
-    assert start_news(mut s) == .Some("Your shortcut ⌥Space opens Muỗi. Press any keys to change it. Next dims this window. Press ⌥Space to bring it back. ") && start_news(mut s) is .None
+    assert start_news(mut s) == .Some("Your shortcut ⌥Space opens $PRODUCT_NAME. Press any keys to change it. Next dims this window. Press ⌥Space to bring it back. ") && start_news(mut s) is .None
     send_start(mut s, [.Next])
     assert start_news(mut s) == .Some(" Press ⌥Space to bring this window back Esc to go back ")
     start_missed(mut s)
@@ -398,7 +523,7 @@ test "the intro follows the configured list keys and leaves them recordable" {
     let s = new_start([])
     let ctrl = ui.Mods { ctrl: true }
     for (key, action) in [(char_key(106u32), StartMsg.Down), (char_key(107u32), StartMsg.Up)] {
-        for step in [StartStep.Look, StartStep.Files, StartStep.Lost, StartStep.Raycast, StartStep.Leader, StartStep.Suggestions, StartStep.Login, StartStep.Ai] {
+        for step in [StartStep.Look, StartStep.Files, StartStep.Lost, StartStep.Raycast, StartStep.Leader, StartStep.Suggestions, StartStep.Login, StartStep.Notify, StartStep.Ai] {
             s.start.step = step
             let keys = start_list_keys(s)
             for repeat in [false, true] { assert start_press(keys, key, ctrl, repeat) == .Some(action) }
@@ -456,16 +581,16 @@ test "the panel receives input immediately after setup" {
     let c = new_start([])
     c.start.frame = frame
     c.start.step = StartStep.Files
-    c.start.row_files = CHOSEN
+    c.start.row_files = lx1.files.CHOSEN
     send_start(mut c, [.Next])
     assert c.files.pick_folder && c.start.step == StartStep.Suggestions
-    send_start(mut c, [.Next, .Next, .Next])
+    send_start(mut c, [.Next, .Next, .Next, .Next])
     assert c.files.pick_folder && !starts(c) && c.wanted
 }
 
 test "skip releases the window and the shortcut timer on every page" {
     for reduced in [false, true] {
-        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Leader, StartStep.Look, StartStep.Files, StartStep.Suggestions, StartStep.Login, StartStep.Ai, StartStep.Raycast] {
+        for step in [StartStep.Intro, StartStep.Key, StartStep.Dark, StartStep.Works, StartStep.Lost, StartStep.Leader, StartStep.Look, StartStep.Files, StartStep.Suggestions, StartStep.Login, StartStep.Notify, StartStep.Ai, StartStep.Raycast] {
             let s = new_start([])
             s.reduced = reduced
             s.start.step = step

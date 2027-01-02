@@ -1,0 +1,153 @@
+namespace lx1
+
+fn editing_theme() -> State {
+    let s = test_state([])
+    open_view(mut s, View.Settings)
+    show_folder(mut s, Page.Look, Item.Taste(THEME))
+    s.settings.front = true
+    s.settings.tabs = false
+    s
+}
+
+test "theme actions belong only to the chosen row and never take list keys" {
+    let s = editing_theme()
+    let cmds = ui.Cmds.new<Msg>()
+    assert theme_actions(s) == [Action.Theme(.Add), Action.Theme(.Duplicate)]
+    assert press_of(s, "⌘K") == .Some(Msg.Menu)
+    on(mut s, .Press("⌘K"), mut cmds)
+    assert s.menu.open && menu_rows(s).len() == 2
+    on(mut s, .Find("dupl"), mut cmds)
+    assert menu_rows(s).len() == 1
+    on(mut s, .MenuPick(0), mut cmds)
+    let .Some(d) = s.themes.editor else { assert false; return }
+    assert d.fields[0] == "Silver copy" && !s.menu.open
+    on(mut s, .Escape, mut cmds)
+    assert s.themes.editor.is_none() && in_settings(s)
+    s.keys[DOWN] = theme_chord(s, .Add)
+    assert theme_chord(s, .Add).is_none()
+    show_folder(mut s, Page.Look, Item.Taste(LOGO_SIZE))
+    assert theme_actions(s).len() == 0
+    on(mut s, .Act(.Theme(.Add)), mut cmds)
+    assert s.themes.editor.is_none()
+}
+
+test "the editor does not apply a partial draft and asks before discarding changes" {
+    let s = editing_theme()
+    let cmds = ui.Cmds.new<Msg>()
+    let before = s.taste.clone()
+    on(mut s, .Act(.Theme(.Add)), mut cmds)
+    on(mut s, .Settings(.ThemeText(0, "Night Shift")), mut cmds)
+    on(mut s, .Settings(.ThemeText(1, "not hex")), mut cmds)
+    on(mut s, .Press("⌘S"), mut cmds)
+    assert s.note.contains("surface") && !s.themes.saving && s.taste == before
+    on(mut s, .Escape, mut cmds)
+    assert s.themes.editor is .Some(d) && d.asking
+    on(mut s, .Press("esc"), mut cmds)
+    assert s.themes.editor is .Some(d) && !d.asking && d.fields[0] == "Night Shift"
+    on(mut s, .Escape, mut cmds)
+    on(mut s, .Press("⌘⌫"), mut cmds)
+    assert s.themes.editor.is_none() && s.taste == before && s.themes.task.is_none()
+    on(mut s, .Act(.Theme(.Duplicate)), mut cmds)
+    on(mut s, .Settings(.ThemeText(0, "Not saved")), mut cmds)
+    on(mut s, .Settings(.Close), mut cmds)
+    assert !s.settings.open && s.themes.editor.is_none() && s.taste == before
+}
+
+test "an edit keeps future fields and key ink and commits only after the file is saved" {
+    let s = editing_theme()
+    let cmds = ui.Cmds.new<Msg>()
+    let json = std.text.replace(NIGHT_SHIFT, "\"dark\":{", "\"future\":[2],\"dark\":{\"keyInk\":\"#abcdef\",")
+    s.taste.user_theme = "night"
+    refresh_themes(mut s, [parse_theme("night", json)])
+    assert theme_actions(s).len() == 5
+    for a in theme_actions(s) { assert chord_of(s, a).is_some() }
+    on(mut s, .Act(.Theme(.Edit)), mut cmds)
+    on(mut s, .Settings(.ThemeText(0, "Night \"2\"")), mut cmds)
+    on(mut s, .Settings(.ThemeSave), mut cmds)
+    let .Some(.Edit(id, original, doc)) = s.themes.task else { assert false; return }
+    assert id == "night" && original == json && theme_caption(s) == "Night Shift"
+    assert doc.contains("\"future\":[2]") && doc.contains("\"keyInk\":\"#abcdef\"")
+    let file = parse_theme(id, doc)
+    s.themes.task = .None
+    receive_themes(mut s, ThemeResult { files: [file], chosen: "night" })
+    assert theme_caption(s) == "Night \"2\"" && s.themes.editor.is_none()
+    on(mut s, .Act(.Theme(.Trash)), mut cmds)
+    assert s.menu.armed && s.themes.task.is_none()
+    on(mut s, .Open, mut cmds)
+    assert s.themes.task is .Some(.Trash(_, _))
+    s.themes.task = .None
+    receive_themes(mut s, ThemeResult { files: [], deleted: "night" })
+    assert s.taste.user_theme == "" && s.taste.theme == 0
+}
+
+test "a missing or broken theme falls back once and a repaired single side follows both modes" {
+    let s = editing_theme()
+    s.taste.user_theme = "night"
+    refresh_themes(mut s, [])
+    assert s.note.contains("Silver") && s.taste.user_theme == "night"
+    s.note = ""
+    refresh_themes(mut s, [parse_theme("night", "{")])
+    assert s.note == "" && theme_side_for(s.taste, s.themes) == PAIRS[0].1
+    let one = parse_theme("night", std.text.replace(NIGHT_SHIFT, "dark", "unused"))
+    let .Some(side) = one.light else { assert false; return }
+    refresh_themes(mut s, [one])
+    for light in [true, false] {
+        s.themes.system_light = light
+        assert theme_side_for(s.taste, s.themes) == side
+    }
+    assert theme_detail(s, APPEARANCE).contains("only a light side")
+}
+
+test "the theme editor follows arrows and configured list keys without wrapping" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.headless(.Dark)
+        for (down, up) in WINDOW_PAIRS {
+            let s = editing_theme()
+            window_bindings(mut s, down)
+            let w = settings_scene(s, mut sh)
+            w.input_with(mut s, .Key { key: char_key(110u32), mods: CMD }, draw_settings, sent_on)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+            for (code, at) in [(up, 0u64), (down, 1), (down, 2), (down, 3), (down, 4), (down, 5), (down, 6), (down, 6), (up, 5)] {
+                let .Some(draft) = s.themes.editor else { assert false; return }
+                w.input_with(mut s, .Focus { id: theme_field_id(draft.at) }, draw_settings, sent_on)
+                window_press(mut s, mut w, sh, draw_settings, code, false)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+                assert s.themes.editor is .Some(d) && d.at == at
+            }
+        }
+    }
+}
+
+test "the theme fields take Tab and clicks and the footer keeps its keys at minimum size" {
+    provide { ui.WindowHost } {
+        for size in [11u64, 14, 18] {
+            let s = editing_theme()
+            s.taste.size = size
+            let room = ui.Rect { x: 0.0, y: 0.0, w: 1024.0, h: 768.0 }
+            let minimum = settings_min(room, zoom(s))
+            s.settings.w = minimum.w
+            s.settings.h = minimum.h
+            let sh = ui.Window.headless(.Dark)
+            let w = settings_scene(s, mut sh)
+            w.input_with(mut s, .Key { key: char_key(110u32), mods: CMD }, draw_settings, sent_on)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+            assert s.themes.editor is .Some(d) && d.at == 0
+            let foot = ui.key("root").child("main").child("foot")
+            let .Some(bottom) = w.rect_of(foot) else { assert false; return }
+            assert bottom.y + bottom.h <= s.settings.h + 0.5
+            for i in 0..7u64 {
+                let .Some(at) = w.rect_of(theme_field_id(i)) else { assert false; return }
+                assert at.y >= TITLE_BAR && at.y + at.h <= bottom.y && at.w > 0.0
+                assert s.themes.editor is .Some(d) && d.at == i
+                w.input_with(mut s, .Key { key: ui.KeyIn.Tab, mods: NO_KEYS }, draw_settings, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+            }
+            let .Some(last) = w.rect_of(theme_field_id(6)) else { assert false; return }
+            click_setting(mut sh, mut w, mut s, last.x + 6.0, last.y + last.h / 2.0)
+            assert s.themes.editor is .Some(d) && d.at == 6
+            let .Some(cancel) = w.rect_of(foot.child("hints").child("h0")) else { assert false; return }
+            click_setting(mut sh, mut w, mut s, cancel.x + 5.0, cancel.y + cancel.h / 2.0)
+            assert s.themes.editor.is_none() && in_settings(s)
+        }
+    }
+}

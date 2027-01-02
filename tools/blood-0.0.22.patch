@@ -1,9 +1,12 @@
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
-@@ -5350,6 +5350,41 @@
+@@ -5349,7 +5349,44 @@
+     }
      return m;
  }
-
++
++#include "SharpSides.h"
+ 
 +void ui_metal_replace_layer(UiMetal *m, void *layer) {
 +    CAMetalLayer *fresh = (__bridge CAMetalLayer *)layer;
 +    CAMetalLayer *old = m->layer;
@@ -42,6 +45,50 @@
  void ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale) {
      if (!m) return;
      float next_scale = (isfinite(scale) && scale > 0.0f) ? scale : m->scale;
+@@ -6152,6 +6189,23 @@
+         uint32_t base_q_end = qn + part_base_q;
+         uint32_t ov_q_start = base_q_end;
+         qn = ov_q_start + ov_q_count;
++        if (!use_offscreen && (flags & UI_METAL_FRAME_ROUNDED)) {
++            for (uint32_t i = 0; i < base_q_end; i++) {
++                QuadInst *q = &qdst[i];
++                if (q->kind == 1u) continue;
++                if (q->kind == 0u && LX1PanelRadius(q->rect, __builtin_convertvector(q->radii, LX1Box),
++                                                    q->fill[3], m->width_pt, m->height_pt) > 0) {
++                    q->radii = (blood_f16x4){0};
++                    q->flags &= ~UI_FLAG_CLIP_INDEX;
++                    q->clip = (blood_f32x4){0};
++                }
++                break;
++            }
++        }
++        for (uint32_t i = 0u; i < qn; i++) {
++            if (qdst[i].kind != 4u /* QUAD_GLOW */) qdst[i].rect = LX1Sharp(qdst[i].rect, m->scale);
++            if ((qdst[i].flags & UI_FLAG_CLIP_INDEX) == 0u) qdst[i].clip = LX1Sharp(qdst[i].clip, m->scale);
++        }
+ 
+         // Overlay quads flagged QUAD_FROST frost what the base layer drew under them (border.w the opacity).
+         FrostUniforms frost[MAX_FROSTED];
+@@ -6181,7 +6235,7 @@
+ 
+         // The frame's own clips take slots 0..fb_cn, the ones StrokeInst/TriInst meta[0] name; the
+         // clips shaped below for IconRuns and TextRuns follow them, so neither overwrites the other.
+-        if (fb_cn > 0u) memcpy(cdst, clips, (size_t)fb_cn * sizeof(ClipRect));
++        for (uint32_t i = 0u; i < fb_cn; i++) cdst[i] = (ClipRect){ LX1Sharp(clips[i].rect, m->scale), clips[i].radii };
+ 
+         // Partition images, triangles, and canvas strokes into band-ordered base and overlay
+         // layers before shaping icons/runs so each layer's full band mask and max_band are known.
+@@ -6191,6 +6245,10 @@
+         ui_partition_images_banded(images, image_count, fb_cn, idst, slot->images.capacity,
+                                    &base_i_count, &base_i_max_band, base_i_mask,
+                                    &ov_i_count, &ov_i_max_band, ov_i_mask);
++        for (uint32_t i = 0u; i < base_i_count + ov_i_count; i++) {
++            idst[i].rect = LX1Sharp(idst[i].rect, m->scale);
++            if ((idst[i].flags & UI_FLAG_CLIP_INDEX) == 0u) idst[i].clip = LX1Sharp(idst[i].clip, m->scale);
++        }
+ 
+         uint32_t base_t_count = 0u, base_t_max_band = 0u, ov_t_count = 0u, ov_t_max_band = 0u;
+         uint32_t base_t_mask[UI_BAND_MASK_WORDS];
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
 @@ -22,6 +22,7 @@
@@ -65,24 +112,36 @@
  @implementation UiPanel
 +- (void)orderFrontRegardless {
 +    [super orderFrontRegardless];
-+    MuoiSyncGlow(self);
++    LX1SyncGlow(self);
 +}
 +- (void)orderOut:(id)sender {
-+    if ([self.title isEqualToString:@"Muỗi"]) ++muoiFocusEpoch;
++    if ([self.title isEqualToString:@"LX1"]) ++lx1FocusEpoch;
 +    [super orderOut:sender];
-+    MuoiSyncGlow(self);
++    LX1SyncGlow(self);
 +}
 +- (void)setFrameOrigin:(NSPoint)origin {
 +    [super setFrameOrigin:origin];
-+    MuoiSyncGlow(self);
++    LX1SyncGlow(self);
 +}
 +- (void)setFrame:(NSRect)frame display:(BOOL)display {
 +    [super setFrame:frame display:display];
-+    MuoiSyncGlow(self);
++    LX1SyncGlow(self);
 +}
  - (instancetype)initWithContentRect:(NSRect)contentRect
                            styleMask:(NSWindowStyleMask)style
                              backing:(NSBackingStoreType)backingStoreType
+@@ -1361,8 +1361,11 @@
+ @end
+ 
+ static uint32_t translate_mods(NSEventModifierFlags flags);
++
++#include "LX1Source.h"
+ 
+ @implementation UiMetalView
++- (void)keyDown:(NSEvent *)e { (void)e; LX1KeyLeft = true; }
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+ - (BOOL)wantsUpdateLayer { return YES; }
 @@ -1948,5 +1967,6 @@
  - (void)windowDidResignKey:(NSNotification *)n {
      (void)n;
@@ -101,7 +160,7 @@
          }
      }
 +    uint64_t handle = self.shellHandle;
-+    MuoiPanelResigned(win, view, ^{
++    LX1PanelResigned(win, view, ^{
 +        BORROW_SHELL(s, handle);
 +        if (!s) return;
 +        inbox_push(s, (HostEvent){ .kind = UI_EV_BLUR, .t_ns = shell_now_ns(s) });
@@ -126,6 +185,15 @@
              }
              win = panel;
          } else {
+@@ -2431,7 +2432,7 @@
+         // Strictly opaque backing behind non-overlay content panes, so the desktop cannot bleed
+         // through; OverlayHud windows stay transparent so rounded Metal pills clip cleanly.
+         NSView *cbg = nil;
+-        if (!s->is_overlay) {
++        if (!s->is_panel) {
+             cbg = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, (CGFloat)s->w_pt, (CGFloat)s->h_pt)];
+             cbg.wantsLayer = YES;
+             cbg.layer.opaque = YES;
 @@ -2510,16 +2511,41 @@
      if (wake && !s->headless && !tl_live_poll.in_appkit_send) post_wakeup_event();
      if (s->headless || !s->window) return 1;
@@ -164,12 +232,60 @@
          } else if (s->is_panel && !s->activating) {
 -            [s->window orderFrontRegardless];
 -            [s->window makeKeyWindow];
-+            MuoiRevealPanel(s->window, s->metal_view);
++            LX1RevealPanel(s->window, s->metal_view);
 +            return 1;
          } else {
              [s->window makeKeyAndOrderFront:nil];
              [NSApp activateIgnoringOtherApps:YES];
          }
+@@ -2845,6 +2849,13 @@
+     return hosted_sibling_root(s, v) != nil;
+ }
+ 
++static bool follows_source(MacShell *s) {
++    pthread_mutex_lock(&s->mu);
++    bool follows = s->ime_cursor.active == LX1Follows;
++    pthread_mutex_unlock(&s->mu);
++    return follows;
++}
++
+ static bool shell_key_goes_to_sibling(MacShell *s, bool has_sibling, bool overlay_active) {
+     if (!has_sibling || !s || !s->window || ![s->window.firstResponder isKindOfClass:[NSView class]]) return false;
+     NSView *fr_sib = hosted_sibling_root(s, (NSView *)s->window.firstResponder);
+@@ -3107,7 +3118,18 @@
+                         // and nowhere else; Edit chords stay with Blood fields when no hosted sibling owns focus.
+                         // Release borrow before menu dispatch and re-borrow afterward in case the window closed.
+                         bool by_menu = false;
+-                        if ((mods & 1u) != 0) {
++                        // What macOS has claimed goes to it first. If macOS leaves it, -keyDown: says so and it is ours.
++                        if (LX1KeyGoesOn(follows_source(dst), e.modifierFlags, e.keyCode)) {
++                            end_shell_borrow(dst);
++                            dst = NULL;
++                            LX1KeyLeft = false;
++                            tl_live_poll.in_appkit_send = true;
++                            [NSApp sendEvent:e];
++                            tl_live_poll.in_appkit_send = false;
++                            by_menu = !LX1KeyLeft;
++                            dst = borrow_shell(dst_handle);
++                        }
++                        if (dst && !by_menu && (mods & 1u) != 0) {
+                             bool pass_close = dst->tabbed;
+                             bool is_key = (e.window == [NSApp keyWindow]);
+                             end_shell_borrow(dst);
+@@ -3192,6 +3214,13 @@
+                     } else if (t == NSEventTypeFlagsChanged) {
+                         uint32_t mods = translate_mods(e.modifierFlags);
+                         inbox_push(dst, (HostEvent){ .kind = UI_EV_MODS, .mods = mods, .a = 0, .b = 0, .t_ns = ts });
++                        if (LX1ModifierGoesOn(follows_source(dst), e.modifierFlags)) {
++                            end_shell_borrow(dst);
++                            dst = NULL;
++                            tl_live_poll.in_appkit_send = true;
++                            [NSApp sendEvent:e];
++                            tl_live_poll.in_appkit_send = false;
++                        }
+                     } else {
+                         end_shell_borrow(dst);
+                         dst = NULL;
 @@ -3352,6 +3378,7 @@
  static _Thread_local uint32_t tl_test_present_seq = 0u;
  #endif
@@ -178,15 +294,29 @@
  // Every slice is lent for this call only: ui_metal_render_frame copies them, and keeps no pointer.
  uint64_t blood_ui_present_frame(
      uint64_t host,
-@@ -3396,6 +3423,7 @@
+@@ -3391,3 +3418,4 @@
+-    bool ov_toggled = false;
++    bool rounded = false;
++    bool ov_toggled = false;
+     if (!offscreen_only && !s->headless) {
+         if (on_main) {
+@@ -3396,6 +3424,8 @@
                  bool want_ov = has_sib && (shell_overlay_has_hits(s)
                      || frame_has_overlay(quads, qn, tris, tn, icons, ic_n, runs, rn, strokes, sn, images, img_n));
                  ov_toggled = sync_overlay_metal_view(s, want_ov);
-+                if (MuoiPlaceRows(s, quads, qn, clips, clip_n)) s->sync_next_present = true;
++                rounded = LX1MaskPanel(s, quads, qn);
++                if (LX1PlaceRows(s, quads, qn, clips, clip_n)) s->sync_next_present = true;
                  if (ov_toggled && want_ov && s->window && s->overlay_metal_view
                      && atomic_load_explicit(&s->cursor_kind, memory_order_acquire) != UI_CURSOR_DEFAULT) {
                      [s->window invalidateCursorRectsForView:s->overlay_metal_view];
-@@ -3504,7 +3513,7 @@
+@@ -3431,5 +3461,6 @@
+     uint32_t frame_flags = (sync_tx ? UI_METAL_FRAME_SYNC : 0u) |
++                           (rounded ? UI_METAL_FRAME_ROUNDED : 0u) |
+                            (offscreen_only ? UI_METAL_FRAME_OFFSCREEN : 0u) |
+                            (modal_cb ? UI_METAL_FRAME_NO_GLYPH_BUDGET : 0u);
+ #ifdef UI_METAL_TEST
+     tl_test_last_present_flags = frame_flags;
+@@ -3504,7 +3516,7 @@
  static uint64_t unregister_hotkey_shell(MacShell *s, uint32_t id) {
      int i = hotkey_slot(s, id);
      if (i < 0) return 0;
@@ -208,7 +338,7 @@
      EventHotKeyRef ref = NULL;
      if (!s->headless) {
          if (!s->hotkey_handler) {
-@@ -3533,9 +3542,23 @@
+@@ -3533,9 +3542,24 @@
          if (mods & UI_MOD_SHIFT) carbon |= shiftKey;
          if (mods & UI_MOD_OPT) carbon |= optionKey;
          if (mods & UI_MOD_CTRL) carbon |= controlKey;
@@ -216,6 +346,7 @@
 +        CFArrayRef list = NULL;
 +        if (CopySymbolicHotKeys(&list) != noErr || !list) return 4;
 +        NSArray *keys = CFBridgingRelease(list);
++        if (!LX1HasClaims) LX1LearnClaims(keys);
 +        for (NSDictionary *key in keys) {
 +            if (![key[(__bridge NSString *)kHISymbolicHotKeyEnabled] boolValue]) continue;
 +            NSNumber *code = key[(__bridge NSString *)kHISymbolicHotKeyCode];
@@ -258,6 +389,14 @@
  void     ui_metal_resize(UiMetal *m, uint32_t width_pt, uint32_t height_pt, float scale);
  uint64_t ui_metal_render(
      UiMetal *m,
+@@ -93,6 +95,7 @@
+ #define UI_METAL_FRAME_SYNC            (1u << 0)
+ #define UI_METAL_FRAME_OFFSCREEN       (1u << 1)
+ #define UI_METAL_FRAME_NO_GLYPH_BUDGET (1u << 2)
++#define UI_METAL_FRAME_ROUNDED         (1u << 3)
+ // The full frame: clip slots 0..clip_count are the frame's clips, the ones StrokeInst.meta[0] and
+ // TriInst.meta[0] name; shaped text and icon clips take the slots after them.
+ uint64_t ui_metal_render_frame(
 --- a/pkg/ui/app/runner.blood
 +++ b/pkg/ui/app/runner.blood
 @@ -170,6 +170,10 @@

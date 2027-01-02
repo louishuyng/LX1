@@ -1,0 +1,217 @@
+namespace lx1
+
+fn check_map_count(s: State) {
+    let n = lx1.storage.disk_picks(s.disk).len()
+    assert s.disk.ticked.0 == n
+    let shown = if s.disk.scanning && n == 0 { s.disk.done.count(|d| d) } else { n }
+    assert s.odo.target == shown
+    assert s.odo.label == "$shown"
+}
+
+test "Storage counts the thirteenth tick and its undo by Space" {
+    let s = told()
+    open_told(mut s, ["Code", "shop-app"])
+    assert choose_told(mut s, "hero.psd")
+    let n = s.disk.ticked.0
+    check_map_count(s)
+    press_disk(mut s, .Query(" "))
+    assert s.disk.ticked.0 == n + 1
+    check_map_count(s)
+    press_disk(mut s, .Query(" "))
+    assert s.disk.ticked.0 == n
+    check_map_count(s)
+}
+
+// Stop at the order. No file operation runs in these tests.
+fn check_trash_order(mut s: State) {
+    let paths: Vec<str> = []
+    for p in s.disk.picks { if p.on && p.why == "" { paths.push(p.path.clone()) } }
+    let n = paths.len()
+    assert n > 0 && lx1.storage.disk_head(s.disk).0 == "Move ${lx1.storage.disk_n(n, "item")} to the Trash?"
+    press_disk(mut s, .Disk(.Seen(s.disk.questions)))
+    press_disk(mut s, .Disk(.Move))
+    assert s.disk.run.all == n && s.odo.target == 0
+    let .Clear { wipe, paths: sent, tokens, .. } = s.disk.orders[s.disk.orders.len() - 1] else { assert false; return }
+    assert !wipe && sent.len() == n && tokens.len() == n
+    for i in 0..n { assert sent[i] == paths[i] && tokens[i] == "t" }
+}
+
+fn check_reviewed_ticks(mut s: State) {
+    check_map_count(s)
+    let n = s.disk.ticked.0
+    press_disk(mut s, .Disk(.Review))
+    assert s.disk.picks.len() == n
+    looked_told(mut s)
+    assert going(s).len() == n
+    check_trash_order(mut s)
+}
+
+test "Storage counts map clicks and list clicks on the same file" {
+    let s = told()
+    open_told(mut s, ["Code", "shop-app"])
+    assert choose_told(mut s, "hero.psd")
+    let n = s.disk.ticked.0
+    for list in [false, true] {
+        press_disk(mut s, .Disk(.Tick(s.disk.sel, list)))
+        assert s.disk.ticked.0 == if list { n } else { n + 1 }
+        check_map_count(s)
+    }
+    check_reviewed_ticks(mut s)
+}
+
+test "Storage counts a group in the root list and untick all" {
+    let s = told()
+    press_disk(mut s, .Disk(.Untick))
+    assert s.disk.ticked.0 == 0
+    check_map_count(s)
+    assert choose_told(mut s, "caches") && s.disk.list
+    press_disk(mut s, .Disk(.Tick(s.disk.sel, true)))
+    assert s.disk.ticked.0 > 0
+    check_reviewed_ticks(mut s)
+}
+
+test "Storage counts a folder once and shows its path in review" {
+    let s = told()
+    press_disk(mut s, .Disk(.Untick))
+    open_told(mut s, ["Documents"])
+    assert choose_told(mut s, "Scans")
+    press_disk(mut s, .Disk(.Tick(s.disk.sel, false)))
+    let picks = disk_picks(s)
+    assert picks.len() == 1 && picks[0].path == "/Users/you/Documents/Scans"
+    check_reviewed_ticks(mut s)
+}
+
+test "Storage counts clicks in search and under a filter including hidden ticks" {
+    let s = told()
+    let n = s.disk.ticked.0
+    press_disk(mut s, .Query("hero.psd"))
+    assert choose_told(mut s, "hero.psd")
+    press_disk(mut s, .Disk(.Tick(s.disk.sel, true)))
+    assert s.disk.ticked.0 == n + 1
+    check_map_count(s)
+    press_disk(mut s, .Query(""))
+    press_disk(mut s, .Disk(.Filter))
+    press_disk(mut s, .Disk(.Box(s.disk.boxes.find_index(|b| b.name == "sound and film") ?? 99)))
+    press_disk(mut s, .Disk(.Filter))
+    assert s.disk.rows.len() == 6
+    press_disk(mut s, .Disk(.Tick(0, true)))
+    assert s.disk.ticked.0 == n + 2
+    check_reviewed_ticks(mut s)
+}
+
+test "Storage counts a tick across scan steps and keeps the reviewed set" {
+    let s = test_state([])
+    begin_told(mut s)
+    read_told(mut s, 3, 4)
+    let _ = beat_disk(mut s, 1_000_000_000)
+    open_told(mut s, ["Downloads"])
+    assert choose_told(mut s, "Holiday photos.zip")
+    press_disk(mut s, .Query(" "))
+    assert disk_picks(s).any(|p| p.name == "Holiday photos.zip")
+    check_map_count(s)
+    read_told(mut s, 0, 1)
+    check_map_count(s)
+    let n = s.disk.ticked.0
+    press_disk(mut s, .Disk(.Review))
+    read_told(mut s, 1, 2)
+    looked_told(mut s)
+    assert going(s).len() == n
+    check_trash_order(mut s)
+}
+
+test "Storage counts only reviewed paths that are checked and available" {
+    let s = told()
+    press_disk(mut s, .Disk(.Review))
+    let looks: Vec<lx1.storage.DiskLook> = []
+    for p in s.disk.picks { looks.push(lx1.storage.DiskLook { token: "t", bytes: p.bytes, free: p.bytes, status: if looks.len() == 1 { "busy" } else { "ok" } }) }
+    take_reply(mut s, .Looked { serial: s.disk.run.serial, looks, together: 0 }, 20)
+    press_disk(mut s, .Open)
+    press_disk(mut s, .Disk(.Pick(1, true)))
+    press_disk(mut s, .Disk(.Tick(2, true)))
+    assert !s.disk.picks[0].on && s.disk.picks[1].why != "" && !s.disk.picks[2].on
+    assert going(s).len() == s.disk.picks.len() - 3
+    check_trash_order(mut s)
+}
+
+fn check_open_row(s: State, i: u64) {
+    let l = list_lay(s)
+    assert s.sel == i
+    assert l.seats[i].y >= s.slide.at
+    assert l.row_end(i) <= s.slide.at + l.h + 0.01
+}
+
+test "opening a list reveals the remembered row before the first key" {
+    for size in [15u64, 18u64] {
+        let s = many_apps(30)
+        s.taste.window = CUSTOM_WINDOW
+        s.taste.custom = PanelSize { w: 480, h: 440 }
+        s.taste.size = size
+        s.worn = worn_look(s.taste)
+        s.way.waited = .Some(Waited { view: View.Open, query: "App", sel: 19 })
+        show_waiting(mut s)
+        check_open_row(s, 19)
+        s.features = all_features()
+        resume_permission(mut s, "system:restart")
+        open_view(mut s, .System)
+        land_permission(mut s)
+        assert system_selected(s) == .Some(SystemRow.Restart) && s.controls.next.is_none()
+        check_open_row(s, s.sel)
+        for i in 0..3u64 {
+            s.bring.row = i
+            open_view(mut s, .Import)
+            check_open_row(s, i)
+            show_import(mut s)
+            check_open_row(s, i)
+        }
+        let ext = ext_state()
+        ext.taste = s.taste.clone()
+        ext.worn = worn_look(ext.taste)
+        open_extension(mut ext, 0, mut ui.Cmds.new<Msg>())
+        let items: Vec<str> = []
+        for n in 0..20u64 { items.push("{\"id\":\"$n\",\"title\":\"Entry $n\"}") }
+        hear_lines(mut ext, ["{\"show\":\"list\",\"title\":\"Entries\",\"items\":[${std.text.join(items, ",")}]}"])
+        ext.ext.panes[0].sel = 19
+        show_ext(mut ext)
+        check_open_row(ext, 19)
+        open_view(mut s, .Notes)
+        for n in 1..21u64 { s.notes.shelf.list.push(lx1.notes.made_note(n, "$n.md", "Note $n", 21 - n.to_i64(), 0)) }
+        relist_notes(mut s)
+        let last = s.rows.len() - 1
+        let .Note(id) = s.rows[last].target else { assert false; return }
+        s.notes.left = id
+        relist_notes(mut s)
+        check_open_row(s, last)
+        open_templates(mut s)
+        let end = s.rows.len() - 1
+        let .Template(t) = s.rows[end].target else { assert false; return }
+        s.notes.left = t
+        relist_notes(mut s)
+        check_open_row(s, end)
+        told_state(mut s)
+        assert choose_told(mut s, "caches") && s.disk.list
+        let at = s.disk.sel
+        press_disk(mut s, .Open)
+        press_disk(mut s, .Escape)
+        assert at_disk(s) && s.disk.sel == at && s.disk.list
+        let slide = s.disk.slide.at
+        show_disk_sel(mut s)
+        assert s.disk.slide.at == slide
+    }
+}
+
+test "the Store detail fades only the cut edges of its text" {
+    provide { ui.WindowHost } {
+        let s = shop_state("get", 1080.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        let page = ui.key("root").child("main").child("body").child("page")
+        let lay = lx1.extensions.page_lay_of(s.shop, s.store, s.ext, s.taste, s.update.version)
+        assert lay.last_stop() > 0.0
+        let w = shop_scene(s, mut sh)
+        assert w.rect_of(page).is_some()
+        assert w.rect_of(page.child("soft_top")) is .None
+        assert w.rect_of(page.child("soft_end")).is_some()
+        s.shop.read.at = lay.last_stop()
+        let end = shop_scene(s, mut sh)
+        assert end.rect_of(page.child("soft_end")) is .None
+    }
+}

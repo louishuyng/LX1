@@ -1,6 +1,6 @@
 /// Functions in the panel: the question before one runs, the form for its answers, its result, and what
 /// each key does there. `fn_run.blood` runs them, `fn_page.blood` draws.
-namespace muoi
+namespace lx1.functions
 
 /// The page that is open in the view. `Allow`: the file is new or changed. `Sure`: its header wants a
 /// yes for every run. `Made`: the script that `Make` wrote.
@@ -8,10 +8,10 @@ namespace muoi
 
 /// `fresh`: it ended and nobody has looked yet.
 /// `why`: it could not run. `took`: nanoseconds so far. `secret`: it was given a password.
-pub struct FnRun { serial: u64, id: str, title: str, mode: FnMode, page: FnText = FnText {}, began: u64 = 0, took: u64 = 0, over: Option<FnEnd> = .None, why: str = "", fresh: bool = false, ended: u64 = 0, face: u64 = 0, secret: bool = false }
+pub struct FnRun { serial: u64, id: str, title: str, mode: FnMode, page: FnText = FnText {}, began: u64 = 0, took: u64 = 0, over: Option<FnEnd> = .None, why: str = "", fresh: bool = false, ended: u64 = 0, secret: bool = false, printed: bool = false }
 
 /// The list that a page was opened from.
-pub struct FnBack { view: View = View.Open, query: str = "", sel: u64 = 0 }
+pub struct FnBack { view: lx1.View = lx1.View.Open, query: str = "", sel: u64 = 0 }
 
 /// `allowed`: the hash of what may run, and the name of its file. `hash`: of the file on the page.
 /// `back`: where esc goes. `sure`: esc was pressed once on a changed form. `chords`: the place in
@@ -24,11 +24,14 @@ pub struct Functions {
     hidden_changed: bool = false
     keys: Vec<(str, str)> = []
     keys_changed: bool = false
-    chords: Vec<(u64, Chord)> = []
+    chords: Vec<(u64, lx1.Chord)> = []
     asks: Vec<FnAsk> = []
     scans: u64 = 0
+    /// Catalogue and runs serve shortcuts, search and the strip even with the page closed.
+    layout_bytes: u64 = 0
     runs: Vec<FnRun> = []
     serial: u64 = 0
+    session: u64 = 0
     step: FnStep = FnStep.List
     id: str = ""
     hash: str = ""
@@ -48,150 +51,100 @@ pub struct Functions {
     edits: str = ""
     drops: str = ""
     shows_folder: bool = false
-    faces: FnFaces = FnFaces {}
 }
 
 @derive(Eq) pub enum FnMsg { Field(u64), Send, Stop, Copy, Edit, New, Hide, Drop, Call(u64) }
 
-const LONGEST_ANSWER: u64 = 100_000
-/// How long a result that nobody saw keeps Muỗi from restarting for an update.
-const UNSEEN_NS: u64 = 43_200_000_000_000
 const SHOWS: [str; 3] = ["All of it", "Last line", "Nothing"]
 
-fn holds_fn(s: State) -> bool { s.view == View.Functions && s.fns.step != FnStep.List }
+pub fn fn_named(s: Functions, id: str) -> Option<u64> { for i in 0..s.list.len() { if s.list[i].id == id { return .Some(i) } }; .None }
 
-fn fn_named(s: State, id: str) -> Option<u64> { for i in 0..s.fns.list.len() { if s.fns.list[i].id == id { return .Some(i) } }; .None }
+pub fn open_fn(s: Functions) -> Option<Function> { if fn_named(s, s.id) is .Some(i) { .Some(s.list[i].clone()) } else { .None } }
 
-fn open_fn(s: State) -> Option<Function> { if fn_named(s, s.fns.id) is .Some(i) { .Some(s.fns.list[i].clone()) } else { .None } }
+pub fn run_named(s: Functions, id: str) -> Option<u64> { for i in 0..s.runs.len() { if s.runs[i].id == id { return .Some(i) } }; .None }
 
-fn run_named(s: State, id: str) -> Option<u64> { for i in 0..s.fns.runs.len() { if s.fns.runs[i].id == id { return .Some(i) } }; .None }
+pub fn is_running(s: Functions) -> bool { for r in s.runs { if r.over is .None { return true } }; false }
 
-/// The run on the page.
-fn shown_run(s: State) -> Option<u64> { if holds_fn(s) && s.fns.step == FnStep.Show { run_named(s, s.fns.id) } else { .None } }
+pub fn is_allowed(s: Functions, f: Function) -> bool { f.hash.len() > 0 && s.allowed.contains("${f.hash} ${f.id}") }
 
-fn is_running(s: State) -> bool { for r in s.fns.runs { if r.over is .None { return true } }; false }
-
-/// Whether a restart would stop a chore or an uninstall, or lose a result that the user has not seen.
-fn needs_muoi_up(s: State, now: u64) -> bool {
-    for c in chores(s) { if holds_update(c, now) { return true } }
-    s.background.strip is .Some(_) || starts(s) || uninstall_waits(s.uninstall.status)
+pub fn allow(mut s: Functions, id: str, hash: str) {
+    s.allowed.retain(|a| !a.ends_with(" $id") || a.len() != id.len() + 65)
+    s.allowed.push("$hash $id")
+    s.allowed_changed = true
 }
 
-/// Before each turn of the update: Muỗi goes on looking for new versions, but restarts for none while that
-/// would take something from the user. Who asks for the restart hears what still runs.
-fn hold_update(mut s: State, now: u64) {
-    if !needs_muoi_up(s, now) { return }
-    // To the update, a chore at work is as good as the user at work.
-    s.update.idle_since = now
-    if !s.update.now { return }
-    for c in chores(s) { if refuses_update(c) { s.update.now = false; refuse(mut s, still_runs(c.title)); return } }
-}
+pub fn failed(r: FnRun) -> bool { r.why.len() > 0 || r.over is .Some(how) && how != FnEnd.Code(0u8) && how != FnEnd.Stopped }
 
-fn is_allowed(s: State, f: Function) -> bool { f.hash.len() > 0 && s.fns.allowed.contains("${f.hash} ${f.id}") }
-
-fn allow(mut s: State, id: str, hash: str) {
-    s.fns.allowed.retain(|a| !a.ends_with(" $id") || a.len() != id.len() + 65)
-    s.fns.allowed.push("$hash $id")
-    s.fns.allowed_changed = true
-}
-
-fn failed(r: FnRun) -> bool { r.why.len() > 0 || r.over is .Some(how) && how != FnEnd.Code(0u8) && how != FnEnd.Stopped }
-
-fn fn_rows(s: State) -> Vec<Row> {
-    if s.fns.step != FnStep.List { return [] }
-    let key = query_key(s.query)
+pub fn rows(s: Functions, query: str) -> Vec<lx1.Row> {
+    if s.step != FnStep.List { return [] }
+    let key = lx1.query_key(query)
     let found: Vec<(i64, u64, Vec<u64>)> = []
-    for i in 0..s.fns.list.len() {
+    for i in 0..s.list.len() {
         let hits: Vec<u64> = []
-        if key.len() == 0 { found.push((0, i, hits)) } else if score(s.fns.list[i].title, key, 0, mut hits) is .Some(points) { found.push((0 - points, i, hits)) }
+        if key.len() == 0 { found.push((0, i, hits)) } else if lx1.score(s.list[i].title, key, 0, mut hits) is .Some(points) { found.push((0 - points, i, hits)) }
     }
     found.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 < b.1 { .Less } else { .Greater } }
-    let rows: Vec<Row> = []
-    for f in found { rows.push(Row { target: Target.Function(f.1), hits: f.2.clone() }) }
+    let rows: Vec<lx1.Row> = []
+    for f in found { rows.push(lx1.Row { target: lx1.Target.Function(f.1), hits: f.2.clone() }) }
     rows
 }
 
-/// Forgets the page, and with it every answer that was typed.
-fn close_function(mut s: State) {
-    // What a function printed stays while it runs, and until the user has looked at it.
-    for k in 0..s.fns.runs.len() { if s.fns.runs[k].over is .Some(_) && !s.fns.runs[k].fresh && !is_told(s, .Function(s.fns.runs[k].serial)) { s.fns.runs[k].page = FnText {} } }
-    s.fns.step = FnStep.List
-    s.fns.id = ""
-    s.fns.hash = ""
-    s.fns.values = []
-    s.fns.field = 0
-    s.fns.changed = false
-    s.fns.sure = false
-    s.fns.early = .None
-    s.fns.made = FnText {}
+/// Only the open page. The row offsets are a cache; never walk the output to count them.
+pub fn held(s: Functions) -> u64 {
+    let n = s.id.len() + s.hash.len() + s.back.query.len() + s.made.text.len() + layout_of(s.made) + s.layout_bytes
+    for value in s.values { n += value.len() + 24 }
+    n
 }
 
-/// Turns to a page, and keeps the place in the list it was opened from.
-fn turn_to(mut s: State, step: FnStep, id: str) {
-    if !holds_fn(s) {
-        let from = if s.view == View.Functions { s.view } else { View.Open }
-        let place = FnBack { view: from, query: if s.view == from && !is_slash(s.query) { s.query.clone() } else { "" }, sel: s.sel }
-        open_view(mut s, View.Functions)
-        s.fns.back = place
-    }
-    s.fns.step = step
-    s.fns.id = id.clone()
-    s.fns.sure = false
-    s.fns.early = .None
-    s.query = ""
-    s.note = ""
-    s.menu = Menu {}
-    s.rows = []
-    s.sel = 0
+/// The lines of a page that is laid out, and the places of its errors, which give them their ink.
+fn layout_of(t: FnText) -> u64 { if t.rows.len() == 0 { 0 } else { (t.rows.len() + t.wrong.len()) * 16 } }
+
+pub fn forget_output(mut s: Functions, k: u64) {
+    if k >= s.runs.len() { return }
+    s.layout_bytes -= std.num.min<u64>(s.layout_bytes, layout_of(s.runs[k].page))
+    s.runs[k].page = FnText {}
 }
 
-fn still_runs(title: str) -> str { "$title still runs" }
-
-fn leave_fn(mut s: State) {
-    let left = if shown_run(s) is .Some(k) && s.fns.runs[k].over is .None { still_runs(s.fns.runs[k].title) } else { "" }
-    let back = s.fns.back.clone()
-    open_view(mut s, back.view)
-    s.query = back.query.clone()
-    s.rows = list_rows(s)
-    count_to(mut s, counted(s), true)
-    select(mut s, back.sel)
-    s.note = left
+/// Each function keeps its newest result only, and `FnText.add` keeps the end of a long one.
+/// `wrong`: how many bytes at the end of `text` came as an error.
+pub fn printed(mut s: Functions, serial: u64, text: str, wrong: u64) {
+    let .Some(k) = run_with(s, serial) else { return }
+    if s.runs[k].over is .Some(_) { return }
+    let before = layout_of(s.runs[k].page)
+    let good = text.len() - std.num.min<u64>(text.len(), wrong)
+    s.runs[k].page.add(text[0..good])
+    s.runs[k].page.add(text[good..text.len()], true)
+    if std.text.trim(text).len() > 0 { s.runs[k].printed = true }
+    s.layout_bytes -= std.num.min<u64>(s.layout_bytes, before)
+    s.layout_bytes += layout_of(s.runs[k].page)
 }
 
-/// ↵ on a function: to its result when there is one to see, else to the next thing it needs.
-fn open_function(mut s: State, i: u64) {
-    if i >= s.fns.list.len() { return }
-    let f = s.fns.list[i].clone()
-    if f.wrong.len() > 0 { refuse(mut s, f.wrong); return }
-    if run_named(s, f.id) is .Some(k) && (s.fns.runs[k].over is .None || s.fns.runs[k].fresh) {
-        // Its output goes when the user leaves it, so it is seen only once its page is open.
-        turn_to(mut s, FnStep.Show, f.id)
-        s.fns.runs[k].fresh = false
-        return
-    }
-    if is_allowed(s, f) { ask_or_run(mut s, f) } else {
-        turn_to(mut s, FnStep.Allow, f.id)
-        s.fns.hash = f.hash
-    }
+/// Only the result on screen has its lines laid out. Another one gets them again when it shows.
+pub fn lay_output(mut s: Functions, k: u64, cols: u64) -> bool {
+    if k >= s.runs.len() { return false }
+    for i in 0..s.runs.len() { if i != k { s.runs[i].page.unlay() } }
+    let changed = s.runs[k].page.lay(cols)
+    s.layout_bytes = layout_of(s.runs[k].page)
+    changed
 }
 
-/// `open_function` where the user did not ask for the page: the file changed under the one they were on.
-fn reopen_function(mut s: State, i: u64) {
-    open_function(mut s, i)
-    if s.fns.step == FnStep.Allow { s.fns.early = .Some(0) }
+pub fn leave(mut s: Functions) {
+    s.session += 1
+    s.back = FnBack {}
+    s.layout_bytes = 0
+    for run in 0..s.runs.len() { s.runs[run].page.unlay() }
+    s.step = FnStep.List
+    s.id = ""
+    s.hash = ""
+    s.values = []
+    s.field = 0
+    s.changed = false
+    s.sure = false
+    s.early = .None
+    s.made = FnText {}
 }
 
-fn ask_or_run(mut s: State, f: Function) {
-    if f.fields.len() > 0 {
-        turn_to(mut s, FnStep.Fill, f.id)
-        s.fns.hash = f.hash.clone()
-        s.fns.values = first_values(f.fields)
-        s.fns.field = 0
-        s.fns.changed = false
-    } else if f.sure { turn_to(mut s, FnStep.Sure, f.id) } else { start_run(mut s, f) }
-}
-
-fn first_values(fields: Vec<FnField>) -> Vec<str> {
+pub fn first_values(fields: Vec<FnField>) -> Vec<str> {
     let out: Vec<str> = []
     for field in fields {
         out.push(if field.kind == FnKind.Choice && field.options.len() > 0 { field.options[0].0.clone() } else { "" })
@@ -199,886 +152,101 @@ fn first_values(fields: Vec<FnField>) -> Vec<str> {
     out
 }
 
-/// The only place that asks for a run. The file may have changed since its yes, on whatever page this is.
-fn start_run(mut s: State, f: Function) {
-    if !is_allowed(s, f) {
-        if fn_named(s, f.id) is .Some(i) { reopen_function(mut s, i) }
-        return
-    }
-    let n: u64 = 0
-    for r in s.fns.runs { if r.over is .None { n += 1 } }
-    if n >= MOST_RUNS { refuse(mut s, "eight functions run already"); return }
-    let answers: Vec<str> = []
-    for i in 0..std.num.min<u64>(f.fields.len(), s.fns.values.len()) {
-        answers.push(answer_of(f.fields[i], s.fns.values[i]))
-    }
-    s.fns.serial += 1
-    s.fns.runs.retain(|r| r.id != f.id)
-    s.fns.runs.push(FnRun { serial: s.fns.serial, id: f.id.clone(), title: f.title.clone(), mode: f.mode, secret: f.fields.any(|field| field.kind == FnKind.Password) })
-    s.fns.asks.push(FnAsk.Run { serial: s.fns.serial, script: f.clone(), known: f.hash.clone(), answers })
-    s.fns.values = []
-    if f.mode == FnMode.Page { turn_to(mut s, FnStep.Show, f.id); return }
-    if holds_fn(s) { leave_fn(mut s) }
-    if f.mode == FnMode.Silent { s.done = true }
-}
-
 /// The fields of the form on the page.
-fn fn_fields(s: State) -> Vec<FnField> {
-    if s.fns.step == FnStep.Make { return [FnField { label: "Name" }, FnField { label: "Asks for", optional: true }, FnField { label: "Shows", kind: FnKind.Choice, options: [(SHOWS[0].clone(), "fullOutput"), (SHOWS[1].clone(), "compact"), (SHOWS[2].clone(), "silent")] }] }
-    if s.fns.step == FnStep.Fill && open_fn(s) is .Some(f) { f.fields } else { [] }
+pub fn fn_fields(s: Functions) -> Vec<FnField> {
+    if s.step == FnStep.Make { return [FnField { label: "Name" }, FnField { label: "Asks for", optional: true }, FnField { label: "Shows", kind: FnKind.Choice, options: [(SHOWS[0].clone(), "fullOutput"), (SHOWS[1].clone(), "compact"), (SHOWS[2].clone(), "silent")] }] }
+    if s.step == FnStep.Fill && open_fn(s) is .Some(f) { f.fields } else { [] }
 }
 
-/// The selected field while a form is open.
-fn fn_field(s: State) -> Option<FnField> {
-    if !holds_fn(s) || is_slash(s.query) { return .None }
-    let all = fn_fields(s)
-    if s.fns.field < all.len() && s.fns.values.len() == all.len() { .Some(all[s.fns.field].clone()) } else { .None }
+pub fn run_with(s: Functions, serial: u64) -> Option<u64> { for i in 0..s.runs.len() { if s.runs[i].serial == serial { return .Some(i) } }; .None }
+
+pub fn fn_chord(s: Functions, id: str) -> Option<lx1.Chord> {
+    for (i, chord) in s.chords { if i < s.keys.len() && s.keys[i].0 == id { return .Some(chord) } }
+    .None
 }
 
-/// Whether what the user types now is a password, which the bar shows as dots.
-fn types_password(s: State) -> bool { if fn_field(s) is .Some(field) { field.kind == FnKind.Password } else { false } }
-
-fn new_function(mut s: State) {
-    turn_to(mut s, FnStep.Make, "")
-    s.fns.values = first_values(fn_fields(s))
-    s.fns.field = 0
-    s.fns.changed = false
-}
-
-fn send_answers(mut s: State) {
-    let fields = fn_fields(s)
-    for i in 0..fields.len() {
-        if fields[i].optional || std.text.trim(s.fns.values[i]).len() > 0 { continue }
-        s.fns.field = i
-        refuse(mut s, "type ${cut(fields[i].label, 24)}")
-        return
-    }
-    if s.fns.step == FnStep.Make { make_function(mut s); return }
-    let .Some(f) = open_fn(s) else { return }
-    if f.sure { turn_to(mut s, FnStep.Sure, f.id) } else { start_run(mut s, f) }
-}
-
-fn make_function(mut s: State) {
-    let title = std.text.trim(s.fns.values[0]).clone()
-    let name = file_for(title)
-    if name.len() == 0 { s.fns.field = 0; refuse(mut s, "type a name with letters"); return }
-    let asks: Vec<str> = []
-    for part in std.text.split(s.fns.values[1], ",") {
-        let word = std.text.trim(part)
-        if word.len() > 0 { asks.push(word.clone()) }
-    }
-    if asks.len() > 3 { s.fns.field = 1; refuse(mut s, "three answers is the most"); return }
-    let text = new_script(title, asks, answer_of(fn_fields(s)[2], s.fns.values[2]))
-    s.fns.asks.push(FnAsk.Make { name, text })
-}
-
-fn move_fn_field(mut s: State, to: u64) {
-    s.fns.field = std.num.min<u64>(to, s.fns.values.len() - 1)
-    s.fns.sure = false
-    s.note = ""
-}
-
-fn set_answer(mut s: State, move text: str) {
-    s.fns.values[s.fns.field] = move text
-    s.fns.changed = true
-    s.fns.sure = false
-    s.note = ""
-}
-
-fn turn_answer(mut s: State, field: FnField, right: bool) { for i in 0..field.options.len() { if field.options[i].0 == s.fns.values[s.fns.field] { set_answer(mut s, field.options[step(i, right, field.options.len())].0.clone()); return } } }
-
-fn stop_run(mut s: State) { if shown_run(s) is .Some(k) && s.fns.runs[k].over is .None { s.fns.asks.push(FnAsk.Stop(s.fns.runs[k].serial)) } }
-
-/// The keys while a page is open. False leaves `msg` to the panel.
-fn in_fn(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
-    if s.menu.open { return false }
-    if fn_field(s) is .Some(field) { return in_fn_form(mut s, field, msg, mut cmds) }
-    match msg {
-        .Open => enter_fn(mut s)
-        .Escape | .Erase => leave_fn(mut s)
-        .Down => turn_fn(mut s, prose_line_h(s), ScrollStep.Key)
-        .Up => turn_fn(mut s, 0.0 - prose_line_h(s), ScrollStep.Key)
-        .Fn(.Send) => if s.fns.step == FnStep.Made && fn_named(s, s.fns.id) is .Some(i) { reopen_function(mut s, i) }
-        // Only a slash means something here.
-        .Query(text) => return !is_slash(text)
-        .Select(_) | .OpenNth(_) | .Force | .Google | .Complete => {}
-        _ => return false
-    }
-    focus_view(s, mut cmds)
-    true
-}
-
-fn enter_fn(mut s: State) {
-    let .Some(i) = fn_named(s, s.fns.id) else { return }
-    let f = s.fns.list[i].clone()
-    match s.fns.step {
-        // Only what was on the page is allowed; a file that changed since then asks again.
-        .Allow => if s.fns.early is .None { allow(mut s, f.id, s.fns.hash); reopen_function(mut s, i) }
-        .Sure => start_run(mut s, f)
-        .Show => if shown_run(s) is .Some(k) && s.fns.runs[k].over is .Some(_) { reopen_function(mut s, i) }
-        .Made => s.fns.edits = f.path.clone()
-        .List | .Fill | .Make => {}
+pub fn item_control(s: Functions, leader: ui.Mods, item: lx1.Item, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    match item {
+        .FnFolder => lx1.button("btn", "open", lx1.Cap.Main, lk, mut v)
+        .FnNew => lx1.button("btn", "write", lx1.Cap.Main, lk, mut v)
+        .FnKey(i) => if i < s.list.len() && fn_chord(s, s.list[i].id) is .Some(chord) { lx1.key_caps("caps", lx1.chord_text(chord, leader), lx1.NO_KEYS, false, lk, mut v) } else { v.text("none", "None", lk.muted) }
+        _ => {}
     }
 }
 
-fn in_fn_form(mut s: State, field: FnField, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
-    let n = s.fns.values.len()
-    let chooses = field.kind == FnKind.Choice
-    match msg {
-        .Query(text) => if !chooses {
-            // A line break in what is pasted would end the answer for most scripts.
-            if text.len() <= LONGEST_ANSWER { set_answer(mut s, std.text.replace(std.text.replace(text, "\r", ""), "\n", " ")) } else { refuse(mut s, "this text is too long") }
-        } else { for o in field.options { if text.len() > 0 && plain(o.0).starts_with(plain(text)) { set_answer(mut s, o.0.clone()); break } } }
-        .Down => move_fn_field(mut s, s.fns.field + 1)
-        .Up => move_fn_field(mut s, s.fns.field - std.num.min<u64>(s.fns.field, 1))
-        .Complete => move_fn_field(mut s, (s.fns.field + 1) % n)
-        .Left => turn_answer(mut s, field, false)
-        .Right => turn_answer(mut s, field, true)
-        .Open => if s.fns.field + 1 == n { send_answers(mut s) } else { move_fn_field(mut s, s.fns.field + 1) }
-        .Fn(.Send) => send_answers(mut s)
-        .Fn(.Field(i)) => if i == s.fns.field && chooses { turn_answer(mut s, field, true) } else { move_fn_field(mut s, i) }
-        .Escape => if s.fns.changed && !s.fns.sure { s.fns.sure = true; s.note = "esc again to drop it" } else { leave_fn(mut s) }
-        .Erase | .OpenNth(_) | .Select(_) | .Menu | .Force | .Google => {}
-        _ => return false
-    }
-    focus_view(s, mut cmds)
-    true
-}
+/// `known`: the hash that the user said yes to. `answers` are dropped once the script has them.
+pub enum FnAsk { LinkFile(Vec<lx1.QuickLink>, str, bool), Import(lx1.ImportWork), Snippets(lx1.snippets.SnippetJob), Look, Run { serial: u64, script: Function, known: str, answers: Vec<str> }, Stop(u64), Make { session: u64, name: str, text: str } }
 
-/// What the search bar holds in a form: the answer in the selected field.
-fn fn_bar_text(s: State, field: FnField) -> str { if field.kind == FnKind.Choice { "" } else { s.fns.values[s.fns.field].clone() } }
+pub enum FnNews { ScanFailed(lx1.Fault), ReaderFailed(u64, lx1.Fault), LinkFile(Vec<lx1.QuickLink>, u64, str), Import(lx1.ImportWork), Snippets(lx1.snippets.SnippetResult), Found(Vec<Function>), Changed { serial: u64, hash: str }, Refused { serial: u64, why: str }, Said { serial: u64, text: str, wrong: u64 }, Ended { serial: u64, how: FnEnd }, Made { session: u64, name: str, text: str, why: str } }
 
-fn on_fn(mut s: State, m: FnMsg, mut cmds: ui.Cmds<Msg>) {
-    match m {
-        .Stop => stop_run(mut s)
-        .Copy => s.fns.copies = true
-        .Edit => if fn_in_hand(s) is .Some(i) { s.fns.edits = s.fns.list[i].path.clone() }
-        .New => new_function(mut s)
-        .Hide => if fn_in_hand(s) is .Some(i) { hide_function(mut s, s.fns.list[i].id) }
-        .Drop => if fn_in_hand(s) is .Some(i) { s.fns.drops = s.fns.list[i].id.clone() }
-        .Call(k) => if k < s.fns.keys.len() { call_function(mut s, s.fns.keys[k].0) }
-        .Field(_) | .Send => {}
-    }
-    focus_view(s, mut cmds)
-}
-
-fn hide_function(mut s: State, id: str) {
-    let was = s.fns.hidden.contains(id)
-    if was { s.fns.hidden.retain(|h| h != id) } else { s.fns.hidden.push(id.clone()) }
-    s.fns.hidden_changed = true
-    s.note = if was { "shown in search" } else { "hidden from search, still in /functions" }
-    relist(mut s)
-}
-
-/// The shortcut of a function, from any app. One that needs nothing starts without the panel.
-fn call_function(mut s: State, id: str) {
-    let .Some(i) = fn_named(s, id) else { return }
-    let f = s.fns.list[i].clone()
-    let runs = run_named(s, id) is .Some(k) && s.fns.runs[k].over is .None
-    if !s.shown && !runs && f.mode != FnMode.Page && f.fields.len() == 0 && !f.sure && f.wrong.len() == 0 && is_allowed(s, f) {
-        start_run(mut s, f)
-        s.done = false
-        return
-    }
-    if s.shown { if holds_fn(s) && s.fns.id == id { s.done = true } else { open_function(mut s, i) }; return }
-    s.fns.landing = id.clone()
-    s.fns.lands_itself = false
-    s.next = View.Open
-    s.wanted = true
-}
-
-/// The function on the page, or the one whose row is selected.
-fn fn_in_hand(s: State) -> Option<u64> {
-    if holds_fn(s) { return fn_named(s, s.fns.id) }
-    if !in_settings(s) && s.sel < s.rows.len() && s.rows[s.sel].target is .Function(i) { .Some(i) } else { .None }
-}
-
-fn hear_function(mut s: State, move news: FnNews, now: u64) {
-    match move news {
-        .LinkFile(list, before, note) => hear_link_file(mut s, move list, before, note)
-        .Import(w) => hear_import(mut s, move w, now)
-        .Snippets(reply) => hear_snippets(mut s, move reply)
-        .Found(list) => {
-            if s.fns.scans > 0 { s.fns.scans -= 1 }
-            s.fns.list = move list
-            rechord_fns(mut s)
-            let waits = s.fns.landing.clone()
-            // What stands in the form was typed for the file as it was.
-            if s.fns.step == FnStep.Fill && open_fn(s) is .Some(f) && f.hash != s.fns.hash && fn_named(s, f.id) is .Some(i) { reopen_function(mut s, i) }
-            if holds_fn(s) && s.fns.step != FnStep.Make && open_fn(s) is .None && shown_run(s) is .None { leave_fn(mut s) }
-            if s.view == View.Functions && !holds_fn(s) || s.view == View.Open && s.query.len() > 0 { relist(mut s) }
-            if s.shown && waits.len() > 0 {
-                s.fns.landing = ""
-                if fn_named(s, waits) is .Some(i) { if s.fns.lands_itself { reopen_function(mut s, i) } else { open_function(mut s, i) } }
-            }
-        }
-        .Changed { serial, .. } => {
-            let .Some(k) = run_with(s, serial) else { return }
-            s.fns.landing = s.fns.runs[k].id.clone()
-            s.fns.lands_itself = true
-            if shown_run(s) == .Some(k) { leave_fn(mut s) }
-            s.fns.runs.retain(|r| r.serial != serial)
-            s.fns.asks.push(FnAsk.Look)
-            if !s.shown || s.done { s.wanted = true; s.next = View.Open }
-        }
-        .Refused { serial, why } => if run_with(s, serial) is .Some(k) { s.fns.runs[k].why = why; end_run(mut s, k, .Killed, now) }
-        .Said { serial, text } => if run_with(s, serial) is .Some(k) { s.fns.runs[k].page.add(text) }
-        .Ended { serial, how } => if run_with(s, serial) is .Some(k) { end_run(mut s, k, how, now) }
-        .Made { name, text, why } => {
-            if why.len() > 0 { refuse(mut s, why); return }
-            if !holds_fn(s) || s.fns.step != FnStep.Make { return }
-            turn_to(mut s, FnStep.Made, name)
-            s.fns.made = FnText { follows: false }
-            s.fns.made.add(text)
-            // Muỗi wrote these words, so they need no question until the file changes.
-            allow(mut s, name, script_hash("", std.bytes.of_str(text)))
-            // The footer says so in its label: a note would hide the keys of what comes next.
-            s.cue = .Some(Cue.Done)
-        }
-    }
-}
-
-fn run_with(s: State, serial: u64) -> Option<u64> { for i in 0..s.fns.runs.len() { if s.fns.runs[i].serial == serial { return .Some(i) } }; .None }
-
-/// Tells how a run ended where the user is: on its page, in the footer, or in the strip.
-fn end_run(mut s: State, k: u64, how: FnEnd, now: u64) {
-    s.fns.runs[k].over = .Some(how)
-    s.fns.runs[k].ended = now
-    if s.fns.runs[k].began > 0 { s.fns.runs[k].took = now - s.fns.runs[k].began }
-    let bad = failed(s.fns.runs[k])
-    let last = if s.fns.runs[k].why.len() > 0 { s.fns.runs[k].why.clone() } else { s.fns.runs[k].page.said(200) }
-    let away = !s.shown || s.done
-    if s.note == still_runs(s.fns.runs[k].title) { s.note = "" }
-    if !away && shown_run(s) == .Some(k) {
-        if bad { s.cue = .Some(Cue.No) } else if how != FnEnd.Stopped { s.cue = .Some(Cue.Done) }
-        return
-    }
-    if how == FnEnd.Stopped { return }
-    let mode = s.fns.runs[k].mode
-    s.fns.runs[k].fresh = bad || mode != FnMode.Silent
-    if away || mode == FnMode.Silent {
-        tell_ended(mut s, run_chore(s.fns.runs[k]), s.fns.runs[k].secret)
-        return
-    }
-    if mode != FnMode.Line { return }
-    if !bad {
-        s.fns.runs[k].fresh = false
-        tell(mut s, true, if last.len() > 0 { last } else { "${s.fns.runs[k].title} is done" }, "", Cue.Done)
-    } else if (s.view == View.Open || s.view == View.Functions && !holds_fn(s)) && !s.menu.open && fn_named(s, s.fns.runs[k].id) is .Some(i) {
-        open_function(mut s, i)
-        s.cue = .Some(Cue.No)
-    }
-}
-
-pub linear struct FnWire { ask: std.sync.Sink<FnAsk>, news: std.sync.Channel<FnNews> }
-
-fn send_snippet_job(wire: FnWire, move job: SnippetJob) -> bool { wire.ask.try_send(.Snippets(move job)) is .Ok(_) }
-
-pub fn close_fn_wire(move wire: FnWire) {
-    let FnWire { ask, news } = move wire
-    ask.close()
-    news.close()
-    ask.release()
-    news.release()
-}
-
-/// Carries messages to and from the thread, and does what the keys asked for. Returns the
-/// milliseconds until it wants another turn.
-fn run_fns(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, now: u64) -> u64 needs { Board, Mac, std.sys.Fs, std.sys.Process, ui.WindowHost } {
-    if !s.features.contains(Feature.Functions) {
-        for run in s.fns.runs { if run.over is .None { s.fns.asks.push(FnAsk.Stop(run.serial)) } }
-        if holds_fn(s) { leave_fn(mut s) }
-        s.fns.list = []
-        s.fns.chords = []
-    }
-    // Moved out, so that no answer stays behind in the state.
-    let asks = std.mem.replace<Vec<FnAsk>>(mut s.fns.asks, [])
-    for ask in move asks {
-        // Both requests reply with Found, even for an empty folder.
-        let scans = ask is .Look || ask is .Make { .. }
-        if wire.ask.try_send(move ask) is .Ok(_) && scans { s.fns.scans += 1 }
-    }
+pub fn run_functions(home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<FnAsk>, out: std.sync.Sink<FnNews>, scan: lx1.WorkCost, reader: lx1.WorkCost) needs { std.sys.Fs, std.sys.Process, std.os.Libc, lx1.WorkHost } {
+    let mark = lx1.work_mark()
+    let held: u64 = 0
+    let runs: Vec<FnProgram> = []
     let heard = false
-    for _ in 0..4 {
-        let next = wire.news.try_recv()
-        let .Some(news) = move next.ok() else { break }
-        hear_function(mut s, move news, now)
-        heard = true
-    }
-    if heard && s.shown && !s.done { let _ = r.send(mut s, Win.Panel, .Boot, on) }
-    save_fns(mut s)
-    do_fn_jobs(mut s)
-    let wait = if s.fns.landing.len() > 0 { 8 } else if s.shown && s.fns.scans > 0 { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-    if time_runs(mut s, now) || heard { r.invalidate(Win.Panel) }
-    if is_running(s) { wait = 60 }
-    wait = std.num.min<u64>(wait, time_early(mut s.fns.early, now))
-    if s.shown && shown_run(s) is .Some(k) {
-        let line = prose_line_h(s)
-        if s.fns.runs[k].page.lay(prose_cols(s)) { s.fns.runs[k].page.rest(line, room(s)); r.invalidate(Win.Panel) }
-    }
-    if s.shown && s.fns.step == FnStep.Made && s.fns.made.lay(prose_cols(s)) { s.fns.made.rest(prose_line_h(s), room(s)); r.invalidate(Win.Panel) }
-    std.num.min<u64>(wait, run_fn_faces(mut s, mut r, now))
-}
-
-/// True when a second passed on the page.
-fn time_runs(mut s: State, now: u64) -> bool {
-    let shown = shown_run(s)
-    let ticks = false
-    for k in 0..s.fns.runs.len() {
-        if s.fns.runs[k].over is .Some(_) { continue }
-        if s.fns.runs[k].began == 0 { s.fns.runs[k].began = now }
-        let took = now - s.fns.runs[k].began
-        if shown == .Some(k) && took / 1_000_000_000 != s.fns.runs[k].took / 1_000_000_000 { ticks = true }
-        s.fns.runs[k].took = took
-    }
-    ticks
-}
-
-fn save_fns(mut s: State) needs { Mac } {
-    if s.fns.allowed_changed { s.fns.allowed_changed = false; write_list("functions", s.fns.allowed) }
-    if s.fns.hidden_changed { s.fns.hidden_changed = false; write_list("functions-hidden", s.fns.hidden) }
-    if s.fns.keys_changed { s.fns.keys_changed = false; write_list("functions-keys", fn_key_lines(s.fns.keys)) }
-}
-
-fn do_fn_jobs(mut s: State) needs { Board, Mac, std.sys.Fs, std.sys.Process } {
-    if s.fns.copies {
-        s.fns.copies = false
-        if shown_run(s) is .Some(k) {
-            let copied = write_board(Board.general(Board.class()), std.bytes.of_str(std.text.trim_end(s.fns.runs[k].page.text)), false) is .Some(_)
-            tell(mut s, copied, "copied", "could not copy it", Cue.Done)
+    while true {
+        let _ = reader.goes_on(mut mark, held)
+        let ask: Option<FnAsk> = .None
+        if runs.len() == 0 { ask = .Some(inbox.recv() catch { std.sync.ChannelClosed => break }) } else {
+            let next = inbox.recv_timeout(if heard { FN_HEAR_NS } else { FN_QUIET_NS })
+            if next is .Err(.Closed) { break }
+            ask = move next.ok()
         }
-    }
-    if s.fns.drops.len() > 0 {
-        let id = s.fns.drops.clone()
-        s.fns.drops = ""
-        drop_function(mut s, id)
-    }
-    if s.fns.shows_folder {
-        s.fns.shows_folder = false
-        let dir = functions_dir(s.home)
-        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => {} }
-        open_app(dir, "", s.home)
-        s.done = true
-    }
-    if s.fns.edits.len() > 0 {
-        // Plain `open` would run a .sh file in Terminal.
-        let cmd = std.sys.command("/usr/bin/open")
-        cmd.args = ["-t", s.fns.edits.clone()]
-        s.fns.edits = ""
-        s.done = true
-        let _ = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return }
-    }
-}
-
-/// A link goes away on its own, and the file it leads to stays.
-fn drop_function(mut s: State, id: str) needs { std.sys.Fs, std.sys.Process } {
-    let path = "${functions_dir(s.home)}/$id"
-    let info = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => { refuse(mut s, "its file is gone"); return } }
-    let is_link = info.kind is .Symlink
-    let gone = false
-    if is_link { gone = true; std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => gone = false } } else {
-        let cmd = std.sys.command("/usr/bin/trash")
-        cmd.args = [path]
-        let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => { refuse(mut s, "could not move $id to Trash"); return } }
-        gone = out.status is .Code(0)
-    }
-    if gone { s.fns.asks.push(FnAsk.Look) }
-    tell(mut s, gone, if is_link { "removed the link $id" } else { "moved $id to Trash" }, "could not move $id to Trash", Cue.Delete)
-}
-
-/// The first of the numbers that macOS knows these shortcuts by.
-const FN_HOTKEY: u32 = 500u32
-const MOST_FN_KEYS: u64 = 200
-
-/// `opt+a approve-prs.sh`
-fn fn_key_lines(keys: Vec<(str, str)>) -> Vec<str> {
-    let out: Vec<str> = []
-    for (id, chord) in keys { if chord.len() > 0 { out.push("$chord $id") } }
-    out
-}
-
-fn fn_keys_from(lines: Vec<str>) -> Vec<(str, str)> {
-    let out: Vec<(str, str)> = []
-    for line in lines {
-        let end = std.text.find_byte_in(line, 0, line.len(), 32)
-        if end + 1 < line.len() && read_chord(line[0..end].clone()) is .Some(_) && out.len() < MOST_FN_KEYS { out.push((line[end + 1..line.len()].clone(), line[0..end].clone())) }
-    }
-    out
-}
-
-/// Finds the shortcuts that work now: those of functions that are in the folder and can run.
-fn rechord_fns(mut s: State) {
-    let chords: Vec<(u64, Chord)> = []
-    for i in 0..s.fns.keys.len() {
-        let (id, text) = s.fns.keys[i].clone()
-        if fn_named(s, id) is .Some(k) && s.fns.list[k].wrong.len() == 0 && read_chord(text) is .Some(chord) { chords.push((i, chord)) }
-    }
-    s.fns.chords = chords
-}
-
-fn fn_chord(s: State, id: str) -> Option<Chord> {
-    for (i, chord) in s.fns.chords { if s.fns.keys[i].0 == id { return .Some(chord) } }
-    .None
-}
-
-/// The title of the function that has `chord`, apart from `id`.
-fn fn_with(s: State, chord: Chord, id: str) -> Option<str> {
-    for (i, taken) in s.fns.chords { if taken == chord && s.fns.keys[i].0 != id && fn_named(s, s.fns.keys[i].0) is .Some(k) { return .Some(s.fns.list[k].title.clone()) } }
-    .None
-}
-
-/// Takes `chord` as the shortcut of the function; "" for none.
-fn chord_fn(mut s: State, id: str, chord: str) {
-    if s.previous_fn_keys.is_none() { s.previous_fn_keys = .Some(s.fns.keys.clone()) }
-    s.fns.keys.retain(|k| k.0 != id)
-    if chord.len() > 0 {
-        if s.fns.keys.len() >= MOST_FN_KEYS { refuse(mut s, "$MOST_FN_KEYS shortcuts is the most"); return }
-        s.fns.keys.push((id.clone(), chord.clone()))
-    }
-    s.fns.keys_changed = true
-    rechord_fns(mut s)
-}
-
-fn fn_groups(s: State) -> Vec<Group> {
-    let keys: Vec<Item> = []
-    for i in 0..s.fns.list.len() { if s.fns.list[i].wrong.len() == 0 { keys.push(Item.FnKey(i)) } }
-    let out: Vec<Group> = [Group { name: "files", items: [Item.FnFolder, Item.FnNew] }]
-    if keys.len() > 0 { out.push(Group { name: "shortcuts", items: keys }) }
-    out
-}
-
-fn fn_item_label(s: State, item: Item) -> str {
-    match item {
-        .FnFolder => "folder"
-        .FnNew => "new function"
-        .FnKey(i) => if i < s.fns.list.len() { cut(s.fns.list[i].title, 32) } else { "" }
-        _ => ""
-    }
-}
-
-fn fn_item_about(s: State, item: Item) -> str {
-    match item {
-        .FnFolder => short_path(functions_dir(s.home), s.home)
-        .FnNew => "a script to start from"
-        .FnKey(i) => if i >= s.fns.list.len() { "" } else if s.fns.hidden.contains(s.fns.list[i].id) { "hidden from search" } else { s.fns.list[i].id.clone() }
-        _ => ""
-    }
-}
-
-fn change_fn_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
-    match item {
-        .FnFolder => s.fns.shows_folder = true
-        .FnNew => if in_settings(s) { leave_for(mut s, View.Functions, .Some(item)) } else { new_function(mut s); focus_view(s, mut cmds) }
-        .FnKey(i) => if i < s.fns.list.len() {
-            s.settings.recording = true
-            if fn_chord(s, s.fns.list[i].id) is .Some(chord) { s.settings.held = chord.mods }
-            focus_view(s, mut cmds)
-        }
-        _ => {}
-    }
-}
-
-fn record_fn(mut s: State, i: u64, chord: Chord) {
-    if i < s.fns.list.len() && chord != (Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }) && fn_chord(s, s.fns.list[i].id) != .Some(chord) {
-        let id = s.fns.list[i].id.clone()
-        if link_chord_refusal(s, chord, 0) is .Some(why) { refuse(mut s, why); return }
-        chord_fn(mut s, id, write_chord(chord))
-    }
-    s.note = ""
-    s.settings.recording = false
-}
-
-fn fn_item_control(s: State, item: Item, lk: Look, mut v: ui.View<Msg>) {
-    match item {
-        .FnFolder => button("btn", "open", Cap.Main, lk, mut v)
-        .FnNew => button("btn", "write", Cap.Main, lk, mut v)
-        .FnKey(i) => if i < s.fns.list.len() && fn_chord(s, s.fns.list[i].id) is .Some(chord) { key_caps("caps", chord_text(chord, s.leader), NO_KEYS, false, lk, mut v) } else { v.text("none", "None", lk.muted) }
-        _ => {}
-    }
-}
-
-/// ⌘, on a function: its shortcut, on the page of all functions.
-fn set_up_fn(mut s: State, k: u64, mut cmds: ui.Cmds<Msg>) {
-    go(mut s, View.Settings, mut cmds)
-    show_folder(mut s, Page.Of(Feature.Functions), Item.FnKey(k))
-}
-
-fn fn_state() -> State {
-    let s = chat_state()
-    open_view(mut s, View.Open)
-    s.shown = true
-    s.fns.list = [Function { id: "a.sh", title: "Approve PRs", runs: "/bin/sh", path: "/x/a.sh", hash: "aa", fields: [FnField { label: "urls" }] }, Function { id: "d.sh", title: "Toggle Dock", mode: FnMode.Silent, runs: "/bin/sh", path: "/x/d.sh", hash: "dd" }, Function { id: "o.sh", title: "Old Backup", hash: "oo", wrong: "it needs a newer Muỗi" }, Function { id: "s.sh", title: "Send to Pi", mode: FnMode.Line, sure: true, runs: "/bin/sh", path: "/x/s.sh", hash: "ss", fields: [FnField { label: "file" }, FnField { label: "which", kind: FnKind.Choice, options: [("Attic", "a1"), ("Boat", "b2")] }, FnField { label: "key", kind: FnKind.Password, optional: true }] }]
-    for id in ["a.sh", "d.sh", "s.sh"] { if fn_named(s, id) is .Some(i) { allow(mut s, id, s.fns.list[i].hash) } }
-    s
-}
-
-/// The answers of the run that was asked for last, and the asks are over.
-fn asked_run(mut s: State) -> Vec<str> {
-    let out: Vec<str> = ["none"]
-    for ask in s.fns.asks { if ask is .Run { answers, .. } { out = answers.clone() } }
-    s.fns.asks = []
-    out
-}
-
-test "a function runs only after a yes to the file as it is now" {
-    let s = fn_state()
-    let cmds = ui.Cmds.new<Msg>()
-    s.fns.allowed = []
-    on(mut s, .Query("old"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    assert s.view == View.Open && s.note == "it needs a newer Muỗi"
-    on(mut s, .Query("toggle"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    assert s.fns.step == FnStep.Allow && question_lines(s, s.fns.list[1])[0] == "Run Toggle Dock?" && fn_hints(s) == "esc back · ↵ run it"
-    on(mut s, .Escape, mut cmds)
-    assert s.view == View.Open && s.query == "toggle" && s.fns.asks.len() == 0 && s.fns.allowed.len() == 0
-    on(mut s, .Open, mut cmds)
-    // The file changes while its question is on screen: a yes to the old one starts nothing.
-    s.fns.list[1].hash = "d2"
-    on(mut s, .Open, mut cmds)
-    assert s.fns.step == FnStep.Allow && asked_run(mut s) == ["none"] && question_lines(s, s.fns.list[1])[0] == "Toggle Dock changed. Run it?"
-    for now in [1u64, 1 + EARLY_NS] { let _ = time_early(mut s.fns.early, now) }
-    on(mut s, .Open, mut cmds)
-    assert asked_run(mut s).len() == 0 && s.done && s.fns.allowed.contains("d2 d.sh")
-}
-
-test "a file that changed after its yes is asked about again, on every way to a run" {
-    let cmds = ui.Cmds.new<Msg>()
-    // The question that comes every time, the same after a form, the form, a run again, and a shortcut.
-    for way in ["sure", "form and sure", "form", "again", "shortcut"] {
-        let s = fn_state()
-        let id = if way == "sure" || way == "form and sure" { "s.sh" } else if way == "form" { "a.sh" } else { "d.sh" }
-        let .Some(i) = fn_named(s, id) else { assert false; return }
-        if way == "sure" { s.fns.list[i].fields = [] }
-        if way == "again" {
-            open_function(mut s, i)
-            assert asked_run(mut s).len() == 0
-            end_run(mut s, 0, .Code(0u8), 5)
-            s.fns.runs[0].fresh = false
-            s.done = false
-        } else if way != "shortcut" { open_function(mut s, i) }
-        if way == "form and sure" { s.fns.values[0] = "a.txt"; send_answers(mut s) }
-        if way == "form" { s.fns.values[0] = "a.txt" }
-        assert s.fns.step == (match way { "sure" | "form and sure" => FnStep.Sure, "form" => FnStep.Fill, _ => FnStep.List })
-        let found = s.fns.list.clone()
-        found[i].hash = "new"
-        hear_function(mut s, .Found(found), 9)
-        if way == "again" { open_function(mut s, i) } else if way == "shortcut" { s.shown = false; call_function(mut s, id); assert s.wanted; s.shown = true; hear_function(mut s, .Found(s.fns.list.clone()), 9) } else if way != "form" { on(mut s, .Open, mut cmds) }
-        assert "$way: ${asked_run(mut s)}" == "$way: [none]" && !s.fns.allowed.contains("new $id")
-        assert s.fns.step == FnStep.Allow && s.fns.hash == "new"
-    }
-}
-
-test "a question that comes by itself takes no yes for half a second" {
-    let cmds = ui.Cmds.new<Msg>()
-    // The question for every run, the form that is sent, the form that is open, the same question again, a
-    // result to run again, a new script, and a run that found another file.
-    for way in ["sure", "sent", "form", "question", "result", "made", "run"] {
-        let s = fn_state()
-        let i: u64 = 1
-        s.fns.list[i].mode = FnMode.Page
-        s.fns.list[i].sure = way == "sure"
-        if way == "sent" || way == "form" { s.fns.list[i].fields = [FnField { label: "side", optional: true }] }
-        if way == "question" { s.fns.allowed = [] }
-        open_function(mut s, i)
-        if way == "result" { end_run(mut s, 0, .Code(0u8), 5) }
-        if way == "made" { s.fns.runs = []; turn_to(mut s, FnStep.Made, "d.sh") }
-        s.fns.asks = []
-        let found = s.fns.list.clone()
-        found[i].hash = "new"
-        if way == "run" { hear_function(mut s, .Changed { serial: s.fns.serial, hash: "new" }, 6) }
-        hear_function(mut s, .Found(found), 7)
-        if way == "made" { on(mut s, .Fn(.Send), mut cmds) } else if way != "form" && way != "run" { on(mut s, .Open, mut cmds) }
-        assert "$way: ${s.fns.step == FnStep.Allow && s.fns.hash == "new"}" == "$way: true"
-        // Before the main loop turns, in the half second, by key and by click.
-        s.fns.asks = []
-        on(mut s, .Open, mut cmds)
-        assert time_early(mut s.fns.early, 9) <= EARLY_NS / 1_000_000 + 1
-        on(mut s, .Open, mut cmds)
-        on(mut s, .Press("↵"), mut cmds)
-        let _ = time_early(mut s.fns.early, 8 + EARLY_NS)
-        on(mut s, .Open, mut cmds)
-        assert "$way: ${asked_run(mut s)}" == "$way: [none]" && s.fns.step == FnStep.Allow && !s.fns.allowed.contains("new d.sh")
-        let left = s.clone()
-        on(mut left, .Escape, mut cmds)
-        assert !holds_fn(left) && left.fns.early is .None
-        let _ = time_early(mut s.fns.early, 9 + EARLY_NS)
-        on(mut s, .Open, mut cmds)
-        assert "$way: ${s.fns.allowed.contains("new d.sh")}" == "$way: true"
-    }
-}
-
-test "a question that the user opened takes a yes at once" {
-    let cmds = ui.Cmds.new<Msg>()
-    for way in ["row", "shortcut", "shortcut from another app", "shortcut after a run that found another file"] {
-        let s = fn_state()
-        s.fns.list[1].hash = "new"
-        if way == "row" {
-            on(mut s, .Query("toggle"), mut cmds)
-            on(mut s, .Open, mut cmds)
-        } else if way == "shortcut" { call_function(mut s, "d.sh") } else {
-            s.shown = false
-            s.fns.lands_itself = way != "shortcut from another app"
-            call_function(mut s, "d.sh")
-            s.shown = true
-            hear_function(mut s, .Found(s.fns.list.clone()), 9)
-        }
-        assert s.fns.step == FnStep.Allow && s.fns.early is .None
-        on(mut s, .Open, mut cmds)
-        assert "$way: ${asked_run(mut s).len()}" == "$way: 0"
-    }
-}
-
-test "a form gives each answer its place, and keeps no password" {
-    let s = fn_state()
-    let cmds = ui.Cmds.new<Msg>()
-    on(mut s, .Query("send"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    assert fn_word(s) == "file" && bar_text(s) == ""
-    on(mut s, .Fn(.Send), mut cmds)
-    assert s.note == "type file" && s.fns.step == FnStep.Fill
-    on(mut s, .Query("/a b\nc"), mut cmds)
-    assert bar_text(s) == "/a b c" && s.query == ""
-    on(mut s, .Open, mut cmds)
-    on(mut s, .Right, mut cmds)
-    on(mut s, .Open, mut cmds)
-    on(mut s, .Query("hunter2"), mut cmds)
-    on(mut s, .Escape, mut cmds)
-    assert s.note == "esc again to drop it" && holds_fn(s)
-    on(mut s, .Open, mut cmds)
-    let asks = question_lines(s, s.fns.list[3])
-    assert s.fns.step == FnStep.Sure && asks.contains("which: Boat") && asks.contains("key: •••••••")
-    on(mut s, .Open, mut cmds)
-    assert asked_run(mut s) == ["/a b c", "b2", "hunter2"] && s.fns.values.len() == 0
-    assert s.view == View.Open && fn_row_words(s, s.fns.list[3]).1 == "running"
-    let serial = s.fns.serial
-    hear_function(mut s, .Said { serial, text: "one\nsent it\n" }, 5)
-    hear_function(mut s, .Ended { serial, how: .Code(0u8) }, 9)
-    assert s.note == "sent it" && s.view == View.Open
-    on(mut s, .Open, mut cmds)
-    assert s.fns.values == ["", "Attic", ""]
-    leave_fn(mut s)
-    call_function(mut s, "s.sh")
-    assert s.fns.step == FnStep.Fill && s.fns.values == ["", "Attic", ""]
-}
-
-test "a run goes on when the user leaves, and its row says so until they look" {
-    let s = fn_state()
-    let cmds = ui.Cmds.new<Msg>()
-    on(mut s, .Query("approve"), mut cmds)
-    assert fn_row_words(s, s.fns.list[0]) == ("function", "+ urls")
-    on(mut s, .Open, mut cmds)
-    on(mut s, .Query("https://a.vn/1"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    let serial = s.fns.serial
-    assert shown_run(s) is .Some(0) && fn_hints(s) == "⌘. stop · esc back" && needs_muoi_up(s, 0)
-    on(mut s, .Open, mut cmds)
-    assert asked_run(mut s) == ["https://a.vn/1"]
-    on(mut s, .Escape, mut cmds)
-    assert s.note == "Approve PRs still runs" && s.query == "approve"
-    hear_function(mut s, .Said { serial, text: "no such link" }, 5)
-    hear_function(mut s, .Ended { serial, how: .Code(1u8) }, 9)
-    assert s.view == View.Open && s.note == "" && fn_row_words(s, s.fns.list[0]).1 == "failed" && needs_muoi_up(s, 9) && !needs_muoi_up(s, 9 + UNSEEN_NS)
-    on(mut s, .Open, mut cmds)
-    assert fn_label(s) == "failed with code 1" && s.fns.runs[0].page.text == "no such link" && !needs_muoi_up(s, 9)
-    on(mut s, .Open, mut cmds)
-    assert s.fns.step == FnStep.Fill && bar_text(s) == ""
-    on(mut s, .Query("https://a.vn/2"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    on(mut s, .Fn(.Stop), mut cmds)
-    assert s.fns.asks[s.fns.asks.len() - 1] is .Stop(n) && n == s.fns.serial
-}
-
-test "an update waits for a function that runs, and says so to who asks for it" {
-    let s = fn_state()
-    let .Some(i) = fn_named(s, "d.sh") else { assert false; return }
-    open_function(mut s, i)
-    s.shown = false
-    s.update.stage = .Ready("1.1")
-    s.update.own = true
-    s.update.idle_since = 5
-    let late = 5 + QUIET_FOR_NS
-    assert is_quiet(s, late)
-    hold_update(mut s, late)
-    assert !is_quiet(s, late)
-    s.shown = true
-    press_update(mut s)
-    assert s.update.now
-    hold_update(mut s, late)
-    assert !s.update.now && s.note == "Toggle Dock still runs" && s.update.stage is .Ready(_)
-    // After its end the time without the user starts anew, and who asks gets the restart at once.
-    end_run(mut s, 0, .Code(0u8), late)
-    s.shown = false
-    s.background.strip = .None
-    s.note = ""
-    hold_update(mut s, late + 1)
-    assert !is_quiet(s, late + 1) && is_quiet(s, late + QUIET_FOR_NS)
-    press_update(mut s)
-    hold_update(mut s, late + 1)
-    assert s.update.now && s.note == ""
-}
-
-test "a shortcut starts a silent function without the panel, and a file that changed brings it back" {
-    let s = fn_state()
-    let cmds = ui.Cmds.new<Msg>()
-    s.fns.keys = [("d.sh", "opt+d"), ("a.sh", "opt+a")]
-    rechord_fns(mut s)
-    s.shown = false
-    on(mut s, .Fn(.Call(0)), mut cmds)
-    assert !s.wanted && !s.done && asked_run(mut s).len() == 0
-    let serial = s.fns.serial
-    hear_function(mut s, .Changed { serial, hash: "d9" }, 5)
-    assert s.wanted && s.fns.landing == "d.sh" && s.fns.runs.len() == 0 && s.fns.asks.len() == 1
-    s.shown = true
-    let list = s.fns.list.clone()
-    list[1].hash = "d9"
-    hear_function(mut s, .Found(list), 6)
-    assert s.fns.step == FnStep.Allow && s.fns.hash == "d9" && s.fns.landing == ""
-    leave_fn(mut s)
-    s.shown = false
-    s.wanted = false
-    on(mut s, .Fn(.Call(1)), mut cmds)
-    assert s.wanted && s.fns.landing == "a.sh"
-}
-
-test "a silent function ends in the strip, and says when it failed" {
-    let s = fn_state()
-    s.fns.serial = 0
-    open_function(mut s, 1)
-    assert s.done
-    hear_function(mut s, .Said { serial: 1, text: "the Dock hides now\n" }, 5)
-    hear_function(mut s, .Ended { serial: 1, how: .Code(0u8) }, 9)
-    assert s.background.strip is .Some(good) && strip_text(good) == "the Dock hides now" && good.chore.state == ChoreState.Done && !s.fns.runs[0].fresh
-    open_function(mut s, 1)
-    hear_function(mut s, .Refused { serial: 2, why: "it could not start" }, 9)
-    assert s.background.strip is .Some(bad) && strip_text(bad) == "Failed. It could not start" && s.fns.runs[0].fresh
-}
-
-test "a new function opens as the script that was written, and needs no question until it changes" {
-    let s = fn_state()
-    let cmds = ui.Cmds.new<Msg>()
-    on(mut s, .Query("new func"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    assert s.fns.step == FnStep.Make && fn_hint(s) == "what you will type to find it"
-    on(mut s, .Query("Say Hello"), mut cmds)
-    on(mut s, .Down, mut cmds)
-    on(mut s, .Query("a, b, c, d"), mut cmds)
-    on(mut s, .Fn(.Send), mut cmds)
-    assert s.note == "three answers is the most"
-    on(mut s, .Query("name"), mut cmds)
-    on(mut s, .Fn(.Send), mut cmds)
-    assert s.fns.asks[0] is .Make { name, text } && name == "say-hello.sh" && std.text.contains(text, "$$1")
-    let text = new_script("Say Hello", ["name"], "fullOutput")
-    hear_function(mut s, .Made { name: "say-hello.sh", text: text.clone(), why: "" }, 1)
-    assert s.fns.step == FnStep.Made && fn_label(s) == "made say-hello.sh" && s.note == "" && s.fns.made.text == text
-    let .Some(f) = read_function("say-hello.sh", text) else { assert false; return }
-    f.hash = script_hash("", std.bytes.of_str(text))
-    let list = s.fns.list.clone()
-    list.push(f)
-    hear_function(mut s, .Found(list), 2)
-    on(mut s, .Fn(.Send), mut cmds)
-    assert s.fns.step == FnStep.Fill && fn_word(s) == "name"
-}
-
-test "a function has a shortcut of its own, which nothing else can take" {
-    let s = fn_state()
-    let cmds = ui.Cmds.new<Msg>()
-    open_view(mut s, View.Functions)
-    assert s.rows.len() == 4 && fn_groups(s)[1].items.len() == 3
-    select(mut s, 1)
-    on(mut s, .Go(View.Settings), mut cmds)
-    assert in_settings(s) && open_page(s) == .Some(Page.Of(Feature.Functions)) && open_item(s) == .Some(Item.FnKey(1))
-    on(mut s, .Open, mut cmds)
-    let .Some(taken) = s.keys[CLIPS] else { assert false; return }
-    on(mut s, .Record(taken), mut cmds)
-    assert s.settings.recording && s.note.starts_with("used by")
-    let .Some(chord) = read_chord("opt+cmd+d") else { assert false; return }
-    on(mut s, .Record(chord), mut cmds)
-    assert !s.settings.recording && fn_with(s, chord, "") == .Some("Toggle Dock") && link_with(s, chord, 0) == .Some("Toggle Dock")
-    assert fn_keys_from(fn_key_lines(s.fns.keys)) == s.fns.keys && fn_keys_from(["opt+d a b.sh", "nonsense x", "opt+d"]) == [("a b.sh", "opt+d")]
-    on(mut s, .Erase, mut cmds)
-    assert fn_chord(s, "d.sh") is .None && s.fns.keys.len() == 0
-}
-
-test "a held return never answers a question that came by itself, and a new press does" {
-    provide { ui.WindowHost } {
-        let s = fn_state()
-        s.fns.list[1].hash = "new"
-        reopen_function(mut s, 1)
-        s.fns.early = .None
-        let sh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(2048, win_w(s), win_h(s))
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
-        for mods in [ui.engine.MOD_REPEAT, 0u32] {
-            assert s.fns.step == FnStep.Allow && s.fns.asks.len() == 0
-            let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: 13, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, sent_on)
-        }
-        assert s.fns.asks.len() == 1
-    }
-}
-
-fn sent_on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    on(mut s, move msg, mut cmds)
-    cmds
-}
-
-test "a held return runs a function once and answers no question, and a new press does" {
-    provide { ui.WindowHost } {
-        let got: Vec<str> = []
-        let want: Vec<str> = []
-        // How often each press runs it, with five repeats after each.
-        for (way, first, then) in [("a page", 1u64, 1u64), ("a line", 1, 1), ("a changed file", 0, 1), ("asks each time", 0, 1), ("a form", 0, 1), ("run again", 1, 1), ("its list", 1, 1), ("command 2", 1, 1), ("the menu", 1, 1), ("the feature", 0, 1)] {
-            let s = fn_state()
-            s.fns.list[1].mode = if way == "a line" || way == "its list" || way == "command 2" { FnMode.Line } else { FnMode.Page }
-            s.fns.list[1].sure = way == "asks each time"
-            if way == "a changed file" { s.fns.list[1].hash = "new" }
-            if way == "a form" { s.fns.list[1].fields = [FnField { label: "a", optional: true }, FnField { label: "b", optional: true }, FnField { label: "c", optional: true }] }
-            if way == "its list" || way == "command 2" { open_view(mut s, View.Functions) } else { s.query = "toggle"; s.rows = list_rows(s) }
-            if way == "its list" { select(mut s, 1) }
-            if way == "the feature" { s.query = "/functions"; s.rows = list_rows(s) }
-            if way == "run again" { open_function(mut s, 1); let _ = asked_run(mut s); end_run(mut s, 0, .Code(0u8), 5) }
-            let sh = ui.Window.headless(.Dark)
-            let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
-            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-            w.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
-            if way == "the menu" {
-                let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 107, b: 0, t_ns: 4 }, mut w, mut s, draw_panel, sent_on)
-                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-                assert s.menu.open
+        match move ask {
+            .Some(.LinkFile(list, path, saves)) => {
+                let before = list.len()
+                let note = lx1.use_file(mut list, path, saves)
+                let _ = out.send(.LinkFile(move list, before, note))
             }
-            let (key, chord) = if way == "command 2" { (50i32, 1u32) } else { (13i32, 0u32) }
-            let runs: Vec<u64> = []
-            for round in 0..2u64 {
-                let count: u64 = 0
-                for i in 0..6u64 {
-                    let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: chord | (if i > 0 { ui.engine.MOD_REPEAT } else { 0u32 }), a: key, b: 0, t_ns: 5 + i }, mut w, mut s, draw_panel, sent_on)
-                    for a in s.fns.asks { if a is .Run { .. } { count += 1 } }
-                    s.fns.asks = []
-                    // Each run is over before the next repeat comes.
-                    if s.fns.runs.len() > 0 && s.fns.runs[0].over is .None { end_run(mut s, 0, .Code(0u8), 9 + i); s.fns.runs[0].fresh = false }
-                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-                }
-                // The feature opens its list, and only the next press opens the first function there.
-                if way == "the feature" { count = if s.fns.step == FnStep.List { 0 } else { 1 } }
-                runs.push(count)
+            .Some(.Import(w)) => { let _ = out.send(.Import(lx1.work_on_import(move w, home))) }
+            .Some(.Snippets(job)) => { let _ = out.send(.Snippets(lx1.snippets.work_on_snippets(move job))) }
+            .Some(.Look) => {
+                let reply = catalogue(home, scan)
+                let end = lx1.work_mark()
+                let _ = scan.goes_on(mut end, 0)
+                let _ = out.send(move reply)
             }
-            if way == "a form" { runs[1] = s.fns.field }
-            got.push("$way $runs")
-            want.push("$way [$first, $then]")
+            .Some(.Make { session, name, text }) => {
+                let why = write_function(home, name, text)
+                let _ = out.send(.Made { session, name, text, why })
+                let _ = out.send(catalogue(home, lx1.new_work(SCAN_LIMIT)))
+            }
+            .Some(.Run { serial, script, known, answers }) => if runs.len() >= MOST_RUNS { let _ = out.send(.Refused { serial, why: "eight functions run already" }) } else if start_function(serial, script, known, answers, home, env, me, out) is .Some(p) { runs.push(move p) }
+            .Some(.Stop(serial)) => for i in 0..runs.len() {
+                if runs[i].serial != serial { continue }
+                let p = runs.remove(i) catch { std.NotFound => break }
+                held -= p.out.len() + p.err.len()
+                stop_program(move p)
+                let _ = out.send(.Ended { serial, how: .Stopped })
+                break
+            }
+            .None => {}
         }
-        assert std.text.join(got, ", ") == std.text.join(want, ", ")
+        heard = false
+        let i: u64 = 0
+        while i < runs.len() {
+            held -= runs[i].out.len() + runs[i].err.len()
+            let (text, wrong) = runs[i].hear()
+            let bytes = held + runs[i].out.len() + runs[i].err.len() + text.len()
+            if !reader.goes_on(mut mark, bytes) {
+                let p = runs.remove(i) catch { std.NotFound => break }
+                let serial = p.serial
+                stop_program(move p)
+                let _ = out.send(.ReaderFailed(serial, if bytes > reader.most_bytes { lx1.Fault.Memory } else { lx1.Fault.Work }))
+                continue
+            }
+            if text.len() > 0 { heard = true; let _ = out.send(.Said { serial: runs[i].serial, text, wrong }) }
+            if runs[i].over is .Some(how) && runs[i].reads >= LAST_READS {
+                let p = runs.remove(i) catch { std.NotFound => break }
+                let _ = out.send(.Ended { serial: p.serial, how })
+                let_go(move p)
+                continue
+            }
+            held += runs[i].out.len() + runs[i].err.len()
+            i += 1
+        }
     }
-}
-
-test "launch refusal reaches the visible function result without output" {
-    let s = fn_state()
-    let cmds = ui.Cmds.new<Msg>()
-    on(mut s, .Query("approve"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    on(mut s, .Query("https://a.vn/1"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    hear_function(mut s, .Refused { serial: s.fns.serial, why: "it could not start" }, 9)
-    assert shown_run(s) is .Some(0) && fn_label(s) == "did not run"
-    assert s.fns.runs[0].why == "it could not start"
+    // LX1 quits, and so does all that it runs.
+    for p in move runs { stop_program(move p) }
+    let _ = reader.goes_on(mut mark, 0)
 }

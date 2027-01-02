@@ -1,5 +1,5 @@
 /// Storage: what fills the disk, what of it may go, and what the user ticked. The list is in memory only.
-namespace muoi
+namespace lx1.storage
 
 /// `Allow`: macOS keeps this part closed. `Sure`: the second question, before anything is deleted for good.
 @derive(Copy, Eq) pub enum DiskStep { Map, Allow, Review, Sure, Going, Ended }
@@ -28,7 +28,7 @@ pub struct DiskPick { root: u32, node: u32, path: str, name: str, kind: DiskKind
 pub struct DiskLeft { name: str, why: str }
 
 /// A clean-up. `lost`: the drive that was removed during it. `fault`: it stopped halfway.
-pub struct DiskRun { wipe: bool = false, over: bool = false, fresh: bool = false, serial: u64 = 0, all: u64 = 0, at: u64 = 0, gone: u64 = 0, bytes: u64 = 0, left: Vec<DiskLeft> = [], unreached: u64 = 0, lost: bool = false, fault: bool = false, stopped: bool = false, before: u64 = 0, freed: u64 = 0, emptied: bool = false, began: u64 = 0, ended: u64 = 0, cut: bool = false }
+pub struct DiskRun { wipe: bool = false, over: bool = false, fresh: bool = false, serial: u64 = 0, all: u64 = 0, at: u64 = 0, gone: u64 = 0, bytes: u64 = 0, left: Vec<DiskLeft> = [], left_bytes: u64 = 0, unreached: u64 = 0, lost: bool = false, fault: bool = false, stopped: bool = false, before: u64 = 0, freed: u64 = 0, emptied: bool = false, began: u64 = 0, ended: u64 = 0, cut: bool = false }
 
 pub enum DiskOrder {
     /// Which of these an app has open.
@@ -52,6 +52,41 @@ pub enum DiskReply {
 }
 
 pub struct DiskLook { token: str = "", bytes: u64 = 0, free: u64 = 0, status: str = "" }
+
+/// What the panel lends for one call, and what it gets back. Storage writes `query`, `note` and the last four, and the
+/// panel carries them out after the call, see `give_disk`.
+pub struct Lent {
+    home: str = ""
+    query: str = ""
+    note: str = ""
+    /// Storage is the open view, also with a command typed over it.
+    open: bool = false
+    shown: bool = false
+    /// Nobody sees the launcher, or it is about to close.
+    away: bool = false
+    /// Storage is turned on in the settings.
+    on: bool = false
+    reduced: bool = false
+    /// Finder empties the Trash now.
+    trash_busy: bool = false
+    /// The page in points, and the sizes of its text.
+    room: f32 = 0.0
+    inner_w: f32 = 0.0
+    k: f32 = 1.0
+    text_pt: f32 = 13.0
+    line_h: f32 = 0.0
+    row_h: f32 = 0.0
+    split: bool = false
+    no_logo: bool = false
+    /// The number in the footer, what ended while nobody looked, what Finder should show, and why Storage has to end.
+    count: Option<u64> = .None
+    tells: Vec<lx1.Chore> = []
+    reveal: Option<str> = .None
+    fault: Option<lx1.Fault> = .None
+}
+
+/// The page is on screen and nothing covers it.
+fn shows(lent: Lent) -> bool { lent.open && !lx1.is_slash(lent.query) }
 
 pub struct Storage {
     step: DiskStep = DiskStep.Map
@@ -84,6 +119,8 @@ pub struct Storage {
     /// For the main loop: opens System Settings, and stops the clean-up after the item it is at.
     asks_full: bool = false
     halts: bool = false
+    /// Nobody waits for the scan any more, so its threads may end where they are.
+    rests: bool = false
     /// The question came up a moment ago, and how many did. The second click of a fast pair must not answer it.
     unseen: bool = false
     questions: u64 = 0
@@ -92,11 +129,11 @@ pub struct Storage {
     /// The keys are in the list under the map. Only the first screen has two places for them.
     list: bool = false
     sel: u64 = 0
-    slide: Slide = Slide {}
+    slide: lx1.Slide = lx1.Slide {}
     sieve: DiskSieve = DiskSieve {}
     filtering: bool = false
     box: u64 = 0
-    box_slide: Slide = Slide {}
+    box_slide: lx1.Slide = lx1.Slide {}
     tiles: Vec<DiskItem> = []
     /// What the last tile stands for, when small ones share it.
     few: Vec<DiskItem> = []
@@ -111,12 +148,16 @@ pub struct Storage {
     groups: Vec<Vec<(u32, u32)>> = []
     /// What an app has open: the path, and the app.
     busy: Vec<(str, str)> = []
+    /// Letters in `busy`, in `spared` and in `picks`, as they were last counted.
+    busy_bytes: u64 = 0
+    spared_bytes: u64 = 0
+    pick_bytes: u64 = 0
     ticked: (u64, u64) = none_ticked()
     /// The root and node of each ticked one, as one number, and the bytes of all before it.
     marks: Vec<(u64, u64)> = []
     /// The user ticked something, so it waits for them. What was ticked for them does not.
     chosen: bool = false
-    /// What a scan does not tick by itself, as the user took its tick: safe groups, one bit each, until Muỗi quits, and
+    /// What a scan does not tick by itself, as the user took its tick: safe groups, one bit each, until LX1 quits, and
     /// single things in the ones that stay ticked, from one scan to the next.
     spares: u64 = 0
     spared: Vec<str> = []
@@ -134,22 +175,29 @@ fn none_ticked() -> (u64, u64) { (0, 0) }
 /// `Pick` and `Tick`: which one, and whether it is a row of the list or a tile. `Grant`: opens System Settings.
 @derive(Copy, Eq) pub enum DiskMsg { Pick(u64, bool), Tick(u64, bool), Switch, Filter, Box(u64), Review, Move, Wipe, Stop, Untick, Crumb(u64), Grant, Back, Again, Finder, Bin, Seen(u64) }
 
-struct DiskGroup { id: str, name: str, icon: Icon, ink: u64, safe: bool, why: str }
+pub struct DiskGroup { id: str, name: str, icon: lx1.Icon, ink: u64, safe: bool, why: str }
+
+/// Positions in the Storage chart palette, also kept while a tile moves.
+const DISK_INFO: u64 = 0
+const DISK_SECONDARY: u64 = 1
+const DISK_SUCCESS: u64 = 2
+const DISK_WARNING: u64 = 3
+const DISK_DANGER: u64 = 4
 
 /// The first ones come back by themselves. Only places that are known are here: nothing is guessed from a name.
-const DISK_GROUPS: Vec<DiskGroup> = [
-    DiskGroup { id: "caches", name: "caches", icon: Icon.DiskCache, ink: 1, safe: true, why: "apps fill them again when they need to" }
-    DiskGroup { id: "build", name: "build output", icon: Icon.Functions, ink: 2, safe: true, why: "the next build or install makes it again" }
-    DiskGroup { id: "packages", name: "package caches", icon: Icon.DiskCache, ink: 2, safe: true, why: "downloaded again when a project needs it" }
-    DiskGroup { id: "logs", name: "logs", icon: Icon.DiskLog, ink: 0, safe: true, why: "apps start new ones. Old problems lose their record" }
-    DiskGroup { id: "large", name: "large files", icon: Icon.Files, ink: 5, safe: false, why: "over 4 GB each. Only you know if they can go" }
-    DiskGroup { id: "installers", name: "installers", icon: Icon.DiskDown, ink: 3, safe: false, why: "in Downloads. You can download them again" }
-    DiskGroup { id: "old", name: "old downloads", icon: Icon.DiskDown, ink: 3, safe: false, why: "not changed for 6 months" }
-    DiskGroup { id: "devices", name: "old Xcode files", icon: Icon.Functions, ink: 2, safe: false, why: "for iPhones and simulators you may still use" }
-    DiskGroup { id: "dist", name: "dist folders", icon: Icon.Functions, ink: 2, safe: false, why: "in a project. Most builds make them again, but not all" }
+pub const DISK_GROUPS: Vec<DiskGroup> = [
+    DiskGroup { id: "caches", name: "caches", icon: lx1.Icon.DiskCache, ink: DISK_INFO, safe: true, why: "apps fill them again when they need to" }
+    DiskGroup { id: "build", name: "build output", icon: lx1.Icon.Files, ink: DISK_SECONDARY, safe: true, why: "the next build or install makes it again" }
+    DiskGroup { id: "packages", name: "package caches", icon: lx1.Icon.DiskCache, ink: DISK_SUCCESS, safe: true, why: "downloaded again when a project needs it" }
+    DiskGroup { id: "logs", name: "logs", icon: lx1.Icon.DiskLog, ink: DISK_WARNING, safe: true, why: "apps start new ones. Old problems lose their record" }
+    DiskGroup { id: "large", name: "large files", icon: lx1.Icon.Files, ink: DISK_DANGER, safe: false, why: "over 4 GB each. Only you know if they can go" }
+    DiskGroup { id: "installers", name: "installers", icon: lx1.Icon.DiskDown, ink: DISK_INFO, safe: false, why: "in Downloads. You can download them again" }
+    DiskGroup { id: "old", name: "old downloads", icon: lx1.Icon.DiskDown, ink: DISK_INFO, safe: false, why: "not changed for 6 months" }
+    DiskGroup { id: "devices", name: "old Xcode files", icon: lx1.Icon.Functions, ink: DISK_SECONDARY, safe: false, why: "for iPhones and simulators you may still use" }
+    DiskGroup { id: "dist", name: "dist folders", icon: lx1.Icon.Functions, ink: DISK_SECONDARY, safe: false, why: "in a project. Most builds make them again, but not all" }
 ]
 /// As Finder counts them.
-const DISK_GB: u64 = 1_000_000_000
+pub const DISK_GB: u64 = 1_000_000_000
 const DISK_LARGE: u64 = 4_000_000_000
 const OLD_DAYS: u16 = 180u16
 
@@ -161,13 +209,25 @@ const DISK_ROWS: u64 = 300
 /// Folders that are still counted, in the list during a scan.
 const DISK_LEFT: u64 = 9
 
-fn shows_disk(s: State) -> bool { s.view == View.Storage && !is_slash(s.query) }
+/// The work reported by the Storage page, even when its result has already been seen.
+pub fn disk_page_work(disk: Storage) -> Option<lx1.PageWork> {
+    let r = disk.run
+    match disk.step {
+        .Going => .Some(lx1.PageWork { sign: .Running, id: clear_id(disk), from: r.began })
+        .Ended => if !r.over || r.stopped && !r.fault && !r.lost { .None } else { .Some(lx1.PageWork { sign: if r.fault || r.lost { .Failed } else { .Done }, id: clear_id(disk), from: r.ended }) }
+        .Map => {
+            if disk.scanning { return .Some(lx1.PageWork { sign: .Running, id: scan_id(disk), from: disk.began }) }
+            if disk.scanned && !disk.halted { .Some(lx1.PageWork { sign: .Done, id: scan_id(disk), from: disk.ended }) } else { .None }
+        }
+        _ => .None
+    }
+}
 
-fn disk_text(b: u64) -> str {
+pub fn disk_text(b: u64) -> str {
     if b >= 100_000_000 { "${std.text.fmt_f64_fixed(b.to_f64() / DISK_GB.to_f64(), 1)} GB" } else if b >= 1_000_000 { "${b / 1_000_000} MB" } else if b > 0 { "${b / 1000 + 1} KB" } else { "0 GB" }
 }
 
-fn disk_n(n: u64, word: str) -> str { "${grouped_n(n)} $word${if n == 1 { "" } else { "s" }}" }
+pub fn disk_n(n: u64, word: str) -> str { "${grouped_n(n)} $word${if n == 1 { "" } else { "s" }}" }
 
 fn grouped_n(n: u64) -> str {
     if n < 1000 { return "$n" }
@@ -177,102 +237,102 @@ fn grouped_n(n: u64) -> str {
 }
 
 /// Everything counted on the disk that holds home. A drive that the user chose has its own.
-fn disk_counted(s: State) -> u64 {
+pub fn disk_counted(disk: Storage) -> u64 {
     let n: u64 = 0
-    for r in 0..s.disk.roots.len() { if s.disk.roots[r].place != DiskPlace.Drives { n += root_bytes(s, r) } }
+    for r in 0..disk.roots.len() { if disk.roots[r].place != DiskPlace.Drives { n += root_bytes(disk, r) } }
     n
 }
 
-fn disk_used(s: State) -> u64 { s.disk.total - std.num.min<u64>(s.disk.free, s.disk.total) }
+pub fn disk_used(disk: Storage) -> u64 { disk.total - std.num.min<u64>(disk.free, disk.total) }
 
-fn disk_unread(s: State) -> u64 { let used = disk_used(s); used - std.num.min<u64>(used, disk_counted(s)) }
+fn disk_unread(disk: Storage) -> u64 { let used = disk_used(disk); used - std.num.min<u64>(used, disk_counted(disk)) }
 
-fn root_bytes(s: State, r: u64) -> u64 { s.disk.trees[r].bytes[0] }
+fn root_bytes(disk: Storage, r: u64) -> u64 { disk.trees[r].bytes[0] }
 
-fn place_of_root(s: State, r: u32) -> DiskPlace { s.disk.roots[r.to_u64()].place }
+fn place_of_root(disk: Storage, r: u32) -> DiskPlace { disk.roots[r.to_u64()].place }
 
-fn spot_ready(s: State, spot: DiskSpot) -> bool {
+pub fn spot_ready(disk: Storage, lent: Lent, spot: DiskSpot) -> bool {
     match spot {
-        .Node(r, i) => if i > 0u32 { s.disk.done[r.to_u64()] } else { roots_in(s, r).all(|q| s.disk.done[q.to_u64()]) }
-        .Few(_) => !(at_disk(s) && s.disk.scanning)
-        .Closed => !s.disk.scanning
-        .Group(g) => if g < s.disk.groups.len() { s.disk.groups[g].len() > 0 } else { false }
+        .Node(r, i) => if i > 0u32 { disk.done[r.to_u64()] } else { roots_in(disk, r).all(|q| disk.done[q.to_u64()]) }
+        .Few(_) => !(at_disk(disk, lent) && disk.scanning)
+        .Closed => !disk.scanning
+        .Group(g) => if g < disk.groups.len() { disk.groups[g].len() > 0 } else { false }
         _ => true
     }
 }
 
-fn spot_bytes(s: State, spot: DiskSpot) -> u64 {
+fn spot_bytes(disk: Storage, spot: DiskSpot) -> u64 {
     match spot {
-        .Disk => disk_used(s)
-        .Node(r, i) => if i > 0u32 { s.disk.trees[r.to_u64()].bytes[i.to_u64()] } else { let n: u64 = 0; for q in roots_in(s, r) { n += root_bytes(s, q.to_u64()) }; n }
-        .Few(_) => { let n: u64 = 0; for x in few_items(s) { n += x.bytes }; n }
-        .Small(r, i) => { let (bytes, _) = grouped_in(s.disk.trees[r.to_u64()], i.to_u64()); bytes }
-        .Group(g) => { let n: u64 = 0; for (r, i) in s.disk.groups[g] { if !has(s.disk.trees[r.to_u64()], i.to_u64(), IS_GONE) { n += s.disk.trees[r.to_u64()].bytes[i.to_u64()] } }; n }
-        .Closed => disk_unread(s)
+        .Disk => disk_used(disk)
+        .Node(r, i) => if i > 0u32 { disk.trees[r.to_u64()].bytes[i.to_u64()] } else { let n: u64 = 0; for q in roots_in(disk, r) { n += root_bytes(disk, q.to_u64()) }; n }
+        .Few(_) => { let n: u64 = 0; for x in few_items(disk) { n += x.bytes }; n }
+        .Small(r, i) => { let (bytes, _) = grouped_in(disk.trees[r.to_u64()], i.to_u64()); bytes }
+        .Group(g) => { let n: u64 = 0; for (r, i) in disk.groups[g] { if !has(disk.trees[r.to_u64()], i.to_u64(), IS_GONE) { n += disk.trees[r.to_u64()].bytes[i.to_u64()] } }; n }
+        .Closed => disk_unread(disk)
         .Bin | .Access => 0
     }
 }
 
 /// The parts of a spot that are nodes.
-fn spot_nodes(s: State, spot: DiskSpot) -> Vec<(u32, u32)> {
+fn spot_nodes(disk: Storage, spot: DiskSpot) -> Vec<(u32, u32)> {
     match spot {
         .Node(r, i) => {
             let out: Vec<(u32, u32)> = []
-            let from: Vec<u32> = if i > 0u32 { [r] } else { roots_in(s, r) }
-            for q in from { if s.disk.done[q.to_u64()] { out.push((q, i)) } }
+            let from: Vec<u32> = if i > 0u32 { [r] } else { roots_in(disk, r) }
+            for q in from { if disk.done[q.to_u64()] { out.push((q, i)) } }
             out
         }
-        .Few(_) => { let out: Vec<(u32, u32)> = []; for x in few_items(s) { if x.spot is .Node(_, _) { for n in spot_nodes(s, x.spot) { out.push(n) } } }; out }
-        .Group(g) => if g < s.disk.groups.len() { s.disk.groups[g].clone() } else { [] }
+        .Few(_) => { let out: Vec<(u32, u32)> = []; for x in few_items(disk) { if x.spot is .Node(_, _) { for n in spot_nodes(disk, x.spot) { out.push(n) } } }; out }
+        .Group(g) => if g < disk.groups.len() { disk.groups[g].clone() } else { [] }
         _ => []
     }
 }
 
-fn spot_state(s: State, spot: DiskSpot) -> Ticked { nodes_state(s, spot_nodes(s, spot)) }
+pub fn spot_state(disk: Storage, spot: DiskSpot) -> Ticked { nodes_state(disk, spot_nodes(disk, spot)) }
 
-fn nodes_state(s: State, list: Vec<(u32, u32)>) -> Ticked {
+fn nodes_state(disk: Storage, list: Vec<(u32, u32)>) -> Ticked {
     let (yes, no) = (false, false)
     for (r, i) in list {
-        match tick_state(s.disk.trees[r.to_u64()], i.to_u64()) { .Never => {}, .No => no = true, .Part => return Ticked.Part, .Yes => yes = true }
+        match tick_state(disk.trees[r.to_u64()], i.to_u64()) { .Never => {}, .No => no = true, .Part => return Ticked.Part, .Yes => yes = true }
     }
     if yes && no { Ticked.Part } else if yes { Ticked.Yes } else if no { Ticked.No } else { Ticked.Never }
 }
 
 /// Ticks a spot, or takes its ticks back. False when nothing in it may go.
-fn flip_spot(mut s: State, spot: DiskSpot) -> bool {
-    let state = spot_state(s, spot)
+pub fn flip_spot(mut disk: Storage, spot: DiskSpot) -> bool {
+    let state = spot_state(disk, spot)
     if state == Ticked.Never { return false }
-    let had = safe_ticked(s)
-    for (r, i) in spot_nodes(s, spot) { if state == Ticked.Yes { untick_node(mut s.disk.trees[r.to_u64()], i.to_u64()) } else { tick_node(mut s.disk.trees[r.to_u64()], i.to_u64()) } }
-    count_ticked(mut s)
-    let left = safe_ticked(s)
+    let had = safe_ticked(disk)
+    for (r, i) in spot_nodes(disk, spot) { if state == Ticked.Yes { untick_node(mut disk.trees[r.to_u64()], i.to_u64()) } else { tick_node(mut disk.trees[r.to_u64()], i.to_u64()) } }
+    count_ticked(mut disk)
+    let left = safe_ticked(disk)
     for g in 0..DISK_GROUPS.len() {
-        if state == Ticked.Yes && had[g] != Ticked.No && left[g] == Ticked.No { s.disk.spares = s.disk.spares | 1 << g }
-        if state != Ticked.Yes && left[g] == Ticked.Yes { s.disk.spares = s.disk.spares & ~(1 << g) }
+        if state == Ticked.Yes && had[g] != Ticked.No && left[g] == Ticked.No { disk.spares = disk.spares | 1 << g }
+        if state != Ticked.Yes && left[g] == Ticked.Yes { disk.spares = disk.spares & ~(1 << g) }
     }
     true
 }
 
 /// How each safe group stands. The others are never ticked by a scan.
-fn safe_ticked(s: State) -> Vec<Ticked> {
+fn safe_ticked(disk: Storage) -> Vec<Ticked> {
     let out: Vec<Ticked> = []
-    for g in 0..DISK_GROUPS.len() { out.push(if DISK_GROUPS[g].safe && g < s.disk.groups.len() { spot_state(s, .Group(g)) } else { Ticked.Never }) }
+    for g in 0..DISK_GROUPS.len() { out.push(if DISK_GROUPS[g].safe && g < disk.groups.len() { spot_state(disk, .Group(g)) } else { Ticked.Never }) }
     out
 }
 
 /// What the user took the tick from in the safe groups that kept theirs. What an app has open lost it for another reason.
-fn spared_paths(s: State) -> Vec<str> {
+fn spared_paths(disk: Storage) -> Vec<str> {
     let out: Vec<str> = []
     // Of a place that is not measured again yet, the last scan still counts.
-    for p in s.disk.spared {
+    for p in disk.spared {
         let seen = false
-        for r in 0..s.disk.trees.len() { if s.disk.done[r] && at_path(s.disk.trees[r], p) is .Some(_) { seen = true } }
+        for r in 0..disk.trees.len() { if disk.done[r] && at_path(disk.trees[r], p) is .Some(_) { seen = true } }
         if !seen { out.push(p.clone()) }
     }
-    for g in 0..s.disk.groups.len() {
-        if !DISK_GROUPS[g].safe || s.disk.spares >> g & 1 != 0 { continue }
-        for (r, i) in s.disk.groups[g] {
-            let t = s.disk.trees[r.to_u64()]
+    for g in 0..disk.groups.len() {
+        if !DISK_GROUPS[g].safe || disk.spares >> g & 1 != 0 { continue }
+        for (r, i) in disk.groups[g] {
+            let t = disk.trees[r.to_u64()]
             let k = i.to_u64()
             while k < t.end[i.to_u64()].to_u64() {
                 if has(t, k, IS_LOCKED | IS_BUSY | IS_CLOSED | IS_GONE | IS_TICKED) { k = t.end[k].to_u64(); continue }
@@ -285,20 +345,20 @@ fn spared_paths(s: State) -> Vec<str> {
     out
 }
 
-fn count_ticked(mut s: State) {
+fn count_ticked(mut disk: Storage) {
     let (n, bytes): (u64, u64) = (0, 0)
-    s.disk.marks = []
-    for r in 0..s.disk.trees.len() { for i in ticked_nodes(s.disk.trees[r]) { s.disk.marks.push((r << 32 | i.to_u64(), bytes)); n += 1; bytes += s.disk.trees[r].bytes[i.to_u64()] } }
-    s.disk.ticked = (n, bytes)
-    mark_tiles(mut s)
+    disk.marks = []
+    for r in 0..disk.trees.len() { for i in ticked_nodes(disk.trees[r]) { disk.marks.push((r << 32 | i.to_u64(), bytes)); n += 1; bytes += disk.trees[r].bytes[i.to_u64()] } }
+    disk.ticked = (n, bytes)
+    mark_tiles(mut disk)
 }
 
-fn untick_all(mut s: State) {
-    for r in 0..s.disk.trees.len() { untick_node(mut s.disk.trees[r], 0) }
-    for g in 0..DISK_GROUPS.len() { if DISK_GROUPS[g].safe { s.disk.spares = s.disk.spares | 1 << g } }
-    count_ticked(mut s)
-    s.disk.chosen = false
-    s.disk.picks = []
+pub fn untick_all(mut disk: Storage) {
+    for r in 0..disk.trees.len() { untick_node(mut disk.trees[r], 0) }
+    for g in 0..DISK_GROUPS.len() { if DISK_GROUPS[g].safe { disk.spares = disk.spares | 1 << g } }
+    count_ticked(mut disk)
+    disk.chosen = false
+    disk.picks = []
 }
 
 /// The group of what node `i` is, by its place in `DISK_GROUPS`. What is old in Downloads can be in a second one.
@@ -319,68 +379,68 @@ fn group_of(t: DiskTree, i: u64, place: DiskPlace) -> Option<u64> {
 }
 
 /// Puts what is in root `r` into the groups, in one walk, as a full disk has many nodes. What is below a node of a group is not in it again.
-fn group_root(mut s: State, r: u64) {
-    for g in 0..s.disk.groups.len() { s.disk.groups[g].retain(|x| x.0.to_u64() != r) }
-    let (place, today) = (s.disk.roots[r].place, s.disk.today)
+pub fn group_root(mut disk: Storage, r: u64) {
+    for g in 0..disk.groups.len() { disk.groups[g].retain(|x| x.0.to_u64() != r) }
+    let (place, today) = (disk.roots[r].place, disk.today)
     let past: Vec<u64> = []
     for _ in DISK_GROUPS { past.push(0) }
     let i: u64 = 1
-    while i < nodes(s.disk.trees[r]) {
-        let t = s.disk.trees[r]
+    while i < nodes(disk.trees[r]) {
+        let t = disk.trees[r]
         let end = t.end[i].to_u64()
         if has(t, i, IS_GONE | IS_LOCKED) { i = end; continue }
         if !has(t, i, IS_CLOSED) {
             let own = group_of(t, i, place)
-            let old = place == DiskPlace.Downloads && t.up[i] == 0u32 && t.kind[i] != DiskKind.Installer && t.day[i] + OLD_DAYS < today && (!has(t, i, IS_HELD) || comes_back(t.kind[i]))
-            if own is .Some(g) && i >= past[g] { s.disk.groups[g].push((r.to_u32(), i.to_u32())); past[g] = end }
-            if old { s.disk.groups[6].push((r.to_u32(), i.to_u32())) }
+            let old = place == DiskPlace.Downloads && t.up[i] == 0u32 && t.kind[i] != DiskKind.Installer && t.day[i] > 0u16 && t.day[i] + OLD_DAYS < today && (!has(t, i, IS_HELD) || comes_back(t.kind[i]))
+            if own is .Some(g) && i >= past[g] { disk.groups[g].push((r.to_u32(), i.to_u32())); past[g] = end }
+            if old { disk.groups[6].push((r.to_u32(), i.to_u32())) }
         }
         i += 1
     }
 }
 
 /// The paths in the safe groups of root `r`, for the look at which apps are open.
-fn safe_paths(s: State, r: u64) -> Vec<str> {
+fn safe_paths(disk: Storage, r: u64) -> Vec<str> {
     let out: Vec<str> = []
-    for g in 0..DISK_GROUPS.len() { if DISK_GROUPS[g].safe { for (k, i) in s.disk.groups[g] { if k.to_u64() == r { out.push(node_path(s.disk.trees[r], i.to_u64())) } } } }
+    for g in 0..DISK_GROUPS.len() { if DISK_GROUPS[g].safe { for (k, i) in disk.groups[g] { if k.to_u64() == r { out.push(node_path(disk.trees[r], i.to_u64())) } } } }
     out
 }
 
 // --- what is on screen ---
 
-fn is_sieving(v: DiskSieve) -> bool { v.kinds.len() > 0 || v.size > 0 || v.age > 0 || v.roots.len() > 0 }
+pub fn is_sieving(v: DiskSieve) -> bool { v.kinds.len() > 0 || v.size > 0 || v.age > 0 || v.roots.len() > 0 }
 
-fn disk_sifts(s: State) -> bool { is_sieving(s.disk.sieve) || shows_disk(s) && s.query.trim().len() > 0 }
+pub fn disk_sifts(disk: Storage, lent: Lent) -> bool { is_sieving(disk.sieve) || shows(lent) && lent.query.trim().len() > 0 }
 
 /// The first screen with nothing typed: a map, and a list of its own under it.
-fn at_disk(s: State) -> bool { s.disk.spot == DiskSpot.Disk && !disk_sifts(s) }
+pub fn at_disk(disk: Storage, lent: Lent) -> bool { disk.spot == DiskSpot.Disk && !disk_sifts(disk, lent) }
 
 fn by_size(mut list: Vec<DiskItem>) { list.sort_by { a, b => if a.bytes > b.bytes { .Less } else if a.bytes < b.bytes { .Greater } else { .Equal } } }
 
 /// The list under the map of the first screen.
-fn first_rows(s: State) -> Vec<DiskItem> {
+fn first_rows(disk: Storage, lent: Lent) -> Vec<DiskItem> {
     let out: Vec<DiskItem> = []
     for g in 0..DISK_GROUPS.len() {
-        let bytes = if s.disk.groups.len() > g { spot_bytes(s, .Group(g)) } else { 0 }
-        if bytes > 0 { out.push(DiskItem { spot: .Group(g), bytes, id: spot_id(s, .Group(g)) }) }
+        let bytes = if disk.groups.len() > g { spot_bytes(disk, .Group(g)) } else { 0 }
+        if bytes > 0 { out.push(DiskItem { spot: .Group(g), bytes, id: spot_id(disk, .Group(g)) }) }
     }
-    if s.disk.scanning {
-        let left = first_items(s)
+    if disk.scanning {
+        let left = first_items(disk)
         by_size(mut left)
-        left.retain(|x| !spot_ready(s, x.spot) && !(x.spot is .Small(_, _)))
+        left.retain(|x| !spot_ready(disk, lent, x.spot) && !(x.spot is .Small(_, _)))
         left.truncate(DISK_LEFT)
         for x in left { out.push(x) }
         return out
     }
-    if !s.disk.full && s.disk.scanned { out.push(DiskItem { spot: .Access, id: spot_id(s, .Access) }) }
-    if s.disk.scanned { out.push(DiskItem { spot: .Bin, id: spot_id(s, .Bin) }) }
+    if !disk.full && disk.scanned { out.push(DiskItem { spot: .Access, id: spot_id(disk, .Access) }) }
+    if disk.scanned { out.push(DiskItem { spot: .Bin, id: spot_id(disk, .Bin) }) }
     out
 }
 
-fn row_head(s: State, spot: DiskSpot) -> str {
-    if !at_disk(s) { return "" }
+fn row_head(disk: Storage, lent: Lent, spot: DiskSpot) -> str {
+    if !at_disk(disk, lent) { return "" }
     match spot {
-        .Group(g) => if s.disk.scanning { "ready to choose" } else if DISK_GROUPS[g].safe { "safe, apps make it again" } else { "look first, this may be yours" }
+        .Group(g) => if disk.scanning { "ready to choose" } else if DISK_GROUPS[g].safe { "safe, apps make it again" } else { "look first, this may be yours" }
         .Node(_, _) => "still counting"
         .Access => "look first, this may be yours"
         _ => "last step"
@@ -388,11 +448,11 @@ fn row_head(s: State, spot: DiskSpot) -> str {
 }
 
 /// What a search looks at: each file, and each thing that goes as a whole.
-fn disk_pool(s: State, spot: DiskSpot) -> Vec<(u32, u32)> {
+fn disk_pool(disk: Storage, spot: DiskSpot) -> Vec<(u32, u32)> {
     let out: Vec<(u32, u32)> = []
-    let from: Vec<(u32, u32)> = if spot == DiskSpot.Disk { let all: Vec<(u32, u32)> = []; for r in 0..s.disk.roots.len() { if s.disk.done[r] && s.disk.roots[r].place != DiskPlace.Apps { all.push((r.to_u32(), 0u32)) } }; all } else { spot_nodes(s, spot) }
+    let from: Vec<(u32, u32)> = if spot == DiskSpot.Disk { let all: Vec<(u32, u32)> = []; for r in 0..disk.roots.len() { if disk.done[r] && disk.roots[r].place != DiskPlace.Apps { all.push((r.to_u32(), 0u32)) } }; all } else { spot_nodes(disk, spot) }
     for (r, top) in from {
-        let t = s.disk.trees[r.to_u64()]
+        let t = disk.trees[r.to_u64()]
         let i = top.to_u64()
         let end = t.end[i].to_u64()
         out.reserve(end - i)
@@ -412,10 +472,10 @@ fn kind_box(kind: DiskKind) -> u64 {
 }
 
 /// Whether the name of node `i` has `letters` in it, which are plain. Only a name with accents is turned into plain letters first.
-fn node_has(t: DiskTree, i: u64, letters: [u8]) -> bool {
+pub fn node_has(t: DiskTree, i: u64, letters: [u8]) -> bool {
     let name = t.names.view_range(t.at[i].to_u64(), t.at[i + 1].to_u64())
     if std.bytes.find(name, 0, name.len, letters) < name.len { return true }
-    if !std.bytes.is_ascii(name) { return std.text.contains(plain(std.text.from_utf8_lossy(name)), std.text.from_utf8_lossy(letters)) }
+    if !std.bytes.is_ascii(name) { return std.text.contains(lx1.plain(std.text.from_utf8_lossy(name)), std.text.from_utf8_lossy(letters)) }
     // Only a capital can still hide it.
     let low = letters[0]
     let high = if low >= 97u8 && low <= 122u8 { low - 32u8 } else { low }
@@ -424,7 +484,7 @@ fn node_has(t: DiskTree, i: u64, letters: [u8]) -> bool {
         from = std.num.min<u64>(std.bytes.find_byte(name, from, name.len, low), std.bytes.find_byte(name, from, name.len, high))
         if from + letters.len > name.len { return false }
         let k: u64 = 1
-        while k < letters.len && lower(name[from + k]) == letters[k] { k += 1 }
+        while k < letters.len && lx1.lower(name[from + k]) == letters[k] { k += 1 }
         if k == letters.len { return true }
         from += 1
     }
@@ -433,34 +493,34 @@ fn node_has(t: DiskTree, i: u64, letters: [u8]) -> bool {
 
 /// What passes the filters and has `letters` in its name or its folder's, the largest first, and what each filter would leave.
 /// One walk for both, as a full disk has many nodes: what fails one filter counts only in that one.
-fn sift_disk(s: State, letters: [u8]) -> (Vec<DiskItem>, Vec<DiskBox>) {
-    let v = s.disk.sieve
-    let today = s.disk.today
+fn sift_disk(disk: Storage, lent: Lent, letters: [u8]) -> (Vec<DiskItem>, Vec<DiskBox>) {
+    let v = disk.sieve
+    let today = disk.today
     let big = [DISK_SIZES[0].1, DISK_SIZES[1].1, DISK_SIZES[2].1]
     let old = [DISK_AGES[0].1, DISK_AGES[1].1, DISK_AGES[2].1]
     let kind_on: Vec<bool> = []
     for n in 0..DISK_KINDS.len() { kind_on.push(v.kinds.len() == 0 || v.kinds.contains(n)) }
     let (kinds, sizes, ages, roots): (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) = ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [])
-    for _ in 0..s.disk.roots.len() { roots.push(0) }
+    for _ in 0..disk.roots.len() { roots.push(0) }
     let found: Vec<DiskItem> = []
     let least: u64 = 0
     // Files of one folder come together, so its name is read once for all of them.
     let (dir, dir_has): ((u32, u32), bool) = ((NO_NODE, NO_NODE), false)
-    for (r, i) in disk_pool(s, s.disk.spot) {
-        let t = s.disk.trees[r.to_u64()]
+    for (r, i) in disk_pool(disk, disk.spot) {
+        let t = disk.trees[r.to_u64()]
         let k = i.to_u64()
         let (bytes, day, n) = (t.bytes[k], t.day[k], kind_box(t.kind[k]))
         let by_kind = kind_on[n]
         // How many of the sizes, and of the ages, it is over. Both lists go up.
         let over = if bytes < big[0] { 0u64 } else if bytes < big[1] { 1 } else if bytes < big[2] { 2 } else { 3 }
-        let past = if day + old[0] > today { 0u64 } else if day + old[1] > today { 1 } else if day + old[2] > today { 2 } else { 3 }
+        let past = if day == 0u16 || day + old[0] > today { 0u64 } else if day + old[1] > today { 1 } else if day + old[2] > today { 2 } else { 3 }
         let by_size = over >= v.size
         let by_age = past >= v.age
         let by_root = v.roots.len() == 0 || v.roots.contains(r)
         let fails = if by_kind && by_size && by_age && by_root { 0u64 } else { (if by_kind { 0u64 } else { 1 }) + (if by_size { 0u64 } else { 1 }) + (if by_age { 0u64 } else { 1 }) + (if by_root { 0u64 } else { 1 }) }
-        if fails > 1 || fails == 1 && !s.disk.filtering { continue }
+        if fails > 1 || fails == 1 && !disk.filtering { continue }
         // Nothing is counted now, and it is too small for the rows that are shown.
-        if !s.disk.filtering && bytes < least { continue }
+        if !disk.filtering && bytes < least { continue }
         if letters.len > 0 {
             if (r, t.up[k]) != dir { dir = (r, t.up[k]); dir_has = node_has(t, t.up[k].to_u64(), letters) }
             if !dir_has && !node_has(t, k, letters) { continue }
@@ -475,287 +535,294 @@ fn sift_disk(s: State, letters: [u8]) -> (Vec<DiskItem>, Vec<DiskBox>) {
         if found.len() == DISK_ROWS * 8 { cut_rows(mut found); least = found[found.len() - 1].bytes }
     }
     cut_rows(mut found)
-    for k in 0..found.len() { found[k].id = spot_id(s, found[k].spot) }
+    for k in 0..found.len() { found[k].id = spot_id(disk, found[k].spot) }
     let out: Vec<DiskBox> = []
-    if !s.disk.filtering { return (found, out) }
+    if !disk.filtering { return (found, out) }
     for n in [2u64, 1] { sizes[n] = sizes[n] + sizes[n + 1]; ages[n] = ages[n] + ages[n + 1] }
     for n in 0..DISK_KINDS.len() { if kinds[n] > 0 || v.kinds.contains(n) { out.push(DiskBox { tick: .Kind(n), head: "kind", name: DISK_KINDS[n].clone(), on: v.kinds.contains(n), count: kinds[n] }) } }
     for n in 0..DISK_SIZES.len() { out.push(DiskBox { tick: .Size(n + 1), head: "size", name: DISK_SIZES[n].0.clone(), on: v.size == n + 1, count: sizes[n + 1] }) }
     for n in 0..DISK_AGES.len() { out.push(DiskBox { tick: .Age(n + 1), head: "not changed for", name: DISK_AGES[n].0.clone(), on: v.age == n + 1, count: ages[n + 1] }) }
-    for r in 0..roots.len() { if roots[r] > 0 || v.roots.contains(r.to_u32()) { out.push(DiskBox { tick: .Root(r.to_u32()), head: "where", name: root_name(s, r), on: v.roots.contains(r.to_u32()), count: roots[r] }) } }
+    for r in 0..roots.len() { if roots[r] > 0 || v.roots.contains(r.to_u32()) { out.push(DiskBox { tick: .Root(r.to_u32()), head: "where", name: root_name(disk, lent, r), on: v.roots.contains(r.to_u32()), count: roots[r] }) } }
     if is_sieving(v) { out.push(DiskBox { tick: .Clear, head: "filters", name: "clear all" }) }
     (found, out)
 }
 
 fn cut_rows(mut list: Vec<DiskItem>) { by_size(mut list); list.truncate(DISK_ROWS) }
 
-fn root_name(s: State, r: u64) -> str {
-    let root = s.disk.roots[r]
-    if root.dots { "~, hidden folders" } else if root.loose { "~, loose files" } else { spot_name(root.path, s.home) }
+fn root_name(disk: Storage, lent: Lent, r: u64) -> str {
+    let root = disk.roots[r]
+    if root.dots { "~, hidden folders" } else if root.loose { "~, loose files" } else { lx1.spot_name(root.path, lent.home) }
 }
 
 /// Works out what is on screen after anything changed. The selection stays on what it was on when that is still there.
-fn fill_disk(mut s: State) {
-    let was = disk_chosen(s)
-    let letters = plain(s.query.trim())
+pub fn fill_disk(mut disk: Storage, mut lent: Lent) {
+    let was = disk_chosen(disk, lent)
+    let letters = lx1.plain(lent.query.trim())
     let bytes: [u8] = std.bytes.of_str(letters)
-    if disk_sifts(s) || s.disk.filtering {
-        let (found, boxes) = sift_disk(s, bytes)
-        s.disk.boxes = move boxes
-        if s.disk.box >= s.disk.boxes.len() { s.disk.box = 0 }
-        if disk_sifts(s) { s.disk.tiles = found.clone(); s.disk.rows = move found }
+    if disk_sifts(disk, lent) || disk.filtering {
+        let (found, boxes) = sift_disk(disk, lent, bytes)
+        disk.boxes = move boxes
+        if disk.box >= disk.boxes.len() { disk.box = 0 }
+        if disk_sifts(disk, lent) { disk.tiles = found.clone(); disk.rows = move found }
     }
-    if !disk_sifts(s) {
+    if !disk_sifts(disk, lent) {
         // While the disk is read, the map waits for its next moment, see `beat_disk`.
-        if at_disk(s) && s.disk.scanning { if s.disk.tiles.len() == 0 { arrange_live(mut s) } else { s.disk.stale = true } } else { arrange_still(mut s) }
-        s.disk.rows = if at_disk(s) { first_rows(s) } else { s.disk.tiles.clone() }
-    } else { mark_tiles(mut s) }
-    keep_chosen(mut s, was)
-    if shows_disk(s) { count_to(mut s, disk_count(s) ?? 0, true) }
+        if at_disk(disk, lent) && disk.scanning { if disk.tiles.len() == 0 { arrange_live(mut disk, lent) } else { disk.stale = true } } else { arrange_still(mut disk) }
+        disk.rows = if at_disk(disk, lent) { first_rows(disk, lent) } else { disk.tiles.clone() }
+    } else { mark_tiles(mut disk) }
+    keep_chosen(mut disk, lent, was)
+    if shows(lent) { lent.count = .Some(disk_count(disk) ?? 0) }
 }
 
 /// The keys stay on what they were on, wherever its tile goes, or on the tile that it shares now.
-fn keep_chosen(mut s: State, was: Option<DiskItem>) {
-    let all = if s.disk.list && at_disk(s) { s.disk.rows } else { s.disk.tiles }
+fn keep_chosen(mut disk: Storage, lent: Lent, was: Option<DiskItem>) {
+    let all = if disk.list && at_disk(disk, lent) { disk.rows } else { disk.tiles }
     // The one that has the map before anything is counted was not chosen.
     if was is .Some(x) && x.bytes > 0 {
-        if all.find_index(|y| y.id == x.id) is .Some(i) { s.disk.sel = i } else if !s.disk.list && at_disk(s) && x.spot is .Node(_, _) && !spot_gone(s, x.spot) { s.disk.sel = all.find_index(|y| y.spot is .Few(_)) ?? s.disk.sel }
+        if all.find_index(|y| y.id == x.id) is .Some(i) { disk.sel = i } else if !disk.list && at_disk(disk, lent) && x.spot is .Node(_, _) && !spot_gone(disk, x.spot) { disk.sel = all.find_index(|y| y.spot is .Few(_)) ?? disk.sel }
     }
-    s.disk.sel = std.num.min<u64>(s.disk.sel, std.num.max<u64>(all.len(), 1) - 1)
+    disk.sel = std.num.min<u64>(disk.sel, std.num.max<u64>(all.len(), 1) - 1)
 }
 
 /// What the keys are on.
-fn disk_chosen(s: State) -> Option<DiskItem> {
-    let all = if s.disk.list && at_disk(s) { s.disk.rows } else { s.disk.tiles }
-    if s.disk.sel < all.len() { .Some(all[s.disk.sel]) } else { .None }
+pub fn disk_chosen(disk: Storage, lent: Lent) -> Option<DiskItem> {
+    let all = if disk.list && at_disk(disk, lent) { disk.rows } else { disk.tiles }
+    if disk.sel < all.len() { .Some(all[disk.sel]) } else { .None }
 }
 
-fn spot_title(s: State, spot: DiskSpot) -> str {
+pub fn spot_title(disk: Storage, lent: Lent, spot: DiskSpot) -> str {
     match spot {
         .Disk => "disk"
         .Few(n) => disk_n(n.to_u64(), "small item")
         .Node(r, i) => {
-            let t = s.disk.trees[r.to_u64()]
-            if i == 0u32 { return if t.at.len() < 2 || !in_home(s, node_name(t, 0)) && node_name(t, 0) != "/Applications" { root_name(s, r.to_u64()) } else { file_name(node_name(t, 0)) } }
-            if is_system(s, r, i) { return "System files" }
+            let t = disk.trees[r.to_u64()]
+            if i == 0u32 { return if t.at.len() < 2 || !in_home(lent, node_name(t, 0)) && node_name(t, 0) != "/Applications" { root_name(disk, lent, r.to_u64()) } else { lx1.files.file_name(node_name(t, 0)) } }
+            if is_system(disk, r, i) { return "System files" }
             let name = node_name(t, i.to_u64())
             // `node_modules` says nothing without its project.
-            if (t.kind[i.to_u64()] == DiskKind.Build || t.kind[i.to_u64()] == DiskKind.Dist) && !comes_back(t.kind[t.up[i.to_u64()].to_u64()]) && t.up[i.to_u64()] != 0u32 && (disk_sifts(s) || s.disk.spot is .Group(_)) { "${node_name(t, t.up[i.to_u64()].to_u64())}/$name" } else { name }
+            if (t.kind[i.to_u64()] == DiskKind.Build || t.kind[i.to_u64()] == DiskKind.Dist) && !comes_back(t.kind[t.up[i.to_u64()].to_u64()]) && t.up[i.to_u64()] != 0u32 && (disk_sifts(disk, lent) || disk.spot is .Group(_)) { "${node_name(t, t.up[i.to_u64()].to_u64())}/$name" } else { name }
         }
-        .Small(r, i) => { let (_, n) = grouped_in(s.disk.trees[r.to_u64()], i.to_u64()); disk_n(n, "small file") }
+        .Small(r, i) => { let (_, n) = grouped_in(disk.trees[r.to_u64()], i.to_u64()); disk_n(n, "small file") }
         .Group(g) => DISK_GROUPS[g].name.clone()
-        .Closed => if s.disk.scanning { "not read yet" } else { "not read" }
+        .Closed => if disk.scanning { "not read yet" } else { "not read" }
         .Bin => "Trash"
         .Access => "mail, backups and more"
     }
 }
 
-fn in_home(s: State, path: str) -> bool { path.starts_with("${s.home}/") }
+fn in_home(lent: Lent, path: str) -> bool { path.starts_with("${lent.home}/") }
 
 /// The part of macOS that lies on the disk of home.
-fn is_system(s: State, r: u32, i: u32) -> bool { let t = s.disk.trees[r.to_u64()]; s.disk.roots[r.to_u64()].path == DATA_DISK && t.up[i.to_u64()] == 0u32 && node_name(t, i.to_u64()) == "System" }
+fn is_system(disk: Storage, r: u32, i: u32) -> bool { let t = disk.trees[r.to_u64()]; disk.roots[r.to_u64()].path == DATA_DISK && t.up[i.to_u64()] == 0u32 && node_name(t, i.to_u64()) == "System" }
 
 /// Where a spot is, as Finder says it.
-fn spot_path(s: State, r: u32, i: u32) -> str {
-    let path = node_path(s.disk.trees[r.to_u64()], i.to_u64())
-    if path.starts_with("$DATA_DISK/") { path[DATA_DISK.len()..path.len()].clone() } else { spot_name(path, s.home) }
+pub fn spot_path(disk: Storage, lent: Lent, r: u32, i: u32) -> str {
+    let path = node_path(disk.trees[r.to_u64()], i.to_u64())
+    if path.starts_with("$DATA_DISK/") { path[DATA_DISK.len()..path.len()].clone() } else { lx1.spot_name(path, lent.home) }
 }
 
-/// Whether a title is a word of Muỗi, which is drawn with a capital, or a name from the disk, which stays as it is.
+/// Whether a title is a word of LX1, which is drawn with a capital, or a name from the disk, which stays as it is.
 fn is_own_word(spot: DiskSpot) -> bool { !(spot is .Node(_, _)) }
 
+/// Nothing for a day that is not known.
 fn ago(day: u16, today: u16) -> str {
+    if day == 0u16 { return "" }
     let d = if today > day { (today - day).to_u64() } else { 0 }
     if d == 0 { "today" } else if d < 31 { "${disk_n(d, "day")} ago" } else if d < 365 { "${disk_n(d / 30, "month")} ago" } else { "${disk_n(d / 365, "year")} ago" }
 }
 
 /// Why something cannot be ticked, or nothing.
-fn why_held(s: State, r: u32, i: u32) -> str {
-    let t = s.disk.trees[r.to_u64()]
-    let root = s.disk.roots[r.to_u64()]
+fn why_held(disk: Storage, lent: Lent, r: u32, i: u32) -> str {
+    let t = disk.trees[r.to_u64()]
+    let root = disk.roots[r.to_u64()]
     let .Some(k) = marked_above(t, i.to_u64(), IS_LOCKED | IS_CLOSED | IS_BUSY) else { return if tick_state(t, i.to_u64()) == Ticked.Never { "something in it has to stay" } else { "" } }
     let name = node_name(t, k)
     if has(t, k, IS_BUSY) {
         let path = node_path(t, k)
-        for (p, app) in s.disk.busy { if p == path { return "$app is open and uses it. Quit $app first" } }
+        for (p, app) in disk.busy { if p == path { return "$app is open and uses it. Quit $app first" } }
         return "an app uses it now"
     }
-    if has(t, k, IS_CLOSED) { return if t.unread.access > 0 && !s.disk.full && t.unread.access == t.unread.all() || LIBRARIES.any(|l| name.ends_with(l)) && !s.disk.full { "Muỗi needs Full Disk Access to read it" } else { "macOS did not let Muỗi read it" } }
-    if HISTORIES.contains(name) { return "the history of your project. Muỗi leaves it alone" }
+    if has(t, k, IS_CLOSED) { return if t.unread.access > 0 && !disk.full && t.unread.access == t.unread.all() || LIBRARIES.any(|l| name.ends_with(l)) && !disk.full { "LX1 needs Full Disk Access to read it" } else { "macOS did not let LX1 read it" } }
+    if HISTORIES.contains(name) { return "the history of your project. LX1 leaves it alone" }
     if LIBRARIES.any(|l| name.ends_with(l)) || root.rule == DiskRule.Own && t.kind[k] == DiskKind.Film { return "an app keeps this library. Delete items in that app" }
     match root.place {
         .Apps => "an app and its files go together. Use Uninstall Application"
-        .Kept => if root.path.ends_with("/.Trash") { "empty the Trash to free this space" } else if !root.path.starts_with("${s.home}/") { if root.path == "/Users" { "it belongs to somebody else on this Mac. Muỗi only shows it" } else { "macOS and your apps share this folder. Muỗi only shows it" } } else if std.text.contains(node_path(t, i.to_u64()), "/MobileSync/Backup") { "delete a backup in Finder, where it has the name of its iPhone" } else { "its app looks after this. Delete items in that app" }
-        _ => if PNPM_STORES.any(|p| root.path.ends_with(p)) { "your projects share these files. Moving them frees nothing" } else { "a tool keeps this. Muỗi only shows it" }
+        .Kept => if root.path.ends_with("/.Trash") { "empty the Trash to free this space" } else if !root.path.starts_with("${lent.home}/") { if root.path == "/Users" { "it belongs to somebody else on this Mac. LX1 only shows it" } else { "macOS and your apps share this folder. LX1 only shows it" } } else if std.text.contains(node_path(t, i.to_u64()), "/MobileSync/Backup") { "delete a backup in Finder, where it has the name of its iPhone" } else { "its app looks after this. Delete items in that app" }
+        _ => if PNPM_STORES.any(|p| root.path.ends_with(p)) { "your projects share these files. Moving them frees nothing" } else { "a tool keeps this. LX1 only shows it" }
     }
 }
 
 /// What a row or the line under the map says about a spot.
-fn spot_about(s: State, spot: DiskSpot) -> str {
-    if !spot_ready(s, spot) { return if spot == DiskSpot.Closed { "Muỗi is still counting" } else { "so far" } }
+pub fn spot_about(disk: Storage, lent: Lent, spot: DiskSpot) -> str {
+    if !spot_ready(disk, lent, spot) { return if spot == DiskSpot.Closed { "LX1 is still counting" } else { "so far" } }
     match spot {
         .Disk => ""
         .Few(_) => "each too small for a tile of its own"
         .Node(r, i) => {
             // A folder that holds something to tick is not held, whatever else is in it.
-            let held = if spot_state(s, spot) == Ticked.Never { why_held(s, r, i) } else { "" }
+            let held = if spot_state(disk, spot) == Ticked.Never { why_held(disk, lent, r, i) } else { "" }
             if held.len() > 0 { return held }
-            let t = s.disk.trees[r.to_u64()]
+            let t = disk.trees[r.to_u64()]
             match t.kind[i.to_u64()] {
                 .Build => if node_name(t, i.to_u64()) == "node_modules" { "made again by npm install" } else { "the next build makes it again" }
                 .Dist => "check that your project can build it again"
                 .Package => "downloaded again when a project needs it"
-                _ => "changed ${ago(t.day[i.to_u64()], s.disk.today)}"
+                _ => { let when = ago(t.day[i.to_u64()], disk.today); if when.len() == 0 { "" } else { "changed $when" } }
             }
         }
-        .Small(_, _) => "each under ${disk_text(disk_floor(s))}, grouped to save memory"
+        .Small(_, _) => "each under ${disk_text(disk_floor(disk))}, grouped to save memory"
         .Group(g) => DISK_GROUPS[g].why.clone()
-        .Closed => "macOS, and what Muỗi may not look at"
+        .Closed => "macOS, and what LX1 may not look at"
         .Bin => "space is free only when it is empty"
         .Access => "needs Full Disk Access to look"
     }
 }
 
-fn disk_floor(s: State) -> u64 {
+fn disk_floor(disk: Storage) -> u64 {
     let n = DISK_FLOOR
-    for t in s.disk.trees { n = std.num.max<u64>(n, t.floor) }
+    for t in disk.trees { n = std.num.max<u64>(n, t.floor) }
     n
 }
 
 // --- what came from the scan ---
 
-fn ask_scan(mut s: State) {
-    s.disk.asks.push(.Stop)
-    s.disk.serial += 1
-    s.disk.asks.push(.Scan { serial: s.disk.serial, home: s.home.clone() })
-    let (serial, full, today, total, free) = (s.disk.serial, s.disk.full, s.disk.today, s.disk.total, s.disk.free)
-    let (spares, spared) = (s.disk.spares, spared_paths(s))
-    s.disk = Storage { serial, full, today, total, free, asks: s.disk.asks.clone(), asked: s.disk.asked, scanning: true, run: s.disk.run.clone(), spares, spared }
-    fill_disk(mut s)
+pub fn ask_scan(mut disk: Storage, mut lent: Lent) {
+    disk.asks.push(.Stop)
+    disk.serial += 1
+    disk.asks.push(.Scan { serial: disk.serial, home: lent.home.clone() })
+    let (serial, full, today, total, free) = (disk.serial, disk.full, disk.today, disk.total, disk.free)
+    let (spares, spared) = (disk.spares, spared_paths(disk))
+    disk = Storage { serial, full, today, total, free, asks: disk.asks.clone(), asked: disk.asked, scanning: true, run: disk.run.clone(), spares, spared_bytes: letters_in(spared), spared }
+    fill_disk(mut disk, mut lent)
 }
 
 /// The folders the scan will go through, in its order.
-fn begin_scan(mut s: State, roots: Vec<DiskRoot>, now: u64) {
-    s.disk.roots = roots.clone()
-    s.disk.holders = root_holders(roots, s.home)
-    s.disk.trees = []
-    s.disk.done = []
-    s.disk.shut = []
-    for r in roots { s.disk.trees.push(new_disk_tree(r.path, 0u16, DISK_FLOOR)); s.disk.done.push(false); s.disk.shut.push(false) }
-    s.disk.began = now
-    s.disk.groups = []
-    for _ in DISK_GROUPS { s.disk.groups.push([]) }
-    fill_disk(mut s)
+pub fn begin_scan(mut disk: Storage, mut lent: Lent, roots: Vec<DiskRoot>, now: u64) {
+    disk.roots = roots.clone()
+    disk.holders = root_holders(roots, lent.home)
+    disk.trees = []
+    disk.done = []
+    disk.shut = []
+    for r in roots { disk.trees.push(new_disk_tree(r.path, 0u16, DISK_FLOOR)); disk.done.push(false); disk.shut.push(false) }
+    disk.began = now
+    disk.groups = []
+    for _ in DISK_GROUPS { disk.groups.push([]) }
+    fill_disk(mut disk, mut lent)
 }
 
 /// Takes in what the scan says. False when it is about a scan before this one.
-fn take_disk(mut s: State, move news: DiskNews, now: u64) -> bool {
+pub fn take_disk(mut disk: Storage, mut lent: Lent, move news: DiskNews, now: u64) -> bool {
     match move news {
+        .Failed { serial, fault } => {
+            if serial != disk.serial { return false }
+            lent.fault = .Some(fault)
+            return true
+        }
         .Space { total, free, today, full } => {
-            if full && !s.disk.full && s.disk.scanned && shows_disk(s) { s.note = "Muỗi can read all of the disk now. ⌘R scans again" }
-            s.disk.full = full
-            s.disk.total = total
-            s.disk.free = free
-            s.disk.today = today
-            if s.disk.run.emptied && s.disk.run.freed == 0 { s.disk.run.freed = free - std.num.min<u64>(free, s.disk.run.before) }
+            if full && !disk.full && disk.scanned && shows(lent) { lent.note = "LX1 can read all of the disk now. ⌘R scans again" }
+            disk.full = full
+            disk.total = total
+            disk.free = free
+            disk.today = today
+            if disk.run.emptied && disk.run.freed == 0 { disk.run.freed = free - std.num.min<u64>(free, disk.run.before) }
         }
         .Planned { serial, roots } => {
-            if serial != s.disk.serial || !s.disk.scanning { return false }
-            begin_scan(mut s, roots, now)
+            if serial != disk.serial || !disk.scanning { return false }
+            begin_scan(mut disk, mut lent, roots, now)
             return true
         }
         .Reading { serial, trees, near } => {
-            if serial != s.disk.serial || !s.disk.scanning { return false }
-            for (root, tree) in move trees { if root < s.disk.roots.len() && !s.disk.done[root] { place_projects(mut s, root, tree.projects); s.disk.trees[root] = move tree; renumber(mut s, root) } }
-            if near.len() > 0 { s.disk.near = spot_name(near, s.home) }
+            if serial != disk.serial || !disk.scanning { return false }
+            for (root, tree) in move trees { if root < disk.roots.len() && !disk.done[root] { place_projects(mut disk, root, tree.projects); disk.trees[root] = move tree; renumber(mut disk, lent, root) } }
+            if near.len() > 0 { disk.near = lx1.spot_name(near, lent.home) }
         }
         .Again { serial, root, path, tree } => {
-            if serial != s.disk.serial || root >= s.disk.roots.len() { return false }
-            replace_part(mut s, root, path, move tree)
+            if serial != disk.serial || root >= disk.roots.len() { return false }
+            replace_part(mut disk, root, path, move tree)
         }
         .Read { serial, root, tree, lost, shut } => {
-            if serial != s.disk.serial || root >= s.disk.roots.len() { return false }
-            place_projects(mut s, root, tree.projects)
-            s.disk.trees[root] = move tree
-            s.disk.done[root] = true
-            s.disk.shut[root] = shut
+            if serial != disk.serial || root >= disk.roots.len() { return false }
+            place_projects(mut disk, root, tree.projects)
+            disk.trees[root] = move tree
+            disk.done[root] = true
+            disk.shut[root] = shut
             // Half of a drive that was pulled out looks like all of it, so none of it is shown.
-            if lost { drop_node(mut s.disk.trees[root], 0); s.disk.trees[root].bytes[0] = 0 }
-            if s.disk.scanning { renumber(mut s, root) }
-            tick_root(mut s, root)
+            if lost { drop_node(mut disk.trees[root], 0); disk.trees[root].bytes[0] = 0 }
+            if disk.scanning { renumber(mut disk, lent, root) }
+            tick_root(mut disk, root)
         }
         .Over { serial, stopped } => {
-            if serial != s.disk.serial { return false }
-            let was = if at_disk(s) { shown_tiles(s) } else { [] }
-            s.disk.scanning = false
-            s.disk.scanned = true
-            s.disk.halted = stopped
-            s.disk.ended = now
-            s.disk.fresh = is_away(s) || s.view != View.Storage
-            if is_away(s) && !stopped { tell_disk(mut s, scan_id(s)) }
-            fill_disk(mut s)
-            slide_disk(mut s, move was)
+            if serial != disk.serial { return false }
+            let was = if at_disk(disk, lent) { shown_tiles(disk, lent) } else { [] }
+            disk.scanning = false
+            disk.scanned = true
+            disk.halted = stopped
+            disk.ended = now
+            disk.fresh = lent.away || !lent.open
+            if lent.away && !stopped { tell_disk(disk, mut lent, scan_id(disk)) }
+            fill_disk(mut disk, mut lent)
+            slide_disk(mut disk, lent, move was)
             return true
         }
     }
-    fill_disk(mut s)
+    fill_disk(mut disk, mut lent)
     true
 }
 
 /// The groups of a root that was measured, and the ticks that a scan sets by itself.
-fn tick_root(mut s: State, root: u64) {
-    group_root(mut s, root)
-    for g in 0..DISK_GROUPS.len() { if DISK_GROUPS[g].safe && s.disk.spares >> g & 1 == 0 { for (r, i) in s.disk.groups[g] { if r.to_u64() == root { tick_node(mut s.disk.trees[root], i.to_u64()) } } } }
-    for p in s.disk.spared { if at_path(s.disk.trees[root], p) is .Some(i) { untick_node(mut s.disk.trees[root], i) } }
-    let paths = safe_paths(s, root)
-    if paths.len() > 0 { s.disk.orders.push(.Uses { serial: s.disk.serial, paths }) }
-    count_ticked(mut s)
+fn tick_root(mut disk: Storage, root: u64) {
+    group_root(mut disk, root)
+    for g in 0..DISK_GROUPS.len() { if DISK_GROUPS[g].safe && disk.spares >> g & 1 == 0 { for (r, i) in disk.groups[g] { if r.to_u64() == root { tick_node(mut disk.trees[root], i.to_u64()) } } } }
+    for p in disk.spared { if at_path(disk.trees[root], p) is .Some(i) { untick_node(mut disk.trees[root], i) } }
+    let paths = safe_paths(disk, root)
+    if paths.len() > 0 { disk.orders.push(.Uses { serial: disk.serial, paths }) }
+    count_ticked(mut disk)
 }
 
 /// A folder of the user with projects in it is one of a developer.
-fn place_projects(mut s: State, root: u64, projects: bool) { if projects && s.disk.roots[root].place == DiskPlace.Papers { s.disk.roots[root].place = DiskPlace.Developer } }
+fn place_projects(mut disk: Storage, root: u64, projects: bool) { if projects && disk.roots[root].place == DiskPlace.Papers { disk.roots[root].place = DiskPlace.Developer } }
 
 /// Groups more of the small files while all trees together are over the cap. One tree at a time, as each takes a moment,
 /// and all of them in the end, so that it does not matter which was measured first.
-fn thin_disk(mut s: State) -> bool {
+pub fn thin_disk(mut disk: Storage, mut lent: Lent) -> bool {
     let (all, at, low, high): (u64, u64, u64, u64) = (0, 0, 1 << 60, DISK_FLOOR)
-    for r in 0..s.disk.trees.len() {
-        if !s.disk.done[r] { continue }
-        let t = s.disk.trees[r]
+    for r in 0..disk.trees.len() {
+        if !disk.done[r] { continue }
+        let t = disk.trees[r]
         all += tree_bytes(t)
         high = std.num.max<u64>(high, t.floor)
         if t.floor < low && nodes(t) > 1 { low = t.floor; at = r }
     }
     if low == 1 << 60 || all <= DISK_MOST && low == high { return false }
-    let (small, went) = sifted_tree(s.disk.trees[at], if low < high { high } else { low * 2 })
-    swap_tree(mut s, at, move small, went)
-    fill_disk(mut s)
+    let (small, went) = sifted_tree(disk.trees[at], if low < high { high } else { low * 2 })
+    swap_tree(mut disk, at, move small, went)
+    fill_disk(mut disk, mut lent)
     true
 }
 
 /// Puts another tree in the place of root `at`. `went`: where each node of the one before it is now. Where the user is may
 /// be gone. Then the nearest folder that is left is shown.
-fn swap_tree(mut s: State, at: u64, move tree: DiskTree, went: Vec<u32>) {
-    s.disk.trees[at] = move tree
-    s.disk.spot = moved_spot(s.disk.spot, at, went)
-    for k in 0..s.disk.back.len() {
-        s.disk.back[k].spot = moved_spot(s.disk.back[k].spot, at, went)
-        for n in 0..s.disk.back[k].few.len() { s.disk.back[k].few[n].spot = moved_spot(s.disk.back[k].few[n].spot, at, went) }
-        s.disk.back[k].few.retain(|x| x.spot != DiskSpot.Disk)
+fn swap_tree(mut disk: Storage, at: u64, move tree: DiskTree, went: Vec<u32>) {
+    disk.trees[at] = move tree
+    disk.spot = moved_spot(disk.spot, at, went)
+    for k in 0..disk.back.len() {
+        disk.back[k].spot = moved_spot(disk.back[k].spot, at, went)
+        for n in 0..disk.back[k].few.len() { disk.back[k].few[n].spot = moved_spot(disk.back[k].few[n].spot, at, went) }
+        disk.back[k].few.retain(|x| x.spot != DiskSpot.Disk)
     }
-    for k in 0..s.disk.picks.len() { if s.disk.picks[k].root.to_u64() == at && s.disk.picks[k].node != NO_NODE { s.disk.picks[k].node = went[s.disk.picks[k].node.to_u64()] } }
-    group_root(mut s, at)
+    for k in 0..disk.picks.len() { if disk.picks[k].root.to_u64() == at && disk.picks[k].node != NO_NODE { disk.picks[k].node = went[disk.picks[k].node.to_u64()] } }
+    group_root(mut disk, at)
 }
 
 /// What the clean-up touched was measured again.
-fn replace_part(mut s: State, root: u64, path: str, move tree: Option<DiskTree>) {
-    let node: Option<u64> = if path == s.disk.roots[root].path { .Some(0) } else { at_path(s.disk.trees[root], path) }
+fn replace_part(mut disk: Storage, root: u64, path: str, move tree: Option<DiskTree>) {
+    let node: Option<u64> = if path == disk.roots[root].path { .Some(0) } else { at_path(disk.trees[root], path) }
     let .Some(i) = node else { return }
     if move tree is .Some(part) {
-        let (whole, went) = grafted_tree(s.disk.trees[root], i, part)
-        swap_tree(mut s, root, move whole, went)
-    } else if i > 0 { drop_node(mut s.disk.trees[root], i) }
-    count_ticked(mut s)
+        let (whole, went) = grafted_tree(disk.trees[root], i, part)
+        swap_tree(mut disk, root, move whole, went)
+    } else if i > 0 { drop_node(mut disk.trees[root], i) }
+    count_ticked(mut disk)
 }
 
 fn moved_spot(spot: DiskSpot, root: u64, went: Vec<u32>) -> DiskSpot {
@@ -769,21 +836,21 @@ fn moved_spot(spot: DiskSpot, root: u64, went: Vec<u32>) -> DiskSpot {
 // --- clearing ---
 
 /// The Trash was emptied from here, so what is free is measured again.
-fn emptied_bin(mut s: State) {
-    s.disk.asks.push(.Space { home: s.home.clone() })
-    let bins = trash_roots(s)
-    if bins.len() > 0 { s.disk.asks.push(.Again { serial: s.disk.serial, parts: bins, full: true }) }
+pub fn emptied_bin(mut disk: Storage, lent: Lent) {
+    disk.asks.push(.Space { home: lent.home.clone() })
+    let bins = trash_roots(disk)
+    if bins.len() > 0 { disk.asks.push(.Again { serial: disk.serial, parts: bins, full: true }) }
     // A review and a clean-up go on. Only the numbers change.
-    if s.disk.step != DiskStep.Map && s.disk.step != DiskStep.Ended { return }
-    s.disk.run = DiskRun { serial: s.disk.run.serial, over: true, emptied: true, before: s.disk.free }
-    s.disk.step = DiskStep.Ended
+    if disk.step != DiskStep.Map && disk.step != DiskStep.Ended { return }
+    disk.run = DiskRun { serial: disk.run.serial, over: true, emptied: true, before: disk.free }
+    disk.step = DiskStep.Ended
 }
 
 /// Everything that is ticked, the user's own things first: those cannot come back.
-fn disk_picks(s: State) -> Vec<DiskPick> {
+pub fn disk_picks(disk: Storage) -> Vec<DiskPick> {
     let out: Vec<DiskPick> = []
-    for r in 0..s.disk.trees.len() {
-        let t = s.disk.trees[r]
+    for r in 0..disk.trees.len() {
+        let t = disk.trees[r]
         for i in ticked_nodes(t) {
             let k = i.to_u64()
             let up = t.up[k].to_u64()
@@ -799,29 +866,30 @@ fn pick_rank(p: DiskPick) -> u64 {
     match p.kind { .Dist => 1, .Installer => 2, .Device => 3, .Cache => 4, .Build => 5, .Package => 6, .Log => 7, _ => 0 }
 }
 
-fn going(s: State) -> Vec<DiskPick> { let out: Vec<DiskPick> = []; for p in s.disk.picks { if p.on && p.why.len() == 0 { out.push(p.clone()) } }; out }
+pub fn going(disk: Storage) -> Vec<DiskPick> { let out: Vec<DiskPick> = []; for p in disk.picks { if p.on && p.why.len() == 0 { out.push(p.clone()) } }; out }
 
 /// How many go, what they take on the disk, and what is free after.
-fn going_sums(s: State) -> (u64, u64, u64) {
+fn going_sums(disk: Storage) -> (u64, u64, u64) {
     let (n, bytes, free, all): (u64, u64, u64, bool) = (0, 0, 0, true)
-    for p in s.disk.picks { if p.on && p.why.len() == 0 { n += 1; bytes += p.bytes; free += p.free } else { all = false } }
+    for p in disk.picks { if p.on && p.why.len() == 0 { n += 1; bytes += p.bytes; free += p.free } else { all = false } }
     // Copies that share their space give it back only when all of them go.
-    (n, bytes, if all { std.num.max<u64>(free, s.disk.together) } else { free })
+    (n, bytes, if all { std.num.max<u64>(free, disk.together) } else { free })
 }
 
-fn start_review(mut s: State) {
-    s.disk.picks = disk_picks(s)
-    if s.disk.picks.len() == 0 { s.note = "tick something first"; return }
-    s.disk.step = DiskStep.Review
-    s.disk.filtering = false
-    s.disk.looking = true
-    s.disk.serial_look()
+pub fn start_review(mut disk: Storage, mut lent: Lent) {
+    disk.picks = disk_picks(disk)
+    if disk.picks.len() == 0 { lent.note = "tick something first"; return }
+    count_picks(mut disk)
+    disk.step = DiskStep.Review
+    disk.filtering = false
+    disk.looking = true
+    disk.serial_look()
     let paths: Vec<str> = []
-    for p in s.disk.picks { paths.push(p.path.clone()) }
-    s.disk.orders.push(.Look { serial: s.disk.run.serial, paths })
-    s.disk.halts = false
-    s.disk.sel = 0
-    s.disk.slide = new_slide(s.disk.slide)
+    for p in disk.picks { paths.push(p.path.clone()) }
+    disk.orders.push(.Look { serial: disk.run.serial, paths })
+    disk.halts = false
+    disk.sel = 0
+    disk.slide = lx1.new_slide(disk.slide)
 }
 
 /// A number of its own for each look and each clean-up, so that a late answer changes nothing.
@@ -830,24 +898,25 @@ fn Storage.serial_look(mut d: Storage) { d.run = DiskRun { serial: d.run.serial 
 const CHECKING: str = "still checking. Nothing can go before that"
 
 /// Whether what is ticked may go now. A key that cannot do it yet says why.
-fn may_clear(mut s: State) -> bool {
-    if s.disk.looking { s.note = CHECKING; return false }
-    if going(s).len() == 0 { s.note = "tick something first"; return false }
+fn may_clear(disk: Storage, mut lent: Lent) -> bool {
+    if disk.looking { lent.note = CHECKING; return false }
+    if going(disk).len() == 0 { lent.note = "tick something first"; return false }
     true
 }
 
 /// `wipe` is never kept: each review starts with the Trash.
-fn start_clear(mut s: State, wipe: bool) {
-    let list = going(s)
-    if !may_clear(mut s) { return }
-    if s.trash.deleting > 0 || s.trash.sent { s.note = "the Trash is being emptied. Try again in a moment"; return }
+fn start_clear(mut disk: Storage, mut lent: Lent, wipe: bool) {
+    let list = going(disk)
+    if !may_clear(disk, mut lent) { return }
+    if lent.trash_busy { lent.note = "the Trash is being emptied. Try again in a moment"; return }
     let (paths, tokens): (Vec<str>, Vec<str>) = ([], [])
     for p in list { paths.push(p.path.clone()); tokens.push(p.token.clone()) }
-    s.disk.picks = move list
-    s.disk.run = DiskRun { wipe, serial: s.disk.run.serial + 1, all: paths.len(), before: s.disk.free }
-    if s.disk.scanning { s.disk.asks.push(.Pause) }
-    s.disk.orders.push(.Clear { serial: s.disk.run.serial, wipe, paths, tokens })
-    s.disk.step = DiskStep.Going
+    disk.picks = move list
+    count_picks(mut disk)
+    disk.run = DiskRun { wipe, serial: disk.run.serial + 1, all: paths.len(), before: disk.free }
+    if disk.scanning { disk.asks.push(.Pause) }
+    disk.orders.push(.Clear { serial: disk.run.serial, wipe, paths, tokens })
+    disk.step = DiskStep.Going
 }
 
 fn why_stayed(status: str, app: str, wipe: bool) -> str {
@@ -856,111 +925,116 @@ fn why_stayed(status: str, app: str, wipe: bool) -> str {
         "changed" => "changed since your review, so $end"
         "missing" => "it was gone already"
         "busy" => if app.len() > 0 { "$app has it open, so $end" } else { "an app has it open, so $end" }
-        "blocked" => "macOS did not let Muỗi, so $end"
+        "blocked" => "macOS did not let LX1, so $end"
         "torn" => "partly deleted. What is left is where it was"
-        "recovery" => "look for a Muoi Recovery folder next to it"
+        "recovery" => "look for an LX1 Recovery folder next to it"
         "far" => "it is on a disk without a Trash, so $end"
         _ => "it did not work, so $end"
     }
 }
 
-fn take_reply(mut s: State, move reply: DiskReply, now: u64) {
+pub fn take_reply(mut disk: Storage, mut lent: Lent, move reply: DiskReply, now: u64) {
     match move reply {
         .Uses { serial, paths, apps } => {
-            if serial != s.disk.serial || paths.len() != apps.len() { return }
-            for k in 0..paths.len() { if apps[k].len() > 0 { hold_path(mut s, paths[k], apps[k]) } }
-            count_ticked(mut s)
+            if serial != disk.serial || paths.len() != apps.len() { return }
+            for k in 0..paths.len() { if apps[k].len() > 0 { hold_path(mut disk, paths[k], apps[k]) } }
+            count_ticked(mut disk)
         }
         .Looked { serial, looks, together } => {
-            if serial != s.disk.run.serial { return }
+            if serial != disk.run.serial { return }
             // Also when the review was left before this.
-            s.disk.looking = false
-            if s.note == CHECKING { s.note = "" }
-            if s.disk.step != DiskStep.Review && s.disk.step != DiskStep.Sure || looks.len() != s.disk.picks.len() { return }
-            s.disk.together = together
+            disk.looking = false
+            if lent.note == CHECKING { lent.note = "" }
+            if disk.step != DiskStep.Review && disk.step != DiskStep.Sure || looks.len() != disk.picks.len() { return }
+            disk.together = together
             for k in 0..looks.len() {
                 let l = looks[k]
-                s.disk.picks[k].token = l.token.clone()
-                s.disk.picks[k].free = l.free
-                if l.token.len() > 0 { s.disk.picks[k].bytes = l.bytes }
-                if l.status != "ok" { s.disk.picks[k].why = why_held_now(l.status) }
+                disk.picks[k].token = l.token.clone()
+                disk.picks[k].free = l.free
+                if l.token.len() > 0 { disk.picks[k].bytes = l.bytes }
+                if l.status != "ok" { disk.picks[k].why = why_held_now(l.status) }
             }
+            count_picks(mut disk)
         }
         .Cleared { serial, at, status, app } => {
-            if serial != s.disk.run.serial || at >= s.disk.picks.len() { return }
-            let p = s.disk.picks[at].clone()
-            s.disk.run.at = at + 1
-            s.disk.picks[at].went = status == "ok" || status == "missing"
+            if serial != disk.run.serial || at >= disk.picks.len() { return }
+            let p = disk.picks[at].clone()
+            disk.run.at = at + 1
+            disk.picks[at].went = status == "ok" || status == "missing"
             if status == "ok" {
-                s.disk.run.gone += 1
-                s.disk.run.bytes += p.bytes
-                if p.node != NO_NODE { drop_node(mut s.disk.trees[p.root.to_u64()], p.node.to_u64()) }
+                disk.run.gone += 1
+                disk.run.bytes += p.bytes
+                if p.node != NO_NODE { drop_node(mut disk.trees[p.root.to_u64()], p.node.to_u64()) }
             } else {
-                s.disk.run.left.push(DiskLeft { name: p.name.clone(), why: why_stayed(status, app, s.disk.run.wipe) })
-                if status == "missing" && p.node != NO_NODE { drop_node(mut s.disk.trees[p.root.to_u64()], p.node.to_u64()) } else if status == "busy" && app.len() > 0 { hold_path(mut s, p.path, app) } else if status == "changed" && p.node != NO_NODE { untick_node(mut s.disk.trees[p.root.to_u64()], p.node.to_u64()) }
-                if status == "failed" || status == "recovery" { s.disk.run.fault = true }
+                disk.run.left.push(DiskLeft { name: p.name.clone(), why: why_stayed(status, app, disk.run.wipe) })
+                disk.run.left_bytes += p.name.len() + disk.run.left[disk.run.left.len() - 1].why.len()
+                if status == "missing" && p.node != NO_NODE { drop_node(mut disk.trees[p.root.to_u64()], p.node.to_u64()) } else if status == "busy" && app.len() > 0 { hold_path(mut disk, p.path, app) } else if status == "changed" && p.node != NO_NODE { untick_node(mut disk.trees[p.root.to_u64()], p.node.to_u64()) }
+                if status == "failed" || status == "recovery" { disk.run.fault = true }
             }
-            count_ticked(mut s)
+            count_ticked(mut disk)
         }
         .Over { serial, total, free, lost } => {
-            if serial != s.disk.run.serial { return }
-            s.disk.total = total
-            s.disk.free = free
-            s.disk.run.freed = free - std.num.min<u64>(free, s.disk.run.before)
-            s.disk.run.over = true
-            s.disk.run.ended = now
-            s.disk.run.lost = lost
-            s.disk.run.unreached = s.disk.run.all - s.disk.run.at
-            s.disk.run.fresh = is_away(s) || s.view != View.Storage
-            s.disk.step = DiskStep.Ended
-            measure_touched(mut s)
-            s.disk.picks = []
-            if s.disk.scanning { s.disk.asks.push(.Resume) }
+            if serial != disk.run.serial { return }
+            disk.total = total
+            disk.free = free
+            disk.run.freed = free - std.num.min<u64>(free, disk.run.before)
+            disk.run.over = true
+            disk.run.ended = now
+            disk.run.lost = lost
+            disk.run.unreached = disk.run.all - disk.run.at
+            disk.run.fresh = lent.away || !lent.open
+            disk.step = DiskStep.Ended
+            measure_touched(mut disk)
+            disk.picks = []
+            if disk.scanning { disk.asks.push(.Resume) }
             // Who stopped it in Storage knows. With Storage turned off, it was stopped somewhere else.
-            if is_away(s) && (!s.disk.run.stopped || !s.features.contains(Feature.Storage)) { tell_disk(mut s, clear_id(s)) }
+            if lent.away && (!disk.run.stopped || !lent.on) { tell_disk(disk, mut lent, clear_id(disk)) }
         }
     }
-    fill_disk(mut s)
+    fill_disk(mut disk, mut lent)
 }
 
 /// Asks for the size of what a clean-up touched and did not take away, and of the Trash. All else is as it was measured.
-fn measure_touched(mut s: State) {
+fn measure_touched(mut disk: Storage) {
     let parts: Vec<(u64, DiskRoot)> = []
-    for k in 0..std.num.min<u64>(s.disk.run.at, s.disk.picks.len()) {
-        let p = s.disk.picks[k]
+    for k in 0..std.num.min<u64>(disk.run.at, disk.picks.len()) {
+        let p = disk.picks[k]
         if p.went || p.node == NO_NODE { continue }
         let r = p.root.to_u64()
-        let t = s.disk.trees[r]
-        if has(t, p.node.to_u64(), IS_FOLDER) { parts.push((r, DiskRoot { path: p.path.clone(), rule: s.disk.roots[r].rule, kind: p.kind })) }
+        let t = disk.trees[r]
+        if has(t, p.node.to_u64(), IS_FOLDER) { parts.push((r, DiskRoot { path: p.path.clone(), rule: disk.roots[r].rule, kind: p.kind })) }
     }
-    if !s.disk.run.wipe || s.disk.run.emptied { let bins = trash_roots(s); for part in move bins { parts.push(part) } }
-    if parts.len() > 0 { s.disk.asks.push(.Again { serial: s.disk.serial, parts, full: s.disk.full }) }
+    if !disk.run.wipe || disk.run.emptied { let bins = trash_roots(disk); for part in move bins { parts.push(part) } }
+    if parts.len() > 0 { disk.asks.push(.Again { serial: disk.serial, parts, full: disk.full }) }
 }
 
-fn trash_roots(s: State) -> Vec<(u64, DiskRoot)> {
+fn trash_roots(disk: Storage) -> Vec<(u64, DiskRoot)> {
     let out: Vec<(u64, DiskRoot)> = []
-    if s.disk.full { for r in 0..s.disk.roots.len() { if s.disk.done[r] && s.disk.roots[r].path.ends_with("/.Trash") { out.push((r, s.disk.roots[r].clone())) } } }
+    if disk.full { for r in 0..disk.roots.len() { if disk.done[r] && disk.roots[r].path.ends_with("/.Trash") { out.push((r, disk.roots[r].clone())) } } }
     out
 }
 
 fn why_held_now(status: str) -> str {
     match status {
         "missing" => "it is gone already"
-        "blocked" => "macOS did not let Muỗi look at it"
+        "blocked" => "macOS did not let LX1 look at it"
         "busy" => "an app has it open now"
         "denied" => "it is not a plain folder of yours, so it stays"
-        _ => "Muỗi could not check it, so it stays"
+        _ => "LX1 could not check it, so it stays"
     }
 }
 
-fn hold_path(mut s: State, path: str, app: str) {
-    s.disk.busy.retain(|b| b.0 != path)
-    s.disk.busy.push((path.clone(), app.clone()))
-    for r in 0..s.disk.trees.len() { if at_path(s.disk.trees[r], path) is .Some(i) { hold_busy(mut s.disk.trees[r], i) } }
+fn hold_path(mut disk: Storage, path: str, app: str) {
+    disk.busy.retain(|b| b.0 != path)
+    disk.busy.push((path.clone(), app.clone()))
+    let letters: u64 = 0
+    for (p, a) in disk.busy { letters += p.len() + a.len() }
+    disk.busy_bytes = letters
+    for r in 0..disk.trees.len() { if at_path(disk.trees[r], path) is .Some(i) { hold_busy(mut disk.trees[r], i) } }
 }
 
 /// The node at `path`, which is below the root of the tree.
-fn at_path(t: DiskTree, path: str) -> Option<u64> {
+pub fn at_path(t: DiskTree, path: str) -> Option<u64> {
     let root = node_name(t, 0)
     if !path.starts_with("$root/") { return .None }
     let at: u64 = 0

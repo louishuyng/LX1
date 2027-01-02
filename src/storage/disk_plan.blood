@@ -1,5 +1,5 @@
 /// Which folders Storage measures, and as what. It reads names of folders only.
-namespace muoi
+namespace lx1.storage
 
 /// The three that macOS asks about, in the order they are measured.
 const DISK_GUARDED: Vec<str> = ["Downloads", "Documents", "Desktop"]
@@ -10,7 +10,7 @@ const PROJECT_SIGNS: Vec<str> = [".git", "package.json", "Cargo.toml", "go.mod",
 /// How deep a project can lie in a folder, for the folder to count as one of a developer.
 const PEEK_LEVELS: u64 = 6
 /// The disk with all that is not macOS, and what of it has a path of its own.
-const DATA_DISK: str = "/System/Volumes/Data"
+pub const DATA_DISK: str = "/System/Volumes/Data"
 const DATA_KNOWN: Vec<str> = ["Applications", "Library", "Users", "Volumes", "opt", "private", "usr"]
 
 fn is_plain_folder(path: str) -> bool needs { std.os.Libc } {
@@ -28,7 +28,7 @@ fn folder_names(path: str) -> Vec<str> needs { std.sys.Fs } {
 /// Folder `path`, as its place in home says. It is not looked into: a scan finds out by itself what is in it.
 fn root_at(path: str, home: str) -> DiskRoot {
     let library = "$home/Library"
-    let name = file_name(path)
+    let name = lx1.files.file_name(path)
     let up = path[0..path.len() - name.len() - 1].clone()
     let rule = if path == "$library/Logs" { DiskRule.Logs } else if path == "$library/Caches" { DiskRule.Caches } else if path == "$library/Developer" { DiskRule.Developer } else if path == "/Applications" || path == "$home/Applications" { DiskRule.Apps } else if up != home || path == library || LIBRARIES.any(|l| name.ends_with(l)) || keeps_media(up, name) { DiskRule.Kept } else { DiskRule.Own }
     let place = match rule {
@@ -43,7 +43,7 @@ fn root_at(path: str, home: str) -> DiskRoot {
 }
 
 /// Everything there is to measure, in the order of the first screen: what is quick and safe comes first, and files with
-/// two names count where they are kept for all projects. Home is before the rest of the disk, which Muỗi only shows.
+/// two names count where they are kept for all projects. Home is before the rest of the disk, which LX1 only shows.
 fn disk_roots(home: str) -> Vec<DiskRoot> needs { std.sys.Fs, std.os.Libc } {
     let out: Vec<DiskRoot> = []
     let library = "$home/Library"
@@ -87,20 +87,20 @@ fn disk_room() -> (u64, u64) needs { DiskSys } {
 
 fn tell_space(home: str, news: std.sync.Sink<DiskNews>) needs { DiskSys, std.os.Libc, std.sys.Clock } {
     let (total, free) = disk_room()
-    let _ = news.send(.Space { total, free, today: (std.sys.Clock.wall().ns.to_u64() / 1_000_000_000 / DAY_S).to_u16(), full: has_full_access(home) })
+    let _ = news.send(.Space { total, free, today: (std.sys.Clock.wall().ns.to_u64() / 1_000_000_000 / lx1.DAY_S).to_u16(), full: has_full_access(home) })
 }
 
 /// More threads than this are never kept in folders at the same time.
 const CREW_MOST: u64 = 24
 
 /// The thread that measures. It ends only when macOS lets go of the last thread, so who quits does not wait for it.
-fn scan_worker(asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>) needs { DiskSys, DiskDoor, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks } {
+pub fn scan_worker(asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>, work: lx1.WorkCost) needs { DiskSys, DiskDoor, std.sys.Fs, std.os.Libc, std.sys.Clock, std.tasks.Tasks, lx1.WorkHost } {
     let (doors, answers) = (std.sync.Channel.unbounded<str>(), std.sync.Channel.unbounded<(str, bool)>())
     let (door, say, crew, busy) = (doors.sink(), answers.sink(), std.sync.Channel.unbounded<DiskPool>(), std.sync.Shared.new(std.sync.Atomic.new<u64>(0)))
     // One thread for each processor runs at a time, and one that macOS keeps counts too. Two are left for all else.
     let most = std.num.clamp<u64>(std.tasks.Tasks.width(), 4, CREW_MOST + 2) - 2
     scope {
-        let keeper = fork { ask_doors(doors, say) }
+        let keeper = fork { ask_doors(doors, say, work) }
         let hands: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
         let later: Vec<DiskAsk> = []
         while !asks.is_closed() {
@@ -108,18 +108,19 @@ fn scan_worker(asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>) n
             // The threads of the last scan are back in a moment. One that macOS keeps gets another in its place.
             for _ in 0..20u64 { if (busy.with { b => b.load(.Acquire) }) == 0 { break }; std.sys.Clock.sleep(std.time.millis(1)) }
             let need = if ask is .Scan { .. } { disk_workers() } else if ask is .Again { .. } { 2 } else { 0 }
-            while hands.len() < std.num.min<u64>(busy.with { b => b.load(.Acquire) } + need, most) { hands.push(fork { read_on(crew, busy) }) }
+            while hands.len() < std.num.min<u64>(busy.with { b => b.load(.Acquire) } + need, most) { hands.push(fork { read_on(crew, busy, work) }) }
             match move ask {
                 .Scan { serial, home } => {
                     tell_space(home, news)
                     let roots = disk_roots(home)
                     let _ = news.send(.Planned { serial, roots: roots.clone() })
-                    later = scan_disk(serial, roots, has_full_access(home), crew, busy, need, FAR_AWAY, asks, news, door, answers)
+                    later = scan_disk(serial, roots, has_full_access(home), crew, busy, need, FAR_AWAY, asks, news, door, answers, work)
                 }
                 .Again { serial, parts, full } => for (r, root) in parts {
                     // What a new scan or a stop cuts short is told too, as the page waits for each answer.
-                    let (tree, whole) = if later.any(|a| a is .Scan { .. }) { (Option<DiskTree>.None, false) } else { scan_again(root, full, crew, busy, asks, mut later) }
+                    let (tree, whole, fault) = if later.any(|a| a is .Scan { .. }) { (Option<DiskTree>.None, false, Option<lx1.Fault>.None) } else { scan_again(root, full, crew, busy, asks, mut later, work) }
                     let _ = news.send(.Again { serial: if whole { serial } else { 0 }, root: r, path: root.path.clone(), tree: move tree })
+                    if fault is .Some(f) { let _ = news.send(.Failed { serial, fault: f }) }
                 }
                 .Space { home } => tell_space(home, news)
                 // Nothing is being measured.
@@ -139,7 +140,7 @@ fn scan_worker(asks: std.sync.Channel<DiskAsk>, news: std.sync.Sink<DiskNews>) n
 }
 
 /// How long quitting waits for the scan. Its threads look every few milliseconds whether they should end.
-const SCAN_END_NS: u64 = 500_000_000
+pub const SCAN_END_NS: u64 = 500_000_000
 
 fn disk_place_name(p: DiskPlace) -> str {
     match p { .Media => "media", .Developer => "developer", .Apps => "apps", .Papers => "documents", .Downloads => "downloads", .Caches => "caches", .Logs => "logs", .Kept => "system and backups", .Drives => "drives" }
@@ -147,7 +148,7 @@ fn disk_place_name(p: DiskPlace) -> str {
 
 fn plan_words(home: str) -> str needs { std.sys.Fs, std.os.Libc } {
     let words: Vec<str> = []
-    for r in disk_roots(home) { words.push("${if r.path == home { if r.loose { "loose" } else { "dots" } } else { spot_name(r.path, home) }}:${disk_place_name(r.place)}") }
+    for r in disk_roots(home) { words.push("${if r.path == home { if r.loose { "loose" } else { "dots" } } else { lx1.spot_name(r.path, home) }}:${disk_place_name(r.place)}") }
     std.text.join(words, " ")
 }
 

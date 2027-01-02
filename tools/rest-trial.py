@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What Muỗi costs while nobody looks at it: CPU, memory and its highest memory.
+"""What LX1 costs while nobody looks at it: CPU, memory and its highest memory.
 
 Starts a copy of the app with a bundle id, a home and settings of its own, so nothing of the user is read or
 changed. It gives it large pictures to list, opens and closes a floating note with a shortcut, and measures each
@@ -20,7 +20,7 @@ import time
 import zlib
 from pathlib import Path
 
-ID = "dev.louishuyng.muoi.trial"
+ID = "sh.lx1.app.trial"
 MIB = 1024 * 1024
 # One core is 100. A number is raised only with the maintainer's yes, as in bench/budget.txt.
 MOST_CPU = 1.0
@@ -44,6 +44,9 @@ SCREENS = (("monitor", 1, 18), ("clipboard", 2, 19), ("ask", 3, 20), ("links", 4
            ("functions", 6, 22), ("snippets", 7, 26), ("emoji", 8, 28))
 # The app lets go of a hidden note window after ten seconds.
 NOTE_REST = 13
+# No shortcut at all, so that a key of the person at this Mac never reaches the trial. Translate goes off for its ⌥T.
+QUIET_KEYS = "(" + ",".join(f'"{name}=none"' for name in ("monitor", "force-quit", "clipboard", "google", "improve", "links", "ask", "ask-this", "notes",
+                            "extensions", "functions", "files-all", "snippets", "emoji")) + ")"
 # The Mask with its room is at most 110 points, and a note or the launcher at least 220.
 MASK_SIDE = 160
 
@@ -72,8 +75,46 @@ class Timebase(ctypes.Structure):
 def usage(pid):
     out = Usage()
     if system.proc_pid_rusage(pid, 4, ctypes.byref(out)) != 0:
-        raise RuntimeError("Muỗi is not running any more")
+        raise RuntimeError("LX1 is not running any more")
     return out
+
+
+def worker_cpu(pid, workers):
+    """CPU in ns of each thread, by the name that main.blood gives the worker, such as `lx1.notes`. The rest of a feature runs in `main`."""
+    ids = (ctypes.c_uint64 * 512)()
+    size = system.proc_pidinfo(pid, 6, ctypes.c_uint64(0), ids, ctypes.sizeof(ids))  # PROC_PIDLISTTHREADIDS
+    if size <= 0:
+        raise RuntimeError("macOS gave no threads")
+    found = {}
+    for n in range(size // 8):
+        info = ctypes.create_string_buffer(112)
+        if system.proc_pidinfo(pid, 5, ctypes.c_uint64(ids[n]), info, 112) != 112:  # PROC_PIDTHREADINFO
+            continue
+        name = info.raw[48:112].split(b"\0")[0].decode(errors="replace")
+        name = name.partition(".")[2]
+        name = name if name in workers else "shared"
+        found[name] = found.get(name, 0) + sum(struct.unpack("QQ", info.raw[:16]))
+    return found
+
+
+def check_workers(pid, seconds):
+    """Hidden CPU of each feature's workers against bench/workers.txt. `shared`: the main loop, macOS and helper threads."""
+    most = {}
+    for line in Path(__file__).parent.parent.joinpath("bench/workers.txt").read_text().splitlines():
+        fields = line.partition("#")[0].split()
+        if fields:
+            most[fields[0]] = float(fields[1])
+    first, began = worker_cpu(pid, most), time.monotonic()
+    time.sleep(seconds)
+    last, took = worker_cpu(pid, most), time.monotonic() - began
+    ok = first.keys() == last.keys() == most.keys()
+    if not ok:
+        print(f"The workers and bench/workers.txt differ: {sorted(last.keys() ^ most.keys())}")
+    for name in sorted(last):
+        cpu = 100 * (last[name] - first.get(name, 0)) / 1e9 / took
+        print(f"worker {name:<12} CPU {cpu:7.4f}%   most {most.get(name, 'missing')}")
+        ok = ok and cpu <= most[name]
+    return ok
 
 
 def rest(pid, name, seconds):
@@ -201,10 +242,10 @@ def on_screen(pid, level=3):
 
 
 def check_mask(pid, place):
-    """The Mask has a window only on the corner."""
+    """Neither logo placement may leave a detached window."""
     masks = sum(kind == "mask" for _, kind, _ in trial_windows(pid))
-    if masks != (place == "corner"):
-        raise RuntimeError(f"{masks} windows of the Mask are there with the mascot set to {place}")
+    if masks:
+        raise RuntimeError(f"{masks} windows of the Mask are there with the logo set to {place}")
 
 
 def picture(seed, width=6016, height=3384):
@@ -229,57 +270,74 @@ def seed_pictures(folder):
 
 
 def copy_app(app, root):
-    copy = root / "Muoi.app"
+    copy = root / "LX1.app"
     shutil.copytree(app, copy, symlinks=True)
     info = copy / "Contents/Info.plist"
     values = plistlib.loads(info.read_bytes())
     values["CFBundleIdentifier"] = ID
     info.write_bytes(plistlib.dumps(values))
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(copy)], check=True, capture_output=True)
-    return copy / "Contents/MacOS/Muoi"
+    return copy / "Contents/MacOS/LX1"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", nargs="?", default="build/Muoi.app", type=Path)
+    parser.add_argument("app", nargs="?", default="build/LX1.app", type=Path)
     parser.add_argument("--screens", action="store_true", help="open and leave every screen, and measure what stays")
+    parser.add_argument("--workers", action="store_true", help="only the CPU of each hidden worker, with no window and no shortcut. --screens opens every screen twice first")
     parser.add_argument("--no-note", action="store_true", help="press no shortcut")
-    parser.add_argument("--mascot", default="corner", choices=("corner", "in bar", "hidden"), help="where the mascot is")
-    parser.add_argument("--size", default="medium", choices=("small", "medium", "large"), help="how big the mascot is")
+    parser.add_argument("--no-history", action="store_true", help="measure idle Translate without clipboard history")
+    parser.add_argument("--logo", default="in bar", choices=("in bar", "hidden"), help="where the logo is")
     args = parser.parse_args()
-    root = Path(tempfile.mkdtemp(prefix="muoi-rest-"))
+    quiet = args.workers and not args.screens
+    # A separately supplied app may not match the sources in this checkout.
+    if args.screens and not args.workers and args.app == Path("build/LX1.app"):
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("rest-features.py"))])
+        if result.returncode:
+            return result.returncode
+    root = Path(tempfile.mkdtemp(prefix="lx1-rest-"))
     app = None
     try:
         program = copy_app(args.app, root)
         home = root / "home"
-        clips = home / "Library/Application Support/dev.louishuyng.muoi/clipboard"
-        seed_pictures(clips)
+        clips = home / "Library/Application Support/sh.lx1.app/clipboard"
+        if not args.no_history:
+            seed_pictures(clips)
         env = dict(PATH="/usr/bin:/bin", HOME=str(home), CFFIXED_USER_HOME=str(home), TMPDIR=str(root) + "/")
         app = subprocess.Popen([
-            str(program), "trial", "0", "hide", "-start", "(over)", "-clipboard", '("keep=on")',
-            "-keys", "(" + ",".join(f'"{name}=ctrl+opt+shift+cmd+{digit}"' for name, digit, _ in (("notes", 9, 25),) + SCREENS) + ',"leader=ctrl+opt+shift+cmd+")',
-            "-choices", '("notes-as=1","sound=0","files-asked=1")', "-features", '("files=off")',
-            "-lookPlus", f'("schema=1","mascot-place={args.mascot}","mascot-size={args.size}")',
+            str(program), "trial", "0", "hide", "-start", "(over)", "-clipboard", '("keep=off")' if args.no_history else '("keep=on")',
+            # Exercise startup with the separate tab counts saved by 1.5.1.
+            "-tabs", '("google=5","ask=2")',
+            "-keys", "(" + ",".join(f'"{name}=ctrl+opt+shift+cmd+{digit}"' for name, digit, _ in (("notes", 9, 25),) + SCREENS) + ',"leader=ctrl+opt+shift+cmd+")' if not quiet else QUIET_KEYS,
+            "-choices", '("notes-as=1","sound=0","files-asked=1")', "-features", '("files=off","translate=off")' if quiet else '("files=off")',
+            "-lookPlus", f'("schema=1","mascot-place={args.logo}")',
         ], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        for _ in range(300):
-            if len(list(clips.glob("clip-*.rgb"))) == PICTURES:
-                break
-            time.sleep(0.1)
-        else:
-            raise RuntimeError(f"Muỗi made {len(list(clips.glob('clip-*.rgb')))} of {PICTURES} small pictures")
+        if not args.no_history:
+            for _ in range(300):
+                if len(list(clips.glob("clip-*.rgb"))) == PICTURES:
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError(f"LX1 made {len(list(clips.glob('clip-*.rgb')))} of {PICTURES} small pictures")
         time.sleep(3)
+        if args.workers:
+            if args.screens:
+                visit_screens(app, 2)
+                time.sleep(NOTE_REST)
+            time.sleep(5)
+            return 0 if check_workers(app.pid, 20) else 1
         if args.screens:
             visit_screens(app, WARM_ROUNDS)
-            check_mask(app.pid, args.mascot)
+            check_mask(app.pid, args.logo)
             time.sleep(NOTE_REST)
             before = rest(app.pid, f"after {WARM_ROUNDS} rounds of every screen", 5)[1]
             visit_screens(app, ROUNDS)
             time.sleep(NOTE_REST)
             after = rest(app.pid, f"after {ROUNDS} more", 5)[1]
-            ok = after - before <= MOST_GROWTH and after <= MOST_VISITED
+            ok = check_workers(app.pid, 20) and after - before <= MOST_GROWTH and after <= MOST_VISITED
             print(f"{'ok' if ok else 'TOO MUCH'}: {after - before:+.1f} MiB in {ROUNDS} rounds of {len(SCREENS) + 2} screens, at most {MOST_GROWTH}, and at most {MOST_VISITED} MiB hidden")
             return 0 if ok else 1
-        rests = [rest(app.pid, f"at rest, {PICTURES} large pictures", 5)]
+        rests = [rest(app.pid, "at rest, history off" if args.no_history else f"at rest, {PICTURES} large pictures", 5)]
         if not args.no_note:
             press_shortcut()
             time.sleep(1)
@@ -300,7 +358,7 @@ def main():
         time.sleep(3)
         if on_screen(app.pid) != ["launcher"]:
             raise RuntimeError(f"The launcher did not open, {on_screen(app.pid)} is there")
-        check_mask(app.pid, args.mascot)
+        check_mask(app.pid, args.logo)
         cpu, _, peak, wakes = rest(app.pid, "idle launcher, empty folders", 5)
         if on_screen(app.pid) != ["launcher"]:
             raise RuntimeError("The launcher closed during the sample")

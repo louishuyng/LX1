@@ -1,0 +1,136 @@
+/// The settings that an extension asks for in its `lx1.json`. Each is a field of a form that LX1 shows and keeps, and
+/// every line to the program carries them. One of the kind `secret` is in the macOS Keychain and nowhere else.
+namespace lx1.extensions
+
+const KEYCHAIN_EXT: str = "sh.lx1.app.extension"
+
+@derive(std.Json, Eq) pub struct ExtValue { id: str, value: str }
+
+/// What the user set for one extension. `secrets`: the names of those in the Keychain, never what they are.
+@derive(std.Json, Eq) pub struct ExtChosen { id: str, values: Vec<ExtValue> = [], secrets: Vec<str> = [] }
+
+pub fn chosen_from(saved: Vec<str>) -> Vec<ExtChosen> {
+    let out: Vec<ExtChosen> = []
+    for line in saved {
+        let c = std.json.decode<ExtChosen>(line) catch { std.json.Bad { .. } => continue }
+        if c.id.len() > 0 && out.len() < MOST_OWNED { out.push(move c) }
+    }
+    out
+}
+
+pub fn chosen_lines(list: Vec<ExtChosen>) -> Vec<str> { let out: Vec<str> = []; for c in list { if c.values.len() + c.secrets.len() > 0 { out.push(std.json.encode(c)) } }; out }
+
+pub fn stored_settings(exts: Extensions, id: str) -> ExtChosen { if exts.chosen.find_index(|c| c.id == id) is .Some(i) { exts.chosen[i].clone() } else { ExtChosen { id: id.clone() } } }
+
+pub fn chosen(exts: Extensions, id: str) -> ExtChosen {
+    let c = stored_settings(exts, id)
+    c.secrets.retain(|name| !exts.removing.contains("$id/$name"))
+    c
+}
+
+/// Defaults hold account names, never the values. A pending account is not a saved setting.
+pub fn retry_secrets(mut exts: Extensions, accounts: Vec<str>) {
+    exts.removing = accounts.clone()
+    if accounts.len() == 0 { return }
+    for i in 0..exts.chosen.len() {
+        let id = exts.chosen[i].id.clone()
+        let before = exts.chosen[i].secrets.len()
+        exts.chosen[i].secrets.retain(|name| !accounts.contains("$id/$name"))
+        if exts.chosen[i].secrets.len() < before {
+            exts.over.push(("Enter the token for ${lx1.cut(id, 24)} again in Extensions.", false))
+        }
+    }
+    exts.chosen_changed = true
+    exts.asks.push(ExtAsk.Retry(accounts.clone()))
+}
+
+pub fn queue_removal(mut exts: Extensions, id: str, fields: Vec<str>) {
+    if fields.len() == 0 { return }
+    for name in fields {
+        let key = "$id/$name"
+        if !exts.removing.contains(key) { exts.removing.push(key) }
+    }
+    exts.chosen_changed = true
+    exts.asks.push(ExtAsk.Forget { id: id.clone(), fields: fields.clone() })
+}
+
+pub fn store_chosen(mut exts: Extensions, move next: ExtChosen) {
+    if exts.chosen.find_index(|c| c.id == next.id) is .Some(i) { exts.chosen[i] = move next } else { exts.chosen.push(move next) }
+    exts.chosen_changed = true
+}
+
+/// Forgets what was set for an extension that leaves this Mac.
+pub fn forget_chosen(mut exts: Extensions, id: str) {
+    let c = stored_settings(exts, id)
+    queue_removal(mut exts, id, c.secrets)
+    exts.chosen.retain(|x| x.id != id)
+    exts.chosen_changed = true
+}
+
+/// Why the fields cannot be settings.
+pub fn settings_refusal(fields: Vec<ExtField>) -> Option<str> {
+    if fields.len() > MOST_FIELDS { return .Some("it has more than $MOST_FIELDS settings") }
+    let seen: Vec<str> = []
+    for f in fields {
+        if f.id.trim().len() == 0 || f.label.trim().len() == 0 { return .Some("each of its settings needs an id and a label") }
+        if seen.contains(f.id) { return .Some("two of its settings are called “${lx1.cut(f.id, 24)}”") }
+        if f.kind == "secret" && (f.value.len() > 0 || f.options.len() > 0) { return .Some("its setting “${lx1.cut(f.id, 24)}” is a secret, so it cannot have a value or options in lx1.json") }
+        seen.push(f.id.clone())
+    }
+    .None
+}
+
+/// What a field holds at first: one of its options, or `yes` or `no` for a switch.
+pub fn first_value(f: ExtField) -> str { if f.kind == "switch" { if f.value == "yes" { "yes" } else { "no" } } else if f.options.len() > 0 && !f.options.contains(f.value) { f.options[0].clone() } else { f.value.clone() } }
+
+pub fn setting_value(c: ExtChosen, f: ExtField) -> str {
+    if f.kind == "secret" { return "" }
+    let out = f.clone()
+    if c.values.find_index(|v| v.id == f.id) is .Some(i) { out.value = c.values[i].value.clone() }
+    first_value(out)
+}
+
+fn is_lacking(c: ExtChosen, f: ExtField) -> bool { f.needed && (if f.kind == "secret" { !c.secrets.contains(f.id) } else { setting_value(c, f).trim().len() == 0 }) }
+
+pub fn lacks_setting(exts: Extensions, ext: Extension) -> bool { let c = chosen(exts, ext.id); ext.settings.any(|f| is_lacking(c, f)) }
+
+/// Each setting with its value. A secret has none here: the thread of the program adds it.
+pub fn setting_pairs(exts: Extensions, ext: Extension) -> Vec<(str, str)> {
+    let c = chosen(exts, ext.id)
+    let out: Vec<(str, str)> = []
+    for f in ext.settings { if f.kind != "secret" { out.push((f.id.clone(), setting_value(c, f))) } }
+    out
+}
+
+/// A line to the program with its settings in it.
+pub fn with_settings(line: str, settings: str) -> str { if settings.len() == 0 || !line.ends_with("}\n") { line.clone() } else { "${line[0..line.len() - 2]},\"settings\":$settings}\n" } }
+
+/// What an empty field says, and what is wrong with it.
+pub fn set_field(mut exts: Extensions, i: u64, hint: str, wrong: str) {
+    let n = exts.panes.len()
+    let .Form { title, id, fields, send } = exts.panes[n - 1].screen else { return }
+    let next = fields.clone()
+    next[i].hint = hint.clone()
+    next[i].wrong = wrong.clone()
+    let screen = ExtScreen.Form { title: title.clone(), id: id.clone(), fields: next, send: send.clone() }
+    exts.panes[n - 1].screen = screen
+}
+
+// --- on the thread ---
+
+/// The secrets of this extension alone. Nothing when the Keychain does not give one that it has.
+fn read_secrets(id: str, names: Vec<str>) -> Option<Vec<(str, str)>> needs { lx1.Keychain } {
+    let out: Vec<(str, str)> = []
+    for name in names {
+        let .Ok(.Some(text)) = lx1.keychain_read(KEYCHAIN_EXT, "$id/$name") else { return .None }
+        out.push((name.clone(), text))
+    }
+    .Some(out)
+}
+
+/// Every setting as one object, or "" without any.
+pub fn all_settings(pairs: Vec<(str, str)>, hidden: Vec<(str, str)>) -> str {
+    let all = pairs.clone()
+    for x in hidden { all.push(x.clone()) }
+    if all.len() == 0 { "" } else { std.text.trim(json_line(all)).clone() }
+}

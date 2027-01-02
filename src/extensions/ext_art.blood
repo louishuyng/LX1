@@ -1,0 +1,128 @@
+/// The pictures that an extension names: a file in its own folder or in the folder for its data. The thread of its
+/// program reads and shrinks them one at a time, and leaving the screen lets them go.
+namespace lx1.extensions
+
+/// `longest`: pixels of the longer side as it is drawn. `sharp`: each pixel stays a square.
+pub struct ArtWant { file: str, longest: u64, sharp: bool = false }
+
+/// `w` and `h` of the file, `px` and `py` of `rgba`, which is empty when it cannot be shown.
+pub struct ArtNews { file: str, sharp: bool, w: u64 = 0, h: u64 = 0, px: u64 = 0, py: u64 = 0, rgba: Vec<u8> = [] }
+
+pub const MOST_ART: u64 = 40
+pub const MOST_ART_BYTES: u64 = 24_000_000
+const ART_FILE: u64 = 2_097_152
+const ART_SIDE: u64 = 4096
+const ART_PIXELS: u64 = 4_000_000
+pub const ROW_ART: u64 = 112
+pub const CELL_ART: u64 = 460
+pub const PAGE_ART: u64 = 1400
+
+pub fn want_art(mut out: Vec<ArtWant>, file: str, longest: u64, sharp: bool) { if file.len() > 0 && out.len() < MOST_ART && !out.any(|w| w.file == file) { out.push(ArtWant { file: file.clone(), longest, sharp }) } }
+
+pub fn want_parts(pane: ExtPane, parts: Vec<ExtPart>, mut out: Vec<ArtWant>) {
+    for p in parts {
+        for x in p.items { want_art(mut out, x.image, ROW_ART, false) }
+        if p.kind == "canvas" && scene_at(pane, p.id) is .Some(k) { for d in pane.scenes[k].shapes { want_art(mut out, d.to.image, PAGE_ART, false) } }
+        want_parts(pane, p.parts, mut out)
+    }
+}
+
+// --- on the thread ---
+
+/// Where the file is. A name can only go down, and no link on the way is followed.
+fn art_path(roots: Vec<str>, file: str) -> Option<str> needs { std.sys.Fs } {
+    if file.len() == 0 || file.len() > 400 || file.starts_with("/") { return .None }
+    let steps = std.text.split(file, "/")
+    for step in steps { if step.len() == 0 || step == "." || step == ".." { return .None } }
+    for root in roots {
+        let at = root.clone()
+        let good = true
+        for i in 0..steps.len() {
+            at = "$at/${steps[i]}"
+            let info = std.sys.Fs.lstat(at) catch { std.sys.IoError { .. } => { good = false; break } }
+            if i + 1 < steps.len() && !(info.kind is .Dir) || i + 1 == steps.len() && !(info.kind is .File) { good = false; break }
+        }
+        if good { return .Some(at) }
+    }
+    .None
+}
+
+/// The width and height in the header of a PNG or a JPEG.
+fn art_size(bytes: [u8]) -> Option<(u64, u64)> {
+    if lx1.png_size(bytes) is .Some(x) { return .Some(x) }
+    if bytes.len < 4 || bytes[0] != 0xffu8 || bytes[1] != 0xd8u8 { return .None }
+    let at: u64 = 2
+    while at + 9 < bytes.len {
+        if bytes[at] != 0xffu8 { return .None }
+        let kind = bytes[at + 1]
+        if kind == 0xffu8 { at += 1; continue }
+        // The frames C0 to CF have the size, apart from C4, C8 and CC, which are tables.
+        if kind >= 0xc0u8 && kind <= 0xcfu8 && kind != 0xc4u8 && kind != 0xc8u8 && kind != 0xccu8 {
+            let (h, w) = (bytes[at + 5].to_u64() * 256 + bytes[at + 6].to_u64(), bytes[at + 7].to_u64() * 256 + bytes[at + 8].to_u64())
+            return if w > 0 && h > 0 { .Some((w, h)) } else { .None }
+        }
+        at += 2 + std.num.max<u64>(2, bytes[at + 2].to_u64() * 256 + bytes[at + 3].to_u64())
+    }
+    .None
+}
+
+fn read_art(roots: Vec<str>, want: ArtWant) -> ArtNews needs { std.sys.Fs, lx1.Brush, lx1.Shrinker } {
+    let out = ArtNews { file: want.file.clone(), sharp: want.sharp }
+    let .Some(path) = art_path(roots, want.file) else { return out }
+    let bytes = std.sys.Fs.read_regular_bounded(path, ART_FILE) catch { std.sys.IoError { .. } => return out }
+    let .Some((w, h)) = art_size(bytes.view_of()) else { return out }
+    if w > ART_SIDE || h > ART_SIDE || w * h > ART_PIXELS { return out }
+    let long = std.num.max<u64>(w, h)
+    let most = std.num.min<u64>(long, if want.sharp { 512 } else { want.longest })
+    out.w = w
+    out.h = h
+    out.px = std.num.max<u64>(1, w * most / long)
+    out.py = std.num.max<u64>(1, h * most / long)
+    out.rgba = lx1.shrunk_art(path, out.px, out.py)
+    if out.rgba.len() != out.px * out.py * 4 { out.rgba = []; return out }
+    if want.sharp { grow_art(mut out, std.num.max<u64>(1, 1024 / most)) }
+    out
+}
+
+/// Each pixel becomes a square of `by`, so that the window blurs only its edge.
+fn grow_art(mut art: ArtNews, by: u64) {
+    if by < 2 { return }
+    let out: Vec<u8> = []
+    out.reserve(art.rgba.len() * by * by)
+    for y in 0..art.py * by { for x in 0..art.px * by { let at = (y / by * art.px + x / by) * 4; for i in 0..4u64 { out.push(art.rgba[at + i]) } } }
+    art.rgba = out
+    art.px *= by
+    art.py *= by
+}
+
+test "a picture is a plain file in the folder of the extension or of its data, and no name leads out" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-art")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let (own, data) = ("${tmp.path()}/own", "${tmp.path()}/data")
+        for d in [own.clone(), data.clone(), "$own/in"] { std.sys.Fs.create_dir(d)? }
+        for f in ["$own/a.png", "$data/b.png", "$own/in/c.png", "${tmp.path()}/out.png"] { std.sys.Fs.write(f, std.bytes.of_str("x"))? }
+        std.sys.Fs.symlink("${tmp.path()}/out.png", "$own/link.png")?
+        std.sys.Fs.symlink(tmp.path(), "$own/up")?
+        let roots: Vec<str> = [own.clone(), data.clone()]
+        assert art_path(roots, "a.png") == .Some("$own/a.png") && art_path(roots, "b.png") == .Some("$data/b.png") && art_path(roots, "in/c.png") == .Some("$own/in/c.png")
+        for bad in ["", "../out.png", "in/../../out.png", "link.png", "up/out.png", "$own/a.png", "in", "./a.png", "in//c.png", "gone.png"] { assert art_path(roots, bad) is .None }
+    }
+}
+
+test "the size comes from the header, and a broken or huge file shows nothing" {
+    let jpeg: Vec<u8> = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 1, 0xff, 0xc0, 0, 17, 8, 1, 44, 2, 88, 3, 0, 0]
+    assert art_size(jpeg) == .Some((600u64, 300u64)) && art_size(jpeg[0..9].to_vec()) is .None && art_size(std.bytes.of_str("GIF89a and more")) is .None
+    provide { std.sys.Host, lx1.Brush, lx1.Shrinker } {
+        let none = read_art(["extensions/ports"], ArtWant { file: "no.png", longest: 10 })
+        assert none.rgba.len() == 0 && none.file == "no.png"
+        let icon = read_art(["extensions/ports"], ArtWant { file: "icon.png", longest: 64 })
+        assert icon.px == 64 && icon.py == 64 && icon.w >= 64 && icon.rgba.len() == 64 * 64 * 4 && icon.rgba.any(|b| b > 0u8)
+    }
+}
+
+test "small codes grow in whole squares" {
+    let art = ArtNews { file: "a", sharp: true, w: 2, h: 1, px: 2, py: 1, rgba: [1, 2, 3, 255, 9, 8, 7, 255] }
+    grow_art(mut art, 3)
+    assert art.px == 6 && art.py == 3 && art.rgba.len() == 72 && art.rgba[0..4].to_vec() == art.rgba[32..36].to_vec() && art.rgba[20] == 9u8
+}

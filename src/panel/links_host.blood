@@ -1,0 +1,733 @@
+/// Links in the panel: navigation, drawing, shortcuts and work that needs the main loop.
+namespace lx1
+
+const MOST_LINKS: u64 = 500
+const LINKS_LIMIT: u64 = 2 * 1024 * 1024
+const GOOGLE_ID: u64 = 0
+
+/// The ids of `READY_LINKS` start here.
+const READY_ID: u64 = 1 << 32
+
+fn is_one_line(text: str) -> bool {
+    for b in std.bytes.of_str(text) { if b < 32u8 || b == 127u8 { return false } }
+    true
+}
+
+const LINK_HOTKEY: u32 = 1000u32
+
+/// The app behind the panel needs a moment to be asked what is selected.
+const BEHIND_NS: u64 = 60_000_000
+
+/// `app`: the name to open it with, else the usual one. `icon` is Raycast's name for one, kept for an
+/// export. `under`: offered below every search. `trusted`: made or checked here by hand, so ↵ opens it
+/// at once. `last`: seconds since 1970 when it was last opened.
+@derive(std.Json, Eq)
+pub struct QuickLink { id: u64 = 0, name: str = "", link: str = "", app: str = "", icon: str = "", alias: str = "", tags: Vec<str> = [], chord: str = "", pinned: bool = false, hidden: bool = false, under: bool = false, trusted: bool = true, opens: u64 = 0, last: i64 = 0 }
+
+@derive(std.Json)
+struct LinkFile { version: u64, list: Vec<QuickLink> }
+
+const FIELDS: [str; 6] = ["name", "link", "opens with", "shortcut", "alias", "tags"]
+
+const ADDRESS: u64 = 1
+const SHORTCUT: u64 = 3
+const TAGS: u64 = 5
+
+fn link_at(s: State, id: u64) -> Option<QuickLink> { lx1.links.link_at(s.links, id) }
+fn link_kind(link: str) -> lx1.links.LinkKind { lx1.links.link_kind(link) }
+fn link_refusal(link: str) -> Option<str> { lx1.links.link_refusal(link) }
+fn scheme_of(link: str) -> str { lx1.links.scheme_of(link) }
+fn has_alias(link: QuickLink, head: str) -> bool { lx1.links.has_alias(link, head) }
+fn fill_from(link: QuickLink, query: str) -> Option<u64> { lx1.links.fill_from(link, query) }
+fn rechord(mut s: State) { lx1.links.rechord(mut s.links) }
+fn load_links(dir: str) -> Vec<QuickLink> needs { std.sys.Fs } { lx1.links.load_links(dir) }
+fn save_links(dir: str, list: Vec<QuickLink>) -> bool needs { std.sys.Fs, std.os.Libc } { lx1.links.save_links(dir, list) }
+fn is_usable(l: QuickLink) -> bool { lx1.links.is_usable(l) }
+fn shared_json(list: Vec<QuickLink>) -> str { lx1.links.shared_json(list) }
+fn take_in(mut list: Vec<QuickLink>, json: str) -> Option<(u64, u64, u64)> { lx1.links.take_in(mut list, json) }
+fn taken_text(count: (u64, u64, u64)) -> str { lx1.links.taken_text(count) }
+fn import_quick_links(mut list: Vec<QuickLink>, file: ExportFile, mut snippets: bool) -> (u64, u64, u64) {
+    lx1.links.import_quick_links(mut list, file, mut snippets)
+}
+
+fn selected_link(s: State) -> Option<u64> { if s.sel < s.rows.len() && s.rows[s.sel].target is .Link(id) { .Some(id) } else { .None } }
+
+fn links_under(s: State, rows: Vec<Row>) -> Vec<Row> {
+    let out = lx1.links.links_under(s.links, s.query, rows, s.features.contains(Feature.Links))
+    if offers_google(s) { out.push(Row { target: Target.Link(GOOGLE_ID), hits: [], under: true }) }
+    if offers_ask(s) { out.push(Row { target: Target.Ask, hits: [], under: true }) }
+    out
+}
+
+fn row_text(s: State, i: u64, link: QuickLink) -> Option<str> {
+    if s.view != View.Open || i >= s.rows.len() { return .None }
+    lx1.links.row_text(s.query, s.rows[i].under, link)
+}
+
+/// Opens the link of row `i`. One that still needs an answer asks for it in the search bar. One that
+/// was brought in and leaves the web asks twice, once.
+fn use_link(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    if i >= s.rows.len() { return }
+    let .Link(id) = s.rows[i].target else { return }
+    let .Some(link) = link_at(s, id) else { return }
+    if id == GOOGLE_ID && s.view == View.Open { google(mut s); return }
+    if id == GOOGLE_ID {
+        open_view(mut s, View.Open)
+        s.note = "type what to find"
+        return
+    }
+    if id >= READY_ID { new_form(mut s, link); return }
+    let text = row_text(s, i, link)
+    let wish = lx1.links.prepare(mut s.links, link, text, s.rows[i].under, s.query)
+    if wish is .Ask(note) {
+        if text is .None {
+            if s.view != View.Open { open_view(mut s, View.Open) }
+            set_query(mut s, "${lx1.links.call_name(link)} ", mut cmds)
+            for at in 0..s.rows.len() { if s.rows[at].target == Target.Link(id) && !s.rows[at].under { select(mut s, at); break } }
+        }
+        s.note = note.clone()
+    } else if wish is .Confirm(note) { s.note = note.clone() } else { s.done = true }
+}
+
+fn count_open(mut s: State, going: lx1.links.Going, now: i64) {
+    if !lx1.links.count_open(mut s.links, going, now) { return }
+    if going.by_key || !s.features.contains(Feature.Suggestions) { return }
+    note_use(mut s.uses.list, "link:${going.id}", std.text.from_utf8_lossy(query_key(going.head)), s.uses.now)
+    s.uses.changed = true
+}
+
+/// The text selected in the app behind; none while it needs another turn.
+fn behind_text(mut s: State, now: u64) -> Option<str> needs { Board, Mac, Ax } {
+    if s.links.copying {
+        let .Some(text) = copied(mut s, now) else { return .None }
+        s.links.copying = false
+        s.improve.step = lx1.ai.Step.Empty
+        return .Some(text)
+    }
+    let spot = find_spot()
+    defer leave(spot)
+    match selected_in(spot) {
+        .Text(text) => .Some(text)
+        .Secret => .Some("")
+        .Hidden => {
+            if !can_paste() || improve_busy(s) { return .Some("") }
+            press_copy(mut s, lx1.ai.Step.Copying, now)
+            s.links.copying = true
+            .None
+        }
+    }
+}
+
+/// Fills the link in and opens it once the panel is away. Returns the milliseconds until it wants
+/// another turn.
+fn send_link(mut s: State, now: u64, home: str) -> u64 needs { Board, Mac, Ax, Dates, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let .Some(going) = s.links.going.clone() else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if s.shown { return 4 }
+    let .Some(link) = link_at(s, going.id) else { s.links.going = .None; return 4 }
+    let asks = asked(link.link)
+    let takes_selection = going.by_key && asks.len() == 1 && s.choices[PASS] == 1
+    let known = Known { typed: going.typed.clone(), at: std.sys.Clock.wall().ns / 1_000_000_000 }
+    if takes_selection || has_origin(link.link, Origin.Selection) {
+        if going.due == 0 { going.due = now + BEHIND_NS; s.links.going = .Some(going); return BEHIND_NS / 1_000_000 }
+        if now < going.due { return 4 }
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(text) = behind_text(mut s, now) else { return 4 }
+        known.selection = text.clone()
+        if takes_selection { known.typed = answers(asks, "\"${std.text.trim(std.text.replace(text, "\"", " "))}\"") }
+    }
+    s.links.going = .None
+    if unanswered(asks, known.typed) is .Some(k) {
+        s.links.prefill = "${lx1.links.call_name(link)} "
+        s.links.say = question(asks[k])
+        s.wanted = true
+        return 4
+    }
+    if has_origin(link.link, Origin.Clipboard) { known.clips = copied_texts(s, 1 + lx1.links.most_back(link.link)) }
+    let is_file = link_kind(link.link) == lx1.links.LinkKind.File
+    let whole = filled(link.link, known, !is_file)
+    if !is_one_line(whole) || is_file && lx1.links.leaves_folder(link.link, whole) {
+        s.links.say = if is_file { "that text leaves the folder" } else { "a link is one line" }
+        s.wanted = true
+        return 4
+    }
+    count_open(mut s, going, known.at)
+    open_app(whole, link.app, home)
+    4
+}
+
+/// The shortcut of a link asks for it from any app.
+fn run_by_key(mut s: State, id: u64) {
+    if lx1.links.run_by_key(mut s.links, id) && s.shown { s.done = true }
+}
+
+/// The name that owns `chord`, apart from link `id`.
+fn link_with(s: State, chord: Chord, id: u64) -> Option<str> {
+    if system_with(s, chord) is .Some(row) { return .Some(cased(system_row_name(row))) }
+    for (other, taken) in s.links.chords { if other != id && taken == chord && link_at(s, other) is .Some(l) { return .Some(l.name) } }
+    if fn_with(s, chord, "") is .Some(name) { return .Some(name) }
+    lx1.extensions.ext_with(s.ext, chord, "")
+}
+
+fn wanted_links(s: State) -> Vec<(u64, Chord)> { if s.settings.recording || !s.features.contains(Feature.Links) { [] } else { s.links.chords.clone() } }
+
+fn links_dir() -> str needs { std.sys.Env } { own_dir("links") }
+
+/// How wide the words on the left and on the right of a link's row are.
+fn link_words_w(s: State, i: u64, id: u64, lk: Look) -> (f32, f32) {
+    if i >= s.rows.len() { return (0.0, 0.0) }
+    let .Some(link) = link_at(s, id) else { return (0.0, 0.0) }
+    let text = row_text(s, i, link)
+    let (more, keys) = link_end(s, i, link, text)
+    let after = if text is .Some(words) { columns(words) + 1 } else if link.alias.len() > 0 { columns(link.alias) + 2 } else { 0 }
+    ((columns(link.name) + after).to_f32() * lk.em, if more.len() > 0 { columns(more).to_f32() * lk.em } else { caps_w(keys, lk) })
+}
+
+/// The end of a link's row: what it still asks for, else its shortcut.
+fn link_end(s: State, i: u64, link: QuickLink, text: Option<str>) -> (str, str) {
+    if s.rows[i].under { return ("", if link.id == GOOGLE_ID { key_of(s, GOOGLE) } else { "" }) }
+    let more = lx1.links.still_asked(link.link, text ?? "")
+    if more.len() > 0 { return (more, "") }
+    if link.id == GOOGLE_ID { return ("", key_of(s, GOOGLE)) }
+    ("", if link.chord.len() > 0 && read_chord(link.chord) is .Some(chord) { chord_text(chord, s.leader) } else { "" })
+}
+
+fn link_row(s: State, i: u64, id: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    if i >= s.rows.len() { return }
+    let .Some(link) = link_at(s, id) else { return }
+    let text = row_text(s, i, link)
+    let (more, keys) = link_end(s, i, link, text)
+    let chars = std.num.max<f32>(4.0, (win_w(s) - 2.0 * PAD - ROW_LEFT - 10.0 - mark_w(s) - caps_w(keys, lk)) / lk.em - drawn_span(more, lk, mut v, false).to_f32() - (if text is .Some(_) && more.len() == 0 { 1.0 } else { 3.0 })).to_u64()
+    let name = cut_to(if id == GOOGLE_ID { cased(link.name) } else { link.name }, chars, lk, mut v)
+    let left = chars - std.num.min<u64>(chars, drawn_span(name, lk, mut v) + 1)
+    v.row("l$id${if s.rows[i].under { "u" } else { "" }}", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        v.row("mark", mark_box(s)) { mut v => draw_icon(s, if id == GOOGLE_ID { Icon.Google } else { Icon.Links }, true, false, lk, mut v) }
+        if text is .Some(words) {
+            v.text("go", "$name ", lk.muted)
+            if left > 2 { v.text("q", cut_to(words, left, lk, mut v), lk.name) }
+        } else {
+            name_stamps(name, if name.len() == link.name.len() { s.rows[i].hits.clone() } else { [] }, lk, mut v)
+            if link.alias.len() > 0 && left > drawn_span(link.alias, lk, mut v, false) + 2 {
+                v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
+                v.text("alias", link.alias, lk.about)
+            }
+        }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if more.len() > 0 { v.text("more", more, lk.muted) } else if keys.len() > 0 { key_caps("key", keys, NO_KEYS, false, lk, mut v) }
+        v.spacer("end", .Fixed(10.0), .Fixed(1.0))
+    }
+}
+
+/// Takes the pressed keys as the link's shortcut and goes on to the next field; esc leaves it as it was.
+fn record_link(mut s: State, chord: Chord) {
+    let .Some(form) = s.links.form.clone() else { return }
+    if chord != (Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }) {
+        if link_chord_refusal(s, chord, form.link.id) is .Some(why) { refuse(mut s, why); return }
+        form.link.chord = write_chord(chord)
+        form.changed = true
+        s.links.form = .Some(form)
+        move_field(mut s, lx1.links.ALIAS)
+    }
+    s.settings.recording = false
+}
+
+/// Works from any app, so it may not be one that types, or one that LX1 or another link has.
+fn link_chord_refusal(s: State, chord: Chord, id: u64) -> Option<str> {
+    let keys = live_keys(s.keys, s.features)
+    if keys[OPEN] == .Some(chord) { return .Some("used by ${key_word(OPEN)}") }
+    if refusal(keys, OPEN, chord) is .Some(why) { return .Some(why) }
+    if link_with(s, chord, id) is .Some(name) { .Some("used by ${cut(name, 24)}") } else { .None }
+}
+
+/// Saves what changed, does what the view asked for, and sends a link on its way. Returns the
+/// milliseconds until it wants another turn.
+fn run_links(mut s: State, mut r: ui.app.Runner<Win, Msg>, dir: str, home: str) -> u64 needs { Board, Mac, Ax, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Process, ui.WindowHost } {
+    if s.links.ask is .Copy(id) && link_at(s, id) is .Some(l) {
+        s.links.ask = lx1.links.LinkAsk.None
+        let copied = write_board(Board.general(Board.class()), std.bytes.of_str(l.link), false) is .Some(_)
+        tell(mut s, copied, "link copied", "could not copy it", Cue.Done)
+        r.invalidate(Win.Panel)
+    }
+    if s.links.changed {
+        s.links.changed = false
+        if !save_links(dir, s.links.list) { refuse(mut s, "could not save your links") }
+    }
+    send_link(mut s, std.sys.Clock.now(), home)
+}
+
+/// Asks for the file that the view wants, once the panel is off the screen, which takes two turns.
+/// Returns the turns waited so far.
+fn run_file_box(mut s: State, wire: FnWire, turns: u64) -> u64 needs { Mac } {
+    let saves = s.links.ask is .Export
+    if !saves && !(s.links.ask is .Import) { return 0 }
+    if s.shown { s.done = true; return 1 }
+    if turns < 3 { return turns + 1 }
+    s.links.ask = lx1.links.LinkAsk.None
+    let path = if saves { ask_file("Export your quick links", "quick-links.json", "json") } else { ask_file("Choose the file of quick links that Raycast or LX1 exported", "", "json") }
+    if path is .Some(p) && send_link_file(wire, s.links.list, p, saves) { s.bring.busy = true; return 0 }
+    s.links.say = if path is .Some(_) { "could not open that file" } else { "" }
+    s.next = View.Links
+    s.wanted = true
+    0
+}
+
+fn shows_links(s: State) -> bool { s.view == View.Links && !is_slash(s.query) }
+
+fn all_tags(s: State) -> Vec<str> { lx1.links.all_tags(s.links) }
+fn next_tag(mut s: State) { lx1.links.next_tag(mut s.links); resort(mut s) }
+fn link_group(s: State, id: u64) -> str { lx1.links.link_group(s.links, id) }
+fn link_rows(s: State) -> Vec<Row> { lx1.links.rows(s.links, s.query, s.features.contains(Feature.Google)) }
+
+fn count_links(s: State) -> u64 { s.rows.count(|r| r.target is .Link(id) && id < READY_ID) }
+
+/// Lists the links again after one was saved, and selects it.
+fn relist_links(mut s: State, id: u64) {
+    lx1.links.leave_gone_tag(mut s.links)
+    let at = s.sel
+    s.rows = list_rows(s)
+    count_to(mut s, counted(s), true)
+    for i in 0..s.rows.len() { if s.rows[i].target == Target.Link(id) { at = i; break } }
+    select(mut s, at)
+}
+
+fn link_actions(s: State, id: u64) -> Vec<Action> {
+    lx1.links.link_actions(s.links, id, s.view == View.Links, s.sel < s.rows.len() && s.rows[s.sel].under)
+}
+
+fn link_action_text(s: State, a: Action, armed: bool) -> str {
+    lx1.links.link_action_text(s.links, selected_link(s), a, armed)
+}
+
+fn do_link(mut s: State, id: u64, a: Action) {
+    match a {
+        .NewLink => { new_form(mut s, QuickLink {}); return }
+        .ImportLinks => { s.links.ask = lx1.links.LinkAsk.Import; return }
+        .ExportLinks => { s.links.ask = lx1.links.LinkAsk.Export; return }
+        .CopyLink => { s.links.ask = lx1.links.LinkAsk.Copy(id); return }
+        _ => {}
+    }
+    let .Some(link) = link_at(s, id) else { return }
+    if a == Action.TwinLink {
+        link.name = "${link.name} copy"
+        new_form(mut s, link)
+        return
+    }
+    if a == Action.EditLink && lx1.links.link_place(s.links, id).is_some() { open_form(mut s, link); return }
+    let .Some(note) = lx1.links.change_link(mut s.links, link, a) else { return }
+    if a == Action.DeleteLink {
+        s.uses.list.retain(|u| u.id != "link:$id")
+        s.uses.changed = true
+        tell(mut s, true, "deleted ${cut(link.name, 24)}", "", Cue.Delete)
+    } else if note != "" { s.note = note }
+    let kept = s.note.clone()
+    relist(mut s)
+    s.note = kept
+}
+
+fn on_links(mut s: State, msg: lx1.links.LinkMsg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Run(id) { run_by_key(mut s, id); return }
+    if s.view != View.Links { return }
+    if msg is .PanTags(id, all, by) {
+        lx1.links.pan_tags(mut s.links, id, detail_w(s) - 2.0 * ROW_LEFT, all, by)
+        return
+    }
+    if s.links.form is .Some(_) {
+        match msg {
+            .Save => save_form(mut s)
+            .Field(i) => if i == SHORTCUT && field_at(s) == SHORTCUT { record_field(mut s) } else { move_field(mut s, i) }
+            _ => {}
+        }
+        focus_view(s, mut cmds)
+        return
+    }
+    let id = selected_link(s) ?? GOOGLE_ID
+    match msg {
+        .New => new_form(mut s, QuickLink {})
+        .NextTag => next_tag(mut s)
+        .Edit => if id < READY_ID { do_link(mut s, id, Action.EditLink) } else { new_form(mut s, link_at(s, id) ?? QuickLink {}) }
+        .Pin => do_link(mut s, id, Action.PinLink)
+        // In a text field ⌘⌫ clears the words; ⌘K still deletes the link they found.
+        .Delete => if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else { let _ = arm_menu(mut s, Action.DeleteLink, mut cmds) }
+        _ => {}
+    }
+    cmds.focus(field_id())
+}
+
+/// The keys of the list and of the search bar, while a form is open. False leaves `msg` to the panel.
+fn in_form(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let at = field_at(s)
+    match msg {
+        .Query(text) => edit_field(mut s, text.clone())
+        .Down => if at + 1 == FIELDS.len() { turn_link_form(mut s, line_h(s), ScrollStep.Key) } else { move_field(mut s, at + 1) }
+        .Up => move_field(mut s, at - std.num.min<u64>(at, 1))
+        .Complete => move_field(mut s, (at + 1) % FIELDS.len())
+        .Open => if at == SHORTCUT { record_field(mut s) } else if at + 1 == FIELDS.len() { save_form(mut s) } else { move_field(mut s, at + 1) }
+        .Escape => leave_form(mut s)
+        .Erase => lx1.links.clear_chord(mut s.links)
+        .Wheel(_, by, notched) => {
+            if !s.settings.recording { turn_link_form(mut s, by, if notched { ScrollStep.Wheel } else { ScrollStep.Trackpad }) }
+            return true
+        }
+        .OpenNth(_) | .Select(_) | .Menu | .Force | .Google => {}
+        _ => return false
+    }
+    focus_view(s, mut cmds)
+    true
+}
+
+/// The form for a new link, filled in from `from`, or from an address that was just copied.
+fn new_form(mut s: State, from: QuickLink) {
+    let link = QuickLink { name: from.name.clone(), link: from.link.clone(), app: from.app.clone(), tags: from.tags.clone() }
+    if link.link.len() == 0 && s.clip.keeps && s.clip.clips.list.len() > 0 {
+        let clip = s.clip.clips.list[0]
+        if clip.kind == ClipKind.Link && clip.head.len() == clip.bytes && link_refusal(std.text.trim(clip.head)) is .None { link.link = std.text.trim(clip.head).clone() }
+    }
+    open_form(mut s, link)
+}
+
+fn open_form(mut s: State, link: QuickLink) {
+    if s.view != View.Links { open_view(mut s, View.Links) }
+    s.query = ""
+    s.menu = Menu {}
+    s.note = ""
+    lx1.links.open_form(mut s.links, link)
+}
+
+fn field_at(s: State) -> u64 { if s.links.form is .Some(form) { form.sel } else { 0 } }
+
+/// What the search bar holds: the selected field while a form is open.
+fn bar_text(s: State) -> str {
+    if s.snips.form is .Some(_) { return snippet_bar(s) }
+    if ext_form(s) is .Some(pane) { return lx1.extensions.ext_bar_text(pane) }
+    if fn_field(s) is .Some(field) { return fn_bar_text(s, field) }
+    let .Some(form) = s.links.form else { return s.query.clone() }
+    lx1.links.bar_text(form)
+}
+
+fn field_hint(sel: u64) -> str { lx1.links.field_hint(sel) }
+
+fn move_field(mut s: State, to: u64) {
+    let .Some(form) = s.links.form.clone() else { return }
+    form.sel = std.num.min<u64>(to, FIELDS.len() - 1)
+    form.sure = false
+    reveal_row(mut form.slide, link_form_lay(s, link_sample(s, form).len()), form.sel)
+    s.links.form = .Some(form)
+    s.note = ""
+}
+
+fn edit_field(mut s: State, move text: str) {
+    if lx1.links.edit_field(mut s.links, s.apps, move text) { s.note = "" }
+}
+
+fn record_field(mut s: State) {
+    s.settings.recording = true
+    s.note = ""
+}
+
+fn save_form(mut s: State) {
+    let .Some(form) = s.links.form.clone() else { return }
+    s.settings.recording = false
+    if lx1.links.form_refusal(s.links, form) is .Some((at, why)) {
+        move_field(mut s, at)
+        refuse(mut s, why)
+        return
+    }
+    if s.previous_links.is_none() && (form.link.chord.len() > 0 || s.links.chords.any(|p| p.0 == form.link.id)) {
+        s.previous_links = .Some((s.links.list.clone(), form.clone()))
+    }
+    let link = lx1.links.save_form(mut s.links, form)
+    relist_links(mut s, link.id)
+    tell(mut s, true, "saved ${cut(link.name, 24)}", "", Cue.Done)
+}
+
+/// esc: asks once before it drops what was typed.
+fn leave_form(mut s: State) {
+    let .Some(form) = s.links.form.clone() else { return }
+    if form.changed && !form.sure {
+        form.sure = true
+        s.links.form = .Some(form)
+        s.note = "esc again to drop it"
+        return
+    }
+    s.links.form = .None
+    s.note = ""
+    relist_links(mut s, form.link.id)
+}
+
+fn links_hint(s: State) -> str {
+    if s.settings.recording { return "esc cancel" }
+    if s.links.form is .Some(form) { return if form.sel == SHORTCUT { "esc back · ${if form.link.chord.len() > 0 { "⌫ none · " } else { "" }}↵ record · ⌘↵ save" } else if form.sel == TAGS { "esc back · ↵ save" } else { "esc back · ↵ next · ⌘↵ save" } }
+    if selected_link(s) is .None { return "${hint(s, NEW_LINK, "new")}esc ${if s.query.len() > 0 { "clear" } else { "back" }}" }
+    let what = if selected_link(s) is .Some(id) && id >= READY_ID { "add" } else { "open" }
+    "${hint(s, ACTIONS, "actions")}${hint(s, NEW_LINK, "new")}↵ $what"
+}
+
+fn link_facts(s: State, link: QuickLink) -> Vec<Fact> {
+    let kind = link_kind(link.link)
+    let out: Vec<Fact> = [Fact { name: "type", value: match kind { .Web => "web address", .File => "file or folder", .App => "app link" } }]
+    out.push(Fact { name: "opens with", value: if link.app.len() > 0 { link.app.clone() } else if kind == lx1.links.LinkKind.Web { "usual browser" } else { "usual app" }, icon: if app_named(s, link.app) is .Some(a) { s.apps[a].icon } else { ui.ImageId.none() } })
+    let asks = lx1.links.still_asked(link.link, "")
+    if asks.len() > 2 { out.push(Fact { name: "asks for", value: asks[2..asks.len()].clone() }) }
+    if link.alias.len() > 0 { out.push(Fact { name: "alias", value: link.alias.clone() }) }
+    if read_chord(link.chord) is .Some(chord) { out.push(Fact { name: "shortcut", value: chord_text(chord, s.leader), is_keys: true }) }
+    if link.hidden { out.push(Fact { name: "search", value: "hidden" }) }
+    if link.opens > 0 { out.push(Fact { name: "opened", value: "${copied_text(s, std.num.clamp<i64>(link.last, 0, 259_200_000_000))}, ${link.opens}×" }) }
+    out
+}
+
+fn draw_links(s: State, lk: Look, mut v: ui.View<Msg>) {
+    if s.links.form is .Some(form) { draw_form(s, form, lk, mut v); return }
+    v.row("clips", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        draw_tall_list(s, lk, mut v)
+        if is_split(s) && s.rows.len() > 0 {
+            split_gap(mut v)
+            draw_link(s, lk, mut v)
+        }
+    }
+}
+
+fn draw_tag_chips(tags: Vec<str>, lk: Look, mut v: ui.View<Msg>) {
+    v.row("chips", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v => for i in 0..tags.len() { chip("g$i", tags[i], lk, mut v) } }
+}
+
+fn draw_link(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(id) = selected_link(s) else { return }
+    let .Some(link) = link_at(s, id) else { return }
+    v.col("side", ui.Box { w: .Fixed(detail_w(s)), h: .Fill }) { mut v =>
+        let lines = wrapped(link.link, ((detail_w(s) - 2.0 * ROW_LEFT) / lk.em).to_u64(), std.num.max<f32>(2.0, detail_h(s) / line_h(s) - 2.0).to_u64())
+        v.col("text", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(ROW_LEFT, 6.0) }) { mut v =>
+            for i in 0..lines.len() { v.text_box("t$i", lines[i], .Fill, .Fixed(line_h(s)), lk.text) }
+            if link.tags.len() > 0 {
+                v.spacer("gap", .Fixed(1.0), .Fixed(6.0))
+                let wide = detail_w(s) - 2.0 * ROW_LEFT
+                let all: f32 = 0.0
+                let tags: Vec<str> = []
+                for tag in link.tags {
+                    let label = cut_to(tag, std.num.max<f32>(4.0, (wide - 10.0) / lk.em).to_u64(), lk, mut v)
+                    all += v.measure_text(label, ui.Font.sized(text_pt(s), FONT)) + 10.0 + (if tags.len() > 0 { 6.0 } else { 0.0 })
+                    tags.push(label)
+                }
+                let x = if s.links.tag_owner == id { s.links.tag_x } else { 0.0 }
+                side_view("tags", wide, std.num.max<f32>(line_h(s), chip_h(lk)) + (if all > wide { 12.0 } else { 0.0 }), all, x, lk, mut v) { mut v =>
+                    draw_tag_chips(tags, lk, mut v)
+                }
+                if all > wide && !s.menu.open { v.on_input { move ev => match ev.kind {
+                    .Wheel { dx, dy, precise } => {
+                        let by = side_by(dx, dy, precise, ev.mods.shift)
+                        if by == 0.0 { .Pass } else { .Send(Msg.Link(.PanTags(id, all, by))) }
+                    }
+                    _ => .Pass
+                } } }
+            }
+        }
+        v.spacer("fill", .Fill, .Fill)
+        facts(s, link_facts(s, link), lk, mut v)
+        v.spacer("foot", .Fixed(1.0), .Fixed(8.0))
+    }
+}
+
+/// The preview shares the form's viewport, beyond the last editable field.
+fn link_form_lay(s: State, lines: u64) -> Lay {
+    let first = FIELDS.len()
+    let sizes: Vec<(u64, f32)> = [(first, 23.0)]
+    for i in 1..lines + 1 { sizes.push((first + i, line_h(s) + (if i == lines { 12.0 } else { 0.0 }))) }
+    lay_rows(Vec.filled<str>(first + 1 + lines, ""), row_h(s), 0.0, 0.0, room(s), sizes)
+}
+
+fn link_sample(s: State, form: lx1.links.Form) -> Vec<str> {
+    let em = text_pt(s) * NOTE_EM
+    if link_refusal(std.text.trim(form.link.link)) is .Some(why) { return wrapped(cased(why), std.num.max<f32>(4.0, (inner_w(s) - ROW_LEFT - ALARM_W) / em).to_u64(), 4) }
+    let cols = std.num.max<f32>(4.0, (inner_w(s) - 44.0) / em).to_u64()
+    let (say, opens) = lx1.links.sample(form.link)
+    let lines: Vec<str> = [say]
+    let preview = "Opens $opens"
+    for line in wrapped(preview, cols, preview.len()) { lines.push(line.clone()) }
+    if form.sel == ADDRESS && !std.text.contains(form.link.link, "{") {
+        let tip = "Write {query} where the text you type goes"
+        for line in wrapped(tip, cols, tip.len()) { lines.push(line.clone()) }
+    }
+    lines
+}
+
+fn turn_link_form(mut s: State, by: f32, step: ScrollStep) {
+    let .Some(form) = s.links.form.clone() else { return }
+    let lay = link_form_lay(s, link_sample(s, form).len())
+    scroll_step(mut form.slide, lay, by, step)
+    s.links.form = .Some(form)
+}
+
+/// The form's container has the settings' name, because the keys of a shortcut are recorded there.
+fn draw_form(s: State, form: lx1.links.Form, lk: Look, mut v: ui.View<Msg>) {
+    let w = inner_w(s)
+    let words = link_sample(s, form)
+    let why = link_refusal(std.text.trim(form.link.link)).is_some()
+    let lay = link_form_lay(s, words.len())
+    let slide = form.slide
+    slide.at = lay.nearest_stop(slide.at)
+    let shown = window("link_form", lay, slide, mut v)
+    v.stack("set", strip(lay.h)) { mut v =>
+        v.list("over", strip(lay.h), slid(shown)) { mut v =>
+            v.stack("in", strip(lay.h + shown.shift)) { mut v =>
+                selection("sel_form", shown, form.sel, ui.Size { w, h: lay.h + shown.shift }, false, lk, mut v)
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        let i = seat.i
+                        if i < FIELDS.len() {
+                            let fades = cut_row(shown, seat, lay.h, lk, mut v)
+                            form_field(s, i, form.sel == i, FIELDS[i], lx1.links.field_value(s.leader, form, i), if i == lx1.links.OPENER { "the usual app" } else { "none" }, .Link(.Field(i)), lk.on_row(i == form.sel), mut v, fades)
+                        } else if i == FIELDS.len() {
+                            v.spacer("gap", .Fill, .Fixed(seat.h))
+                        } else {
+                            let n = i - FIELDS.len() - 1
+                            if n >= words.len() { continue }
+                            v.row("sample$n", ui.Box { style: cut_row(shown, seat, lay.h, lk, mut v), w: .Fill, h: .Fixed(if seat.h > 0.0 { seat.h } else { lay.row }) }) { mut v =>
+                                v.spacer("inset", .Fixed(ROW_LEFT), .Fixed(1.0))
+                                let wrong = why && form.link.link.len() > 0
+                                if wrong && n == 0 { v.row("mark", ui.Box { w: .Hug, h: .Fixed(line_h(s)), align: .Center }) { mut v => message_drop(true, lk, mut v) } } else if wrong { v.spacer("under", .Fixed(ALARM_W), .Fixed(1.0)) }
+                                v.text_box("words", if n == 0 && !why { cut_to(words[n], std.num.max<f32>(4.0, (w - 44.0) / lk.em).to_u64(), lk, mut v, false) } else { words[n].clone() }, .Fill, .Fixed(line_h(s)), if wrong { lk.wrong(mut v) } else if n == 0 && !why { lk.text } else { lk.muted })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        soft_edges(shown, lay.h, lk, mut v)
+        scroll_bar(w + GRIP_W, lay.h, shown.all, shown.base + shown.shift, .Wheel, lk, mut v)
+    }
+    if s.settings.recording { take_keys(mut v) }
+}
+
+fn with_links(names: Vec<str>, move list: Vec<QuickLink>) -> State {
+    let s = test_state(names)
+    s.features.retain(|f| f != Feature.Ask)
+    s.links.list = list
+    s
+}
+
+fn search(mut s: State, query: str) { s.query = query.clone(); s.rows = list_rows(s) }
+
+test "links rank with apps, and an alias comes first" {
+    let s = with_links(["Google Chrome", "Jira Desktop", "GitHub Desktop"], [QuickLink { id: 7, name: "Jira", link: "https://a.vn/browse/{query}" }, QuickLink { id: 8, name: "Google Docs", link: "https://docs.google.com", alias: "gi" }, QuickLink { id: 9, name: "GitHub", link: "https://github.com/{owner}/{repo}" }])
+    search(mut s, "jira MU-12")
+    assert s.rows.len() == 2 && s.rows[0].target == Target.Link(7) && s.rows[1].target == Target.Link(GOOGLE_ID) && counted(s) == 1
+    search(mut s, "google chrome")
+    assert s.rows[0].target == Target.App(0)
+    search(mut s, "github desktop")
+    assert s.rows[0].target == Target.App(2) && s.rows[1].target == Target.Link(9)
+    search(mut s, "gi")
+    assert s.rows[0].target == Target.Link(8)
+    search(mut s, "g")
+    assert s.rows[0].target is .App(_) && s.rows.any(|r| r.target == Target.Link(8))
+    s.links.list[1].hidden = true
+    search(mut s, "gi")
+    assert !(s.rows[0].target == Target.Link(8))
+    s.links.list[1].hidden = false
+    note_use(mut s.uses.list, "link:8", "", s.uses.now)
+    s.links.list[0].pinned = true
+    search(mut s, "")
+    assert s.rows[0].target == Target.Link(7) && s.rows[0].head == "pinned"
+    assert s.rows[1].target == Target.Link(8) && s.rows[1].head == "suggestions"
+}
+
+test "a link under every search takes all of it" {
+    let s = with_links(["Notes"], [QuickLink { id: 1, name: "Wiki", link: "https://a.vn/{query}", under: true }])
+    s.features = [Feature.Links, Feature.Google]
+    search(mut s, "notes")
+    assert s.rows.len() == 3 && s.rows[1].target == Target.Link(1) && s.rows[1].under && counted(s) == 1
+    assert row_text(s, 1, s.links.list[0]) == .Some("notes")
+    search(mut s, "wiki máu")
+    assert s.rows.len() == 2 && row_text(s, 0, s.links.list[0]) == .Some("máu")
+}
+
+test "a link asks for what is missing, then opens" {
+    let s = with_links([], [QuickLink { id: 1, name: "Repo", link: "https://github.com/{owner}/{repo}" }, QuickLink { id: 2, name: "Run", link: "shortcuts://run", trusted: false }])
+    let cmds = ui.Cmds.new<Msg>()
+    s.shown = true
+    search(mut s, "repo")
+    assert lx1.links.still_asked(s.links.list[0].link, "") == "+ owner repo" && lx1.links.still_asked(s.links.list[0].link, "blood") == "+ repo"
+    use_link(mut s, 0, mut cmds)
+    assert s.query == "Repo " && s.note == "type owner" && s.links.going is .None
+    set_query(mut s, "repo blood ui", mut cmds)
+    use_link(mut s, 0, mut cmds)
+    assert s.done && s.links.going is .Some(going) && going.typed == ["blood", "ui"] && going.head == "repo"
+    s.done = false
+    s.links.going = .None
+    set_query(mut s, "run", mut cmds)
+    use_link(mut s, 0, mut cmds)
+    assert !s.done && s.links.armed == .Some(2)
+    use_link(mut s, 0, mut cmds)
+    assert s.done
+    count_open(mut s, lx1.links.Going { id: 2, head: "run" }, 5)
+    assert s.links.list[1].trusted && s.links.list[1].opens == 1 && s.links.list[1].last == 5
+}
+
+test "the form keeps a link only when it can open" {
+    let s = with_links(["Google Chrome", "Safari"], [QuickLink { id: 4, name: "Wiki", link: "https://a.vn/{query}", alias: "w" }])
+    s.view = View.Links
+    new_form(mut s, QuickLink {})
+    save_form(mut s)
+    assert s.note == "a name is missing" && field_at(s) == lx1.links.NAME
+    edit_field(mut s, " Docs ")
+    move_field(mut s, ADDRESS)
+    edit_field(mut s, "example.com")
+    save_form(mut s)
+    assert field_at(s) == ADDRESS && s.links.list.len() == 1
+    edit_field(mut s, "https://example.com/{page}")
+    move_field(mut s, lx1.links.OPENER)
+    edit_field(mut s, "chr")
+    move_field(mut s, lx1.links.ALIAS)
+    edit_field(mut s, "w")
+    move_field(mut s, TAGS)
+    edit_field(mut s, "Work, docs,, work")
+    save_form(mut s)
+    assert s.note == "used by Wiki" && field_at(s) == lx1.links.ALIAS
+    edit_field(mut s, "d")
+    save_form(mut s)
+    let made = s.links.list[1]
+    assert made.id == 5 && made.name == "Docs" && made.app == "Google Chrome" && made.tags == ["work", "docs"] && made.trusted
+    assert s.links.form is .None && selected_link(s) == .Some(5)
+}
+
+test "esc asks before it drops what was typed" {
+    let s = with_links([], [])
+    new_form(mut s, QuickLink {})
+    assert s.view == View.Links
+    edit_field(mut s, "a")
+    leave_form(mut s)
+    assert s.links.form is .Some(_)
+    leave_form(mut s)
+    assert s.links.form is .None
+}
+
+test "a link's shortcut may not be one that is in use" {
+    let s = with_links([], [QuickLink { id: 1, name: "a", link: "https://a.vn", chord: "opt+g" }, QuickLink { id: 2, name: "b", link: "https://b.vn" }])
+    rechord(mut s)
+    open_form(mut s, s.links.list[1])
+    record_field(mut s)
+    record_link(mut s, read_chord("opt+g") ?? Chord { key: ui.KeyIn.Tab, mods: ui.Mods {} })
+    assert s.note == "used by a" && s.settings.recording
+    record_link(mut s, read_chord("opt+v") ?? Chord { key: ui.KeyIn.Tab, mods: ui.Mods {} })
+    assert s.note == "used by Clipboard"
+    record_link(mut s, read_chord("opt+h") ?? Chord { key: ui.KeyIn.Tab, mods: ui.Mods {} })
+    assert !s.settings.recording && field_at(s) == lx1.links.ALIAS
+    save_form(mut s)
+    assert s.links.chords.len() == 2 && s.links.list[1].chord == "opt+h"
+}
+
+test "the list files links under what they are, and a tag narrows it" {
+    let s = with_links([], [QuickLink { id: 1, name: "b", link: "https://b.vn", tags: ["work"] }, QuickLink { id: 2, name: "a", link: "~/Downloads", pinned: true }])
+    s.view = View.Links
+    s.rows = list_rows(s)
+    assert s.rows.len() == 2 + 1 + 7 && selected_link(s) == .Some(2) && counted(s) == 3
+    let groups: Vec<str> = []
+    for i in 0..s.rows.len() { let g = tall_group(s, i); if !groups.contains(g) { groups.push(g) } }
+    assert groups == ["pinned", "my links", "comes with LX1", "ready to add"]
+    next_tag(mut s)
+    assert s.links.tag == "work" && s.rows.len() == 1
+    next_tag(mut s)
+    assert s.links.tag == "" && s.rows.len() == 10
+}
+
+fn question(blank: Blank) -> str { lx1.links.question(blank) }

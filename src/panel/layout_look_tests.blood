@@ -1,0 +1,517 @@
+/// Looks at one drawn frame for what docs/layout.md forbids: things on each other, cut words, crooked edges,
+/// and corners that do not fit. layout_tests.blood draws the frames.
+namespace lx1
+
+/// `r`: where the ink is. `seen`: the part that no edge cuts. `need`: how wide the words want to be.
+/// `slides`: it is in an area that scrolls. `layer`: the pop-up it is on, or 0 for the page.
+@derive(Copy)
+struct Sighted { node: u64, r: ui.Rect, seen: ui.Rect, text: bool, line: bool, need: f32, size: f32, layer: u64, slides: bool, middle: bool }
+
+/// `kind`: the number of the rule in docs/layout.md. `ids`: the two things, the same in every size of the window.
+struct LayoutFault { kind: u64, a: str, b: str, more: str, ids: (u64, u64), at: ui.Rect }
+
+const FAULT_KINDS: [str; 23] = ["", "on each other", "leaves its window", "cut beside free room", "not on the left edge", "corner does not fit", "goes on at the side without a scroll bar", "goes on below without a scroll bar", "under a scroll bar", "a size that the table does not name", "too small to click", "not where the other names start", "not where words start", "not the height of a row", "not in the middle of its row", "not as a footer is", "too near to the edge of the window", "not a step of the spaces", "takes a click of something else", "not as a line of Information is", "too pale", "elsewhere in another theme", "ends before its area although more follows"]
+/// What opens over a page, and may cover it.
+const POP_UPS: [str; 5] = ["menuw", "choresw", "tab-tip", "hitsw", "shade"]
+/// Ends of the words that LX1 itself writes with dots: a question follows, or something goes on.
+const APP_DOTS: [str; 28] = ["sk-ant-…", "application…", "for files…", "custom…", "oading…", "a folder…", "to Trash…", "an app…", "empty…", "force quit…", "everything…", "paste…", "from Raycast…", "to a file…", "elete…", "as Markdown…", "as PDF…", "all rankings…", "languages…", "shortcut…", "choose…", "for networks…", "for devices…", "for disks…", "items…", "Checking…", "the list…", "no answer…"]
+/// The least room that still takes two letters more, next to the gap to what follows.
+const FREE_GAP: f32 = 16.0
+const BOLD_MORE: f32 = 0.07
+
+fn right_of(r: ui.Rect) -> f32 { r.x + r.w }
+
+fn bottom_of(r: ui.Rect) -> f32 { r.y + r.h }
+
+fn overlap_of(a: ui.Rect, b: ui.Rect) -> (f32, f32) {
+    (std.num.min<f32>(right_of(a), right_of(b)) - std.num.max<f32>(a.x, b.x), std.num.min<f32>(bottom_of(a), bottom_of(b)) - std.num.max<f32>(a.y, b.y))
+}
+
+fn clipped_to(r: ui.Rect, clip: ui.Rect) -> ui.Rect {
+    if ui.engine.is_no_clip(clip) { return r }
+    let (w, h) = overlap_of(r, clip)
+    ui.Rect { x: std.num.max<f32>(r.x, clip.x), y: std.num.max<f32>(r.y, clip.y), w: std.num.max<f32>(w, 0.0), h: std.num.max<f32>(h, 0.0) }
+}
+
+fn rect_words(r: ui.Rect) -> str { "${r.x},${r.y} ${r.w}×${r.h}" }
+
+
+/// `layer`, `slides`, `leaves`: of each node, the pop-up it is on, the area it scrolls in and how many things it holds.
+/// `shot`: it is in a small picture of a screen, which counts as one thing. `shots`: those pictures.
+struct Sight { all: Vec<Sighted>, layer: Vec<u64>, slides: Vec<u64>, leaves: Vec<u64>, shot: Vec<bool>, shots: Vec<u64> }
+
+fn words_at(w: ui.Scene<Msg>, i: u64) -> str {
+    let from = w.slab.v.decl.text_at[i].to_u64()
+    let bytes: Vec<u8> = []
+    for k in from..from + w.slab.v.decl.text_len[i].to_u64() { bytes.push(w.slab.v.decl.bytes[k]) }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// The words of a node, or of what it holds, or what stands beside it.
+fn called(w: ui.Scene<Msg>, i: u64) -> str {
+    let parts: Vec<str> = []
+    for k in i..w.slab.v.decl.end[i].to_u64() { if w.slab.v.decl.text_len[k] > 0u32 && parts.len() < 3 { parts.push(words_at(w, k)) } }
+    if parts.len() > 0 { return "“${std.text.join(parts, " ")}”" }
+    let up = w.slab.v.decl.parent[i]
+    while up != ui.NO_NODE {
+        for k in up.to_u64()..w.slab.v.decl.end[up.to_u64()].to_u64() { if w.slab.v.decl.text_len[k] > 0u32 { return "the icon or box by “${words_at(w, k)}”" } }
+        up = w.slab.v.decl.parent[up.to_u64()]
+    }
+    "a box"
+}
+
+fn has_ground(w: ui.Scene<Msg>, i: u64) -> bool {
+    let st = w.slab.shown.style[i]
+    (if st.bg is .Some(c) { c.a > 0.02 } else { false }) || st.border_w > 0.0 && (if st.border is .Some(c) { c.a > 0.02 } else { false })
+}
+
+/// A place that is kept for a picture, whether or not this test has it.
+fn holds_picture(w: ui.Scene<Msg>, i: u64) -> bool {
+    let r = w.slab.shown.presented[i]
+    let plain = w.slab.v.decl.kind[i] is ui.engine.Kind.Row { .. } | ui.engine.Kind.Col { .. } | ui.engine.Kind.Stack | ui.engine.Kind.Icon
+    plain && w.slab.v.decl.end[i].to_u64() == i + 1 && r.w >= 8.0 && r.w <= 64.0 && std.f32.abs(r.w - r.h) <= 2.0
+}
+
+fn sight_of(w: ui.Scene<Msg>) -> Sight {
+    let n = w.slab.v.decl.len()
+    let out = Sight { all: [], layer: Vec.filled<u64>(n, 0), slides: Vec.filled<u64>(n, 0), leaves: Vec.filled<u64>(n, 0), shot: Vec.filled<bool>(n, false), shots: [] }
+    let pops: Vec<ui.Id> = []
+    for p in POP_UPS { pops.push(ui.key("root").child(p)) }
+    let sign = Vec.filled<bool>(n, false)
+    for x in w.slab.v.decl.images { sign[x.node.to_u64()] = true }
+    for x in w.slab.v.decl.icons { sign[x.node.to_u64()] = true }
+    for x in w.slab.v.decl.canvases { if w.slab.shown.presented[x.node.to_u64()].w <= 64.0 { sign[x.node.to_u64()] = true } }
+    let typed = Vec.filled<bool>(n, false)
+    for f in w.slab.v.fields { typed[f.node.to_u64()] = true }
+    for x in w.slab.v.decl.slides { typed[x.node.to_u64()] = true }
+    for i in 0..n {
+        let up = w.slab.v.decl.parent[i]
+        if up != ui.NO_NODE {
+            out.layer[i] = out.layer[up.to_u64()]
+            out.slides[i] = out.slides[up.to_u64()]
+            out.shot[i] = out.shot[up.to_u64()]
+            if !out.shot[i] && w.slab.v.decl.id[i] == w.slab.v.decl.id[up.to_u64()].child("shot") { out.shot[i] = true; out.shots.push(i) }
+        }
+        if pops.contains(w.slab.v.decl.id[i]) || w.slab.shown.style[i].overlay { out.layer[i] = i }
+        if up != ui.NO_NODE && w.slab.v.decl.kind[up.to_u64()] is ui.engine.Kind.List { .. } | ui.engine.Kind.Scroll { out.slides[i] = up.to_u64() }
+        if w.slab.shown.alpha[i] <= 0.02 || out.shot[i] || (if w.slab.shown.style[i].color is .Some(c) { c.a <= 0.02 } else { false }) { continue }
+        let text = w.slab.v.decl.text_len[i] > 0u32
+        if !text && !sign[i] && !holds_picture(w, i) { continue }
+        let r = w.slab.shown.presented[i]
+        if r.w <= 0.0 || r.h <= 0.0 && !text { continue }
+        let font = w.slab.v.decl.font[i]
+        let size = if font.size_pt > 0.0 { font.size_pt } else { 13.0 * font.scale }
+        let need = if text && !typed[i] { w.slab.laid.line[i] } else { r.w }
+        let line = text && (r.h < 2.2 * size || need <= r.w + 0.5)
+        let align = w.slab.shown.style[i].text_align ?? font.align
+        let ink = r
+        if line {
+            ink.w = std.num.min<f32>(r.w, need)
+            ink.x = match align { .Left => r.x, .Center => r.x + (r.w - ink.w) / 2.0, .Right => r.x + r.w - ink.w }
+            let h = std.num.min<f32>(r.h, size)
+            ink.y = r.y + (r.h - h) / 2.0
+            ink.h = h
+        }
+        out.all.push(Sighted { node: i, r: ink, seen: clipped_to(clipped_to(ink, w.slab.shown.clip[i]), ui.Rect { x: 0.0, y: 0.0, w: w.slab.v.vw, h: w.slab.v.vh }), text, line: line && !typed[i], need, size, layer: out.layer[i], slides: out.slides[i] > 0 || typed[i], middle: align == ui.TextAlign.Center })
+        let at = i
+        loop {
+            out.leaves[at] += 1
+            let p = w.slab.v.decl.parent[at]
+            if p == ui.NO_NODE { break }
+            at = p.to_u64()
+        }
+    }
+    out
+}
+
+fn is_over(w: ui.Scene<Msg>, a: u64, b: u64) -> bool { a <= b && b < w.slab.v.decl.end[a].to_u64() }
+
+/// A button, a key cap or a label: a small drawn thing with words or a picture in it.
+fn small_frames(w: ui.Scene<Msg>, sight: Sight) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..w.slab.v.decl.len() {
+        let r = w.slab.shown.presented[i]
+        if sight.leaves[i] == 0 || sight.shot[i] || w.slab.shown.alpha[i] <= 0.02 || r.h > 44.0 || r.w > 0.5 * w.slab.v.vw || r.w < 8.0 { continue }
+        if has_ground(w, i) { out.push(i) }
+    }
+    out
+}
+
+/// `uneven`: the letters of the font differ in width, as those of the system font do.
+fn faults_of(w: ui.Scene<Msg>, uneven: bool) -> Vec<LayoutFault> {
+    let out: Vec<LayoutFault> = []
+    let sight = sight_of(w)
+    let small = small_frames(w, sight)
+    find_piles(w, sight, small, mut out)
+    find_leavers(w, sight, small, mut out)
+    find_cuts(w, sight, small, uneven, mut out)
+    find_crooked(w, sight, mut out)
+    find_corners(w, sight, mut out)
+    find_hidden(w, sight, small, mut out)
+    find_barred(w, sight, mut out)
+    out
+}
+
+fn add_fault(w: ui.Scene<Msg>, kind: u64, a: u64, b: Option<u64>, more: str, at: ui.Rect, mut out: Vec<LayoutFault>) {
+    let second = match b { .Some(k) => called(w, k), .None => "" }
+    let ids = (w.slab.v.decl.id[a].bits, match b { .Some(k) => w.slab.v.decl.id[k].bits, .None => 0 })
+    out.push(LayoutFault { kind, a: called(w, a), b: second, more: more.clone(), ids, at })
+}
+
+// Kind 1: two texts, or a text and an icon or a key cap.
+fn find_piles(w: ui.Scene<Msg>, sight: Sight, small: Vec<u64>, mut out: Vec<LayoutFault>) {
+    for i in 0..sight.all.len() {
+        let a = sight.all[i]
+        if !a.text { continue }
+        for k in 0..sight.all.len() {
+            let b = sight.all[k]
+            if k == i || b.text && k < i || a.layer != b.layer || is_over(w, a.node, b.node) || is_over(w, b.node, a.node) { continue }
+            // Bold of a face that has none: the same words twice, half a point apart.
+            if b.text && std.f32.abs(a.r.x - b.r.x) < 1.5 && std.f32.abs(a.r.y - b.r.y) < 0.5 && words_at(w, a.node) == words_at(w, b.node) { continue }
+            let (x, y) = overlap_of(a.seen, b.seen)
+            if x > 1.0 && y > 1.0 { add_fault(w, 1, a.node, .Some(b.node), "$x × $y pt of ${rect_words(a.r)} and ${rect_words(b.r)}", a.r, mut out) }
+        }
+        for f in small {
+            if sight.layer[f] != a.layer || is_over(w, f, a.node) { continue }
+            let (x, y) = overlap_of(a.seen, clipped_to(w.slab.shown.presented[f], w.slab.shown.clip[f]))
+            if x > 1.0 && y > 1.0 { add_fault(w, 1, a.node, .Some(f), "$x × $y pt of ${rect_words(a.r)} and the box ${rect_words(w.slab.shown.presented[f])}", a.r, mut out) }
+        }
+        // Words may stand on a large box, and never across its edge.
+        for g in 0..w.slab.v.decl.len() {
+            if sight.leaves[g] == 0 || sight.layer[g] != a.layer || sight.shot[g] || small.contains(g) || is_over(w, g, a.node) || w.slab.shown.alpha[g] <= 0.02 || !has_ground(w, g) { continue }
+            let r = w.slab.shown.presented[g]
+            let (x, y) = overlap_of(a.seen, clipped_to(r, w.slab.shown.clip[g]))
+            if x > 1.0 && y > 1.0 && !fully_on(r, a.r) { add_fault(w, 1, a.node, .Some(g), "${rect_words(a.r)} across the edge of the box ${rect_words(r)}", a.r, mut out) }
+        }
+    }
+}
+
+/// Past an edge where nothing scrolls. What goes on at the right of an area is for `find_hidden`.
+fn past_area(r: ui.Rect, area: ui.Rect, down: bool) -> bool { past(ui.Rect { w: std.num.min<f32>(r.w, right_of(area) - r.x), ..r }, area, down) }
+
+fn past(r: ui.Rect, area: ui.Rect, down: bool) -> bool {
+    r.x < area.x - 0.5 || right_of(r) > right_of(area) + 0.5 || down && (r.y < area.y - 0.5 || bottom_of(r) > bottom_of(area) + 0.5)
+}
+
+/// Something lower than the list it is in cuts `i`, so that scrolling never shows the rest.
+fn is_shut(w: ui.Scene<Msg>, sight: Sight, i: u64, r: ui.Rect) -> bool {
+    let clip = w.slab.shown.clip[i]
+    if sight.slides[i] == 0 || ui.engine.is_no_clip(clip) { return false }
+    let list = w.slab.shown.presented[sight.slides[i]]
+    // A row that is out of sight as a whole comes back when the list scrolls.
+    if overlap_of(r, clip).1 <= 0.5 { return false }
+    // The line around a box takes up to a point of its list at each side.
+    bottom_of(r) > bottom_of(clip) + 0.5 && bottom_of(clip) < bottom_of(list) - 2.5 || r.y < clip.y - 0.5 && clip.y > list.y + 2.5
+}
+
+// Kind 2: a text, an icon or a button that leaves its window or is cut where nothing scrolls.
+fn find_leavers(w: ui.Scene<Msg>, sight: Sight, small: Vec<u64>, mut out: Vec<LayoutFault>) {
+    let all = ui.Rect { x: 0.0, y: 0.0, w: w.slab.v.vw, h: w.slab.v.vh }
+    for a in sight.all {
+        let clip = w.slab.shown.clip[a.node]
+        if ui.engine.is_no_clip(clip) && past(a.r, all, !a.slides) { add_fault(w, 2, a.node, .None, "${rect_words(a.r)} in a window of ${all.w}×${all.h}", a.r, mut out) }
+        else if !ui.engine.is_no_clip(clip) && past_area(a.r, clip, !a.slides || is_shut(w, sight, a.node, a.r)) { add_fault(w, 2, a.node, .None, "${rect_words(a.r)} in an area of ${rect_words(clip)}", a.r, mut out) }
+    }
+    for f in small {
+        let r = w.slab.shown.presented[f]
+        let clip = w.slab.shown.clip[f]
+        let down = sight.slides[f] == 0 || is_shut(w, sight, f, r)
+        if (if ui.engine.is_no_clip(clip) { past(r, all, down) } else { past_area(r, clip, down) }) { add_fault(w, 2, f, .None, "the box ${rect_words(r)} in ${rect_words(if ui.engine.is_no_clip(clip) { all } else { clip })}", r, mut out) }
+        for a in sight.all { if a.line && is_over(w, f, a.node) && a.need > r.w + 0.5 { add_fault(w, 2, a.node, .None, "its words need ${a.need} and its box has ${r.w}", a.r, mut out) } }
+    }
+}
+
+/// The row that `i` is in: the widest box around it that is no higher than two lines.
+fn row_around(w: ui.Scene<Msg>, i: u64) -> u64 {
+    let at = i
+    loop {
+        let p = w.slab.v.decl.parent[at]
+        if p == ui.NO_NODE || w.slab.shown.presented[p.to_u64()].h > 72.0 { return at }
+        at = p.to_u64()
+    }
+}
+
+// Kind 3: words that are cut although two letters more have room.
+fn find_cuts(w: ui.Scene<Msg>, sight: Sight, small: Vec<u64>, uneven: bool, mut out: Vec<LayoutFault>) {
+    for a in sight.all {
+        if !a.text { continue }
+        let words = words_at(w, a.node)
+        // A value that is still being read.
+        if words == "…" { continue }
+        // What was cut for one line and then took two.
+        if !a.line && words.ends_with("…") && a.need > a.r.w + 0.5 && !APP_DOTS.any(|x| words.ends_with(x)) && !sight.shot[a.node] { add_fault(w, 3, a.node, .None, "cut and on more than one line", a.r, mut out) }
+        if !a.line { continue }
+        let over = a.need > a.r.w + 0.5
+        if !over && !words.ends_with("…") || small.any(|f| is_over(w, f, a.node)) || APP_DOTS.any(|x| words.ends_with(x)) { continue }
+        let row = row_around(w, a.node)
+        let area = w.slab.shown.presented[row]
+        let pad = w.slab.v.decl.pad[row]
+        let end = right_of(clipped_to(area, w.slab.shown.clip[a.node])) - pad.right
+        let next: Option<u64> = .None
+        for b in sight.all {
+            if b.node == a.node || b.layer != a.layer || b.r.x < right_of(a.r) - 1.0 || b.r.x >= end { continue }
+            if overlap_of(ui.Rect { x: 0.0, w: 9999.0, ..a.r }, b.r).1 > 1.0 { end = b.r.x; next = .Some(b.node) }
+        }
+        for f in small { let r = w.slab.shown.presented[f]; if r.x >= right_of(a.r) - 1.0 && r.x < end && overlap_of(ui.Rect { x: 0.0, w: 9999.0, ..a.r }, r).1 > 1.0 { end = r.x; next = .Some(f) } }
+        let free = end - right_of(a.r)
+        // Words at the right edge have their free room in front of them.
+        if a.r.x > area.x + area.w / 2.0 && free <= 12.0 {
+            let start = area.x + pad.left
+            for b in sight.all { if b.node != a.node && b.layer == a.layer && right_of(b.r) <= a.r.x + 1.0 && b.r.x >= area.x - 1.0 && overlap_of(ui.Rect { x: 0.0, w: 9999.0, ..a.r }, b.r).1 > 1.0 { start = std.num.max<f32>(start, right_of(b.r)) } }
+            free = a.r.x - start
+        }
+        // A name keeps room to turn bold when its row is selected, and bold letters of an uneven font are wider.
+        let bold = if uneven { BOLD_MORE * a.r.w } else { 0.0 }
+        if free >= FREE_GAP + 2.0 * a.size + bold { add_fault(w, 3, a.node, next, "$free pt are free after ${rect_words(a.r)}", a.r, mut out) }
+    }
+}
+
+/// Where a thing starts: its words, and the box they are in.
+struct LeftSide { of: Sighted, box: f32 }
+
+/// A card or a selected row starts at the edge of the page, and words start `ROW_LEFT` further in, on it or over it.
+fn is_inset(ground: f32, words: f32) -> bool { std.f32.abs(words - ground - ROW_LEFT) <= 1.0 }
+
+/// Its rows do not share a left edge: those of the drawn keyboard are shifted as on a real one.
+fn is_shifted(w: ui.Scene<Msg>, p: u64) -> bool {
+    let up = w.slab.v.decl.parent[p]
+    if up == ui.NO_NODE { return false }
+    let (id, over) = (w.slab.v.decl.id[p], w.slab.v.decl.id[up.to_u64()])
+    let top = w.slab.v.decl.parent[up.to_u64()]
+    id == over.child("keys") && top != ui.NO_NODE && over == w.slab.v.decl.id[top.to_u64()].child("map")
+}
+
+/// The left sides of the cards that `i` stands on and `not` does not. `code`: only boxes of code.
+fn cards_under(w: ui.Scene<Msg>, sight: Sight, i: Sighted, not: Sighted, code: bool) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for g in 0..w.slab.v.decl.len() {
+        let r = w.slab.shown.presented[g]
+        if g == i.node || sight.layer[g] != i.layer || !has_ground(w, g) || w.slab.shown.alpha[g] <= 0.02 || !fully_on(r, i.r) || fully_on(r, not.r) { continue }
+        let up = w.slab.v.decl.parent[g]
+        if code && (w.slab.v.decl.end[g].to_u64() != g + 1 || up == ui.NO_NODE || w.slab.v.decl.id[g] != w.slab.v.decl.id[up.to_u64()].child("r")) { continue }
+        out.push(r.x)
+    }
+    out
+}
+
+fn fully_on(r: ui.Rect, a: ui.Rect) -> bool { a.x >= r.x - 0.5 && right_of(a) <= right_of(r) + 0.5 && a.y >= r.y - 0.5 && bottom_of(a) <= bottom_of(r) + 0.5 }
+
+/// Two cards under each other share their edge, whatever is in them. A box of code starts where the text starts.
+fn is_carded(w: ui.Scene<Msg>, sight: Sight, a: Sighted, b: Sighted) -> bool {
+    let under = cards_under(w, sight, b, a, false)
+    for x in cards_under(w, sight, a, b, false) { for y in under { if std.f32.abs(x - y) <= 0.5 { return true } } }
+    for x in cards_under(w, sight, b, a, true) { if std.f32.abs(x - a.r.x) <= 0.5 { return true } }
+    false
+}
+
+/// The hint of an empty field stands two points after the caret, and the caret is where the field starts.
+fn from_caret(w: ui.Scene<Msg>, a: Sighted) -> Sighted {
+    for f in w.slab.v.fields {
+        let r = w.slab.shown.presented[f.node.to_u64()]
+        if f.node.to_u64() != a.node && a.r.x > r.x && a.r.x <= r.x + 2.5 && overlap_of(ui.Rect { x: 0.0, w: 9.0, ..a.r }, ui.Rect { x: 0.0, w: 9.0, ..r }).1 > 1.0 { return Sighted { r: ui.Rect { x: r.x, ..a.r }, ..a } }
+    }
+    a
+}
+
+/// The ring of Storage starts at the edge of the page, as the bar and the tiles under it do.
+fn is_ring(w: ui.Scene<Msg>, i: u64) -> bool { has_key(w, i, "ring") }
+
+fn has_key(w: ui.Scene<Msg>, i: u64, key: str) -> bool {
+    let up = w.slab.v.decl.parent[i]
+    up != ui.NO_NODE && w.slab.v.decl.id[i] == w.slab.v.decl.id[up.to_u64()].child(key)
+}
+
+/// A drawing with places of its own: the tiles of Storage, those of the emoji and the small launchers in Settings and setup.
+fn is_drawing(w: ui.Scene<Msg>, i: u64) -> bool {
+    w.slab.v.decl.kind[i] is ui.engine.Kind.Stack && ["map", "emoji-cells", "around", "sample"].any(|key| has_key(w, i, key))
+}
+
+// Kind 4: two things under each other whose left sides nearly meet, by their words and by their boxes.
+fn find_crooked(w: ui.Scene<Msg>, sight: Sight, mut out: Vec<LayoutFault>) {
+    let drawn = Vec.filled<bool>(w.slab.v.decl.len(), false)
+    let keys = drawn.clone()
+    for i in 0..drawn.len() {
+        let up = w.slab.v.decl.parent[i]
+        drawn[i] = is_drawing(w, i) || up != ui.NO_NODE && drawn[up.to_u64()]
+        keys[i] = has_key(w, i, "foot") || up != ui.NO_NODE && is_child(w, up.to_u64(), "main") && has_key(w, i, "bar") || up != ui.NO_NODE && keys[up.to_u64()]
+    }
+    for p in 0..w.slab.v.decl.len() {
+        if drawn[p] || sight.leaves[p] < 2 || is_shifted(w, p) || !(w.slab.v.decl.kind[p] is ui.engine.Kind.Col { .. } | ui.engine.Kind.List { .. } | ui.engine.Kind.Scroll | ui.engine.Kind.Stack) { continue }
+        let last: Option<LeftSide> = .None
+        let k = p + 1
+        while k < w.slab.v.decl.end[p].to_u64() {
+            let end = w.slab.v.decl.end[k].to_u64()
+            let first: Option<Sighted> = .None
+            let top = w.slab.v.vh
+            for a in sight.all {
+                if a.node < k || a.node >= end || a.layer != sight.layer[p] { continue }
+                if drawn[a.node] { top = std.num.min<f32>(top, a.r.y); continue }
+                if first is .Some(f) { if a.r.x < f.r.x { first = .Some(a) } } else { first = .Some(a) }
+            }
+            let from = k
+            k = end
+            let .Some(found) = first else { if top < w.slab.v.vh { last = .None }; continue }
+            let b = from_caret(w, found)
+            // The keys at the foot of a window have no left edge.
+            if keys[b.node] || b.middle || b.seen.w <= 0.0 || b.seen.h <= 0.0 || b.r.y > w.slab.v.vh - 48.0 { continue }
+            let box = b.r.x
+            for i in from..b.node { if is_over(w, i, b.node) && has_ground(w, i) && w.slab.shown.presented[i].x < box { box = w.slab.shown.presented[i].x } }
+            // What stands under a drawing is not under the words over it.
+            if top < b.r.y { last = .None }
+            if last is .Some(a) {
+                let least = if a.of.text && b.text { 0.5 } else { 2.5 }
+                let near = 99.0f32
+                for (x, x_ground) in [(a.of.r.x, is_ring(w, a.of.node)), (a.box, a.box < a.of.r.x || is_ring(w, a.of.node))] { for (y, y_ground) in [(b.r.x, is_ring(w, b.node)), (box, box < b.r.x || is_ring(w, b.node))] {
+                    if x_ground && !y_ground && is_inset(x, y) || y_ground && !x_ground && is_inset(y, x) { continue }
+                    near = std.num.min<f32>(near, std.f32.abs(x - y))
+                } }
+                let centred = std.f32.abs(a.of.r.x + a.of.r.w / 2.0 - b.r.x - b.r.w / 2.0) < 1.0
+                if bottom_of(a.of.r) <= b.r.y + 1.0 && near > least && near < 12.0 && !centred && !is_carded(w, sight, a.of, b) { add_fault(w, 4, a.of.node, .Some(b.node), "left sides at ${a.of.r.x} and ${b.r.x}", b.r, mut out) }
+            }
+            last = .Some(LeftSide { of: b, box })
+        }
+    }
+}
+
+fn corner_of(w: ui.Scene<Msg>, i: u64) -> f32 {
+    let st = w.slab.shown.style[i]
+    let r = w.slab.shown.presented[i]
+    let side = std.num.min<f32>(r.w, r.h) / 2.0
+    std.num.min<f32>(if st.radii is .Some(all) { all.tl } else { st.radius }, side)
+}
+
+// Kind 5: a box that fills another one, with a corner that is not the outer corner less the gap.
+fn find_corners(w: ui.Scene<Msg>, sight: Sight, mut out: Vec<LayoutFault>) {
+    for i in 0..w.slab.v.decl.len() {
+        if w.slab.shown.alpha[i] <= 0.02 || sight.shot[i] || !has_ground(w, i) { continue }
+        let r = w.slab.shown.presented[i]
+        let up = w.slab.v.decl.parent[i]
+        while up != ui.NO_NODE && !has_ground(w, up.to_u64()) { up = w.slab.v.decl.parent[up.to_u64()] }
+        if up == ui.NO_NODE { continue }
+        let p = up.to_u64()
+        let o = w.slab.shown.presented[p]
+        let gaps = [r.x - o.x, r.y - o.y, right_of(o) - right_of(r)]
+        let gap = gaps[0]
+        if gap < 0.0 || gap > 8.0 || gaps.any(|g| std.f32.abs(g - gap) > 0.3) { continue }
+        let want = std.num.max<f32>(corner_of(w, p) - gap, 0.0)
+        let has = corner_of(w, i)
+        if std.f32.abs(want - has) > 0.3 { add_fault(w, 5, i, .Some(p), "corner $has in a corner of ${corner_of(w, p)} at $gap pt, which asks for $want", r, mut out) }
+    }
+}
+
+/// A thumb beside `area`: a thin drawn box along its foot, or along its right side.
+fn has_bar(w: ui.Scene<Msg>, area: ui.Rect, side: bool) -> bool {
+    for i in 0..w.slab.v.decl.len() {
+        if w.slab.shown.alpha[i] <= 0.02 || !has_ground(w, i) { continue }
+        let r = w.slab.shown.presented[i]
+        let (thin, long) = if side { (r.h, r.w) } else { (r.w, r.h) }
+        if thin < 1.0 || thin > 8.0 || long < 16.0 { continue }
+        let near = if side { r.y >= area.y && r.y <= bottom_of(area) + 16.0 && r.x >= area.x - 1.0 && right_of(r) <= right_of(area) + 1.0 } else { r.x >= right_of(area) - 16.0 && r.x <= right_of(area) + 16.0 && r.y >= area.y - 1.0 && bottom_of(r) <= bottom_of(area) + 1.0 }
+        if near { return true }
+    }
+    false
+}
+
+// Kinds 7 and 6: content longer or wider than its area, with no bar that says so. Once for each area.
+fn find_hidden(w: ui.Scene<Msg>, sight: Sight, small: Vec<u64>, mut out: Vec<LayoutFault>) {
+    let told: Vec<(u64, u64)> = []
+    for i in 0..w.slab.v.decl.len() {
+        let shot = sight.shots.contains(i)
+        if sight.leaves[i] == 0 && !shot { continue }
+        let text = w.slab.v.decl.text_len[i] > 0u32
+        if !shot && !text && !small.contains(i) && !holds_picture(w, i) { continue }
+        let r = w.slab.shown.presented[i]
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        let list = sight.slides[i]
+        if list > 0 {
+            let area = w.slab.shown.presented[list]
+            if (bottom_of(r) > bottom_of(area) + 2.0 || r.y < area.y - 2.0) && !told.contains((8, list)) {
+                told.push((8, list))
+                if !has_bar(w, area, false) { add_fault(w, 7, list, .Some(i), "${rect_words(r)} in an area of ${rect_words(area)}", r, mut out) }
+            }
+        }
+        let clip = w.slab.shown.clip[i]
+        if ui.engine.is_no_clip(clip) || clip.w <= 1.0 || clip.h <= 1.0 || right_of(r) <= right_of(clip) + 1.0 || overlap_of(r, clip).1 <= 0.0 { continue }
+        // Its bar is under it, and comes with the rest when the list scrolls down.
+        if list > 0 && bottom_of(r) > bottom_of(w.slab.shown.presented[list]) + 1.0 { continue }
+        // The strip is the widest thing around it that the same edge cuts.
+        let at = i
+        while w.slab.v.decl.parent[at] != ui.NO_NODE && right_of(w.slab.shown.presented[w.slab.v.decl.parent[at].to_u64()]) > right_of(clip) + 1.0 { at = w.slab.v.decl.parent[at].to_u64() }
+        if told.contains((7, at)) { continue }
+        told.push((7, at))
+        if !has_bar(w, clip, true) { add_fault(w, 6, i, .None, "${rect_words(r)} in an area of ${rect_words(clip)}", r, mut out) }
+    }
+}
+
+/// The grip of a scroll bar: `draw_thumb` and `scroll_bar` are all that draw one.
+fn is_grip(w: ui.Scene<Msg>, i: u64) -> bool {
+    let p = w.slab.v.decl.parent[i]
+    if p == ui.NO_NODE || w.slab.v.decl.id[i] != w.slab.v.decl.id[p.to_u64()].child("r") { return false }
+    let up = w.slab.v.decl.parent[p.to_u64()]
+    up != ui.NO_NODE && (w.slab.v.decl.id[p.to_u64()] == w.slab.v.decl.id[up.to_u64()].child("scroll") || w.slab.v.decl.id[p.to_u64()] == w.slab.v.decl.id[up.to_u64()].child("grip"))
+}
+
+// Kind 8: a word, an icon, or the ground of a row or a button that a scroll bar lies on. Once for each bar and kind of thing.
+fn find_barred(w: ui.Scene<Msg>, sight: Sight, mut out: Vec<LayoutFault>) {
+    for g in 0..w.slab.v.decl.len() {
+        if sight.shot[g] || w.slab.shown.alpha[g] <= 0.02 || !is_grip(w, g) { continue }
+        let bar = clipped_to(w.slab.shown.presented[g], w.slab.shown.clip[g])
+        for a in sight.all {
+            let (x, y) = overlap_of(a.seen, bar)
+            if a.layer == sight.layer[g] && x > 0.5 && y > 0.5 { add_fault(w, 8, a.node, .None, "${rect_words(a.r)} under a bar at ${rect_words(bar)}", a.r, mut out); break }
+        }
+        for i in 0..w.slab.v.decl.len() {
+            let r = w.slab.shown.presented[i]
+            // What is taller holds the list, and a grip may stand on it.
+            if sight.layer[i] != sight.layer[g] || sight.shot[i] || w.slab.shown.alpha[i] <= 0.02 || r.w < 12.0 || r.h < 12.0 || r.h > 90.0 || !has_ground(w, i) || is_over(w, i, g) || is_grip(w, i) { continue }
+            let (x, y) = overlap_of(clipped_to(r, w.slab.shown.clip[i]), bar)
+            if x > 0.5 && y > 0.5 { add_fault(w, 8, i, .None, "the ground ${rect_words(r)} under a bar at ${rect_words(bar)}", r, mut out); break }
+        }
+    }
+}
+
+// Kind 22: free room under the rows of a list whose bar says that more follows. The list is measured with rows of one
+// height and draws them with another.
+fn find_short(w: ui.Scene<Msg>, sight: Sight, m: Measure, mut out: Vec<LayoutFault>) {
+    for g in 0..w.slab.v.decl.len() {
+        let bar = w.slab.shown.presented[g]
+        if sight.shot[g] || w.slab.shown.alpha[g] <= 0.02 || !is_grip(w, g) || bar.w > bar.h { continue }
+        for l in 0..w.slab.v.decl.len() {
+            let area = w.slab.shown.presented[l]
+            if !(w.slab.v.decl.kind[l] is ui.engine.Kind.List { .. }) || sight.layer[l] != sight.layer[g] || std.f32.abs(bar.x - right_of(area)) > 16.0 || bar.y < area.y - 1.0 || bottom_of(bar) > bottom_of(area) - 12.0 { continue }
+            // A list of its own holds the ground of the selected row, and the rows of Emoji are pictures that are not loaded here.
+            if m.screen.contains("emoji") || !sight.all.any(|a| a.text && sight.slides[a.node] == l) { continue }
+            let (low, tall) = (area.y, 36.0f32)
+            for i in l + 1..w.slab.v.decl.end[l].to_u64() {
+                let r = w.slab.shown.presented[i]
+                // What is taller holds the rows.
+                if r.h > 0.0 && r.h <= 72.0 && bottom_of(r) > low { low = bottom_of(r); tall = std.num.max<f32>(36.0, r.h) }
+            }
+            if low > area.y && bottom_of(area) - low > tall { add_fault(w, 22, l, .None, "${bottom_of(area) - low} pt are free below", area, mut out) }
+        }
+    }
+}
+
+/// A fault that LX1 had before the test. `a` and `b`: the two things as the first of `sets` shows them.
+/// `sets`: the places in `SETS` where it shows. `owner`: who mends it.
+struct KnownFault { kind: u64, screen: str, a: str, b: str, sets: str, owner: str }
+
+/// The same fault in several sets of sizes is one entry.
+fn entries_of(screen: str, all: Vec<(u64, LayoutFault)>) -> Vec<KnownFault> {
+    let out: Vec<KnownFault> = []
+    let ids: Vec<(u64, u64, u64)> = []
+    for (set, f) in all {
+        let id = (f.kind, f.ids.0, f.ids.1)
+        if ids.find_index(|x| x == id) is .Some(at) {
+            if !std.text.split(out[at].sets, " ").contains("$set") { out[at].sets = "${out[at].sets} $set" }
+        } else {
+            ids.push(id)
+            out.push(KnownFault { kind: f.kind, screen: screen.clone(), a: f.a.clone(), b: f.b.clone(), sets: "$set", owner: "" })
+        }
+    }
+    out
+}
+
+fn same_fault(x: KnownFault, y: KnownFault) -> bool { x.kind == y.kind && x.screen == y.screen && x.a == y.a && x.b == y.b && x.sets == y.sets }
+
+fn known_line(x: KnownFault) -> str { "${FAULT_KINDS[x.kind]} in “${x.screen}”, sets ${x.sets}: ${x.a} ${x.b}" }

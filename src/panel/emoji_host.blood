@@ -1,0 +1,596 @@
+/// The panel lends the grid its geometry, applies its requests and owns the uploaded images.
+namespace lx1
+
+fn emoji_sheet(s: State, columns: u64, scale: f32) -> lx1.emoji.EmojiSheet {
+    let w = inner_w(s) / columns.to_f32()
+    let h = emoji_row_h(s)
+    lx1.emoji.EmojiSheet { w: inner_w(s), h, columns, emoji_pt: lx1.emoji.emoji_cell_pt(w, h, zoom(s), 34.0), symbol_pt: lx1.emoji.emoji_cell_pt(w, h, zoom(s), 25.0), scale, tone: s.choices[EMOJI_TONE] }
+}
+
+/// The first row in sight and the one after the last, with those that show in part.
+fn emoji_in_sight(s: State) -> (u64, u64) {
+    let seats = window_at(emoji_lay(s), s.emoji.slide.at, 1.0).seats
+    if seats.len() == 0 || s.emoji.lines.len() == 0 { (0, 0) } else { (seats[0].i, seats[seats.len() - 1].i + 1) }
+}
+
+/// The next rows to draw: those in sight, then the ones below and above.
+fn next_emoji_rows(s: State, sheet: lx1.emoji.EmojiSheet) -> Option<(u64, u64)> {
+    let (first, end) = emoji_in_sight(s)
+    for from in first..end + lx1.emoji.EMOJI_AHEAD {
+        if !lx1.emoji.lacks_emoji(s.emoji, from, sheet) { continue }
+        let to = from + 1
+        while to < std.num.min<u64>(end + lx1.emoji.EMOJI_AHEAD, from + lx1.emoji.EMOJI_BATCH) && lx1.emoji.lacks_emoji(s.emoji, to, sheet) { to += 1 }
+        return .Some((from, to))
+    }
+    for n in 0..std.num.min<u64>(first, lx1.emoji.EMOJI_AHEAD) {
+        let to = first - n
+        if !lx1.emoji.lacks_emoji(s.emoji, to - 1, sheet) { continue }
+        let from = to - 1
+        while from > 0 && to - from < lx1.emoji.EMOJI_BATCH && from + lx1.emoji.EMOJI_AHEAD > first && lx1.emoji.lacks_emoji(s.emoji, from - 1, sheet) { from -= 1 }
+        return .Some((from, to))
+    }
+    .None
+}
+
+fn let_go_emoji_pictures(mut s: State) {
+    for image in lx1.emoji.take_pictures(mut s.emoji) { loosen(mut s, image) }
+}
+
+fn let_go_emoji(mut s: State) {
+    for image in lx1.emoji.leave(mut s.emoji) { loosen(mut s, image) }
+}
+
+fn discard_staged(mut s: State) {
+    for p in std.mem.take<Vec<lx1.emoji.EmojiPicture>>(mut s.emoji.staged) { loosen(mut s, p.image) }
+    s.emoji.packet = []
+    s.emoji.packet_bytes = 0
+}
+
+/// Keep the old grid visible until every strip of the new one has arrived.
+fn stage_emoji(mut s: State, mut r: ui.app.Runner<Win, Msg>, sheet: lx1.emoji.EmojiSheet, strips: Vec<lx1.emoji.EmojiStrip>) needs { ui.WindowHost } {
+    let (w, h) = sheet.pixels()
+    for t in strips {
+        let image = if t.rgba.len() == 0 { ui.ImageId.none() } else { upload_sized(mut r, t.rgba, w, h) }
+        s.emoji.staged.push(lx1.emoji.EmojiPicture { row: t.row, sheet, image })
+    }
+}
+
+fn hang_emoji(mut s: State) {
+    let (first, end) = emoji_in_sight(s)
+    let kept: Vec<lx1.emoji.EmojiPicture> = []
+    for p in s.emoji.pictures {
+        if p.row + lx1.emoji.EMOJI_AHEAD < first || p.row >= end + lx1.emoji.EMOJI_AHEAD || s.emoji.staged.any(|t| t.row == p.row) { loosen(mut s, p.image) } else { kept.push(p) }
+    }
+    for p in std.mem.take<Vec<lx1.emoji.EmojiPicture>>(mut s.emoji.staged) { kept.push(p) }
+    s.emoji.pictures = move kept
+}
+
+fn shows_emoji(s: State) -> bool { s.view == View.Emoji && !is_slash(s.query) }
+fn emoji_count_ready(s: State) -> bool { shows_emoji(s) && s.emoji.loaded && s.emoji.applied == s.emoji.serial }
+
+fn count_emoji(mut s: State) {
+    let n: u64 = 0
+    for i in s.emoji.recent_lines..s.emoji.lines.len() { n += s.emoji.lines[i].len() }
+    s.emoji.count = n
+    count_to(mut s, n, true)
+}
+fn emoji_columns(s: State) -> u64 { std.num.max<f32>(1.0, inner_w(s) / (52.0 * zoom(s))).to_u64() }
+// Whole points, so that a picture of a row lies on the pixels of the screen.
+fn emoji_row_h(s: State) -> f32 { std.f32.round(54.0 * zoom(s)) }
+fn emoji_grid_h(s: State) -> f32 { std.num.max<f32>(emoji_row_h(s), room(s) - lx1.emoji.EMOJI_STRIP_H * zoom(s)) }
+fn emoji_group(s: State) -> str { lx1.emoji.EMOJI_GROUPS[s.emoji.group].clone() }
+
+fn emoji_lay(s: State) -> Lay {
+    let row = emoji_row_h(s)
+    let caption = std.f32.round(26.0 * zoom(s))
+    let h = emoji_grid_h(s)
+    if s.emoji.lay is .Some(l) && l.row == row && l.caption == caption && l.h == h { return l.clone() }
+    lay_out(lx1.emoji.emoji_heads(s.emoji, s.query), row, caption, 0.0, h)
+}
+
+fn reset_emoji(mut s: State) { lx1.emoji.reset_emoji(mut s.emoji) }
+
+fn move_emoji(mut s: State, x: i64, y: i64) {
+    lx1.emoji.emoji_step(mut s.emoji, x, y)
+    reveal_row(mut s.emoji.slide, emoji_lay(s), s.emoji.row)
+}
+
+fn on_emoji(mut s: State, msg: lx1.emoji.EmojiMsg) {
+    if msg is .Tone(i) {
+        if i < lx1.emoji.EMOJI_TONES.len() && in_settings(s) && open_page(s) == .Some(Page.Of(Feature.Emoji)) {
+            enter_page(mut s, true)
+            let items = open_items(s)
+            for k in 0..items.len() { if items[k] == Item.Choice(EMOJI_TONE) { s.settings.sel = k; break } }
+            s.choices[EMOJI_TONE] = i
+            s.prefs_changed = true
+        }
+        return
+    }
+    if !shows_emoji(s) { return }
+    if lx1.emoji.on(mut s.emoji, msg) { reveal_row(mut s.emoji.slide, emoji_lay(s), s.emoji.row) }
+}
+
+fn ask_emoji_output(mut s: State, paste: bool) {
+    if shows_emoji(s) && !s.done { lx1.emoji.request_output(mut s.emoji, paste) }
+}
+
+fn write_emoji(board: Obj, glyph: str) -> Option<i64> needs { Board } {
+    write_board(board, std.bytes.of_str(glyph), false)
+}
+
+fn run_emoji_output(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, std.sys.Clock, ui.WindowHost } {
+    if shows_emoji(s) && !s.emoji.read_recent {
+        s.emoji.read_recent = true
+        for glyph in read_list("emoji-recent") {
+            if s.emoji.recent.len() >= 16 { break }
+            if glyph.len() > 0 && glyph.len() <= 128 { s.emoji.recent.push(glyph.clone()) }
+        }
+    }
+    let now = std.sys.Clock.now()
+    let idle = ui.app.DEFAULT_IDLE_WAIT_MS
+    if s.emoji.paste_due > 0 {
+        if s.shown || now < s.emoji.paste_due { return 10 }
+        s.emoji.paste_due = 0
+        if can_paste() && Board.change(Board.general(Board.class())) == s.emoji.paste_change {
+            press_paste()
+            s.emoji.recent = lx1.emoji.emoji_recents(s.emoji.pasting, s.emoji.recent)
+            write_list("emoji-recent", s.emoji.recent)
+        }
+        s.emoji.pasting = ""
+        return idle
+    }
+    let .Some((i, paste)) = s.emoji.output else { return idle }
+    s.emoji.output = .None
+    if !shows_emoji(s) || i >= lx1.emoji.emoji_display_count(s.emoji) { return idle }
+    if paste && !can_paste() { need_access(mut s, View.Emoji, .None); r.invalidate(Win.Panel); return idle }
+    let glyph = lx1.emoji.shown_emoji(s.emoji, i, s.choices[EMOJI_TONE])
+    let change = write_emoji(Board.general(Board.class()), glyph)
+    if change is .Some(n) {
+        s.clip.clips.last_change = .Some(n)
+        if paste { s.emoji.pasting = glyph.clone(); s.emoji.paste_change = n; s.emoji.paste_due = now + PASTE_NS }
+        s.cue = .Some(Cue.Done)
+        s.done = true
+    } else {
+        refuse(mut s, "could not copy emoji")
+        r.invalidate(Win.Panel)
+    }
+    if paste && s.emoji.paste_due > 0 { 10 } else { idle }
+}
+
+/// Takes the lines of a search, with the emoji that was selected when it is the same search in a new width.
+fn place_emoji_lines(mut s: State, packet: Vec<str>) {
+    let old = if s.emoji.stale { Option<u64>.None } else { lx1.emoji.picked_emoji(s.emoji) }
+    let_go_emoji_pictures(mut s)
+    s.emoji.lines = lx1.emoji.unpack_emoji_rows(packet)
+    s.emoji.line_bytes = lx1.emoji.line_bytes(s.emoji.lines)
+    s.emoji.columns = s.emoji.requested_columns
+    s.emoji.recent_lines = std.num.min<u64>(s.emoji.lines.len(), std.num.parse_u64(packet.get_cloned(1) ?? "") ?? 0)
+    s.emoji.lay = .None
+    let lay = emoji_lay(s)
+    s.emoji.applied = s.emoji.serial
+    count_emoji(mut s)
+    s.emoji.row = 0
+    s.emoji.col = 0
+    if s.emoji.stale { s.emoji.slide = new_slide(s.emoji.slide) }
+    s.emoji.stale = false
+    if old is .Some(i) {
+        for row in 0..s.emoji.lines.len() {
+            let ids = s.emoji.lines[row]
+            if ids.contains(i) {
+                for col in 0..ids.len() { if ids[col] == i { s.emoji.row = row; s.emoji.col = col; break } }
+                break
+            }
+        }
+        reveal_row(mut s.emoji.slide, lay, s.emoji.row)
+    }
+    s.emoji.lay_bytes = lx1.emoji.layout_bytes(lay)
+    s.emoji.lay = .Some(move lay)
+}
+
+fn run_emoji(mut s: State, mut r: ui.app.Runner<Win, Msg>, work: WorkCost, ask: std.sync.Sink<lx1.emoji.EmojiMail>, replies: std.sync.Channel<lx1.emoji.EmojiMail>) -> u64
+    needs { ui.WindowHost } {
+    if s.emoji.rests {
+        work.rest(50_000_000)
+        if ask.try_send(lx1.emoji.EmojiMail { words: [lx1.emoji.EMOJI_REST] }) is .Err(_) { return 4 }
+        s.emoji.rests = false
+    }
+    if s.emoji.owed {
+        if !(replies.try_recv() is .Ok(_)) { return 4 }
+        s.emoji.owed = false
+    }
+    if !s.shown || !shows_emoji(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if !s.emoji.asked {
+        work.wake()
+        s.emoji.asked = ask.try_send(lx1.emoji.EmojiMail {}) is .Ok(_)
+        if !s.emoji.asked { return 4 }
+    }
+    if !s.emoji.loaded || s.emoji.pending {
+        let got = replies.try_recv()
+        if move got is .Ok(reply) {
+            s.emoji.pending = false
+            if reply.fault is .Some(fault) {
+                s.emoji.loaded = true
+                halt(mut s, View.Emoji, fault)
+                r.invalidate(Win.Panel)
+                return 4
+            }
+            if !s.emoji.loaded {
+                s.emoji.field_bytes = reply.bytes
+                s.emoji.fields = reply.words
+                s.emoji.loaded = true
+                r.invalidate(Win.Panel)
+            } else if (std.num.parse_u64(reply.words.get_cloned(0) ?? "") ?? 0) == s.emoji.serial {
+                stage_emoji(mut s, mut r, reply.sheet, reply.strips)
+                if reply.words.len() >= 2 {
+                    s.emoji.packet_bytes = reply.bytes
+                    s.emoji.packet = reply.words
+                }
+                if reply.from < reply.end {
+                    s.emoji.pending = ask.try_send(lx1.emoji.EmojiMail { words: ["${s.emoji.serial}"], sheet: reply.sheet, from: reply.from, end: reply.end }) is .Ok(_)
+                    return 4
+                }
+                if s.emoji.packet.len() > 0 {
+                    let packet = std.mem.take<Vec<str>>(mut s.emoji.packet)
+                    s.emoji.packet_bytes = 0
+                    place_emoji_lines(mut s, packet)
+                }
+                hang_emoji(mut s)
+                r.invalidate(Win.Panel)
+            } else { discard_staged(mut s) }
+        } else { return 4 }
+    }
+    let cols = emoji_columns(s)
+    let scale = if r.window(Win.Panel) is .Some(panel) { panel.scale } else { 1.0 }
+    if s.emoji.applied != s.emoji.serial || !s.resize.active && s.emoji.columns != cols {
+        s.emoji.requested_columns = cols
+        let q: Vec<str> = ["${s.emoji.serial}", s.query.clone(), emoji_group(s), "$cols"]
+        for glyph in s.emoji.recent { q.push(glyph.clone()) }
+        let rows = (emoji_grid_h(s) / emoji_row_h(s)).to_u64() + 1
+        s.emoji.pending = ask.try_send(lx1.emoji.EmojiMail { words: move q, sheet: emoji_sheet(s, cols, scale), from: 0, end: rows }) is .Ok(_)
+        return 4
+    }
+    let sheet = emoji_sheet(s, s.emoji.columns, scale)
+    if next_emoji_rows(s, sheet) is .Some((from, end)) {
+        s.emoji.pending = ask.try_send(lx1.emoji.EmojiMail { words: ["${s.emoji.serial}"], sheet, from, end }) is .Ok(_)
+        return 4
+    }
+    ui.app.DEFAULT_IDLE_WAIT_MS
+}
+
+/// A search without a result. The list is there in a moment when it is not yet.
+fn emoji_says(s: State) -> Option<Says> {
+    if lx1.emoji.picked_emoji(s.emoji) is .Some(_) { return .None }
+    if s.emoji.columns == 0 { return .Some(Says { head: "Loading emoji", lines: ["They show up here in a moment."], waits: .Some(WaitSeat.Words) }) }
+    if lx1.emoji.emoji_display_count(s.emoji) == 0 { return .Some(Says { head: "The emoji list is not here", lines: ["A file of LX1 is missing. Install LX1 again to get it back."] }) }
+    .Some(Says { head: "No emoji called “${title_cut(s, s.query.trim(), "No emoji called")}”", lines: ["Try fewer letters, or all groups."] })
+}
+
+fn draw_emoji(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(selected) = lx1.emoji.picked_emoji(s.emoji) else {
+        draw_says(s, lk, mut v)
+        return
+    }
+    lx1.emoji.draw(s.emoji, s.query, s.reduced, s.menu.open, s.choices[EMOJI_TONE], selected, inner_w(s), emoji_grid_h(s), emoji_row_h(s), emoji_columns(s), emoji_lay(s), lk, mut v)
+}
+
+struct EmojiTurnTrial { clock: u64 = 0 }
+
+fn trial_turn(mut s: State, mut r: ui.app.Runner<Win, Msg>, work: WorkCost, ask: std.sync.Sink<lx1.emoji.EmojiMail>, replies: std.sync.Channel<lx1.emoji.EmojiMail>, move event: Msg, mut result: EmojiTurnTrial)
+    needs { ui.WindowHost, std.sys.Clock } {
+    let began = std.sys.Clock.now()
+    if r.is_open(Win.Panel) { let _ = r.send(mut s, Win.Panel, move event, on) }
+    r.wake_now()
+    let _ = r.next(mut s, { _s, mut sh => sh.window(Win.Panel, "Emoji trial", 720.0, 520.0) }, draw, on)
+    let _ = run_emoji(mut s, mut r, work, ask, replies)
+    result.clock = std.num.max<u64>(result.clock, std.sys.Clock.now() - began)
+}
+
+test "emoji headless launcher turns" {
+    provide { WorkHost, Brush, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.reduced = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        defer r.close()
+        let tmp = std.test.TempDir.with_prefix("lx1-emoji-trial")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let app = tmp.path()
+        let path = "$app/Contents/Resources"
+        std.sys.Fs.make_dir_all(path)?
+        let row = "🦟\tanimals\t\tmosquito\tinsect\tcon muỗi\t\t11.0\n"
+        let data = ""
+        for _ in 0..192 { data = "$data$row" }
+        std.sys.write_text("$path/emoji.tsv", data)?
+        let work = new_work(4 * MIB)
+        let asks = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let replies = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let ask = asks.sink()
+        let sender = replies.sink()
+        scope {
+            let worker = fork { lx1.emoji.load_emoji(app, asks, sender, work) }
+            let opening = EmojiTurnTrial {}
+            trial_turn(mut s, mut r, work, ask, replies, .Boot, mut opening)
+            assert r.is_open(Win.Panel)
+            opening.clock = 0
+            trial_turn(mut s, mut r, work, ask, replies, .Go(View.Emoji), mut opening)
+            for _ in 0..300 {
+                trial_turn(mut s, mut r, work, ask, replies, .Tick, mut opening)
+                if s.emoji.loaded && s.emoji.applied == s.emoji.serial { break }
+            }
+            assert lx1.emoji.emoji_display_count(s.emoji) == 192 && s.emoji.lines.len() > 1
+            let typing = EmojiTurnTrial {}
+            for q in ["m", "mu", "muỗ", "muỗi", "muỗ", "mu", "m", ""] {
+                trial_turn(mut s, mut r, work, ask, replies, .Query(q.clone()), mut typing)
+            }
+            for _ in 0..300 {
+                trial_turn(mut s, mut r, work, ask, replies, .Tick, mut typing)
+                if s.emoji.applied == s.emoji.serial { break }
+            }
+            assert s.emoji.applied == s.emoji.serial && s.emoji.lines.len() > 1
+            let scrolling = EmojiTurnTrial {}
+            for _ in 0..s.emoji.lines.len() + 1 {
+                trial_turn(mut s, mut r, work, ask, replies, .Wheel(0.0, 42.0, true), mut scrolling)
+            }
+            assert s.emoji.slide.at == emoji_lay(s).last_stop() && s.emoji.slide.at > 0.0
+            std.sys.Stdio.eprintln("slowest wall ns: opening ${opening.clock}, typing and deleting ${typing.clock}, scrolling ${scrolling.clock}")
+            let picked = lx1.emoji.picked_emoji(s.emoji) ?? lx1.emoji.emoji_display_count(s.emoji)
+            assert picked < lx1.emoji.emoji_display_count(s.emoji)
+            let remapped = Chord { key: char_key(106u32), mods: ui.Mods { cmd: true, shift: true } }
+            s.keys[COPY_ITEM] = .Some(remapped)
+            assert chord_of(s, .EmojiCopy) == .Some(remapped)
+            assert bindings(s).contains((COPY_ITEM, Msg.Act(.EmojiCopy)))
+            assert needs_press(s, remapped.key, remapped.mods)
+            let _ = r.send(mut s, Win.Panel, .Open, on)
+            assert s.emoji.output == .Some((picked, true))
+            let _ = r.send(mut s, Win.Panel, .Act(.EmojiCopy), on)
+            assert s.emoji.output == .Some((picked, true))
+            s.emoji.output = .None
+            let _ = r.send(mut s, Win.Panel, .Menu, on)
+            assert s.menu.open && menu_rows(s).len() == 2
+            let _ = r.send(mut s, Win.Panel, .MenuPick(1), on)
+            assert s.emoji.output == .Some((picked, false))
+            s.emoji.output = .None
+            s.reduced = false
+            r.invalidate(Win.Panel)
+            let motion = EmojiTurnTrial {}
+            trial_turn(mut s, mut r, work, ask, replies, .Tick, mut motion)
+            trial_turn(mut s, mut r, work, ask, replies, .Right, mut motion)
+            assert lx1.emoji.picked_emoji(s.emoji) != .Some(picked)
+            s.reduced = true
+            r.invalidate(Win.Panel)
+            trial_turn(mut s, mut r, work, ask, replies, .Left, mut motion)
+            assert lx1.emoji.picked_emoji(s.emoji) == .Some(picked)
+            ask.close()
+            worker.join_ok()
+        }
+        sender.release()
+        ask.release()
+        asks.release()
+        replies.release()
+    }
+}
+
+/// One line that `.github/workflows/check.yml` looks for.
+fn say_times(name: str, mut times: Vec<u64>, gate: bool) needs { std.sys.Stdio, std.sys.Env } {
+    times.sort()
+    let n = times.len()
+    std.sys.Stdio.eprintln("$name: $n turns, ns p50 ${times[n / 2]} p95 ${times[(95 * n - 1) / 100]} max ${times[n - 1]}")
+    if gate && std.sys.Env.var("LX1_PERF_GATE") == .Some("1") { assert times[(95 * n - 1) / 100] < 5_000_000 }
+}
+
+/// Rows in sight that have no picture yet.
+fn emoji_gaps(s: State) -> u64 {
+    let (first, end) = emoji_in_sight(s)
+    let n: u64 = 0
+    for row in first..end { if lx1.emoji.emoji_picture(s.emoji, row) is .None { n += 1 } }
+    n
+}
+
+test "emoji page performance: the grid opens and searches with every row drawn, and rows are ready before a scroll" {
+    provide { WorkHost, Brush, std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let tmp = std.test.TempDir.with_prefix("lx1-emoji-page")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let app = tmp.path()
+        std.sys.Fs.make_dir_all("$app/Contents/Resources")?
+        std.sys.write_text("$app/Contents/Resources/emoji.tsv", std.sys.Fs.read_text("app/emoji.tsv")?)?
+        let s = test_state([])
+        s.shown = true
+        s.reduced = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        let work = new_work(4 * MIB)
+        let asks = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let replies = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+        let ask = asks.sink()
+        let sender = replies.sink()
+        let turns: Vec<u64> = []
+        let opened: Vec<u64> = []
+        let scrolled: Vec<u64> = []
+        let gaps: u64 = 0
+        let peak: u64 = 0
+        let worker_peak: u64 = 0
+        let textures: u64 = 0
+        scope {
+            let worker = fork { lx1.emoji.load_emoji(app, asks, sender, work) }
+            assert r.next(mut s, shell, draw, on)
+            // Two rounds already meet every row. The memory checks run this up to ten times slower, so only the gate samples more.
+            for _ in 0..(if std.sys.Env.var("LX1_PERF_GATE") == .Some("1") { 10u64 } else { 2u64 }) {
+                let _ = r.send(mut s, Win.Panel, .Go(View.Emoji), on)
+                for q in ["", "cat", "c", "muỗi", ""] {
+                    if q.len() > 0 || s.query.len() > 0 { let _ = r.send(mut s, Win.Panel, .Query(q.clone()), on) }
+                    let began = std.sys.Clock.now()
+                    while !emoji_count_ready(s) {
+                        let start = std.sys.Clock.now()
+                        let _ = run_emoji(mut s, mut r, work, ask, replies)
+                        turns.push(std.sys.Clock.now() - start)
+                        peak = std.num.max<u64>(peak, lx1.emoji.held(s.emoji))
+                        worker_peak = std.num.max<u64>(worker_peak, work.cost().1)
+                        assert std.sys.Clock.now() - began < 10_000_000_000
+                        std.sys.Clock.sleep(std.time.millis(1))
+                    }
+                    if s.query.len() == 0 { opened.push(std.sys.Clock.now() - began) }
+                    assert s.emoji.lines.len() > 0 && emoji_gaps(s) == 0
+                }
+                for i in 0..40u64 {
+                    let start = std.sys.Clock.now()
+                    on(mut s, .Wheel(20.0, if i < 30 { 45.0 } else { -45.0 }, false), mut ui.Cmds.new<Msg>())
+                    let _ = run_emoji(mut s, mut r, work, ask, replies)
+                    scrolled.push(std.sys.Clock.now() - start)
+                    peak = std.num.max<u64>(peak, lx1.emoji.held(s.emoji))
+                    worker_peak = std.num.max<u64>(worker_peak, work.cost().1)
+                    let pixels: u64 = 0
+                    for p in s.emoji.pictures {
+                        let (w, h) = p.sheet.pixels()
+                        if !p.image.is_none() { pixels += w * h * 4 }
+                    }
+                    textures = std.num.max<u64>(textures, pixels)
+                    gaps += emoji_gaps(s)
+                    r.wake_now()
+                    assert r.next(mut s, shell, draw, on)
+                    std.sys.Clock.sleep(std.time.millis(8))
+                }
+                assert s.emoji.pictures.len() <= 60
+                let _ = r.send(mut s, Win.Panel, .Go(View.Open), on)
+                assert s.emoji.pictures.len() == 0
+                assert lx1.emoji.held(s.emoji) == 0
+                free_loose(mut s, mut r)
+            }
+            ask.close()
+            worker.join_ok()
+        }
+        std.sys.Stdio.eprintln("emoji sampled bytes: page $peak, worker $worker_peak, runner $textures")
+        assert peak > 0 && peak <= 2 * MIB && worker_peak > 0 && worker_peak <= 4 * MIB
+        say_times("emoji turn", mut turns, true)
+        say_times("emoji scroll", mut scrolled, true)
+        say_times("emoji in sight", mut opened, false)
+        std.sys.Stdio.eprintln("emoji rows that came late in ${scrolled.len()} scroll turns: $gaps")
+        sender.release()
+        ask.release()
+        asks.release()
+        replies.release()
+    }
+}
+
+test "a search keeps the grid until its answer, pastes nothing stale and starts at the top" {
+    let s = test_state([])
+    s.shown = true
+    open_view(mut s, View.Emoji)
+    s.emoji.fields = lx1.emoji.emoji_display_fields(["a\tgroup\t\ta\t\ta\t\t1.0", "b\tgroup\t\tb\t\tb\t\t1.0"])
+    s.emoji.loaded = true
+    place_emoji_lines(mut s, lx1.emoji.pack_emoji_rows("${s.emoji.serial}", 0, [[0], [1], [0], [1], [0], [1], [0], [1], [0], [1], [0], [1]]))
+    for _ in 0..9 { move_emoji(mut s, 0, 1) }
+    assert lx1.emoji.picked_emoji(s.emoji) == .Some(1) && s.emoji.slide.at > 0.0
+    on(mut s, .Query("a"), mut ui.Cmds.new<Msg>())
+    assert s.emoji.lines.len() == 12 && s.emoji.row == 9
+    ask_emoji_output(mut s, true)
+    assert s.emoji.output is .None
+    place_emoji_lines(mut s, lx1.emoji.pack_emoji_rows("${s.emoji.serial}", 0, [[1, 0]]))
+    assert lx1.emoji.picked_emoji(s.emoji) == .Some(1) && s.emoji.row == 0 && s.emoji.slide.at == 0.0
+    ask_emoji_output(mut s, true)
+    assert s.emoji.output == .Some((1, true))
+}
+
+test "emoji output writes the exact glyph to a private pasteboard" {
+    provide { Board } {
+        let .Some(board) = test_board("emoji-output") else { assert false; return }
+        defer Board.release_board(board)
+        assert write_emoji(board, "🧑🏽‍💻") is .Some(_)
+        assert board_words(board) == "🧑🏽‍💻"
+    }
+}
+
+test "emoji grid fits the panel and last cell accepts a click" {
+    for size in [0u64, 1, 3] {
+        let s = test_state([])
+        s.shown = true
+        s.reduced = true
+        s.worn.window = size
+        open_view(mut s, View.Emoji)
+        let cols = emoji_columns(s)
+        let width = inner_w(s) / cols.to_f32()
+        assert width >= 50.0 && emoji_row_h(s) >= 50.0
+        s.emoji.fields = lx1.emoji.emoji_display_fields(["🌱\tplants\t\tseedling\t\tcây\t\t1.0"])
+        s.emoji.lines = [Vec.filled<u64>(cols, 0)]
+        let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        let grid = ui.key("root").child("main").child("in").child("emoji-box").child("emoji-grid")
+        let plate = grid.child("emoji-cells").child("emoji-selection").child("full")
+        let .Some(first) = scene.rect_of(plate) else { assert false; return }
+        let x = win_w(s) - PAD - width / 2.0
+        let y = first.y + first.h / 2.0
+        scene.input_with(mut s, ui.Input.Down { x, y }, draw_panel, sent_on)
+        scene.input_with(mut s, ui.Input.Up { x, y }, draw_panel, sent_on)
+        assert s.emoji.col == cols - 1
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+        let .Some(last) = scene.rect_of(plate) else { assert false; return }
+        assert last.x <= x && x < last.x + last.w && last.x + last.w <= win_w(s) - PAD
+    }
+}
+
+test "emoji horizontal keys leave the focused query alone" {
+    let s = test_state([])
+    s.shown = true
+    s.reduced = true
+    open_view(mut s, View.Emoji)
+    s.query = "seed"
+    s.emoji.fields = lx1.emoji.emoji_display_fields(["🌱\tplants\t\tseedling\t\tcây\t\t1.0"])
+    s.emoji.lines = [[0, 0, 0]]
+    let scene = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_panel)
+    scene.input_with(mut s, .Focus { id: field_id() }, draw_panel, sent_on)
+    for (key, ctrl, col) in [(char_key(108u32), true, 1u64), (ui.KeyIn.Right, false, 2), (char_key(104u32), true, 1), (ui.KeyIn.Left, false, 0)] {
+        scene.input_with(mut s, .Key { key, mods: ui.Mods { ctrl } }, draw_panel, sent_on)
+        assert s.emoji.col == col && s.query == "seed"
+    }
+}
+
+test "rows in sight are drawn first, then a few below and above, and never twice" {
+    let s = test_state([])
+    s.shown = true
+    open_view(mut s, View.Emoji)
+    s.emoji.fields = lx1.emoji.emoji_display_fields(["🌱\tnature\t\tseedling\t\tcây\t\t1.0"])
+    for _ in 0..100u64 { s.emoji.lines.push([0]) }
+    s.emoji.columns = emoji_columns(s)
+    let sheet = emoji_sheet(s, s.emoji.columns, 2.0)
+    s.emoji.slide.at = emoji_lay(s).stop(50)
+    let (first, end) = emoji_in_sight(s)
+    assert first == 50 && end > first
+    let seen: Vec<u64> = []
+    while next_emoji_rows(s, sheet) is .Some((from, to)) {
+        assert to > from && to - from <= lx1.emoji.EMOJI_BATCH
+        for row in from..to {
+            assert !seen.contains(row)
+            seen.push(row)
+            s.emoji.pictures.push(lx1.emoji.EmojiPicture { row, sheet, image: ui.ImageId.none() })
+        }
+    }
+    assert seen[0] == first && seen.len() == end - first + 2 * lx1.emoji.EMOJI_AHEAD
+    for i in 0..end - first { assert seen[i] == first + i }
+    s.choices[EMOJI_TONE] = 3
+    assert next_emoji_rows(s, emoji_sheet(s, s.emoji.columns, 2.0)) == .Some((first, first + lx1.emoji.EMOJI_BATCH))
+}
+
+fn draw_emoji_selection_test(s: State, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    let shown = Window { seats: [Seat { i: 0, y: 0.0, head: "" }, Seat { i: 1, y: 40.0, head: "" }], base: 0.0, shift: 0.0, loose: 0.0 }
+    v.stack("grid", ui.Box { w: .Fill, h: .Fill }) { mut v => lx1.emoji.emoji_selection(s.emoji, s.menu.open, shown, 40.0, 40.0, lk, mut v) }
+}
+
+test "emoji selection follows rapid moves without covering the previous cell" {
+    let s = test_state([])
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(64, 120.0, 80.0)
+    w.prefer(.Full)
+    for (x, y) in [(0u64, 0u64), (2, 1), (1, 1), (0, 0)] {
+        s.emoji.col = x
+        s.emoji.row = y
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_emoji_selection_test)
+        let .Some(r) = w.rect_of(ui.key("grid").child("emoji-selection").child("full")) else { assert false; return }
+        assert r.x == 40.0 * x.to_f32() + 1.0 && r.y == 40.0 * y.to_f32() + 1.0
+        assert r.w == 38.0 && r.h == 38.0
+    }
+}

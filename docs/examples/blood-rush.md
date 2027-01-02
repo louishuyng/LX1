@@ -1,11 +1,11 @@
 # How Blood Rush is made
 
-Blood Rush sends Muỗi a typing test and saves the best score for each duration. Install Blood Rush from Muỗi’s store: type `/store`, press <kbd>↵</kbd>, then select Blood Rush and press <kbd>↵</kbd> to install it. Or copy the [extension folder](../../extensions/blood-rush/) to `~/.config/muoi/extensions`. Then type `blood rush`, select Blood Rush and press <kbd>↵</kbd>. Finish a test to see the result and the best score for that duration.
+Install Blood Rush from the LX1 Store, or copy its [extension folder](../../extensions/blood-rush/) to `~/.config/lx1/extensions`. Type `blood rush` in LX1, select Blood Rush and press <kbd>↵</kbd>.
 
 ![Example Blood Rush result of 85 words a minute and 92% exactness in a 30-second test.](../media/steps/blood-rush-result.webp "In this example, the best score rose from 78 words a minute.")
 
 1. On `{"on":"open"}`, the [Ruby program](../../extensions/blood-rush/blood_rush.rb) chooses words and sends a `type` screen. Its screen ID is `test`. The actions are `again` for new words and `modes` for the list of durations.
-2. Muỗi starts the timer on the first key. When time runs out or the user finishes, Muỗi sends the counts:
+2. LX1 starts the timer on the first key. When time runs out or the user finishes, LX1 sends the counts:
 
    ```json
    {
@@ -27,6 +27,7 @@ Blood Rush sends Muỗi a typing test and saves the best score for each duration
    end
    ```
 
-4. The program updates `results.json` when a positive speed sets the first best for that duration or beats the previous best. It sends a `page` with the result and best score. The counts in step 2 give 85 words a minute and 92% exactness.
+4. The result page shows **85 words a minute** and **92% exactness**. If the previous best for 30 seconds was 78, the bars share one scale and the difference reads **+7 WPM**. A 15-second test has its own record.
+5. The program writes a new best to `results.json` only for a positive score that beats the previous record or sets the first one. If saving fails, the result page shows the score and explains that it was not saved. The previous record stays intact.
 
-See [What Muỗi sends](../extensions.md#what-muỗi-sends) for the event format.
+See [A text to type](../extensions.md#a-text-to-type) for the screen format.

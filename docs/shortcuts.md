@@ -16,7 +16,7 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 
 | Default | What it does |
 |---|---|
-| The keys you chose in the [intro](install.md#the-first-start) | Open Muỗi. If you skipped that step, [record a shortcut](install.md#give-muỗi-a-shortcut). |
+| The keys you chose in the [intro](install.md#the-first-start) | Open LX1. If you skipped that step, [record a shortcut](install.md#give-lx1-a-shortcut). |
 | <kbd>⌥M</kbd> | Open Monitor |
 | <kbd>⌥V</kbd> | Open Clipboard |
 | <kbd>⌥I</kbd> | Improve selected text |
@@ -69,6 +69,10 @@ The leader key is the modifier at the start of shortcuts such as <kbd>⌥M</kbd>
 | [Notes](notes.md) | <kbd>⌘N</kbd>, <kbd>⌘↵</kbd> | New note, choose page or floating |
 | Notes | <kbd>⌘P</kbd>, <kbd>⌘⌫</kbd> | Find a note, move note to Trash |
 | Notes | <kbd>⌘/</kbd> | Turn Vim on or off in an open note |
+| Notes | <kbd>⌥⌘C</kbd>, <kbd>⇧⌘E</kbd>, <kbd>⇧⌘P</kbd> | Copy the note, export it as Markdown or as PDF |
+| Notes | <kbd>⇧⌘⌫</kbd> | Move the open note to Trash |
+| Notes | <kbd>⌘T</kbd>, <kbd>⇧⌘T</kbd> | Show the templates, save the note as a template |
+| Templates | <kbd>⌘E</kbd>, <kbd>⌘D</kbd>, <kbd>⇧⌘H</kbd> | Edit, duplicate, hide or show again |
 | [Improve text](improve.md) | <kbd>Tab</kbd>, <kbd>⇧⌘C</kbd> | Next kind of edit, copy the rewrite or the original |
 | [Translate](translate.md) | <kbd>⌘1</kbd>, <kbd>⌘2</kbd> | Change the source or target language |
 | Translate | <kbd>⇧↵</kbd>, <kbd>⇧⌘S</kbd> | Start a new line, swap languages and use the result as input |

@@ -1,4 +1,4 @@
-namespace muoi
+namespace lx1
 
 fn control_layout(s: State) -> Lay {
     let heads: Vec<str> = []
@@ -14,15 +14,15 @@ fn confirms_control(s: State) -> bool { s.controls.page.items.len() > 0 && s.con
 fn control_says(s: State, row: SystemRow) -> Option<Says> {
     let p = s.controls.page
     if p.joins is .Some(item) {
-        if control_pending(s) { return .Some(Says { head: "Joining “${cut(item.title, 28)}”…", lines: ["macOS checks the password with the network. This can take a moment."] }) }
+        if control_pending(s) { return .Some(Says { head: "Joining “${title_cut(s, item.title, "Joining")}”", lines: ["macOS checks the password with the network. This can take a moment."], waits: .Some(.Words) }) }
         let lines: Vec<str> = []
         if p.explanation.len() > 0 { lines.push(p.explanation.clone()) }
-        lines.push("Muỗi gives the password to macOS once. It does not save it.")
-        return .Some(Says { head: "Password for “${cut(item.title, 28)}”", lines })
+        lines.push("LX1 gives the password to macOS once. It does not save it.")
+        return .Some(Says { head: "Password for “${title_cut(s, item.title, "Password for")}”", lines })
     }
     if p.items.len() > 0 { return if confirms_control(s) { .Some(Says { head: p.title.clone(), lines: [p.explanation.clone()] }) } else { .None } }
-    if p.access_until > 0 { return .Some(Says { head: p.explanation.clone(), lines: ["macOS asks you in a window of its own. It asks only once."] }) }
-    if control_slow(s) { return .Some(Says { head: match row { .WifiNetworks => "Looking for networks…", .KeepAwake => "One moment…", .EjectDisks => "Looking for disks…", _ => "Looking for devices…" }, lines: [] }) }
+    if p.access_until > 0 { return .Some(Says { head: p.explanation.clone(), lines: ["macOS asks you in a window of its own. It asks only once."], waits: .Some(.Line) }) }
+    if control_slow(s) { return .Some(Says { head: match row { .KeepAwake => "One moment", .EjectDisks => "Looking for disks", .WifiNetworks => "Looking for networks", _ => "Looking for devices" }, lines: [], waits: .Some(.Words) }) }
     if row == SystemRow.KeepAwake && p.deeds.any(|d| d.action == "Stop") { return .Some(Says { head: "Your Mac stays awake", lines: [cased(p.explanation)] }) }
     let parts = std.text.split_once(p.explanation, ". ") catch { std.NotFound => return .Some(Says { head: p.explanation.clone(), lines: [] }) }
     .Some(Says { head: parts.before.clone(), lines: [parts.after.clone()] })
@@ -125,6 +125,38 @@ fn act_control(mut s: State, msg: Msg) -> bool {
     true
 }
 
+/// The sign of a row: how strong a network is, what a device is, which sound device is in use, how long. A row
+/// without one of its own has the icon of the command.
+fn control_sign(s: State, row: SystemRow, item: ControlItem) -> Icon {
+    if confirms_control(s) { return system_row_icon(row) }
+    let current = item.action == "Current"
+    let sign: Option<Icon> = match row {
+        .WifiNetworks => if item.value.contains("dBm") || item.detail.len() > 0 { listed_sign("wifi-${signal_bars(item.value)}", item.detail.starts_with("Secured")) } else { Option<Icon>.None }
+        .BluetoothDevices => if current || item.action == "Connect" { .Some(listed_sign("device-${item.kind}", current) ?? (listed_sign("device-unknown", current) ?? system_row_icon(row))) } else { Option<Icon>.None }
+        .AudioOutput => if current || item.action == "Use" { listed_sign("output", current) } else { Option<Icon>.None }
+        .AudioInput => if current || item.action == "Use" { listed_sign("input", current) } else { Option<Icon>.None }
+        .KeepAwake => if item.action == "Start" { listed_sign(if item.token == "0" { "awake-until-stopped" } else { "awake-${item.token}" }) } else { Option<Icon>.None }
+        _ => Option<Icon>.None
+    }
+    sign ?? system_row_icon(row)
+}
+
+/// Three from -60 dBm, two from -70. A strength that cannot be read must not look strong.
+fn signal_bars(value: str) -> u64 {
+    let dbm = std.text.parse_i64(value[0..std.text.find_byte_in(value, 0, value.len(), 32)]) catch { _ => return 1 }
+    if dbm >= 0 { 1 } else if dbm >= -60 { 3 } else if dbm >= -70 { 2 } else { 1 }
+}
+
+/// The signs of the rows in sight, each once.
+fn control_signs(s: State, row: SystemRow) -> Vec<Icon> {
+    let out: Vec<Icon> = []
+    for seat in window_at(control_layout(s), on_pixel(s.controls.page.slide.at), 0.0).seats {
+        let icon = control_sign(s, row, s.controls.page.items[seat.i])
+        if !out.contains(icon) { out.push(icon) }
+    }
+    out
+}
+
 fn control_page_id() -> ui.Id { ui.key("root").child("main").child("in").child("control-page") }
 
 fn control_secret_id() -> ui.Id { control_page_id().child("hdr").child("qwrap").child("secret") }
@@ -138,11 +170,11 @@ fn secret_header(s: State, lk: Look, mut v: ui.View<Msg>) {
     let typed = s.controls.page.secret
     v.row("hdr", ui.Box { w: .Fill, h: .Fixed(head_row(s)), align: .Center, gap: 10.0 }) { mut v =>
         mark(lk, mut v)
-        page_word(cut(s.controls.page.title, 20), lk, mut v)
+        page_word(fitted_word(s, s.controls.page.title, 20, lk, mut v), lk, mut v)
         v.stack("qwrap", ui.Box { w: .Fill, h: .Fixed(field_h) }) { mut v =>
             v.row("dots", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
                 v.decorative()
-                if typed.len() > 0 { v.text("t", cut(hidden_text(typed), std.num.max<f32>(8.0, (inner_w(s) - 260.0) / lk.em).to_u64()), v.style(ui.Style { color: .Some(c(lk.p.ink)), font: qf })) }
+                if typed.len() > 0 { v.text("t", cut_to(hidden_text(typed), std.num.max<f32>(8.0, (inner_w(s) - 260.0) / lk.em).to_u64(), lk, mut v), v.style(ui.Style { color: .Some(c(lk.p.ink)), font: qf })) }
                 v.rect("caret", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }), w: .Fixed(2.0), h: .Fixed(text_pt(s) + 4.0) })
                 if typed.len() == 0 { v.text("hint", "Password", v.style(ui.Style { color: .Some(c(lk.p.muted)), font: qf })) }
             }
@@ -158,21 +190,18 @@ fn draw_control_page(s: State, row: SystemRow, lk: Look, mut v: ui.View<Msg>) {
     let lk = lk
     lk.row = lay.row
     let sel = s.controls.page.sel
-    let item_st = v.style(ui.Style {})
     if asks_secret(s) { secret_header(s, lk, mut v) } else { header(s, lk, mut v) }
-    head_line(lk, mut v, "top")
-    v.spacer("s1", .Fill, .Fixed(8.0))
+    v.spacer("s1", .Fill, .Fixed(9.0))
     if s.controls.page.items.len() == 0 {
         draw_says(s, lk, mut v)
         v.spacer("space", .Fill, .Fill)
-        hairline(lk, mut v, "bottom")
-        v.spacer("s3", .Fill, .Fixed(6.0))
+        v.spacer("s3", .Fill, .Fixed(7.0))
         footer(s, lk, mut v)
         return
     }
     if s.controls.page.explanation.len() > 0 && !confirms_control(s) {
-        v.row("why", ui.Box { w: .Fill, h: .Fixed(row_h(s)), align: .Center }) { mut v =>
-            v.text("help", cut(s.controls.page.explanation, (width / lk.em).to_u64()), lk.about)
+        v.row("why", ui.Box { w: .Fill, h: .Fixed(row_h(s)), align: .Center, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
+            v.text("help", cut_to(s.controls.page.explanation, ((width - 2.0 * ROW_LEFT) / lk.em).to_u64(), lk, mut v, false), lk.about)
         }
     }
     v.stack("controls", strip(lay.h)) { mut v =>
@@ -185,7 +214,7 @@ fn draw_control_page(s: State, row: SystemRow, lk: Look, mut v: ui.View<Msg>) {
             v.col("rows", strip(lay.h + shown.shift)) { mut v =>
                 for seat in shown.seats {
                     let item = s.controls.page.items[seat.i]
-                    named_row(s, seat.i, .Some(system_row_icon(row)), item.title, item.detail, if item.action == "Current" && row != SystemRow.BluetoothDevices { "Current" } else { item.value.clone() }, lk.on_row(seat.i == sel && !s.menu.open), item_st, mut v, .None, "", .None, true)
+                    named_row(s, seat.i, if item.action == "Cancel" { Option<Icon>.None } else { .Some(control_sign(s, row, item)) }, item.title, item.detail, if item.action == "Current" && row != SystemRow.BluetoothDevices { "Current" } else { item.value.clone() }, lk.on_row(seat.i == sel && !s.menu.open), cut_row(shown, seat, lay.h, lk, mut v), mut v, .None, "", .None, true, "", if control_pending(s) && item.token.len() > 0 && item.token == s.controls.pending.token { .Some(shows_seat(s, Win.Panel, .Row)) } else { .None }, true)
                 }
             }
         }
@@ -193,7 +222,6 @@ fn draw_control_page(s: State, row: SystemRow, lk: Look, mut v: ui.View<Msg>) {
     }
     if confirms_control(s) { draw_says(s, lk, mut v) }
     v.spacer("space", .Fill, .Fill)
-    hairline(lk, mut v, "bottom")
-    v.spacer("s3", .Fill, .Fixed(6.0))
+    v.spacer("s3", .Fill, .Fixed(7.0))
     footer(s, lk, mut v)
 }

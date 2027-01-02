@@ -1,0 +1,108 @@
+/// What happens to an action when its program ends, is late or is left, with real programs in the real loop.
+namespace lx1
+
+/// Writes each action down before it does anything else, so a second run shows.
+const RUNS: str = "say() { ${lx1.extensions.TEST_SCREEN}; }\nran() { echo $$1 >> \"$$LX1_DATA/ran\"; }\nword() { echo '{\"do\":\"say\",\"text\":\"'$$1'\"}'; }\n"
+
+test "an action that the program read and did not answer runs once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, Brush, Shrinker, Keychain, ProgramSys } {
+        let loops = "${RUNS}while read line; do case $$line in open) say list;; *) ran $$line; echo half >&2; exit 0;; esac; done"
+        assert lx1.extensions.heard_from(loops, ["stop"], 2)? == ["list", "unsure 2|half", "ran stop"]
+        // The same when the program starts for each line.
+        let once = "${RUNS}read line; case $$line in open) say list;; *) ran $$line;; esac"
+        assert lx1.extensions.heard_from(once, ["stop"], 2)? == ["list", "unsure 2|", "ran stop"]
+    }
+}
+
+test "an action that the program never read runs in the next one, and a program that reads nothing is not started for ever" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, Brush, Shrinker, Keychain, ProgramSys } {
+        // It answers, and then takes a moment to end without reading on.
+        let slow_end = "${RUNS}read line; case $$line in open) say list; sleep 0.3;; *) ran $$line; say $$line;; esac"
+        assert lx1.extensions.heard_from(slow_end, ["stop"], 2)? == ["list", "stop", "ran stop"]
+        assert lx1.extensions.heard_from("${RUNS}echo start >> \"$$LX1_DATA/ran\"; say list", [], 1)? == ["list", "ran start"]
+    }
+}
+
+test "an action goes on when the launcher closes, and says later how it went" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, Brush, Shrinker, Keychain, ProgramSys } {
+        let slow = "${RUNS}while read line; do case $$line in open) say list;; *) ran $$line; sleep 0.4; word gone;; esac; done"
+        assert lx1.extensions.heard_from(slow, ["stop (leave)"], 2)? == ["list", "over A|gone|true", "ran stop"]
+        let dies = "${RUNS}while read line; do case $$line in open) say list;; *) ran $$line; sleep 0.2; exit 0;; esac; done"
+        assert lx1.extensions.heard_from(dies, ["stop (leave)"], 2)? == ["list", "over A|it ended without an answer|false", "ran stop"]
+    }
+}
+
+/// The list of `ext_state`, open, with its answer there.
+fn listed_ext() -> State {
+    let s = ext_state()
+    s.ext.allowed = ["pulls=aa"]
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("pull"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    let _ = move cmds
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    s.ext.asks = []
+    s
+}
+
+test "a second press waits for the first, and a late answer changes nothing" {
+    let s = listed_ext()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    let n = s.ext.n
+    assert s.ext.asks.len() == 1 && s.ext.asks[0] is .Tell { acts: true, .. } && s.ext.waits
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Ext(.Do(1)), mut cmds)
+    assert s.ext.asks.len() == 1 && s.ext.n == n && s.note == "“read” still runs"
+    // Shapes of a live picture are no answer to it.
+    hear_lines(mut s, ["{\"draw\":\"x\",\"shapes\":[]}"])
+    assert s.ext.waits
+    // esc leaves the screen that it was for. What it says then, twice, goes nowhere.
+    hear_lines(mut s, ["{\"show\":\"page\",\"id\":\"one\",\"title\":\"one\",\"actions\":[{\"id\":\"a\",\"title\":\"Act\"}],\"n\":$n}"])
+    assert !s.ext.waits && s.ext.panes.len() == 2
+    on(mut s, .Open, mut cmds)
+    let late = s.ext.n
+    on(mut s, .Escape, mut cmds)
+    assert s.ext.panes.len() == 1 && !s.ext.waits
+    for _ in 0..2u64 { hear_lines(mut s, ["{\"show\":\"page\",\"title\":\"late\",\"n\":$late}"]) }
+    assert s.ext.panes.len() == 1 && lx1.extensions.ext_title(s.ext.panes[0].screen) == "pulls"
+    // The next press is answered as ever.
+    on(mut s, .Open, mut cmds)
+    hear_lines(mut s, ["{\"show\":\"page\",\"title\":\"new\",\"n\":${s.ext.n}}"])
+    assert s.ext.panes.len() == 2 && !s.ext.waits
+    let _ = move cmds
+}
+
+test "what may have run asks before it runs again" {
+    let s = listed_ext()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    let (n, line) = (s.ext.n, lx1.extensions.told_ext(mut s.ext))
+    hear_extension(mut s, .Unsure { serial: s.ext.serial, n, said: "" })
+    assert !s.ext.waits && page_says(s) is .Some(says) && says.head == "“read” may have run already"
+    assert footer_hint(s) == "esc leave it · ↵ run it again"
+    on(mut s, .Escape, mut cmds)
+    assert page_says(s) is .None && s.ext.panes.len() == 1 && s.ext.asks.len() == 0
+    on(mut s, .Open, mut cmds)
+    hear_extension(mut s, .Unsure { serial: s.ext.serial, n: s.ext.n, said: "" })
+    s.ext.asks = []
+    on(mut s, .Open, mut cmds)
+    assert s.ext.waits && s.ext.n == n + 2 && lx1.extensions.told_ext(mut s.ext) == line
+    // One that the user left asks nothing.
+    hear_extension(mut s, .Unsure { serial: s.ext.serial, n, said: "" })
+    assert s.ext.waits && page_says(s) is .None
+    let _ = move cmds
+}
+
+test "a program that does not answer can be stopped, and ends nothing by itself" {
+    let s = listed_ext()
+    s.shown = true
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    assert !can_halt(s)
+    s.ext.slow = true
+    assert can_halt(s) && selected_actions(s) == [Action.StopExt] && footer_hint(s).contains(" stop · esc back")
+    on(mut s, .Act(.StopExt), mut cmds)
+    assert !s.ext.waits && s.ext.asks[s.ext.asks.len() - 1] is .Stop { .. } && s.note == "stopped, but it may have run"
+    let _ = move cmds
+}

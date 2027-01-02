@@ -14,7 +14,7 @@ def trial(root, solid, compact, monitor):
     name = ("Solid" if solid else "Glass") + (" Compact" if compact else " Full")
     home = root / name
     home.mkdir()
-    app = root / "build/Muoi.app/Contents/MacOS/Muoi"
+    app = root / "build/LX1.app/Contents/MacOS/LX1"
     env = dict(PATH="/usr/bin:/bin", HOME=str(home), CFFIXED_USER_HOME=str(home),
                TMPDIR=str(home) + "/", COMPACT=str(compact), SOLID=str(solid), TRIAL_COUNT="180",
                MONITOR_TRIAL=str(int(monitor)), FOCUS_TRIAL=str(int(args.monitor_focus)),
@@ -33,7 +33,7 @@ def trial(root, solid, compact, monitor):
          "trial", "0", "hide", "-start", "(over)", "-keys",
          "(" + ",".join(keys) + ")",
          "-features", '("clipboard=off","files=off")',
-         "-lookPlus", f'("schema=1","mascot-place={args.mascot}","mascot-size={args.size}")'],
+         "-lookPlus", f'("schema=1","mascot-place={args.logo}")'],
         env=env, stderr=subprocess.PIPE, text=True, timeout=300 if monitor or args.spaces else 120)
     if result.returncode:
         raise RuntimeError(f"{name} failed ({result.returncode})")
@@ -158,12 +158,11 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument("--monitor", action="store_true", help="send process-local Carbon shortcuts with only the launcher")
 mode.add_argument("--monitor-focus", action="store_true", help="repeat the Monitor trial with a second panel taking focus")
 mode.add_argument("--spaces", action="store_true", help="record timings during manual Space changes for two minutes")
-parser.add_argument("--mascot", default="corner", choices=("corner", "in bar", "hidden"), help="where the mascot is")
-parser.add_argument("--size", default="medium", choices=("small", "medium", "large"), help="how big the mascot is")
+parser.add_argument("--logo", default="in bar", choices=("in bar", "hidden"), help="where the logo is")
 args = parser.parse_args()
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    for path in ("src", "app", "art/icons", "art/punk"):
+    for path in ("src", "app"):
         shutil.copytree(path, root / path)
     for name in ("blood-rush", "homebrew", "ports"):
         icon = Path("extensions") / name / "icon.png"

@@ -1,0 +1,147 @@
+namespace lx1
+
+test "Functions releases the page on navigation and hide but still hears a running script" {
+    for hide in [false, true] {
+        let s = test_state(["Sample"])
+        s.shown = true
+        open_view(mut s, View.Functions)
+        s.fns.step = lx1.functions.FnStep.Show
+        s.fns.id = "a"
+        s.fns.hash = "ab"
+        s.fns.values = ["abc"]
+        s.fns.back.query = "find"
+        s.fns.runs = [lx1.functions.FnRun { serial: 1, id: "a", title: "A", mode: .Page }]
+        hear_function(mut s, .Said { serial: 1, text: "one", wrong: 0 }, 1)
+        assert lx1.functions.lay_output(mut s.fns, 0, 20)
+        assert lx1.functions.held(s.fns) == 50
+        if hide { rest_panel(mut s) } else { open_view(mut s, View.Monitor) }
+        assert lx1.functions.held(s.fns) == 0 && s.fns.asks.len() == 0
+        hear_function(mut s, .Said { serial: 1, text: " two", wrong: 0 }, 2)
+        assert s.fns.runs[0].page.text == "one two"
+        assert lx1.functions.held(s.fns) == 0
+    }
+}
+
+test "Functions counts where the errors of the result on screen are, and only while it is there" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Functions)
+    s.fns.step = lx1.functions.FnStep.Show
+    s.fns.id = "a"
+    s.fns.runs = [lx1.functions.FnRun { serial: 1, id: "a", title: "A", mode: .Page }]
+    hear_function(mut s, .Said { serial: 1, text: "one\nbad\n", wrong: 4 }, 1)
+    assert lx1.functions.held(s.fns) == 1
+    // The letter of its id, two lines and one error.
+    assert lx1.functions.lay_output(mut s.fns, 0, 20) && lx1.functions.held(s.fns) == 1 + 3 * 16
+    hear_function(mut s, .Said { serial: 1, text: "two\nworse\n", wrong: 6 }, 2)
+    assert lx1.functions.held(s.fns) == 1 + 4 * 16
+    open_view(mut s, View.Monitor)
+    assert lx1.functions.held(s.fns) == 0
+    hear_function(mut s, .Said { serial: 1, text: "three\nworst\n", wrong: 6 }, 3)
+    assert lx1.functions.held(s.fns) == 0 && s.fns.runs[0].page.wrong == [(4u64, 8u64), (12u64, 18u64), (24u64, 30u64)]
+}
+
+test "Functions over its page limit closes alone and the launcher answers" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Functions)
+    s.fns.made.text = std.text.repeat("x", 24 * MIB)
+    assert !guard_open(mut s)
+    s.fns.made.text.push("x")
+    assert guard_open(mut s)
+    assert s.view == View.Open && lx1.functions.held(s.fns) == 0
+    assert s.note == fault_words(View.Functions, Fault.Memory) && !guard_open(mut s)
+    launcher_answers(mut s)
+}
+
+test "Functions ignores a late write even after another form opens" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    new_function(mut s)
+    let session = s.fns.session
+    open_view(mut s, View.Open)
+    new_function(mut s)
+    hear_function(mut s, .Made { session, name: "a.sh", text: "late", why: "" }, 1)
+    assert s.fns.step == lx1.functions.FnStep.Make && s.fns.made.text == "" && s.fns.allowed.len() == 0
+}
+
+test "Functions bounds each flooded result and cuts none for what another one prints" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    let block = std.text.repeat("x", MIB)
+    for serial in 1..11u64 {
+        s.fns.runs.push(lx1.functions.FnRun { serial, id: "$serial", title: "Sample", mode: .Page })
+        for _ in 0..3u64 { hear_function(mut s, .Said { serial, text: block.clone(), wrong: 0 }, 1) }
+        hear_function(mut s, .Ended { serial, how: .Code(0u8) }, 2)
+        hear_function(mut s, .Said { serial, text: "late", wrong: 0 }, 3)
+    }
+    for r in s.fns.runs { assert r.page.text.len() >= MIB && r.page.text.len() <= MIB + 65_536 && !r.page.text.ends_with("late") }
+    launcher_answers(mut s)
+}
+
+test "Functions says that a script could not be written, also after its form was left" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    new_function(mut s)
+    let session = s.fns.session
+    open_view(mut s, View.Open)
+    hear_function(mut s, .Made { session, name: "a.sh", text: "late", why: "the disk is full" }, 1)
+    assert s.view == View.Open && s.note == "the disk is full"
+}
+
+test "Functions drops a scan over budget and the same worker answers again" {
+    provide { WorkHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("lx1-fnlimit")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        assert lx1.functions.write_function(home, "large.sh", lx1.functions.new_script(std.text.repeat("A", 4096), [], "silent")) == ""
+        let scan = new_work(2048)
+        let inbox = std.sync.Channel.new<lx1.functions.FnAsk>(2)
+        let news = std.sync.Channel.new<lx1.functions.FnNews>(2)
+        let ask = inbox.sink()
+        let tell = news.sink()
+        scope {
+            let job = fork { lx1.functions.run_functions(home, [], .None, inbox, tell, scan, new_work(MIB)) }
+            let _ = ask.send(.Look)
+            assert news.recv_timeout(9_000_000_000) is .Ok(.ScanFailed(.Memory))
+            assert scan.cost().1 == 0
+            std.sys.Fs.remove("${lx1.functions.functions_dir(home)}/large.sh") catch { std.sys.IoError { .. } => { assert false } }
+            assert lx1.functions.write_function(home, "small.sh", lx1.functions.new_script("Tea", [], "silent")) == ""
+            scan.wake()
+            let _ = ask.send(.Look)
+            assert news.recv_timeout(9_000_000_000) is .Ok(.Found(list)) && list.len() == 1 && list[0].title == "Tea"
+            assert scan.cost().1 == 0
+            ask.close()
+            job.join_ok()
+        }
+        ask.release()
+        tell.release()
+        inbox.release()
+        news.release()
+    }
+}
+
+test "the largest real data of Functions stays under its limit, and only one result is laid out" {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_view(mut s, View.Functions)
+    s.fns.step = lx1.functions.FnStep.Show
+    // As much as a result keeps, a line for each byte, in two functions that one visit shows after each other.
+    let lines = std.text.repeat("\n", MIB + 65_536)
+    for serial in 1..3u64 {
+        s.fns.runs.push(lx1.functions.FnRun { serial, id: "$serial", title: "Sample", mode: .Page })
+        hear_function(mut s, .Said { serial, text: lines.clone(), wrong: 0 }, 1)
+    }
+    for _ in 0..3 { s.fns.values.push(std.text.repeat("x", LONGEST_ANSWER)) }
+    for k in [0u64, 1, 0] {
+        assert lx1.functions.lay_output(mut s.fns, k, 20)
+        assert s.fns.runs[k].page.rows.len() == MIB + 65_536 && s.fns.runs[1 - k].page.rows.len() == 0
+        let .Some((held, most)) = owned_in(s, View.Functions) else { assert false; return }
+        assert held > most / 2 && held < most
+        assert !guard_open(mut s) && s.view == View.Functions
+    }
+    // What came while another result showed is there when its turn comes.
+    hear_function(mut s, .Said { serial: 2, text: "end", wrong: 0 }, 2)
+    assert lx1.functions.lay_output(mut s.fns, 1, 20)
+    assert s.fns.runs[1].page.row(s.fns.runs[1].page.rows.len() - 1) == "end"
+}

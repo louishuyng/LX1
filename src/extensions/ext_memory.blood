@@ -1,0 +1,129 @@
+/// Only the extension worker owns these samples. The process group also finds
+/// helpers whose parent exited between two samples.
+namespace lx1.extensions
+
+const EXT_MEMORY_BYTES: u64 = 1_073_741_824
+const EXT_SAMPLE_NS: u64 = 1_000_000_000
+const PROC_PGRP_ONLY: u32 = 2
+const PROC_PPID_ONLY: u32 = 6
+
+pub struct ExtProcess { pid: i32, born: u64 }
+
+/// proc_listpids returns bytes. A full buffer may be only part of the group.
+fn related_pids(kind: u32, pid: i32) -> Vec<i32> needs { lx1.ProgramSys } {
+    let room: u64 = 16
+    while true {
+        let ids = Vec.filled<i32>(room, 0i32)
+        let bytes = lx1.ProgramSys.related(kind, pid.to_u32(), mut ids, (room * 4).to_i32())
+        if bytes <= 0i32 { return [] }
+        let n = bytes.to_u64() / 4
+        if n < room { return ids[0..n].to_vec() }
+        room *= 2
+    }
+    []
+}
+
+/// The footprint and start time of rusage_info_v0. RSS would count shared
+/// clean pages once for each child. A child may be gone by the time we ask.
+fn process_charge(pid: i32) -> Option<(u64, u64)> needs { lx1.ProgramSys } {
+    let info: [u64; 12] = [0; 12]
+    if pid <= 1i32 || lx1.ProgramSys.usage(pid, 0i32, mut info) != 0i32 { return .None }
+    .Some((info[9], info[10]))
+}
+
+fn same_process(member: ExtProcess) -> bool needs { lx1.ProgramSys } {
+    process_charge(member.pid) is .Some(pair) && pair.1 == member.born
+}
+
+/// The first four words of PROC_PIDT_SHORTBSDINFO are PID, parent, group and status.
+fn belongs_to(pid: i32, parent: i32, group: i32) -> bool needs { lx1.ProgramSys } {
+    let info: [u32; 16] = [0; 16]
+    if lx1.ProgramSys.brief(pid, 13i32, 0, mut info, 64i32) != 64i32 { return false }
+    info[0] == pid.to_u32() && (info[2] == group.to_u32() || parent > 1i32 && info[1] == parent.to_u32())
+}
+
+/// Retain a helper that created its own group even after its parent exited.
+/// Queue the identity, never a PID that could be recycled before the next read.
+fn program_bytes(group: i32, mut members: Vec<ExtProcess>) -> u64 needs { lx1.ProgramSys } {
+    let queue = members.clone()
+    members.clear()
+    let seen = std.Map.new<i32, bool>()
+    let sum: u64 = 0
+    let at: u64 = 0
+    for pid in related_pids(PROC_PGRP_ONLY, group) {
+        if process_charge(pid) is .Some(pair) && belongs_to(pid, 0i32, group) {
+            queue.push(ExtProcess { pid, born: pair.1 })
+        }
+    }
+    while at < queue.len() {
+        let member = queue[at].clone()
+        let pid = member.pid
+        at += 1
+        if seen.get_cloned(pid) is .Some(_) { continue }
+        let .Some((bytes, born)) = process_charge(pid) else {
+            // A temporary read failure must not lose track of a detached helper.
+            if !signal_absent(pid) { members.push(member) }
+            continue
+        }
+        if born != member.born { continue }
+        seen.insert(pid, true)
+        for child in related_pids(PROC_PPID_ONLY, pid) {
+            if seen.get_cloned(child) is .Some(_) { continue }
+            if process_charge(child) is .Some(pair) && belongs_to(child, pid, group) && same_process(member) {
+                queue.push(ExtProcess { pid: child, born: pair.1 })
+            }
+        }
+        members.push(member)
+        sum += bytes
+    }
+    sum
+}
+
+fn over_memory(mut p: Program, now: u64) -> bool needs { lx1.ProgramSys } {
+    if now < p.sample_at { return false }
+    p.sample_at = now + EXT_SAMPLE_NS
+    program_bytes(p.pipes.pid, mut p.members) > p.limit
+}
+
+/// EPERM and unknown errors cannot confirm an exit. ESRCH alone can.
+fn signal_absent(pid: i32) -> bool needs { lx1.ProgramSys } {
+    let _ = lx1.ProgramSys.signal(pid, 0i32) catch { std.os.Errno { code } => return code == 3i32 }
+    false
+}
+
+/// A fork may still publish a child after the first group signal. Wait for
+/// the leader without reaping it, then sweep again while we own its number.
+fn stop_process_tree(group: i32, members: Vec<ExtProcess>) -> bool needs { lx1.ProgramSys, std.sys.ProcSys, std.sys.Clock } {
+    if group <= 1i32 || leader_exited(group) is .None { return false }
+    let known = members.clone()
+    let _ = program_bytes(group, mut known)
+    let due = std.sys.Clock.now() + EXT_SAMPLE_NS
+    if std.sys.ProcSys.kill(0i32 - group, std.sys.SIGKILL) != 0i32 { let _ = std.sys.ProcSys.kill(group, std.sys.SIGKILL) }
+    while true {
+        let .Some(exited) = leader_exited(group) else { return false }
+        let _ = std.sys.ProcSys.kill(0i32 - group, std.sys.SIGKILL)
+        // On macOS the zombie leader alone gives EPERM, not ESRCH.
+        let remaining = related_pids(PROC_PGRP_ONLY, group)
+        let clear = exited && remaining.len() == 1 && remaining[0] == group
+        for member in known {
+            if member.pid == group { continue }
+            if process_charge(member.pid) is .Some(pair) {
+                if pair.1 == member.born {
+                    clear = false
+                    let _ = std.sys.ProcSys.kill(member.pid, std.sys.SIGKILL)
+                }
+            } else if !signal_absent(member.pid) { clear = false }
+        }
+        if clear { return true }
+        if std.sys.Clock.now() >= due { return false }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    false
+}
+
+fn stop_for_memory(move p: Program, out: std.sync.Sink<ExtNews>) needs { lx1.ProgramSys, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    let serial = p.serial
+    let title = p.title.clone()
+    let stopped = end_program(move p)
+    let _ = out.send(.Memory { serial, title, stopped })
+}

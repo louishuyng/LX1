@@ -1,0 +1,103 @@
+/// The news over its limit, left on every way out and asked too late. The update itself stays each time.
+namespace lx1
+
+/// A launcher whose update is ready, with the news open and a scene of `bytes` in sight.
+fn news_open(bytes: u64) -> State {
+    let s = test_state(["Sample"])
+    s.shown = true
+    s.update = lx1.update.Update { own: true, told: true, app: "/invented/LX1.app", version: "1.6.0", stage: .Ready("1.6.1") }
+    load_news_page(mut s, bytes)
+    s
+}
+
+fn load_news_page(mut s: State, bytes: u64) {
+    open_view(mut s, View.News)
+    s.news.art = lx1.update.SceneArt { images: [ui.ImageId { raw: 1u32 }, ui.ImageId { raw: 2u32 }], bytes }
+}
+
+fn update_stays(s: State) -> bool { s.update.stage is .Ready(version) && version == "1.6.1" && s.update.app == "/invented/LX1.app" && s.update.version == "1.6.0" && !s.update.now }
+
+test "every way out of the news frees its pictures and keeps the update" {
+    let s = news_open(400)
+    for way in 0..4u64 {
+        s.loose = []
+        s.shown = true
+        load_news_page(mut s, 400)
+        assert lx1.update.held(s.news) == 408
+        match way {
+            0 => open_view(mut s, View.Open)
+            1 => open_view(mut s, View.Monitor)
+            2 => { s.shown = false; rest_panel(mut s) }
+            _ => halt(mut s, View.News, Fault.Failed)
+        }
+        assert s.view != View.News && lx1.update.held(s.news) == 0
+        assert s.loose.len() == 2 && update_stays(s)
+    }
+}
+
+test "the news over its memory closes alone, and the update that is ready stays" {
+    let s = news_open(400)
+    assert !guard_open(mut s) && s.view == View.News
+    s.news.art.bytes = MIB
+    assert guard_open(mut s)
+    assert s.view == View.Open && lx1.update.held(s.news) == 0
+    assert s.note == "what's new took too much memory and was closed"
+    assert update_stays(s) && !guard_open(mut s)
+    launcher_answers(mut s)
+    open_view(mut s, View.News)
+    assert s.view == View.News && s.note == "" && !guard_open(mut s) && s.rows.len() > 1
+}
+
+/// The news are part of the app: three scenes, and no text or picture from a release. So the widest window is the most.
+test "the largest news page stays under its limit and above half of it, and typing frees it" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let (most, limit) = (0u64, 0u64)
+        for (w, h) in [(1200u64, 900u64), (760, 440), (480, 900)] {
+            let s = masked_state()
+            s.taste.window = CUSTOM_WINDOW
+            s.taste.custom = PanelSize { w, h }
+            s.worn = worn_look(s.taste)
+            let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+            defer r.close()
+            r.set_idle_wait_ms(0)
+            assert r.next(mut s, shell, draw, on)
+            open_view(mut s, View.News)
+            for k in 0..lx1.update.new_things().len() {
+                select(mut s, k)
+                run_news_art(mut s, mut r, 1_000_000_000)
+                assert s.news.art.images.len() > 0
+                let .Some((held, allowed)) = owned_in(s, View.News) else { assert false; return }
+                most = std.num.max<u64>(most, held)
+                limit = allowed
+                assert !guard_open(mut s) && s.view == View.News
+            }
+            on(mut s, .Query("sam"), mut ui.Cmds.new<Msg>())
+            run_news_art(mut s, mut r, 1_000_000_000)
+            assert s.view == View.Open && lx1.update.held(s.news) == 0
+        }
+        std.sys.Stdio.eprintln("news page: $most bytes at most, limit $limit")
+        assert most < limit && 2 * most > limit
+    }
+}
+
+test "what the update worker says after the news was left changes no page" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = masked_state()
+        s.update.own = true
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, on)
+        load_news_page(mut s, 400)
+        open_view(mut s, View.Open)
+        let rows = s.rows.map(|x| x.target)
+        let replies: Vec<lx1.update.UpdateNews> = [.Getting { version: "1.6.1", part: 0.5 }, .Checking("1.6.1"), .Failed("GitHub gave no answer"), .Ready("1.6.1")]
+        for news in replies {
+            lx1.update.hear_update(mut s.update, news, 900_000)
+            run_news_art(mut s, mut r, 1_000_000_000)
+            assert !run_news(mut s, 1_000_000_000)
+            assert s.view == View.Open && s.note == "" && s.rows.map(|x| x.target) == rows && lx1.update.held(s.news) == 0
+        }
+        assert s.update.stage is .Ready(_)
+    }
+}

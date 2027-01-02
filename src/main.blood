@@ -1,6 +1,6 @@
-/// Muỗi, a keyboard launcher on pkg/ui: one non-activating floating panel. The process stays running
+/// LX1, a keyboard launcher on pkg/ui: one non-activating floating panel. The process stays running
 /// with the panel hidden; SIGUSR1 shows or hides it and SIGTERM quits.
-namespace muoi
+namespace lx1
 
 test "application icons match the three row sizes at display resolution" {
     for (size, points) in [(0u64, 24u64), (1, 32), (2, 40)] { assert app_icon_pixels(size, 1.0) == points && app_icon_pixels(size, 2.0) == 2 * points }
@@ -34,7 +34,7 @@ fn run_system_commands(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: Syste
                 .Deleted => finish_trash(mut s, .Deleted)
                 .Done => s.done = true
                 .Late => fail_trash(mut s, "Finder took too long")
-                .Failed(note) => if news.finder { fail_trash(mut s, note) } else { s.note = note.clone() }
+                .Failed(note) => if news.finder { fail_trash(mut s, note) } else { say_fault(mut s, note) }
             }
             r.invalidate(Win.Panel)
         }
@@ -206,6 +206,17 @@ fn run_job(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Mac, Board, std
             tell(mut s, copied, "path copied", "could not copy it", Cue.Done)
         }
         .CopyResult(answer) => write_result(mut s, Board.general(Board.class()), answer)
+        .CopyCode(text, float) => {
+            let copied = false
+            if write_board(Board.general(Board.class()), std.bytes.of_str(text), false) is .Some(change) { own_change(mut s, change); copied = true }
+            tell(mut s, copied, "code copied", "could not copy code", Cue.Done)
+            if float { r.invalidate(Win.Note) }
+        }
+        .CopyLink(link) => {
+            let copied = false
+            if write_board(Board.general(Board.class()), std.bytes.of_str(link), false) is .Some(change) { own_change(mut s, change); copied = true }
+            tell(mut s, copied, "link copied", "could not copy it", Cue.Done)
+        }
         .Run { app, action } => match action {
             .Pin => toggle_pin(mut s, app)
             .Quit => quit_app(mut s, app, false)
@@ -240,61 +251,64 @@ fn load_colour(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut loaded: Vec<u64
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals } {
-    if std.sys.Env.arg(0) == .Some(ALONE_FLAG) { provide { Alone, std.sys.ProcSys } { return run_alone() } }
-    if std.sys.Env.arg(0) == .Some(TRADE_FLAG) { provide { Trade, std.sys.FsSys } { return trade_update() } }
-    provide { Speaker, Threads, Near, Keys, Ender.Live, Flags, LoginItem, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, Keychain, IdentitySecurity, Mac, Notify, Logo, ControlMac, PaneReader, Brush, Type, Board, Ax, Files, Proc, ui.WindowHost, LiveSystemRunner, DiskSys, DiskDoor.Live } {
+    if std.sys.Env.arg(0) == .Some(lx1.extensions.ALONE_FLAG) { provide { lx1.extensions.Alone, std.sys.ProcSys } { return lx1.extensions.run_alone() } }
+    if std.sys.Env.arg(0) == .Some(lx1.update.TRADE_FLAG) { provide { lx1.update.Trade, std.sys.FsSys } { return lx1.update.trade_update() } }
+    provide { lx1.notes.MediaHost, lx1.notes.PasteHost, lx1.notes.Paper, Speaker, lx1.files.Threads, Near, Keys, Ender.Live, Flags, LoginItem, Drag, Dates, std.tasks.PoolTasks, std.os.Libc, std.sys.ProcSys, Keychain, lx1.ai.IdentitySecurity, Mac, Notify, Sampler, ControlMac, PaneReader, Brush, Shrinker, Type, Board, Ax, Files, Proc, ui.WindowHost, LiveSystemRunner, lx1.storage.DiskSys, lx1.storage.DiskDoor.Live, WorkHost } {
         let home = std.sys.Env.var("HOME") ?? ""
         scope {
-            let (wire, worker) = ai_wire("$home/Library/Application Support/dev.louishuyng.muoi-chatgpt.lock")
-            let job = fork { ai_worker(worker) }
-            let errands = std.sync.Channel.new<Errand>(64)
-            let listens = std.sync.Channel.new<Errand>(8)
-            let answers = std.sync.Channel.new<Answer>(64)
+            let (wire, worker) = lx1.ai.ai_wire("$home/Library/Application Support/sh.lx1.app-chatgpt.lock")
+            let ai_work = new_work(lx1.ai.MOST_WORK)
+            let job = fork { let _ = WorkHost.name(c"lx1.ai"); lx1.ai.ai_worker(worker, ai_work) }
+            let file_costs = lx1.files.costs()
+            let errands = std.sync.Channel.new<lx1.files.Errand>(64)
+            let listens = std.sync.Channel.new<lx1.files.Errand>(8)
+            let answers = std.sync.Channel.new<lx1.files.Answer>(64)
             let ask = errands.sink()
             let listen = listens.sink()
             let news = errands.sink()
             let reply = answers.sink()
-            let keeper = fork { keep_files(home, errands, reply) }
-            let watcher = fork { watch_files(home, listens, news) }
-            let files = FileWire { ask: move ask, listen: move listen, answers: move answers }
-            let orders = std.sync.Channel.new<ExtAsk>(64)
-            let told = std.sync.Channel.new<ExtNews>(16)
+            let keeper = fork { let _ = WorkHost.name(c"lx1.files"); lx1.files.keep_files(file_costs, home, errands, reply) }
+            let watcher = fork { let _ = WorkHost.name(c"lx1.files"); lx1.files.watch_files(file_costs.watch, home, listens, news) }
+            let files = lx1.files.file_wire(move ask, move listen, move answers)
+            let orders = std.sync.Channel.new<lx1.extensions.ExtAsk>(64)
+            let told = std.sync.Channel.new<lx1.extensions.ExtNews>(16)
             let order = orders.sink()
             let telling = told.sink()
             let me = own_path()
-            let env = extension_env(home)
-            let wants = std.sync.Channel.new<FnAsk>(64)
-            let prints = std.sync.Channel.new<FnNews>(64)
+            let env = lx1.extensions.extension_env(home)
+            let wants = std.sync.Channel.new<lx1.functions.FnAsk>(64)
+            let prints = std.sync.Channel.new<lx1.functions.FnNews>(64)
             let want = wants.sink()
             let printing = prints.sink()
             let own_env = env.clone()
             let own_name: Option<str> = .Some(me.clone())
             let extension_name = own_name.clone()
-            let doer = fork { run_functions(home, own_env, own_name, wants, printing) }
+            let doer = fork { let _ = WorkHost.name(c"lx1.functions"); lx1.functions.run_functions(home, own_env, own_name, wants, printing, new_work(lx1.functions.SCAN_LIMIT), new_work(MIB)) }
             let functions = FnWire { ask: move want, news: move prints }
-            let runner = fork { run_programs(home, env, extension_name, orders, telling) }
-            let programs = ExtWire { ask: move order, news: move told }
-            let looks = std.sync.Channel.new<UpdateAsk>(8)
-            let found = std.sync.Channel.new<UpdateNews>(64)
+            let runner = fork { let _ = WorkHost.name(c"lx1.extensions"); provide { ProgramSys } { lx1.extensions.run_programs(home, env, extension_name, orders, telling) } }
+            let programs = lx1.extensions.ext_wire(move order, move told)
+            let looks = std.sync.Channel.new<lx1.update.UpdateAsk>(8)
+            let found = std.sync.Channel.new<lx1.update.UpdateNews>(64)
             let look = looks.sink()
             let finding = found.sink()
-            let app = app_of_program(me)
-            let version = version_of(app)
-            let updater = fork { run_updates(app, version, looks, finding) }
-            let updates = UpdateWire { ask: move look, news: move found }
-            let gets = std.sync.Channel.new<StoreAsk>(16)
-            let brought = std.sync.Channel.new<StoreNews>(64)
+            let app = lx1.update.app_of_program(me)
+            let version = lx1.update.version_of(app)
+            let updater = fork { let _ = WorkHost.name(c"lx1.update"); lx1.update.run_updates(app, version, looks, finding) }
+            let updates = lx1.update.new_update_wire(move look, move found)
+            let gets = std.sync.Channel.new<lx1.extensions.StoreAsk>(16)
+            let brought = std.sync.Channel.new<lx1.extensions.StoreNews>(64)
             let get = gets.sink()
             let bringing = brought.sink()
             let store_dir = own_dir("store")
-            let keeper_of_store = fork { run_store(home, store_dir, gets, bringing) }
-            let store = StoreWire { ask: move get, news: move brought }
-            let looks_near = std.sync.Channel.new<NearMail>(8)
-            let stands = std.sync.Channel.new<NearMail>(8)
+            let keeper_of_store = fork { let _ = WorkHost.name(c"lx1.store"); lx1.extensions.run_store(home, store_dir, gets, bringing, new_work(lx1.extensions.MOST_CATALOGUE)) }
+            let store = lx1.extensions.store_wire(move get, move brought)
+            let looks_near = std.sync.Channel.new<lx1.snippets.NearMail>(8)
+            let stands = std.sync.Channel.new<lx1.snippets.NearMail>(8)
             let look_there = looks_near.sink()
             let standing_there = stands.sink()
-            let reader = fork { look_near(looks_near, standing_there) }
-            let near = NearWire { ask: move look_there, news: move stands }
+            let near_work = new_work(lx1.snippets.MOST_NEAR)
+            let reader = fork { let _ = WorkHost.name(c"lx1.snippets"); lx1.snippets.look_near(looks_near, standing_there, near_work) }
+            let near = NearWire { ask: move look_there, news: move stands, work: near_work }
             let controls = std.sync.Channel.new<ControlRequest>(1)
             let control_news = std.sync.Channel.new<ControlNews>(1)
             let control_send = controls.sink()
@@ -312,40 +326,74 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             let uninstall_send = uninstall_orders.sink()
             let uninstall_reply = uninstall_news.sink()
             let uninstall_dir = own_dir("uninstall")
-            let uninstaller = fork { uninstall_worker(helper, uninstall_dir, uninstall_orders, uninstall_reply, system_stop) }
+            let uninstaller = fork { let _ = WorkHost.name(c"lx1.uninstall"); uninstall_worker(helper, uninstall_dir, uninstall_orders, uninstall_reply, system_stop) }
             let uninstall = UninstallWire { ask: move uninstall_send, news: move uninstall_news }
             let permission_dir = own_dir("permissions")
-            let controller = fork { control_worker(permission_dir, controls, control_reply, system_stop) }
-            let disk_asks = std.sync.Channel.new<DiskAsk>(16)
-            let disk_news = std.sync.Channel.new<DiskNews>(16)
-            let disk_orders = std.sync.Channel.new<DiskOrder>(64)
-            let disk_replies = std.sync.Channel.new<DiskReply>(16)
+            let controller = fork { let _ = WorkHost.name(c"lx1.controls"); control_worker(permission_dir, controls, control_reply, system_stop) }
+            let disk_asks = std.sync.Channel.new<lx1.storage.DiskAsk>(16)
+            let disk_news = std.sync.Channel.new<lx1.storage.DiskNews>(16)
+            let disk_orders = std.sync.Channel.new<lx1.storage.DiskOrder>(64)
+            let disk_replies = std.sync.Channel.new<lx1.storage.DiskReply>(16)
             let disk_ask = disk_asks.sink()
             let disk_say = disk_news.sink()
             let disk_order = disk_orders.sink()
             let disk_reply = disk_replies.sink()
             let disk_dir = own_dir("storage")
             let disk_ended = std.sync.WaitFlag.new()
-            let disk_scanner = fork { scan_worker(disk_asks, disk_say); disk_ended.notify_all() }
-            let disk_clearer = fork { clear_worker(helper, disk_dir, disk_orders, disk_reply, system_stop) }
-            let disk = DiskWire { asks: move disk_ask, news: move disk_news, orders: move disk_order, replies: move disk_replies }
-            let system_thread = fork { system_worker(system_orders, system_reply, system_stop, true) }
-            let quick_thread = fork { system_worker(quick_orders, system_reply, system_stop, false) }
+            let disk_work = new_work(lx1.storage.SCAN_LIMIT)
+            let disk_scanner = fork { let _ = WorkHost.name(c"lx1.storage"); lx1.storage.scan_worker(disk_asks, disk_say, disk_work); disk_ended.notify_all() }
+            let disk_clearer = fork { let _ = WorkHost.name(c"lx1.storage"); lx1.storage.clear_worker(helper, disk_dir, disk_orders, disk_reply, system_stop) }
+            let disk = DiskWire { asks: move disk_ask, news: move disk_news, orders: move disk_order, replies: move disk_replies, work: disk_work }
+            let system_thread = fork { let _ = WorkHost.name(c"lx1.system"); system_worker(system_orders, system_reply, system_stop, true) }
+            let quick_thread = fork { let _ = WorkHost.name(c"lx1.system"); system_worker(quick_orders, system_reply, system_stop, false) }
             let system = SystemWire { finder: move system_send, quick: move quick_send, news: move system_news }
-            let current: Option<Task> = .Some(move wire)
-            let emoji_asks = std.sync.Channel.new<EmojiMail>(1)
-            let emoji_replies = std.sync.Channel.new<EmojiMail>(1)
+            let current: Option<lx1.ai.Task> = .Some(move wire)
+            let emoji_asks = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
+            let emoji_replies = std.sync.Channel.new<lx1.emoji.EmojiMail>(1)
             let emoji_ask = emoji_asks.sink()
             let emoji_reply = emoji_replies.sink()
-            let emoji_loader = fork { load_emoji(app, emoji_asks, emoji_reply) }
-            let icon_asks = std.sync.Channel.new<IconMail>(1)
-            let icon_news = std.sync.Channel.new<IconMail>(1)
+            let emoji_work = new_work(4 * MIB)
+            let emoji_loader = fork { let _ = WorkHost.name(c"lx1.emoji"); lx1.emoji.load_emoji(app, emoji_asks, emoji_reply, emoji_work) }
+            let icon_asks = std.sync.Channel.new<lx1.files.IconMail>(1)
+            let icon_news = std.sync.Channel.new<lx1.files.IconMail>(1)
             let icon_ask = icon_asks.sink()
             let icon_reply = icon_news.sink()
-            let icon_drawer = fork { draw_file_icons(icon_asks, icon_reply) }
-            let file_icons = IconWire { ask: move icon_ask, news: move icon_news }
-            let code = run(mut current, files, programs, functions, updates, store, near, system, control_send, control_news, uninstall, disk, emoji_ask, emoji_replies, file_icons)
-            close_icon_wire(move file_icons)
+            let icon_drawer = fork { let _ = WorkHost.name(c"lx1.files"); lx1.files.draw_file_icons(file_costs.icons, icon_asks, icon_reply) }
+            let file_icons = lx1.files.icon_wire(move icon_ask, move icon_news)
+            let picture_asks = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+            let picture_news = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+            let picture_ask = picture_asks.sink()
+            let picture_reply = picture_news.sink()
+            let picture_work = new_work(lx1.clipboard.PICTURE_LIMIT)
+            let picture_reader = fork { let _ = WorkHost.name(c"lx1.clipboard"); lx1.clipboard.read_pictures(picture_work, picture_asks, picture_reply) }
+            let pictures = lx1.clipboard.picture_wire(move picture_ask, move picture_news)
+            let theme_requests = std.sync.Channel.new<ThemeTask>(1)
+            let theme_news = std.sync.Channel.new<ThemeResult>(1)
+            let load_themes = theme_requests.sink()
+            let theme_reply = theme_news.sink()
+            let theme_reader = fork { let _ = WorkHost.name(c"lx1.settings"); theme_worker(home, theme_requests, theme_reply) }
+            let desk_asks = std.sync.Channel.new<lx1.notes.DeskAsk>(1)
+            let desk_news = std.sync.Channel.new<lx1.notes.DeskNews>(1)
+            let desk_ask = desk_asks.sink()
+            let desk_reply = desk_news.sink()
+            let desk_worker = fork { let _ = WorkHost.name(c"lx1.notes"); let work = new_work(lx1.notes.DESK_BYTES); lx1.notes.work_at_desk(work, desk_asks, desk_reply) }
+            let desk = lx1.notes.desk_wire(move desk_ask, move desk_news)
+            let code = run(mut current, ai_work, files, file_costs, programs, functions, updates, store, near, system, control_send, control_news, uninstall, disk, emoji_work, emoji_ask, emoji_replies, file_icons, picture_work, pictures, desk, load_themes, theme_news)
+            lx1.notes.close_note_desk(move desk)
+            desk_worker.join_ok()
+            desk_reply.release()
+            desk_asks.release()
+            load_themes.close()
+            theme_reader.join_ok()
+            load_themes.release()
+            theme_requests.release()
+            theme_reply.release()
+            theme_news.release()
+            lx1.clipboard.close_picture_wire(move pictures)
+            picture_reader.join_ok()
+            picture_reply.release()
+            picture_asks.release()
+            lx1.files.close_icon_wire(move file_icons)
             icon_drawer.join_ok()
             icon_reply.release()
             icon_asks.release()
@@ -394,11 +442,11 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             system_reply.release()
             system_orders.release()
             quick_orders.release()
-            close_store_wire(move store)
+            lx1.extensions.close_store_wire(move store)
             keeper_of_store.join_ok()
             bringing.release()
             gets.release()
-            close_update_wire(move updates)
+            lx1.update.close_update_wire(move updates)
             updater.join_ok()
             finding.release()
             looks.release()
@@ -406,23 +454,23 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.P
             doer.join_ok()
             printing.release()
             wants.release()
-            close_ext_wire(move programs)
+            lx1.extensions.close_ext_wire(move programs)
             runner.join_ok()
             telling.release()
             orders.release()
-            close_file_wire(move files)
+            lx1.files.close_file_wire(move files)
             watcher.join_ok()
             keeper.join_ok()
             news.release()
             reply.release()
             errands.release()
             listens.release()
-            if move current is .Some(w) { close_ai_wire(move w) }
+            if move current is .Some(w) { lx1.ai.close_ai_wire(move w) }
             job.join_ok()
-            release_ai_worker(move worker)
+            lx1.ai.release_ai_worker(move worker)
             // macOS can keep a thread of the scan in a folder until the user answers a question. All that writes has ended
-            // by now, and the scan only reads, so Muỗi ends without it.
-            if !disk_ended.wait_timeout(SCAN_END_NS) { std.os.exit(code) }
+            // by now, and the scan only reads, so LX1 ends without it.
+            if !disk_ended.wait_timeout(lx1.storage.SCAN_END_NS) { std.os.exit(code) }
             disk_scanner.join_ok()
             disk_say.release()
             disk_asks.release()
@@ -476,28 +524,26 @@ fn rescan(mut s: State, home: str, mut icons: Vec<u64>) -> bool needs { std.sys.
 }
 
 /// Takes a reading when one is due.
-fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut meter: Meter, mut pending: Option<Round>) needs { Proc, std.sys.Clock, ui.WindowHost } {
-    let now = std.sys.Clock.now()
-    if now >= s.monitor.due {
-        if s.monitor.readings == 0 && pending.is_none() { meter = new_meter() }
-        let .Some(usage) = read_usage(mut meter, s.apps, mut pending) else { return }
-        let totals = read_totals(mut meter)
-        take_reading(mut s, move usage, totals)
-        s.monitor.due = meter.at + (if s.monitor.readings == 1 { FIRST_GAP_NS } else { s.choices[EVERY] * 1_000_000_000 })
-        r.invalidate(Win.Panel)
-    }
+fn watch(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { Proc, std.sys.Clock, ui.WindowHost } {
+    let wish = lx1.monitor.run(mut s.monitor, s.apps, s.choices[EVERY], s.rows, s.menu.open || is_slash(s.query))
+    if wish is .Wait { return }
+    apply_list_wish(mut s, wish)
+    r.invalidate(Win.Panel)
 }
 
 /// Applies the theme and its pictures, keeping the window centred and the selection visible.
 fn change_look(mut s: State, mut icons: Vec<u64>, mut next_icon: u64) {
     let was = (win_w(s), win_h(s))
-    let repaint = s.worn.theme != s.taste.theme || s.worn.colour_style != s.taste.colour_style
-    s.worn = worn_look(s.taste)
-    s.origin = ui.app.Point { x: s.origin.x + (was.0 - win_w(s)) / 2.0, y: s.origin.y + (was.1 - win_h(s)) / 2.0 }
-    fit_origin(mut s)
-    s.rolled = !wants_list(s)
-    select(mut s, s.sel)
-    if s.settings.open { reveal_setting(mut s) }
+    let before = s.worn.colours
+    s.worn = resolved_look(s.taste, s.themes, s.worn)
+    let repaint = before != s.worn.colours
+    if was != (win_w(s), win_h(s)) {
+        s.origin = ui.app.Point { x: s.origin.x + (was.0 - win_w(s)) / 2.0, y: s.origin.y + (was.1 - win_h(s)) / 2.0 }
+        fit_origin(mut s)
+        s.rolled = !wants_list(s)
+        select(mut s, s.sel)
+        if s.settings.open { reveal_setting(mut s) }
+    }
     if !repaint { return }
     icons.clear()
     for row in filter(s, "") { if app_of(row) is .Some(a) { icons.push(a) } }
@@ -506,10 +552,10 @@ fn change_look(mut s: State, mut icons: Vec<u64>, mut next_icon: u64) {
 }
 
 fn first_choices(mut s: State, saved: Vec<Vec<str>>, notes: Vec<str>, start: Vec<str>) {
-    if s.choices[FILES_ASKED] != UNASKED || was_used(s, saved) { return }
-    s.choices[FILES_ASKED] = UNASKED_NEW
+    if s.choices[FILES_ASKED] != lx1.files.UNASKED { return }
+    s.choices[FILES_ASKED] = lx1.files.UNASKED_NEW
     // Page is stored as an absent choice, so only seed Floating on a clean install.
-    if notes.len() == 0 && start.len() == 0 { s.choices[NOTES_AS] = 1 }
+    if notes.len() == 0 && start.len() == 0 && s.uses.list.len() == 0 && !saved.any(|l| l.len() > 0) { s.choices[NOTES_AS] = 1 }
     s.prefs_changed = true
 }
 
@@ -524,12 +570,27 @@ test "floating notes are seeded once without changing existing page preferences"
     assert !opens_floating(s)
     let existing = notes_state()
     first_choices(mut existing, [["saved"]], [], [])
-    assert !opens_floating(existing) && !existing.prefs_changed
+    assert !opens_floating(existing) && existing.prefs_changed
+    assert existing.choices[FILES_ASKED] == lx1.files.UNASKED_NEW
     first_choices(mut existing, [], ["sized=on"], [])
-    assert !opens_floating(existing) && existing.choices[FILES_ASKED] == UNASKED_NEW
+    assert !opens_floating(existing) && existing.choices[FILES_ASKED] == lx1.files.UNASKED_NEW
     let onboarded = notes_state()
     first_choices(mut onboarded, [], [], [START_OVER])
     assert !opens_floating(onboarded)
+}
+
+test "saved preferences and enabling Files do not grant indexing permission" {
+    let s = test_state([])
+    s.choices[FILES_ASKED] = lx1.files.UNASKED
+    first_choices(mut s, [["saved"]], [], [])
+    assert asks_where(s) && where_now(s) is .None && told_of(s) == lx1.files.Told.Off
+    toggle_feature(mut s, Feature.Files)
+    toggle_feature(mut s, Feature.Files)
+    assert asks_where(s) && told_of(s) == lx1.files.Told.Off
+    choose_where(mut s, lx1.files.NOT_THREE)
+    s.choices = choices_from(choice_lines(s.choices))
+    first_choices(mut s, [["saved"]], [], [])
+    assert !asks_where(s) && where_now(s) == .Some(lx1.files.NOT_THREE) && told_of(s) != lx1.files.Told.Off
 }
 
 fn read_prefs(name: str) -> Vec<str> needs { Mac } {
@@ -581,7 +642,7 @@ fn finish_shortcut_edit(mut s: State, commit: bool) {
         if s.previous_owned is .Some(owned) {
             s.ext.owned = owned.clone()
             s.ext.owned_changed = false
-            rechord_exts(mut s)
+            lx1.extensions.rechord_exts(mut s.ext)
         }
         if s.previous_links is .Some((list, form)) {
             s.links.list = list.clone()
@@ -617,7 +678,7 @@ test "shortcut transaction preserves program choices on failure" {
     chord_fn(mut s, "build", "ctrl+opt+i")
     finish_shortcut_edit(mut s, false)
     assert s.fns.keys == [("build", "ctrl+opt+b")] && !s.fns.keys_changed
-    s.ext.owned = [Owned { id: "example", chord: "opt+d" }]
+    s.ext.owned = [lx1.extensions.Owned { id: "example", chord: "opt+d" }]
     chord_ext(mut s, "example", "opt+j")
     finish_shortcut_edit(mut s, false)
     assert s.ext.owned[0].chord == "opt+d" && !s.ext.owned_changed
@@ -650,7 +711,7 @@ fn save_shortcut_edit(mut s: State, mut saved: Vec<str>, mut features: Vec<str>,
     }
     if s.previous_owned.is_some() {
         s.ext.owned_changed = false
-        return save_shortcut_list("owned", owned_lines(s.ext.owned))
+        return save_shortcut_list("owned", lx1.extensions.owned_lines(s.ext.owned))
     }
     if s.previous_fn_keys.is_some() {
         s.fns.keys_changed = false
@@ -753,8 +814,8 @@ fn sync_hotkeys(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut saved: Vec<str
     r.invalidate(Win.Panel)
 }
 
-fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: FnWire, updates: UpdateWire, store: StoreWire, near: NearWire, system: SystemWire, control_send: std.sync.Sink<ControlRequest>, control_news: std.sync.Channel<ControlNews>, uninstall: UninstallWire, disk: DiskWire, emoji_ask: std.sync.Sink<EmojiMail>, emoji_replies: std.sync.Channel<EmojiMail>, file_icons: IconWire) -> u8 needs { Speaker, Keys, Ender, Flags, LoginItem, ControlMac, PaneReader, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Notify, Logo, Type, Board, Ax, Files, Proc, ui.WindowHost } {
-    // What Muỗi writes is for this user alone.
+fn run(mut wire: Option<lx1.ai.Task>, ai_work: WorkCost, files: lx1.files.FileWire, file_costs: lx1.files.Costs, programs: lx1.extensions.ExtWire, functions: FnWire, updates: lx1.update.UpdateWire, store: lx1.extensions.StoreWire, near: NearWire, system: SystemWire, control_send: std.sync.Sink<ControlRequest>, control_news: std.sync.Channel<ControlNews>, uninstall: UninstallWire, disk: DiskWire, emoji_work: WorkCost, emoji_ask: std.sync.Sink<lx1.emoji.EmojiMail>, emoji_replies: std.sync.Channel<lx1.emoji.EmojiMail>, file_icons: lx1.files.IconWire, picture_work: WorkCost, pictures: lx1.clipboard.PictureWire, desk: lx1.notes.DeskWire, load_themes: std.sync.Sink<ThemeTask>, theme_news: std.sync.Channel<ThemeResult>) -> u8 needs { Brush, lx1.notes.PasteHost, Speaker, Keys, Ender, Flags, LoginItem, ControlMac, PaneReader, Drag, Dates, std.os.Libc, std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Signals, Mac, Notify, Sampler, Type, Board, Ax, Files, Proc, ui.WindowHost } {
+    // What LX1 writes is for this user alone.
     let _ = Mac.umask(0o077u16)
     stay_out_of_dock()
     let signals = std.sys.Signals.open([std.sys.Signal.Term, std.sys.Signal.Usr1]) catch { std.sys.IoError { .. } => return 1 }
@@ -771,35 +832,37 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     s.home = home.clone()
     s.decimal_comma = decimal_is_comma()
     s.ext.allowed = read_list("extensions")
-    s.ext.owned = owned_from(read_list("owned"))
+    s.ext.chosen = lx1.extensions.chosen_from(read_list("extensionSettings"))
+    lx1.extensions.retry_secrets(mut s.ext, read_list("extensionKeychainRemovals"))
+    s.ext.owned = lx1.extensions.owned_from(read_list("owned"))
     s.store.dir = own_dir("store")
-    read_store(mut s, read_list("store"))
+    lx1.extensions.read_store(mut s.store, read_list("store"))
     // The shortcuts of extensions need their list before the panel shows.
-    if s.features.contains(Feature.Extensions) { s.ext.asks.push(ExtAsk.Look) }
+    if s.features.contains(Feature.Extensions) { s.ext.asks.push(lx1.extensions.ExtAsk.Look) }
     s.fns.allowed = read_list("functions")
     s.fns.hidden = read_list("functions-hidden")
     s.fns.keys = fn_keys_from(read_list("functions-keys"))
-    if s.features.contains(Feature.Functions) { s.fns.asks.push(FnAsk.Look) }
-    s.update.app = app_of_program(own_path())
-    s.update.version = version_of(s.update.app)
-    read_updates(mut s.update, read_list("updates"))
+    if s.features.contains(Feature.Functions) { s.fns.asks.push(lx1.functions.FnAsk.Look) }
+    s.update.app = lx1.update.app_of_program(own_path())
+    s.update.version = lx1.update.version_of(s.update.app)
+    lx1.update.read_updates(mut s.update, read_list("updates"))
     let start_flag = std.sys.Env.arg(0) ?? ""
-    read_start(mut s.update, start_flag, std.sys.Env.arg(1) ?? "")
+    lx1.update.read_start(mut s.update, start_flag, std.sys.Env.arg(1) ?? "")
     s.login.on = login_status() == LOGIN_ON
     let by_login = start_flag == "" && s.login.on && is_login_start(login_second(), std.sys.Clock.wall().ns.to_u64() / 1_000_000_000)
-    want_launch_panel(mut s, std.sys.Env.arg(2) == .Some("hide") || by_login, start_flag == RETURNED_FLAG || start_flag == LATE_FLAG)
+    want_launch_panel(mut s, std.sys.Env.arg(2) == .Some("hide") || by_login, start_flag == lx1.update.RETURNED_FLAG || start_flag == lx1.update.LATE_FLAG)
     s.clip.keeps = read_list("clipboard").contains("keep=on")
     s.clip.dir = clipboard_dir()
     close_dir(s.clip.dir)
     close_dir(improve_dir())
     close_dir(suggestions_dir())
-    if s.clip.keeps { s.clip.clips = load(s.clip.dir) }
+    if s.clip.keeps { s.clip.clips = lx1.clipboard.load(s.clip.dir) }
     let uses_dir = suggestions_dir()
     s.uses.list = load_uses(uses_dir, std.sys.Clock.wall().ns / 1_000_000_000)
     s.files.roots = read_list("file-folders")
     let note_lines = read_list("notes")
     let start_lines = read_list("start")
-    if s.choices[FILES_ASKED] == UNASKED {
+    if s.choices[FILES_ASKED] == lx1.files.UNASKED {
         first_choices(mut s, [read_list("features"), read_list("choices"), read_list("keys"), read_list("look"), read_list("pins"), read_list("updates")], note_lines, start_lines)
     }
     let link_dir = links_dir()
@@ -808,9 +871,9 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     s.start.over = start_lines.contains(START_OVER)
     let snippet_dir = own_dir("snippets")
     close_dir(snippet_dir)
-    s.snips = load_snippets(snippet_dir)
-    set_typing(mut s.snips, read_list("typing"))
-    let typing = Typing {}
+    s.snips = lx1.snippets.load_snippets(snippet_dir)
+    lx1.snippets.set_typing(mut s.snips, read_list("typing"))
+    let typing = lx1.snippets.Typing {}
     rechord(mut s)
     let added = s.added_keys.clone()
     load_system_settings(mut s, read_list(SYSTEM_PREFS))
@@ -827,28 +890,27 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     resume_permission(mut s, take_permission_return())
     s.picks_apps = picks_apps()
     s.liquid = has_liquid_glass()
-    s.mask.there = mask_window("MuoiMask") is .Some(_)
     s.improve.dir = improve_dir()
-    s.improve.last = read_last(s.improve.dir)
-    for saved in read_list("chatgpt") { s.improve.saved = saved.clone() }
-    s.improve.ai.defaults = read_ai_defaults(s.improve.saved)
-    read_chat(mut s.chat, read_list("ask"))
-    if s.features.contains(Feature.Improve) || s.features.contains(Feature.Ask) { load_ai_models(mut s.improve.ai) }
+    s.improve.last = lx1.ai.read_last(s.improve.dir)
+    for saved in read_list("chatgpt") { s.ai.saved = saved.clone() }
+    s.ai.defaults = lx1.ai.read_ai_defaults(s.ai.saved)
+    lx1.ai.read_chat(mut s.chat, read_list("ask"))
+    if s.features.contains(Feature.Improve) || s.features.contains(Feature.Ask) { lx1.ai.load_ai_models(mut s.ai) }
     s.taste = taste_from(read_prefs("look"))
     s.translate_prefs = translate_prefs_from(read_prefs("translate"))
     let saved_translate = translate_pref_lines(s.translate_prefs)
     if !has_font(FONT_NAME) { s.usual_font = FONT_SPARE }
     if !has_font(s.taste.font) { s.taste.font = s.usual_font.clone() }
     let saved_look = taste_lines(s.taste)
+    s.themes.reload = s.taste.user_theme != ""
     s.worn = worn_look(s.taste)
     refresh(mut s)
     // The first icons to load are the ones the list opens with.
     for r in s.rows { if app_of(r) is .Some(a) { icons.push(a) } }
-    s.tabs = tabs_from(read_list("tabs"))
     read_notes(mut s, note_lines)
     let grip = NoteGrip {}
     let folder_turns: u64 = 0
-    let input: Option<Obj> = .None
+    let input: Option<(Obj, Obj)> = .None
     let latin = false
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
@@ -859,8 +921,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let next_icon: u64 = 0
     let icon_colour = s.taste.icon_colour
     let icon_px: u64 = 0
-    let meter = new_meter()
-    let monitor_round: Option<Round> = .None
+
     let scan_due = false
     let center = read_center()
     fit_at_mouse(mut s)
@@ -875,9 +936,48 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
     let uninstall_busy = false
     let quick_pending = 0u64
     let exterior = 0u32
+    let appearance: Option<Obj> = if ns("LX1Appearance") is .Some(name) {
+        defer Mac.release(name)
+        Mac.named_class(Mac.main_bundle(Mac.bundle_class()), name)
+    } else { .None }
     while r.next(mut s, shell, draw, on) {
         let pool = Mac.push_pool()
         defer Mac.pop_pool(pool)
+        if appearance is .Some(watcher) {
+            let change = Mac.take_appearance(watcher)
+            if change != 0 { s.themes.system_light = change == 1 }
+        }
+        if s.themes.settings != s.settings.open {
+            s.themes.settings = s.settings.open
+            if s.settings.open { s.themes.reload = true } else {
+                s.themes.choices = []
+                s.themes.inspecting = .None
+            }
+        }
+        if s.themes.asked && theme_news.try_recv() is .Ok(files_found) {
+            s.themes.asked = false
+            receive_themes(mut s, move files_found)
+            r.invalidate(Win.Settings)
+            r.invalidate(Win.Panel)
+        }
+        if !s.themes.asked && (s.themes.task.is_some() || s.themes.reload) {
+            let task = s.themes.task.clone() ?? ThemeTask.Read
+            s.themes.task = .None
+            if load_themes.try_send(task) is .Ok(_) {
+                s.themes.asked = true
+                s.themes.reload = false
+            } else {
+                s.themes.saving = false
+                s.themes.reload = false
+                s.note = "Could not reach the theme folder."
+            }
+        }
+        if s.worn != resolved_look(s.taste, s.themes, s.worn) {
+            change_look(mut s, mut icons, mut next_icon)
+            for win in [Win.Panel, Win.Note, Win.Settings, Win.Store, Win.Start, Win.Guides, Win.Access, Win.Strip] {
+                if r.is_open(win) { r.invalidate(win) }
+            }
+        }
         give_keys(mut s, mut r)
         if s.signalled && clicked_notice() is .Some(name) { hear_click(mut s, name, std.sys.Clock.now()) }
         let quitting = take_signals(mut s, signals, std.sys.Clock.now())
@@ -915,15 +1015,20 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         }
         if ready && editing_shortcut(s) { sync_hotkeys(mut s, mut r, mut saved_keys, mut saved_features, link_dir, true) }
         let emoji_output_wait = run_emoji_output(mut s, mut r)
-        let clip_wait = run_clipboard(mut s, mut r)
-        let emoji_wait = std.num.min<u64>(emoji_output_wait, run_emoji(mut s, mut r, emoji_ask, emoji_replies))
-        let icon_wait = run_file_icons(mut s, mut r, file_icons, std.sys.Clock.now())
-        let account_wait = run_account(mut s, mut wire, std.sys.Clock.now())
+        let clip_wait = run_clipboard(mut s, mut r, picture_work, pictures)
+        let emoji_wait = std.num.min<u64>(emoji_output_wait, run_emoji(mut s, mut r, emoji_work, emoji_ask, emoji_replies))
+        if s.files.rest {
+            s.files.rest = false
+            file_costs.query.rest(50_000_000)
+            file_costs.icons.rest(50_000_000)
+        }
+        let icon_wait = run_file_icons(mut s, mut r, file_icons, file_costs.icons, std.sys.Clock.now())
+        let account_wait = run_account(mut s, mut wire, ai_work, std.sys.Clock.now())
         let improve_wait = std.num.min<u64>(account_wait, std.num.min<u64>(run_improve(mut s, mut r), run_chat(mut s, mut r)))
         let access_wait = run_access(mut s, mut r)
         let drawing = false
         let asked = s.files.since
-        let file_wait = std.num.min<u64>(run_files(mut s, files, std.sys.Clock.now()), time_early(mut s.sift.early, std.sys.Clock.now()))
+        let file_wait = std.num.min<u64>(run_files(mut s, files, file_costs, std.sys.Clock.now()), time_early(mut s.files.sift.early, std.sys.Clock.now()))
         if asked != s.files.since || s.files.heard { r.invalidate(Win.Panel) }
         if s.files.open && s.files.since.is_none() {
             s.files.open = false
@@ -931,11 +1036,12 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         }
         if s.shown && run_news(mut s, std.sys.Clock.now()) { r.invalidate(Win.Panel); drawing = true }
         let ext_wait = run_extensions(mut s, mut r, programs, std.sys.Clock.now())
+        ext_wait = std.num.min<u64>(ext_wait, run_pick(mut s, mut r))
         ext_wait = std.num.min<u64>(ext_wait, run_store_wire(mut s, mut r, store, (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()))
         let fn_wait = run_fns(mut s, mut r, functions, std.sys.Clock.now())
         fn_wait = std.num.min<u64>(fn_wait, run_background(mut s, mut r, std.sys.Clock.now()))
         if s.ext.shows_folder { s.ext.shows_folder = false; show_programs(mut s) }
-        // An update restarts Muỗi, which ends every function and forgets what it printed.
+        // An update restarts LX1, which ends every function and forgets what it printed.
         if !quitting { ext_wait = std.num.min<u64>(ext_wait, run_controls(mut s, mut r, control_send, control_news, std.sys.Clock.now())) }
         hold_update(mut s, std.sys.Clock.now())
         if ready && run_update(mut s, mut r, updates, std.sys.Clock.now(), (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()) {
@@ -946,15 +1052,17 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if !quitting { run_system_commands(mut s, mut r, system, mut system_busy, mut quick_pending, std.sys.Clock.now()) }
         let closing_panel = s.done && s.shown
         if closing_panel {
-            hide_system_commands(mut s)
-            finish_ended_translation(mut s, true)
             s.shown = false
-            leave_access(mut s)
             s.dragging = false
             discard_dimensions(mut s)
-            if s.worn != worn_look(s.taste) { change_look(mut s, mut icons, mut next_icon) }
+            if s.worn != resolved_look(s.taste, s.themes, s.worn) { change_look(mut s, mut icons, mut next_icon) }
             if s.caps.on { s.caps.ask = CapsAsk.Check }
-            rest_panel(mut s)
+            if !is_paused(s) {
+                hide_system_commands(mut s)
+                finish_ended_translation(mut s, true)
+                leave_access(mut s)
+                rest_panel(mut s)
+            }
             r.invalidate(Win.Panel)
         }
         // Also from the settings, with no launcher to close.
@@ -985,6 +1093,8 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         if s.wanted && s.next == View.Settings { return_to_settings(mut s); land_fill(mut s) }
         // While ⌘C is on its way for a link or a snippet, the app behind has to stay in front.
         if s.wanted && !s.bring.apply && !s.links.copying && !s.files.pick_folder && r.is_open(Win.Panel) && (s.next != View.Improve || s.improve.back || lift_text(mut s, std.sys.Clock.now())) && (s.next != View.Translate || lift_translation(mut s, std.sys.Clock.now())) {
+            if is_paused(s) { finish_ended_translation(mut s, true) }
+            land_panel(mut s)
             s.wanted = false
             s.start.plain_open = false
             s.clip.paste_at = 0
@@ -992,7 +1102,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             open_files(mut s, files)
             if s.next != View.Open { open_view(mut s, s.next) }
             if allow_translation && s.next == View.Translate && s.access.step == AccessStep.Idle { capture_translation(mut s) }
-            if s.notes.landing.id != 0 { let sheet = s.notes.landing.clone(); s.notes.landing = Sheet {}; show_page(mut s, sheet) }
+            if s.notes.landing.id != 0 { let sheet = s.notes.landing.clone(); s.notes.landing = lx1.notes.Sheet {}; show_page(mut s, sheet) }
             land_fill(mut s)
             if s.improve.back { s.note = s.improve.back_note.clone() }
             s.improve.back = false
@@ -1014,11 +1124,11 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             let _ = land_chore(mut s)
             land_system_shortcut(mut s)
             land_permission(mut s)
-            if s.features.contains(Feature.Extensions) { s.ext.asks.push(ExtAsk.Look) }
-            if s.features.contains(Feature.Functions) { s.fns.asks.push(FnAsk.Look) }
+            if s.features.contains(Feature.Extensions) { s.ext.asks.push(lx1.extensions.ExtAsk.Look) }
+            if s.features.contains(Feature.Functions) { s.fns.asks.push(lx1.functions.FnAsk.Look) }
             s.cue = .Some(Cue.Show)
             if ready { let _ = r.send(mut s, Win.Panel, .Boot, on) }
-            if take_landing(mut s) is .Some(k) { let _ = r.send(mut s, Win.Panel, .Ext(.Call(k)), on) }
+            if lx1.extensions.take_landing(mut s.ext) is .Some(k) { let _ = r.send(mut s, Win.Panel, .Ext(.Call(k)), on) }
             if s.links.prefill.len() > 0 { let _ = r.send(mut s, Win.Panel, .Query(s.links.prefill.clone()), on) }
             if s.snips.say.len() > 0 { s.note = s.snips.say.clone(); s.snips.say = "" }
             if s.links.say.len() > 0 { s.note = s.links.say.clone() }
@@ -1031,7 +1141,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             if rescan(mut s, home, mut icons) { r.invalidate(Win.Panel) }
         }
         if closing_panel { finish_panel_focus(mut s, r) }
-        let note_wait = if ready { run_notes(mut s, mut r, mut grip, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let note_wait = if ready { run_notes(mut s, mut r, mut grip, desk, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         // Telex must reach a note and stay away from a search.
         if latin != wants_latin(s) {
             latin = !latin
@@ -1040,7 +1150,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
         run_job(mut s, mut r)
         sound(mut s, mut sounds)
         if s.caps.ask != CapsAsk.None { run_caps(mut s); r.invalidate(Win.Panel) }
-        if s.login.ask != LoginAsk.None { run_login(mut s); if s.shown || s.settings.open { r.invalidate(Win.Panel) } }
+        if s.login.ask != LoginAsk.None { run_login(mut s); if s.shown || has_desk(s) { r.invalidate(Win.Panel) } }
         if ready {
             let programs_changed = s.links.chords != link_keys || s.ext.chords != ext_keys || s.fns.chords != fn_keys
             if programs_changed {
@@ -1051,7 +1161,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             sync_hotkeys(mut s, mut r, mut saved_keys, mut saved_features, link_dir, programs_changed)
             fn_wait = std.num.min<u64>(fn_wait, retry_release(r.window_handle(Win.Panel), mut s.shortcuts, std.sys.Clock.now()))
         }
-        if (s.shown || s.settings.open) && s.worn != worn_look(s.taste) {
+        if (s.shown || has_desk(s)) && s.worn != resolved_look(s.taste, s.themes, s.worn) {
             change_look(mut s, mut icons, mut next_icon)
             r.invalidate(Win.Panel)
         }
@@ -1066,23 +1176,22 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             }
         }
         let stage_wait = if ready && !s.resize.active { run_stage(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        run_mascot(mut s, mut r, mascot_side(s), std.sys.Clock.now())
+        let art_wait = run_mascot(mut s, mut r, mascot_side(s), std.sys.Clock.now(), if mascot_side(s) > 0.0 { situation_of(s) } else { .None }, offer_hole(s))
+        if translating(s) || s.letters.drawn.len() > 0 {
+            let face = member_name(s.fonts.worn, true, false) ?? s.fonts.worn.clone()
+            run_samples(mut s, mut r, face, std.sys.Clock.now())
+        }
+        if settles(mut s.settle, settle_of(s), std.sys.Clock.now(), s.reduced) { r.invalidate(Win.Panel); drawing = true }
+        run_news_art(mut s, mut r, std.sys.Clock.now())
         run_bar_mask(mut s, mut r, std.sys.Clock.now())
-        let mask_wait = if r.is_open(Win.Panel) { run_mask(mut s) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        run_note_mask(mut s)
         if load_faces(mut s, mut r) { r.invalidate(Win.Panel) }
         if s.taste_changed {
             s.taste_changed = false
             save_prefs("look", mut saved_look, taste_lines(s.taste))
-            if ready { wear_logo(s.taste.theme, s.update.app, s.update.version, s.home) }
         }
         if s.start.changed {
             s.start.changed = false
             write_list("start", [START_OVER])
-        }
-        if s.tabs.changed {
-            s.tabs.changed = false
-            write_list("tabs", tab_lines(s.tabs))
         }
         if s.uses.changed && !s.shown {
             s.uses.changed = false
@@ -1098,18 +1207,11 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             save_prefs("choices", mut saved_choices, choice_lines(s.choices))
             save_prefs("translate", mut saved_translate, translate_pref_lines(s.translate_prefs))
         }
-        if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r, mut meter, mut monitor_round) } else { monitor_round = .None; if meter.at > 0 { meter = new_meter() } }
+        if ready && s.shown && s.view == View.Monitor { watch(mut s, mut r) }
+        if ready && s.shown && guard_open(mut s) { r.invalidate(Win.Panel) }
+        let (chart_moves, chart_wait) = move_chart(mut s, std.sys.Clock.now())
+        if chart_moves { r.invalidate(Win.Panel) }
         if ready { run_icons(mut s, mut r, std.sys.Clock.now()) }
-        if s.shown && logo_changed() {
-            if s.apps.find_index(|a| a.path == s.update.app) is .Some(own) {
-                s.apps[own].drawn = 0
-                if coloured.find_index(|a| a == own) is .Some(at) {
-                    let _ = coloured.remove(at) catch { std.NotFound => 0 }
-                    release(mut r, s.apps[own].icon)
-                    s.apps[own].icon = ui.ImageId.none()
-                }
-            }
-        }
         free_loose(mut s, mut r)
         if ready && load_control_sticker(mut s, mut r, std.sys.Clock.now()) { r.invalidate(Win.Panel); drawing = true }
         let px = if r.window(Win.Panel) is .Some(panel) { app_icon_pixels(s.taste.icon_size, panel.scale) } else { icon_px }
@@ -1133,7 +1235,7 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             s.app_pictures.look += 1
         }
         if ready && s.shown && (icon_colour == 1 || s.view == View.Clipboard) { load_colour(mut s, mut r, mut coloured, icon_px) }
-        if ready { load_uninstall_icon(mut s, mut r) }
+        let uninstall_wait = if ready { load_uninstall_icon(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         let picturing = ready && load_pic(mut s, mut r, std.sys.Clock.now())
         let app_wait = ui.app.DEFAULT_IDLE_WAIT_MS
         if !ready && r.is_open(Win.Panel) {
@@ -1143,27 +1245,29 @@ fn run(mut wire: Option<Task>, files: FileWire, programs: ExtWire, functions: Fn
             answer_macos()
             start_notices()
             // The hidden panel is ready even while the intro still has to draw its own window.
-            say_it_runs(mut s.update)
-            wear_logo(s.taste.theme, s.update.app, s.update.version, s.home)
+            lx1.update.say_it_runs(mut s.update)
             let _ = r.send(mut s, Win.Panel, .Boot, on)
             ready = true
         } else if ready { app_wait = run_app_pictures(mut s, mut r, icons, mut next_icon, icon_px, std.sys.Clock.now()) }
-        let settings_wait = if ready { run_settings(mut s, mut r) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        let settings_wait = if ready { std.num.min<u64>(run_settings(mut s, mut r), std.num.min<u64>(run_shop(mut s, mut r), run_way_back(mut s, mut r))) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         let reading = ready && wants_fonts(s)
         if reading { read_fonts(mut s) }
         let looking = ready && look_at_used(mut s, std.sys.Clock.wall().ns / 1_000_000_000)
+        let sign_wait = if ready { run_signs(mut s, mut r, std.sys.Clock.now()) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
         let busy = scan_due || !ready || reading || looking || picturing
         let watching = s.shown && s.view == View.Monitor
         if box_turns > 0 || folder_turns > 0 { link_wait = 4 }
-        link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, mask_wait), std.num.min<u64>(app_wait, picture_wait(s, std.sys.Clock.now())))
-        if monitor_round is .Some(_) { link_wait = std.num.min<u64>(link_wait, 1) }
-        link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(settings_wait, std.num.min<u64>(ext_wait, fn_wait)))
-        let wait = if busy || drawing || s.refocus || s.done || s.glass.eases() { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
-        r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, stage_wait), std.num.min<u64>(std.num.min<u64>(access_wait, std.num.min<u64>(file_wait, icon_wait)), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
+        link_wait = std.num.min<u64>(link_wait, std.num.min<u64>(std.num.min<u64>(app_wait, uninstall_wait), picture_wait(s, std.sys.Clock.now())))
+        link_wait = std.num.min<u64>(link_wait, chart_wait)
+        if s.monitor.pending is .Some(_) { link_wait = std.num.min<u64>(link_wait, 1) }
+        link_wait = std.num.min<u64>(std.num.min<u64>(link_wait, std.num.min<u64>(note_wait, start_wait)), std.num.min<u64>(settings_wait, std.num.min<u64>(ext_wait, std.num.min<u64>(fn_wait, sign_wait))))
+        let wait = if busy || drawing || s.refocus || s.done || s.glass.eases() || s.themes.asked { 4 } else if system_busy || quick_pending > 0 { 30 } else if watching { until(s.monitor.due) } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+        r.set_idle_wait_ms(std.num.min<u64>(std.num.min<u64>(std.num.min<u64>(wait, std.num.min<u64>(stage_wait, art_wait)), std.num.min<u64>(std.num.min<u64>(access_wait, std.num.min<u64>(file_wait, icon_wait)), link_wait)), std.num.min<u64>(std.num.min<u64>(translate_wait, std.num.min<u64>(clip_wait, improve_wait)), emoji_wait)))
     }
     finish_ended_translation(mut s, true)
     restore_input(input)
     keep_notes(mut s)
+    end_improve(mut s, Board.general(Board.class()))
     end_typing(mut s, mut typing, near)
     keep_snippets(s, functions, snippet_dir)
     if s.caps.on { give_caps_back() }
@@ -1285,14 +1389,14 @@ test "only the first list loads during the intro and the remaining icons can loa
 
 test "the first runner turn can acknowledge an update with its intro active" {
     provide { std.sys.Host, ui.WindowHost } {
-        let tmp = std.test.TempDir.with_prefix("muoi-update-intro")?
+        let tmp = std.test.TempDir.with_prefix("lx1-update-intro")?
         defer std.test.TempDir.close_quiet(move tmp)
         let s = test_state([])
-        s.update.app = "${tmp.path()}/Muoi.app"
-        s.update.version = "$NEWS_OF.2"
-        let dir = update_dir(s.update.app)
+        s.update.app = "${tmp.path()}/LX1.app"
+        s.update.version = "${lx1.update.NEWS_OF}.2"
+        let dir = lx1.update.update_dir(s.update.app)
         std.sys.Fs.create_dir(dir)?
-        read_start(mut s.update, UPDATED_FLAG, "1.0.0")
+        lx1.update.read_start(mut s.update, lx1.update.UPDATED_FLAG, "1.0.0")
         want_launch_panel(mut s, false, false)
         let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
         defer r.close()
@@ -1300,11 +1404,11 @@ test "the first runner turn can acknowledge an update with its intro active" {
         assert intro_on_open(s)
         begin_start(mut s)
         assert starts(s) && !s.shown && r.is_open(Win.Panel) && !r.is_open(Win.Start)
-        say_it_runs(mut s.update)
+        lx1.update.say_it_runs(mut s.update)
         assert std.sys.Fs.exists("$dir/runs")? && s.update.from == "1.0.0" && s.note == ""
         on_start(mut s, .Skip)
         greet(mut s, 1_000_000_000)
-        assert s.note == "updated to $NEWS_OF.2" && news_waits(s)
+        assert s.note == "updated to ${lx1.update.NEWS_OF}.2" && news_waits(s)
     }
 }
 

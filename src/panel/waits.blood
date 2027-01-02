@@ -1,0 +1,137 @@
+/// What each window waits for, and where the sign of that wait stands. It is the only sign of the window that moves.
+namespace lx1
+
+/// The places of that sign. `Art`: in the corner of a large icon. `Words`: after a title. `Line`: after the text under it. `Pair`: between two languages.
+/// `Talk`: where the next letter of an answer comes. `Row`: before the word at the right of a row. `Value`: in the
+/// place of that word. `Rec`: before a shortcut that is being pressed. `Card`: on the card under System Settings.
+/// `Media`: in the middle of the place of a picture. `Lane`: beside the text of Improve. `Chart`: at the end of a chart. `Total`: in the
+/// place of a number over a list. `Icon`: in the sheet that stands for the icon of a file.
+@derive(Copy, Eq) pub enum WaitSeat { Art, Rec, Card, Words, Line, Pair, Talk, Row, Value, Foot, Bar, Media, Lane, Chart, Total, Icon }
+
+/// `typed`: what is being looked for, as each letter starts a new wait. `late`: its sign is due.
+pub struct Wait { win: Win, typed: str = "", since: u64 = 0, late: bool = false }
+
+/// How large the sign is, how far it is from a word, and how far it hangs under the line that words stand on.
+const WAIT_SIDE: f32 = 18.0
+const WAIT_GAP: f32 = 6.0
+const WAIT_UNDER: f32 = 4.0
+/// Between it and the word at the right of a row.
+const WAIT_ROW_GAP: f32 = 8.0
+/// In the middle of the place of a picture.
+const MEDIA_SIGN: f32 = 24.0
+/// Between the two names of a pair.
+const PAIR_SIGN: f32 = 20.0
+
+/// What `win` waits for now. The first place that is true wins, also when more goes on.
+fn seat_in(s: State, win: Win) -> Option<WaitSeat> {
+    match win {
+        .Panel => panel_seat(s)
+        .Settings => if !s.settings.open { .None } else if s.settings.recording && s.links.form is .None { .Some(WaitSeat.Rec) } else if lx1.translate.loads_languages(s.translate) && open_page(s) == .Some(Page.Of(Feature.Translate)) { .Some(WaitSeat.Words) } else { .None }
+        .Store => if s.shop.open { shop_seat(s) } else { .None }
+        .Access => if s.access.step == AccessStep.Waiting { .Some(WaitSeat.Card) } else { .None }
+        .Start => if s.start.step == StartStep.Dark { .Some(WaitSeat.Line) } else { .None }
+        .Note => if floats(s) && s.notes.exports { .Some(WaitSeat.Bar) } else if floats(s) && media_wait(s, true) is .Some(_) { .Some(WaitSeat.Media) } else { .None }
+        _ => .None
+    }
+}
+
+fn panel_seat(s: State) -> Option<WaitSeat> {
+    if !s.shown || s.done || s.rolled || s.dimensions.open { return .None }
+    if s.uninstall.open { return if uninstall_says(s.uninstall, s.uninstall.name) is .Some(x) && x.mark == Corner.Run { .Some(WaitSeat.Art) } else { .None } }
+    if s.trash.count is .Some(_) { return .None }
+    if s.controls.page.owner is .Some(row) { return control_seat(s, row) }
+    if s.access.step == AccessStep.Asking { return .None }
+    if is_box(s) { return if improve_waits(s) { .Some(WaitSeat.Lane) } else { .None } }
+    if s.links.form is .Some(_) && s.settings.recording { return .Some(WaitSeat.Rec) }
+    if holds_ext(s) && !is_slash(s.query) { return ext_seat(s) }
+    if runs_silent(s) { return .Some(WaitSeat.Art) }
+    if page_says(s) is .Some(x) { return x.waits }
+    if translating(s) { return lx1.translate.translation_seat(s.translate) }
+    if shows_chat(s) { return if s.chat.connecting { if s.chat.work == lx1.ai.ChatWork.SaveKey { .Some(WaitSeat.Words) } else { .None } } else if lx1.ai.writes_answer(s.chat) { .Some(WaitSeat.Talk) } else { .None } }
+    if shows_clips(s) { return if awaits_picture(s) { .Some(WaitSeat.Media) } else { .None } }
+    if (holds_note(s) || shows_templates(s)) && media_wait(s, false) is .Some(_) { return .Some(WaitSeat.Media) }
+    if shows_disk(s) { return if s.disk.step == lx1.storage.DiskStep.Review && s.disk.looking { .Some(WaitSeat.Words) } else { .None } }
+    if shows_emoji(s) && lx1.emoji.picked_emoji(s.emoji) is .None { return .Some(WaitSeat.Words) }
+    if s.view == View.Import && s.bring.busy { return .Some(WaitSeat.Bar) }
+    if shows_monitor(s) && s.monitor.readings < 2 { return .Some(if s.rows.len() > 0 && shows_chart(s) { WaitSeat.Chart } else { WaitSeat.Total }) }
+    if waiting_value(s).is_some() { return .Some(WaitSeat.Value) }
+    if (s.trash.request_count || s.trash.deleting > 0) && s.note.ends_with("…") { return .Some(WaitSeat.Foot) }
+    if waits_for_files(s) { .Some(WaitSeat.Bar) } else if s.files.icon_row is .Some(_) { .Some(WaitSeat.Icon) } else { .None }
+}
+
+/// The index of files still answers what is typed.
+fn waits_for_files(s: State) -> bool { (s.view == View.Open || shows_files(s)) && !is_slash(s.query) && (s.files.more || s.files.since is .Some(_)) }
+
+/// What is looked for in this wait.
+fn wait_topic(s: State, win: Win) -> str {
+    if win == Win.Note || win == Win.Panel && (holds_note(s) || shows_templates(s)) { return media_wait(s, win == Win.Note) ?? "" }
+    if win != Win.Panel { return "" }
+    if holds_ext(s) { if s.ext.rows.waits { s.ext.rows.words.clone() } else { "" } } else if waits_for_files(s) { s.query.clone() } else if shows_clips(s) { "${selected_clip(s) ?? 0}" } else if s.files.icon_row is .Some(_) { s.files.icon_kind.clone() } else { "" }
+}
+
+/// Whether the sign stands at `seat` of `win`. It does from `SIGN_AFTER_MS` after the wait began until it is over.
+fn shows_seat(s: State, win: Win, seat: WaitSeat) -> bool { sign_is_due(s, win) && seat_in(s, win) == .Some(seat) }
+
+fn sign_is_due(s: State, win: Win) -> bool { s.signs.waits.any(|w| w.win == win && w.late) }
+
+/// Keeps the waits at clock time `now`, and draws a window again when its sign comes or goes. Returns the milliseconds
+/// until the next one is due.
+fn run_waits(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 {
+    let left = ui.app.DEFAULT_IDLE_WAIT_MS
+    let waits: Vec<Wait> = []
+    for win in SIGN_WINDOWS {
+        let was = s.signs.waits.find_index(|w| w.win == win)
+        let was_late = if was is .Some(i) { s.signs.waits[i].late } else { false }
+        if seat_in(s, win) is .None { if was_late { r.invalidate(win) }; continue }
+        let typed = wait_topic(s, win)
+        let since = if was is .Some(i) && s.signs.waits[i].typed == typed { s.signs.waits[i].since } else { now }
+        // Who presses play sees at once that it was heard.
+        let due = since + if seat_in(s, win) == .Some(WaitSeat.Media) && (win == Win.Note || holds_note(s)) && opens_media(s, win == Win.Note) { 0 } else { SIGN_AFTER_MS * MS }
+        let late = now >= due
+        if late != was_late { r.invalidate(win) }
+        if !late { left = std.num.min<u64>(left, (due - now) / MS + 1) }
+        waits.push(Wait { win, typed, since, late })
+    }
+    s.signs.waits = move waits
+    left
+}
+
+/// A text that waits loses its dots, as the sign says so.
+fn no_dots(text: str) -> str { if text.ends_with("…") { text[0..text.len() - "…".len()].clone() } else { text.clone() } }
+
+/// The sign in a box of its own. `alone`: no words beside it say what it means.
+fn draw_wait(side: f32, s: State, lk: Look, mut v: ui.View<Msg>, alone: bool = false) { draw_wait_sign(side, sign_since(s, .Running, 0), lk, mut v, alone) }
+
+pub fn draw_wait_sign(side: f32, sign: WorkSign, lk: Look, mut v: ui.View<Msg>, alone: bool = false) {
+    v.row("wait", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        if alone { v.describe(0u8, "working") } else { v.decorative() }
+        draw_work_sign("s", side, sign, lk.p, mut v)
+    }
+}
+
+/// The sign before a shortcut that is being pressed in `win`.
+fn rec_sign(s: State, win: Win) -> Option<WorkSign> { if shows_seat(s, win, .Rec) { .Some(sign_since(s, .Running, 0)) } else { .None } }
+
+/// The place of the sign in a row, which is free from the start of the wait.
+fn wait_place(s: State, win: Win, seat: WaitSeat, lk: Look, mut v: ui.View<Msg>, alone: bool = false) {
+    if shows_seat(s, win, seat) { draw_wait(WAIT_SIDE, s, lk, mut v, alone) } else { v.spacer("wait", .Fixed(WAIT_SIDE), .Fixed(WAIT_SIDE)) }
+}
+
+/// Words that wait, with the place of the sign after the last of them. It is free from the first frame, so that nothing
+/// moves when the sign comes. `centred`: as the words stand without it.
+fn waiting_words(key: str, text: str, w: f32, pt: f32, face: u8, st: ui.StyleId, shows: bool, s: State, lk: Look, mut v: ui.View<Msg>, centred: bool = false) {
+    words_before_sign(key, text, w, pt, face, st, shows, sign_since(s, .Running, 0), lk, mut v, centred)
+}
+
+fn words_before_sign(key: str, text: str, w: f32, pt: f32, face: u8, st: ui.StyleId, shows: bool, sign: WorkSign, lk: Look, mut v: ui.View<Msg>, centred: bool = false) {
+    let words = broken_for_sign(text, if centred { w - WAIT_GAP - WAIT_SIDE } else { w }, pt, face, mut v)
+    let (lines, end) = lines_of(words, w, pt, face, mut v)
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.text_box("words", words, .Fill, .Hug, st)
+        if !shows { return }
+        // It hangs over the edge of this box, or the words of a small text would move as it comes.
+        let x = std.f32.round((if centred { (w + end) / 2.0 } else { end }) + WAIT_GAP)
+        let y = std.f32.round((lines - 1.0) * LINE_K * pt + BASE_K * pt) + WAIT_UNDER - WAIT_SIDE
+        v.col("sign", ui.Box { w: .Fixed(x + WAIT_SIDE), h: .Fixed(1.0), pad: ui.Insets { left: x, top: y } }) { mut v => draw_wait_sign(WAIT_SIDE, sign, lk, mut v) }
+    }
+}

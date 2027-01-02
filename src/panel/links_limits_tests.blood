@@ -1,0 +1,95 @@
+/// The panel can leave Links without losing work, and can survive a fault in it.
+namespace lx1
+
+test "Links leaves only a changed draft on every way out" {
+    for next in every_view() {
+        if next == View.Links { continue }
+        let s = with_links([], [QuickLink { id: 9, name: "tea", link: "~/tea", tags: ["work"] }])
+        open_view(mut s, View.Links)
+        do_link(mut s, 9, Action.EditLink)
+        assert lx1.links.catalogue_held(s.links) == 68
+        assert lx1.links.held(s.links) == 112
+        open_view(mut s, next)
+        assert lx1.links.held(s.links) == 0 && lx1.links.draft_held(s.links) == 0
+        open_view(mut s, View.Links)
+        do_link(mut s, 9, Action.EditLink)
+        edit_field(mut s, "lime")
+        open_view(mut s, next)
+        assert lx1.links.held(s.links) == 0 && lx1.links.draft_held(s.links) == 113
+        open_view(mut s, View.Links)
+        assert bar_text(s) == "lime" && lx1.links.draft_held(s.links) == 0
+        s.links.say = "later"
+        rest_panel(mut s)
+        assert lx1.links.held(s.links) == 0 && lx1.links.draft_held(s.links) == 113
+        assert s.links.say == "later" && lx1.links.pending_held(s.links) == 5
+    }
+}
+
+test "Links over its memory closes alone and the next key works" {
+    let s = with_links(["Sample"], [QuickLink { id: 1, name: "tea", link: "~/tea" }])
+    s.shown = true
+    open_view(mut s, View.Links)
+    new_form(mut s, QuickLink {})
+    edit_field(mut s, std.text.repeat("x", lx1.links.MOST_HELD - 72))
+    assert lx1.links.held(s.links) == lx1.links.MOST_HELD && !guard_open(mut s)
+    edit_field(mut s, std.text.repeat("x", lx1.links.MOST_HELD - 71))
+    assert guard_open(mut s)
+    assert s.view == View.Open && s.note == "quick links took too much memory and was closed"
+    assert lx1.links.held(s.links) == 0 && lx1.links.draft_held(s.links) == 0
+    launcher_answers(mut s)
+    open_view(mut s, View.Links)
+    assert s.note == "" && !guard_open(mut s) && selected_link(s) == .Some(1)
+}
+
+test "the largest real data of Links stays under its limit, and what was changed in it is kept" {
+    provide { std.sys.Host, std.os.Libc } {
+        let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}lx1-links-most-${std.sys.Clock.now()}"
+        defer std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} }
+        let words = std.text.repeat("x", LINKS_LIMIT - 400)
+        for link in [QuickLink { id: 1, name: words.clone(), link: "~/tea" }, QuickLink { id: 1, name: "tea", link: "~/tea", tags: [words.clone()] }] {
+            // All that the file of links can hold, in one name or one tag. An address has 2,000 bytes at most.
+            assert lx1.links.save_links(dir, [link.clone()]) && lx1.links.load_links(dir).len() == 1
+            let s = with_links([], [link.clone()])
+            open_view(mut s, View.Links)
+            do_link(mut s, 1, Action.EditLink)
+            assert lx1.links.held(s.links) > LINKS_LIMIT - 400 && !guard_open(mut s)
+            edit_field(mut s, "lime")
+            assert !guard_open(mut s) && s.view == View.Links
+            open_view(mut s, View.Open)
+            open_view(mut s, View.Links)
+            assert bar_text(s) == "lime" && !guard_open(mut s)
+        }
+    }
+}
+
+test "Links ignores a late tag turn and an unsolicited file reply after leaving" {
+    let s = with_links([], [])
+    open_view(mut s, View.Links)
+    rest_panel(mut s)
+    s.links.say = "later"
+    let cmds = ui.Cmds.new<Msg>()
+    on_links(mut s, .PanTags(9, 700.0, 5.0), mut cmds)
+    hear_link_file(mut s, [QuickLink { id: 8, name: "tea", link: "~/tea" }], 0, "old")
+    assert s.links.tag_owner == 0 && s.links.say == "later" && s.links.list.len() == 0
+    assert s.view == View.Open && lx1.links.held(s.links) == 0
+    // An import requested before hiding still owns its reply.
+    s.bring.busy = true
+    hear_link_file(mut s, [QuickLink { id: 8, name: "tea", link: "~/tea" }], 0, "added")
+    assert s.links.list.len() == 1 && s.links.say == "added" && s.wanted
+}
+
+test "Links rejects impossible ids and still edits and deletes a saved link" {
+    let s = with_links([], [QuickLink { id: 5, name: "cup", link: "~/cup", opens: std.u64.MAX }])
+    assert link_at(s, std.u64.MAX) is .None
+    run_by_key(mut s, 7)
+    assert s.links.going is .None
+    count_open(mut s, lx1.links.Going { id: 5 }, 1)
+    assert s.links.list[0].opens == std.u64.MAX
+    open_view(mut s, View.Links)
+    do_link(mut s, 5, Action.EditLink)
+    edit_field(mut s, "pot")
+    save_form(mut s)
+    assert s.links.list[0].id == 5 && s.links.list[0].name == "pot"
+    do_link(mut s, 5, Action.DeleteLink)
+    assert s.links.list.len() == 0 && s.links.changed
+}

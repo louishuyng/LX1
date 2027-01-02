@@ -1,37 +1,42 @@
 /// The activity monitor: running apps by CPU, memory or disk use.
-namespace muoi
+namespace lx1.monitor
 
-const TRAIL: u64 = 40
-const GB: u64 = 1073741824
+pub const TRAIL: u64 = 40
+pub const GB: u64 = 1073741824
 /// Readings between two sorts, so that rows do not jump under the selection.
 const SORT_EVERY: u64 = 3
 /// The second reading comes early, because CPU needs two.
 const FIRST_GAP_NS: u64 = 300_000_000
 pub const FILTERS: [str; 5] = ["all apps", "high cpu", "high memory", "using disk", "idle"]
-const SORTS: [str; 3] = ["cpu", "memory", "disk"]
+pub const SORTS: [str; 3] = ["cpu", "memory", "disk"]
 
 pub struct Monitor {
-    usage: Vec<Usage> = []
+    priv usage: Vec<Usage> = []
     /// CPU of each app over the last readings, by app index.
-    trails: std.Map<u64, Vec<f32>>
-    totals: Totals = Totals {}
-    filter: u64 = 0
-    sort: u64 = 0
-    readings: u64 = 0
+    priv trails: std.Map<u64, Vec<f32>>
+    priv totals: Totals = Totals {}
+    priv filter: u64 = 0
+    priv sort: u64 = 0
+    priv readings: u64 = 0
     /// Clock time of the next reading.
-    due: u64 = 0
+    priv due: u64 = 0
+    priv meter: Meter
+    priv pending: Option<Round> = .None
+    /// When the last one came, until its chart rests, and the milliseconds since then.
+    priv came: u64 = 0
+    priv pace: f32 = CHART_MS
 }
 
-fn new_monitor() -> Monitor { Monitor { trails: std.Map.new<u64, Vec<f32>>() } }
+pub fn new() -> Monitor { Monitor { meter: new_meter(), trails: std.Map.new<u64, Vec<f32>>() } }
 
-fn usage_of(s: State, app: u64) -> Option<u64> {
-    for i in 0..s.monitor.usage.len() { if s.monitor.usage[i].app == app { return .Some(i) } }
+fn usage_of(s: Monitor, app: u64) -> Option<u64> {
+    for i in 0..s.usage.len() { if s.usage[i].app == app { return .Some(i) } }
     .None
 }
 
 fn tag_of(u: Usage, choices: Vec<u64>) -> str {
-    if u.cpu >= choices[HOT].to_f32() { return "high cpu" }
-    if u.mem >= choices[HEAVY] * 1048576 { return "high memory" }
+    if u.cpu >= choices[lx1.HOT].to_f32() { return "high cpu" }
+    if u.mem >= choices[lx1.HEAVY] * 1048576 { return "high memory" }
     if u.disk >= 102400.0 { return "using disk" }
     if u.cpu < 0.5 { "idle" } else { "normal" }
 }
@@ -39,8 +44,8 @@ fn tag_of(u: Usage, choices: Vec<u64>) -> str {
 fn passes(u: Usage, filter: u64, choices: Vec<u64>) -> bool {
     match filter {
         0 => true
-        1 => u.cpu >= choices[HOT].to_f32()
-        2 => u.mem >= choices[HEAVY] * 1048576
+        1 => u.cpu >= choices[lx1.HOT].to_f32()
+        2 => u.mem >= choices[lx1.HEAVY] * 1048576
         3 => u.disk >= 102400.0
         _ => u.cpu < 0.5
     }
@@ -54,52 +59,80 @@ fn measure(u: Usage, sort: u64) -> f32 {
     }
 }
 
-fn monitor_rows(s: State) -> Vec<Row> {
-    let key = query_key(s.query)
+pub fn rows(s: Monitor, around: lx1.Around) -> Vec<lx1.Row> {
+    let key = lx1.query_key(around.query)
     let order: Vec<(f32, u64, Vec<u64>)> = []
-    for u in s.monitor.usage {
-        if !passes(u, s.monitor.filter, s.choices) { continue }
+    for u in s.usage {
+        if !passes(u, s.filter, around.choices) { continue }
         let hits: Vec<u64> = []
-        if key.len() > 0 && score(s.apps[u.app].name, key, 0, mut hits) is .None { continue }
-        order.push((measure(u, s.monitor.sort), u.app, move hits))
+        if key.len() > 0 && lx1.score(around.apps[u.app].name, key, 0, mut hits) is .None { continue }
+        order.push((measure(u, s.sort), u.app, move hits))
     }
     order.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else if a.1 < b.1 { .Less } else { .Greater } }
-    let rows: Vec<Row> = []
-    for o in move order { rows.push(listed(o.1, move o.2)) }
+    let rows: Vec<lx1.Row> = []
+    for o in move order { rows.push(lx1.listed(o.1, move o.2)) }
     rows
 }
 
-/// Takes a new reading. The order changes every `SORT_EVERY` readings, and never under an open menu.
-fn take_reading(mut s: State, move usage: Vec<Usage>, totals: Totals) {
-    for u in usage {
-        let trail = s.monitor.trails.get_cloned(u.app) ?? []
-        if s.monitor.readings > 0 { trail.push(u.cpu) }
-        while trail.len() > TRAIL { let _ = trail.remove(0) catch { std.NotFound { .. } => 0.0 } }
-        s.monitor.trails.insert(u.app, move trail)
+pub enum Event { Filter, Sort, Ended(u64), Reading(Vec<Usage>, Totals) }
+
+pub fn on(mut s: Monitor, move event: Event, listed_rows: Vec<lx1.Row>, paused: bool) -> lx1.Wish {
+    match move event {
+        .Filter => { s.filter = (s.filter + 1) % FILTERS.len(); .Resort }
+        .Sort => { s.sort = (s.sort + 1) % SORTS.len(); .Resort }
+        .Ended(app) => {
+            let back = if usage_of(s, app) is .Some(k) { " · ${bytes_text(s.usage[k].mem)} back" } else { "" }
+            s.usage.retain(|u| u.app != app)
+            .Removed(move back)
+        }
+        .Reading(usage, totals) => reading(mut s, move usage, totals, listed_rows, paused)
     }
-    s.monitor.usage = move usage
-    s.monitor.totals = totals
-    s.monitor.readings += 1
-    if s.menu.open || is_slash(s.query) { return }
-    let listed = s.rows.len()
-    for r in s.rows { if app_of(r) is .Some(a) && usage_of(s, a) is .None { listed = 0 } }
-    if s.monitor.readings > 2 && s.monitor.readings % SORT_EVERY != 0 && listed > 0 { return }
-    let kept = selected_app(s)
-    let top = s.sel == 0
-    s.rows = list_rows(s)
-    count_to(mut s, s.rows.len(), true)
-    let at = std.num.min<u64>(s.sel, std.num.max<u64>(s.rows.len(), 1) - 1)
-    if !top && kept is .Some(app) { for i in 0..s.rows.len() { if s.rows[i].target == Target.App(app) { at = i } } }
-    select(mut s, at)
 }
 
-fn resort(mut s: State) {
-    s.menu = Menu {}
-    s.note = ""
-    s.rows = list_rows(s)
-    s.sel = 0
-    s.slide = new_slide(s.slide)
-    count_to(mut s, counted(s), true)
+/// Keep the order under an open menu and between scheduled sorts.
+fn reading(mut s: Monitor, move usage: Vec<Usage>, totals: Totals, listed_rows: Vec<lx1.Row>, paused: bool) -> lx1.Wish {
+    for u in usage {
+        let trail = s.trails.get_cloned(u.app) ?? []
+        if s.readings > 0 { trail.push(u.cpu) }
+        // One more than the chart shows, as its line still goes there while it glides.
+        while trail.len() > TRAIL + 1 { let _ = trail.remove(0) catch { std.NotFound { .. } => 0.0 } }
+        s.trails.insert(u.app, move trail)
+    }
+    s.usage = move usage
+    s.totals = totals
+    s.readings += 1
+    s.came = 0
+    s.pace = CHART_MS
+    if paused { return .Paint }
+    let listed = listed_rows.len()
+    for r in listed_rows { if lx1.app_of(r) is .Some(a) && usage_of(s, a) is .None { listed = 0 } }
+    if s.readings > 2 && s.readings % SORT_EVERY != 0 && listed > 0 { return .Paint }
+    .Refresh
+}
+
+pub fn run(mut s: Monitor, apps: Vec<lx1.App>, every: u64, listed_rows: Vec<lx1.Row>, paused: bool) -> lx1.Wish needs { lx1.Proc, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < s.due { return .Wait }
+    let .Some(usage) = read_usage(mut s.meter, apps, mut s.pending) else { return .Wait }
+    let totals = read_totals(mut s.meter)
+    s.due = s.meter.at + (if s.readings == 0 { FIRST_GAP_NS } else { every * 1_000_000_000 })
+    let wish = on(mut s, .Reading(move usage, totals), listed_rows, paused)
+    glide(mut s, now)
+    wish
+}
+
+pub fn leave(mut s: Monitor) {
+    let sort = s.sort
+    s = new()
+    s.sort = sort
+}
+
+/// Payload bytes, excluding allocator slack and inline fields.
+pub fn held(s: Monitor) -> u64 {
+    let bytes = s.usage.len() * 32 + s.meter.past.len() * 20 + s.meter.owners.len() * 12
+    s.trails.for_each { _, trail => bytes += 32 + trail.len() * 4 }
+    if s.pending is .Some(r) { bytes += r.pids.len() * 4 + r.slots.len() * 8 + r.out.len() * 32 + r.next.len() * 20 }
+    bytes
 }
 
 fn bytes_text(b: u64) -> str {
@@ -110,98 +143,104 @@ fn rate_text(b: f32) -> str {
     if b < 1024.0 { "0 KB/s" } else if b < 1048576.0 { "${(b / 1024.0).to_u64()} KB/s" } else if b < 10485760.0 { "${std.text.fmt_f32_fixed(b / 1048576.0, 1)} MB/s" } else { "${(b / 1048576.0).to_u64()} MB/s" }
 }
 
-fn cpu_text(s: State, cpu: f32) -> str { if s.monitor.readings < 2 { "…" } else { "${std.text.fmt_f32_fixed(cpu, 1)}%" } }
+fn cpu_text(s: Monitor, cpu: f32) -> str { if s.readings < 2 { "…" } else { "${std.text.fmt_f32_fixed(cpu, 1)}%" } }
 
 /// The value the list is sorted by.
-fn sorted_text(s: State, u: Usage) -> str {
-    match s.monitor.sort {
+fn sorted_text(s: Monitor, u: Usage) -> str {
+    match s.sort {
         0 => cpu_text(s, u.cpu)
         1 => bytes_text(u.mem)
         _ => rate_text(u.disk)
     }
 }
 
+/// The place of the first number over the list, as wide as 100% at the smallest text.
+const TOTAL_W: f32 = 34.0
+
 /// What this Mac uses, above the list.
-fn draw_totals(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let t = s.monitor.totals
-    let cpu = if s.monitor.readings < 2 { "…" } else { "${(t.cpu + 0.5).to_u64()}%" }
-    v.row("totals", ui.Box { w: .Fill, h: .Fixed(SECTION_H * lk.k), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        v.text("t", "CPU $cpu  ${(t.mem + GB / 2) / GB}/${t.mem_max / GB} GB", lk.muted)
+fn draw_totals(s: Monitor, frame: lx1.ListFrame, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let t = s.totals
+    v.row("totals", ui.Box { w: .Fill, h: .Fixed(lx1.SECTION_H * lk.k), align: .Center, pad: ui.Insets.xy(lx1.ROW_LEFT, 0.0) }) { mut v =>
+        v.text("t", "CPU ", lk.muted)
+        v.row("cpu", ui.Box { w: .Fixed(TOTAL_W * lk.k), h: .Fill, align: .Center }) { mut v =>
+            if s.readings >= 2 { v.text("n", "${(t.cpu + 0.5).to_u64()}%", lk.muted) } else if frame.seat != .Some(lx1.WaitSeat.Total) { v.text("n", "…", lk.muted) } else if frame.sign is .Some(sign) { lx1.draw_wait_sign(14.0, sign, lk, mut v) } else { v.spacer("wait", .Fixed(14.0), .Fixed(14.0)) }
+        }
+        v.text("mem", " ${(t.mem + GB / 2) / GB}/${t.mem_max / GB} GB", lk.muted)
         // Memory pressure, which macOS reports in steps.
         if t.pressure >= 2 { v.text("p", if t.pressure >= 4 { " full" } else { " high" }, lk.text) }
     }
 }
 
-fn draw_monitor(s: State, lk: Look, mut v: ui.View<Msg>) {
+pub fn draw(s: Monitor, around: lx1.Around, frame: lx1.ListFrame, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let tall = lk
-    tall.row = icon_row_h(s, TALL_ROW * lk.k)
-    v.row("monitor", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
-        v.col("left", ui.Box { w: .Fixed(if s.rows.len() == 0 { inner_w(s) } else { list_w(s) }), h: .Fill }) { mut v =>
-            draw_totals(s, lk, mut v)
-            draw_usage(s, tall, mut v)
+    tall.row = frame.row
+    v.row("monitor", ui.Box { w: .Fill, h: .Fixed(frame.room) }) { mut v =>
+        v.col("left", ui.Box { w: .Fixed(if around.rows.len() == 0 { frame.inner_w } else { frame.list_w }), h: .Fill }) { mut v =>
+            draw_totals(s, frame, lk, mut v)
+            draw_usage(s, around, frame, tall, mut v)
         }
-        if is_split(s) && !selected_app(s).is_none() {
-            split_line(lk, mut v)
-            draw_app(s, lk, mut v)
+        if frame.is_split && !frame.selected_app.is_none() {
+            lx1.split_gap(mut v)
+            draw_app(s, around, frame, lk, mut v)
         }
     }
 }
 
-fn draw_usage(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let h = list_h(s)
-    let shown = window("monitor", list_lay(s), s.slide, mut v)
+fn draw_usage(s: Monitor, around: lx1.Around, frame: lx1.ListFrame, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let h = frame.list_h
+    let shown = lx1.window("monitor", frame.list_lay, around.slide, mut v)
     v.stack("list", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
-        draw_stage(s, if s.rows.len() == 0 { inner_w(s) } else { list_w(s) }, h, lk, mut v)
-        v.list("over", strip(h), slid(shown)) { mut v =>
-            v.stack("in", strip(h + shown.shift)) { mut v =>
-                selection("sel_monitor", shown, s.sel, ui.Size { w: list_w(s), h: h + shown.shift }, s.menu.open, lk, mut v)
+        lx1.draw_stage_words(frame.words, frame.stage_side, frame.text_pt, if around.rows.len() == 0 { frame.inner_w } else { frame.list_w }, h, lk, mut v)
+        v.list("over", lx1.strip(h), lx1.slid(shown)) { mut v =>
+            v.stack("in", lx1.strip(h + shown.shift)) { mut v =>
+                lx1.selection("sel_monitor", shown, around.sel, ui.Size { w: frame.list_w, h: h + shown.shift }, around.menu, lk, mut v)
                 v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    for seat in shown.seats { if app_of(s.rows[seat.i]) is .Some(a) { usage_row(s, seat.i, a, lk.on_row(seat.i == s.sel && !s.menu.open), mut v) } }
+                    for seat in shown.seats { if lx1.app_of(around.rows[seat.i]) is .Some(a) { usage_row(s, around, frame, seat.i, a, lk.on_row(seat.i == around.sel && !around.menu), mut v) } }
                 }
                 let top: f32 = 0.0
-                for u in s.monitor.usage { top = std.num.max<f32>(top, measure(u, s.monitor.sort)) }
+                for u in s.usage { top = std.num.max<f32>(top, measure(u, s.sort)) }
                 let colors: [u32; 3] = [lk.p.success, lk.p.warning, lk.p.danger]
-                let lines = [v.style(ui.Style { bg: .Some(c(colors[0])) }), v.style(ui.Style { bg: .Some(c(colors[1])) }), v.style(ui.Style { bg: .Some(c(colors[2])) })]
+                let lines = [v.style(ui.Style { bg: .Some(lx1.c(colors[0])) }), v.style(ui.Style { bg: .Some(lx1.c(colors[1])) }), v.style(ui.Style { bg: .Some(lx1.c(colors[2])) })]
                 v.col("shares", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.decorative()
                     for seat in shown.seats {
                         let share: f32 = 0.0
                         let level = 0u64
-                        if top > 0.0 && app_of(s.rows[seat.i]) is .Some(a) {
+                        if top > 0.0 && lx1.app_of(around.rows[seat.i]) is .Some(a) {
                             if usage_of(s, a) is .Some(k) {
-                                let u = s.monitor.usage[k]
-                                share = measure(u, s.monitor.sort) / top
-                                level = usage_band(u, s.monitor.sort, s.choices)
+                                let u = s.usage[k]
+                                share = measure(u, s.sort) / top
+                                level = usage_band(u, s.sort, around.choices)
                             }
                         }
-                        v.col("s${seat.i}", ui.Box { w: .Fill, h: .Fixed(lk.row), justify: .End, pad: ui.Insets { left: ROW_LEFT + icon_tile(s) + 10.0, bottom: 2.0 } }) { mut v =>
+                        v.col("s${seat.i}", ui.Box { w: .Fill, h: .Fixed(lk.row), justify: .End, pad: ui.Insets { left: lx1.ROW_LEFT + frame.app_side + lx1.ICON_GAP, bottom: 2.0 } }) { mut v =>
                             // No spring here: every reading moves it, so Monitor would draw at the display's full rate.
-                            let w = share * (list_w(s) - ROW_LEFT - icon_tile(s) - 18.0)
+                            let w = share * (frame.list_w - lx1.ROW_LEFT - frame.app_side - lx1.ICON_GAP - lx1.ROW_END)
                             if share > 0.0 && w >= 3.0 { v.rect("l", ui.Box { style: lines[level], w: .Fixed(w), h: .Fixed(2.5) }) }
                         }
                     }
                 }
             }
         }
-        soft_edges(shown, h, lk, mut v)
+        lx1.list_edges(shown, frame.list_w, h, lk, mut v)
     }
 }
 
-fn usage_row(s: State, i: u64, a: u64, lk: Look, mut v: ui.View<Msg>) {
+pub fn usage_row(s: Monitor, around: lx1.Around, frame: lx1.ListFrame, i: u64, a: u64, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let .Some(k) = usage_of(s, a) else { return }
-    let u = s.monitor.usage[k]
+    let u = s.usage[k]
     let value = sorted_text(s, u)
-    let app = s.apps[a]
-    let fits = std.num.max<f32>(4.0, (list_w(s) - 36.0 - icon_tile(s)) / lk.em - value.len().to_f32() - 1.0).to_u64()
+    let app = around.apps[a]
+    let fits = std.num.max<f32>(4.0, (frame.list_w - 34.0 - frame.app_side) / lk.em - lx1.drawn_span(value, lk, mut v, false).to_f32() - 1.0).to_u64()
     v.row("u$a", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
         v.on_click(.Select(i))
-        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
-        v.row("tile", ui.Box { w: .Fixed(icon_tile(s)), h: .Hug, justify: .Center }) { mut v => app_icon(s, app, i == s.sel, mut v) }
-        v.spacer("gap", .Fixed(10.0), .Fixed(1.0))
-        if app.name.len() <= fits { name_stamps(app.name, s.rows[i].hits, lk, mut v) } else { v.text("name", cut(app.name, fits), lk.name) }
+        v.spacer("gut", .Fixed(lx1.ROW_LEFT), .Fixed(1.0))
+        v.row("tile", ui.Box { w: .Fixed(frame.app_side), h: .Hug }) { mut v => lx1.draw_app_icon(frame.app_side, frame.colour, app, i == around.sel, mut v) }
+        v.spacer("gap", .Fixed(lx1.ICON_GAP), .Fixed(1.0))
+        if lx1.drawn_span(app.name, lk, mut v) <= fits { lx1.name_stamps(app.name, around.rows[i].hits, lk, mut v) } else { v.text("name", lx1.cut_to(app.name, fits, lk, mut v), lk.name) }
         v.spacer("fill", .Fill, .Fixed(1.0))
         v.text("value", value, lk.muted)
-        v.spacer("end", .Fixed(8.0), .Fixed(1.0))
+        v.spacer("end", .Fixed(lx1.ROW_END), .Fixed(1.0))
     }
 }
 
@@ -209,17 +248,17 @@ fn usage_row(s: State, i: u64, a: u64, lk: Look, mut v: ui.View<Msg>) {
 fn usage_band(u: Usage, sort: u64, choices: Vec<u64>) -> u64 {
     if passes(u, sort + 1, choices) { return 2 }
     let medium = match sort {
-        0 => u.cpu >= choices[HOT].to_f32() * 0.5
-        1 => u.mem >= choices[HEAVY] * 524288
+        0 => u.cpu >= choices[lx1.HOT].to_f32() * 0.5
+        1 => u.mem >= choices[lx1.HEAVY] * 524288
         _ => u.disk >= 51200.0
     }
     if medium { 1 } else { 0 }
 }
 
 test "monitor underlines follow half and full thresholds for each resource" {
-    let limits = default_choices()
-    limits[HOT] = 40
-    limits[HEAVY] = 2048
+    let limits = lx1.default_choices()
+    limits[lx1.HOT] = 40
+    limits[lx1.HEAVY] = 2048
     for sort in 0..3u64 {
         assert usage_band(Usage { app: 0, cpu: 19.9, mem: GB - 1, disk: 51199.0 }, sort, limits) == 0
         assert usage_band(Usage { app: 0, cpu: 20.0, mem: GB, disk: 51200.0 }, sort, limits) == 1
@@ -227,94 +266,58 @@ test "monitor underlines follow half and full thresholds for each resource" {
     }
 }
 
-const BUG_SIDE: f32 = 78.0
+/// The picture of the level that the app `selected` is at.
+pub fn usage_situation(s: Monitor, selected: Option<u64>, choices: Vec<u64>) -> lx1.Situation {
+    if s.readings < 2 { return .UsageReading }
+    let .Some(a) = selected else { return .UsageReading }
+    let .Some(k) = usage_of(s, a) else { return .UsageReading }
+    match tag_of(s.usage[k], choices) { "high cpu" => .UsageCpu, "high memory" => .UsageMemory, "using disk" => .UsageDisk, "idle" => .UsageIdle, _ => .UsageNormal }
+}
 
 /// The selected app: how it does, its CPU over the last readings, and the numbers.
-fn draw_app(s: State, lk: Look, mut v: ui.View<Msg>) {
-    let .Some(a) = selected_app(s) else { return }
+fn draw_app(s: Monitor, around: lx1.Around, frame: lx1.ListFrame, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let .Some(a) = frame.selected_app else { return }
     let .Some(k) = usage_of(s, a) else { return }
-    let u = s.monitor.usage[k]
-    let app = s.apps[a]
-    let trail = s.monitor.trails.get_cloned(a) ?? []
-    let peak: f32 = 0.0
-    for x in trail { peak = std.num.max<f32>(peak, x) }
-    let tag = if s.monitor.readings < 2 { "" } else { tag_of(u, s.choices) }
-    let graph_h = std.num.min<f32>(170.0, detail_h(s) - BUG_SIDE - 10.0 - 34.0 * lk.k)
-    v.col("side", ui.Box { w: .Fixed(detail_w(s)), h: .Fill }) { mut v =>
-        v.row("head", ui.Box { w: .Fill, h: .Fixed(BUG_SIDE), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            v.col("txt", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
-                v.text("name", cut(app.name, std.num.max<f32>(4.0, (detail_w(s) - BUG_SIDE - 24.0) / lk.em).to_u64()), lk.heading)
-                v.text("tag", cased(tag), if tag == FILTERS[1] || tag == FILTERS[2] { lk.about_ink } else { lk.about })
+    let u = s.usage[k]
+    let app = around.apps[a]
+    let trail = s.trails.get_cloned(a) ?? []
+    let tag = if s.readings < 2 { "" } else { tag_of(u, around.choices) }
+    let side = frame.picture
+    v.col("side", ui.Box { w: .Fixed(frame.detail_w), h: .Fill }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed(side), align: .Center, pad: ui.Insets.xy(lx1.ROW_LEFT, 0.0) }) { mut v =>
+            v.col("txt", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("name", lx1.cut_to(app.name, std.num.max<f32>(4.0, (frame.detail_w - side - 28.0) / lk.em).to_u64(), lk, mut v), lk.heading)
+                v.text("tag", lx1.cased(tag), if tag == FILTERS[1] || tag == FILTERS[2] { lk.about_ink } else { lk.about })
             }
             v.spacer("fill", .Fill, .Fixed(1.0))
-            let bug = lk.mascot
-            if !bug.is_none() { v.image_styled("bug", ui.Size { w: BUG_SIDE, h: BUG_SIDE }, bug, ui.StyleId.none()) }
+            lx1.state_logo(side, lk, mut v)
         }
-        if graph_h > 20.0 {
+        if frame.chart > 0.0 {
             v.spacer("above", .Fixed(1.0), .Fixed(10.0))
-            draw_trail(trail, peak, detail_w(s) - 16.0, graph_h, lk, mut v)
-            v.row("under", ui.Box { w: .Fill, h: .Fixed(26.0 * lk.k), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-                v.text("what", "CPU, last ${TRAIL * s.choices[EVERY]} s", lk.muted)
+            draw_usage_chart(s, trail, around.choices[lx1.HOT].to_f32(), frame, lk, mut v)
+            v.row("under", ui.Box { w: .Fill, h: .Fixed(26.0 * lk.k), align: .Center, pad: ui.Insets.xy(lx1.ROW_LEFT, 0.0) }) { mut v =>
+                v.text("what", "CPU, last ${TRAIL * around.choices[lx1.EVERY]} s", lk.muted)
                 v.spacer("fill", .Fill, .Fixed(1.0))
-                if trail.len() > 1 { v.text("peak", "Peak ${cpu_text(s, peak)}", lk.muted) }
+                if trail.len() > 1 { v.text("peak", "Peak ${cpu_text(s, trail_peak(shown_trail(trail)))}", lk.muted) }
             }
         }
         v.spacer("fill", .Fill, .Fill)
-        let list: Vec<Fact> = [
-            Fact { name: "cpu", value: cpu_text(s, u.cpu) }
-            Fact { name: "memory", value: bytes_text(u.mem) }
-            Fact { name: "disk", value: if u.disk < 1024.0 { "none" } else { rate_text(u.disk) } }
-            Fact { name: "processes", value: "${u.procs}" }
-            Fact { name: "folder", value: app.folder.clone() }
+        let list: Vec<lx1.Fact> = [
+            lx1.Fact { name: "cpu", value: cpu_text(s, u.cpu) }
+            lx1.Fact { name: "memory", value: bytes_text(u.mem) }
+            lx1.Fact { name: "disk", value: if u.disk < 1024.0 { "none" } else { rate_text(u.disk) } }
+            lx1.Fact { name: "processes", value: "${u.procs}" }
+            lx1.Fact { name: "folder", value: app.folder.clone() }
         ]
-        facts(s, list, lk, mut v)
+        lx1.draw_facts(frame.fact_room, list, frame.detail_w, lk, mut v, false, true)
         v.spacer("foot", .Fixed(1.0), .Fixed(8.0))
     }
 }
 
-/// CPU over time, the newest reading at the right edge.
-fn draw_trail(trail: Vec<f32>, peak: f32, w: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
-    v.row("graph", ui.Box { w: .Fill, h: .Fixed(h), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        v.canvas_static("trail", ui.Size { w, h }) { mut cx =>
-            let floor = ui.canvas.StrokeStyle { width: 1.0, ink: lk.tint(lk.p.ink, 0.1) }
-            cx.line(ui.canvas.Pt.new(0.0, h - 1.0), ui.canvas.Pt.new(w, h - 1.0), floor)
-            let top = std.num.max<f32>(5.0, peak)
-            let st = ui.canvas.StrokeStyle { width: 1.5, ink: lk.tint(lk.p.ink, 0.7) }
-            let off = TRAIL - trail.len()
-            let from = ui.canvas.Pt.new(0.0, 0.0)
-            for i in 0..trail.len() {
-                let to = ui.canvas.Pt.new((off + i).to_f32() * w / (TRAIL - 1).to_f32(), h - 2.0 - trail[i] / top * (h - 6.0))
-                if i > 0 { cx.line(from, to, st) }
-                from = to
-            }
-        }
-    }
-}
-
 test "status names the first limit an app passes" {
-    let limits = default_choices()
+    let limits = lx1.default_choices()
     assert tag_of(Usage { app: 0, cpu: 25.0, mem: 3 * GB }, limits) == "high cpu"
     assert tag_of(Usage { app: 0, cpu: 3.0, mem: GB }, limits) == "high memory"
     assert tag_of(Usage { app: 0, cpu: 3.0, disk: 200000.0 }, limits) == "using disk"
     assert tag_of(Usage { app: 0, cpu: 0.1 }, limits) == "idle"
-}
-
-test "a new reading is drawn in one frame, so Monitor rests until the next" {
-    provide { ui.WindowHost, std.sys.Host } {
-        let s = test_state(["Sample A", "Sample B"])
-        s.shown = true
-        s.view = View.Monitor
-        for cpu in [10.0f32, 40.0, 5.0] {
-            take_reading(mut s, [Usage { app: 0, cpu, procs: 1 }, Usage { app: 1, cpu: 50.0, procs: 1 }], Totals {})
-        }
-        let sh = ui.Window.headless(.Dark)
-        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
-        w.prefer(.Full)
-        for _ in 0..3 { w.invalidate(); let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) }
-        assert !w.wants_frame_now()
-        take_reading(mut s, [Usage { app: 0, cpu: 45.0, procs: 1 }, Usage { app: 1, cpu: 50.0, procs: 1 }], Totals {})
-        w.invalidate()
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-        assert !w.wants_frame_now()
-    }
 }

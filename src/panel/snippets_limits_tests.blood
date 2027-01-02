@@ -1,0 +1,198 @@
+/// Faults planted in Snippets: in the page, in filling in, and in the thread that looks at a caret. The clipboards here
+/// are the tests' own.
+namespace lx1
+
+/// An open form with an edit in it that is not saved.
+fn edited_form() -> State {
+    let s = test_state(["Sample"])
+    s.shown = true
+    open_snippet_form(mut s, lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear Mai" })
+    on(mut s, .Snip(.Field(2)), mut ui.Cmds.new<Msg>())
+    on(mut s, .Snip(.Write(", hello")), mut ui.Cmds.new<Msg>())
+    assert lx1.snippets.held(s.snips) > 0
+    s
+}
+
+test "Snippets holds nothing on every way out, and keeps what was not saved" {
+    let cmds = ui.Cmds.new<Msg>()
+    for way in ["view", "hide", "fault", "settings", "esc", "save"] {
+        let s = edited_form()
+        match way {
+            "view" => open_view(mut s, View.Monitor)
+            "hide" => { s.shown = false; rest_panel(mut s) }
+            "fault" => halt(mut s, View.Snippets, Fault.Failed)
+            "settings" => { open_view(mut s, View.Settings); rest_panel(mut s) }
+            "esc" => for _ in 0..2u64 { on(mut s, .Escape, mut cmds) }
+            _ => { s.snips.list = [lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear Mai" }]; on(mut s, .Snip(.Save), mut cmds) }
+        }
+        assert lx1.snippets.held(s.snips) == 0
+        let draft = if s.snips.draft is .Some(f) { f.text.pad.text.clone() } else { "" }
+        assert draft == (if way == "esc" || way == "save" { "" } else { "Dear Mai, hello" })
+    }
+    // The first press on a password app and the question go as well.
+    let s = test_state(["Sample"])
+    s.snips.sure = "com.apple.Passwords"
+    s.snips.question = true
+    open_view(mut s, View.Monitor)
+    assert lx1.snippets.held(s.snips) == 0 && !s.snips.question
+}
+
+test "Snippets over its memory ends alone, and its draft opens again with every word" {
+    let s = edited_form()
+    let (first, big) = (std.text.repeat("a", MIB), std.text.repeat("b", MIB))
+    let .Some(f) = s.snips.form.clone() else { assert false; return }
+    // Past the door, which takes no text as long as these.
+    for i in 0..40u64 {
+        let words = if i % 2 == 0 { first } else { big }
+        // One pad keeps no more undo than the page may hold, so both are filled.
+        f.name.pad.select_all()
+        f.name.pad.paste(words)
+        f.text.pad.select_all()
+        f.text.pad.paste(words)
+    }
+    s.snips.form = .Some(f)
+    assert guard_open(mut s)
+    assert s.view == View.Open && lx1.snippets.held(s.snips) == 0
+    assert s.note == "snippets took too much memory and was closed"
+    launcher_answers(mut s)
+    open_view(mut s, View.Snippets)
+    assert !guard_open(mut s) && s.view == View.Snippets && s.snips.form is .Some(again) && again.text.pad.text == big
+}
+
+test "the largest real data of Snippets stays under its limit, and every step of undo is there" {
+    provide { std.sys.Host } {
+        let s = test_state([])
+        fill_snippets(mut s)
+        s.shown = true
+        let item = s.snips.list[0].clone()
+        item.name = std.text.repeat("n", lx1.snippets.SNIPPET_NAME)
+        item.keyword = ";${std.text.repeat("😀", 31)}"
+        item.text = std.text.repeat("t", lx1.snippets.MOST_TEXT)
+        open_snippet_form(mut s, item)
+        let cmds = ui.Cmds.new<Msg>()
+        let cmd = ui.Mods { cmd: true }
+        // The same text again would be no step.
+        for (field, most) in [(0u64, lx1.snippets.SNIPPET_NAME), (2, lx1.snippets.MOST_TEXT)] {
+            on(mut s, .Snip(.Field(field)), mut cmds)
+            for i in 0..MOST_STEPS {
+                on(mut s, .Snip(.Key(Chord { key: char_key(97u32), mods: cmd })), mut cmds)
+                on(mut s, .Snip(.Paste(std.text.repeat(if i % 2 == 0 { "a" } else { "b" }, most + lx1.snippets.SPARE))), mut cmds)
+            }
+        }
+        let .Some((held, most)) = owned_in(s, View.Snippets) else { assert false; return }
+        std.sys.Stdio.eprintln("the largest page: $held of $most bytes")
+        assert held > most / 2 && held < most
+        assert !guard_open(mut s) && s.view == View.Snippets
+        for _ in 0..MOST_STEPS { on(mut s, .Snip(.Key(Chord { key: char_key(122u32), mods: cmd })), mut cmds) }
+        assert s.snips.form is .Some(f) && f.text.pad.text == item.text && f.name.pad.past.len() == MOST_STEPS && !guard_open(mut s)
+    }
+}
+
+test "a fault while the clipboard is lent puts the user's copy back, and the launcher goes on" {
+    provide { Board, Mac, Keys, Ender.Live, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("snippet-fault") else { assert false; return }
+        defer Board.release_board(board)
+        for copied_since in [false, true] {
+            let s = test_state(["Sample"])
+            assert write_board(board, std.bytes.of_str("the user's own"), false) is .Some(_)
+            s.improve.borrowed = borrow_board(board)
+            let .Some(change) = write_board(board, std.bytes.of_str("Warm light"), false) else { assert false; return }
+            own_change(mut s, change)
+            s.snips.lends = true
+            let t = lx1.snippets.Typing { front: "com.example.lamps" }
+            t.swap.stage = lx1.snippets.Stage.Landing { at: .None, until: 900 }
+            guard_typing(mut s, mut t, board, 5)
+            assert s.snips.lends && board_words(board) == "Warm light"
+            if copied_since { assert write_board(board, std.bytes.of_str("copied since"), false) is .Some(_) }
+            t.tail.room = Vec.filled<u32>(lx1.snippets.MOST_TYPING / 4 + 1, 0)
+            guard_typing(mut s, mut t, board, 5)
+            assert board_words(board) == (if copied_since { "copied since" } else { "the user's own" })
+            assert !s.snips.lends && s.improve.borrowed.len() == 0 && !t.swap.busy() && t.held() == 0 && t.fails
+            launcher_answers(mut s)
+            assert s.note == ""
+            open_view(mut s, View.Snippets)
+            assert s.note == "snippets took too much memory and was closed"
+            // Another app in front, and it listens again.
+            assert t.faces(7, true) && !t.fails
+        }
+    }
+}
+
+test "a snippet from the list waits until the clipboard of a typed one is back" {
+    provide { Board, Mac, Ax, Dates, std.sys.Host } {
+        let .Some(board) = test_board("snippet-two") else { assert false; return }
+        defer Board.release_board(board)
+        assert write_board(board, std.bytes.of_str("Warm light"), false) is .Some(_)
+        let s = pasting_state("Dear Mai")
+        s.snips.lends = true
+        assert paste_snippet(mut s, board, 71, 1000) == 4
+        assert s.snips.paste is .Some(_) && board_words(board) == "Warm light"
+        s.snips.lends = false
+        let _ = paste_snippet(mut s, board, 71, 1004)
+        assert s.snips.paste is .None && board_words(board) == "Dear Mai"
+    }
+}
+
+test "the thread that looks at a caret drops what is too much and what nobody waits for, and answers the next look" {
+    provide { WorkHost, std.tasks.PoolTasks } {
+        let work = new_work(lx1.snippets.MOST_NEAR)
+        let asks = std.sync.Channel.new<lx1.snippets.NearMail>(1)
+        let news = std.sync.Channel.new<lx1.snippets.NearMail>(1)
+        let ask = asks.sink()
+        let tell = news.sink()
+        scope {
+            let worker = fork {
+                lx1.snippets.answer_looks(asks, tell, work) { (pid: i32, units: u64) -> Nearby => .Text { text: std.text.repeat("a", if pid == 1 { lx1.snippets.MOST_NEAR + 1 } else { units }), caret: 9 } }
+            }
+            let looks: Vec<(i32, Option<Fault>)> = [(1, .Some(Fault.Memory)), (2, .Some(Fault.Work)), (2, .None)]
+            for (pid, fault) in looks {
+                work.wake()
+                if fault == .Some(Fault.Work) { work.rest(0) }
+                let _ = ask.send(lx1.snippets.NearMail { serial: 3, pid, units: 4 })
+                let said = news.recv() catch { std.sync.ChannelClosed => lx1.snippets.NearMail { serial: 0 } }
+                assert said.serial == 3 && said.fault == fault
+                assert said.said == (if fault is .None { Nearby.Text { text: "aaaa", caret: 9 } } else { Nearby.Closed })
+            }
+            ask.close()
+            worker.join_ok()
+        }
+        assert work.cost().1 == 0
+        ask.release()
+        tell.release()
+        asks.release()
+        news.release()
+    }
+}
+
+test "a time in the saved file that no clock has is read as one that can be shown" {
+    let raw = "{\"version\":1,\"list\":[{\"name\":\"Letter\",\"text\":\"Dear\",\"keyword\":\"\",\"id\":1,\"favorite\":false,\"uses\":3,\"last\":9223372036854775807,\"changed\":-9223372036854775807}]}"
+    let .Some(list) = lx1.snippets.read_snippet_index(std.bytes.of_str(raw)) else { assert false; return }
+    let s = test_state([])
+    s.clip.zone = 25_200
+    assert snippet_facts(s, list[0]).len() == 2
+}
+
+/// Payload, with what a list takes for each item.
+fn kept_snippets(list: Vec<lx1.snippets.Snippet>) -> u64 {
+    let n = 0u64
+    for item in list {
+        n += 144 + item.name.len() + item.text.len() + item.keyword.len()
+        for want in item.wants { n += 32 + match want { .Asks(name) | .Usual(name) | .From(name) => name.len() } }
+    }
+    n
+}
+
+test "the fullest list stays under 16 MiB, with the longest keywords" {
+    provide { std.sys.Host } {
+        let s = test_state([])
+        fill_snippets(mut s)
+        let list = kept_snippets(s.snips.list)
+        for i in 0..1000u64 { s.snips.list[i].keyword = ";${1000 + i}${std.text.repeat("ế", 27)}" }
+        let words = 0u64
+        for w in lx1.snippets.keywords(s.snips.list) { words += 72 + w.word.len() + w.letters.len() * 4 }
+        std.sys.Stdio.eprintln("the list: $list bytes, its keywords at their longest: $words bytes")
+        assert list + words < 16 * MIB
+    }
+}

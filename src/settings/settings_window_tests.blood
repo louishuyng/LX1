@@ -1,11 +1,104 @@
 /// How the settings window behaves: its tabs, its table, its search, and when it opens and closes.
-namespace muoi
+namespace lx1
 
 /// The middle of a tab.
 fn tab_x(s: State, tab: u64) -> f32 { (s.settings.w - TAB_W * TABS.len.to_f32()) / 2.0 + (tab.to_f32() + 0.5) * TAB_W }
 
+/// Where the rows of the table end.
+fn table_end(s: State) -> f32 { EDGE + table_w(s) - CARD_PAD }
+
 /// The middle of a row in the table.
-fn table_y(s: State, at: u64) -> f32 { TITLE_BAR + tabs_h(s) + 1.0 + std.f32.round(TABLE_HEAD * zoom(s)) + (at.to_f32() + 0.5) * page_lay(s).row }
+fn table_y(s: State, at: u64) -> f32 { TITLE_BAR + tabs_h(s) + PAGE_TOP + std.f32.round(TABLE_HEAD * zoom(s)) + CARD_PAD + (at.to_f32() + 0.5) * page_lay(s).row }
+
+fn settings_pointer_pixels(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32, kind: u32) -> Vec<u8> needs { ui.WindowHost } {
+    let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 9 }, mut w, mut s, draw_settings, sent_on)
+    let _ = w.step_host_with(s, mut sh, draw_settings)
+    let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
+    let pixels = Vec.filled<u8>(sh.pixel_size().byte_len(), 0u8)
+    assert sh.read_pixels(mut pixels) == pixels.len()
+    pixels
+}
+
+test "hovering a switch preserves the selected Settings ground in every theme" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        open_view(mut s, View.Settings)
+        s.settings.w = 980.0
+        s.settings.h = 720.0
+        let .Some(page) = pages(s, "").find_index(|p| p == Page.Of(Feature.Links)) else { assert false; return }
+        go_page(mut s, page)
+        let .Some(at) = table_index(s, table_places(s)) else { assert false; return }
+        let x = table_end(s) - SWITCH_COL / 2.0
+        let y = table_y(s, at)
+        let pixel = (y.to_u64() * s.settings.w.to_u64() + (x - 48.0).to_u64()) * 4
+        let sh = ui.Window.open(s.settings.w, s.settings.h, "", .Dark, .Headless { scale: .Scale1x })
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(2048, s.settings.w, s.settings.h)
+        w.prefer(.Instant)
+        let _ = w.step_host_with(s, mut sh, draw_settings)
+        for theme in 0..THEMES.len() {
+            for side in [1u64, 2] {
+                s.worn.colours = .Some(style_paint(theme, side))
+                for quiet in [false, true] {
+                    s.settings.tabs = quiet
+                    w.invalidate()
+                    let plain = settings_pointer_pixels(mut sh, mut w, mut s, 1.0, y, ui.engine.EV_MOVE)
+                    let over = settings_pointer_pixels(mut sh, mut w, mut s, x, y, ui.engine.EV_MOVE)
+                    let p = paint(s)
+                    let ground = if quiet { quiet_row(p.bg, p.ink, p.light) } else { p.selection }
+                    assert plain[pixel].to_u32() == ground % 256u32
+                    for i in pixel..pixel + 4 { assert over[i] == plain[i] }
+                }
+            }
+        }
+    }
+}
+
+test "Settings paints a press on its feature switch and Change hint before release" {
+    provide { ui.WindowHost } {
+        for side in [1u64, 2] {
+            let s = test_state([])
+            open_view(mut s, View.Settings)
+            s.worn.colours = .Some(style_paint(0, side))
+            s.settings.w = 980.0
+            s.settings.h = 720.0
+            open_tab(mut s, TAB_FEATURES)
+            let sh = ui.Window.open(s.settings.w, s.settings.h, "", .Dark, .Headless { scale: .Retina2x })
+            defer sh.close()
+            let w = ui.Scene.open<Msg>(2048, s.settings.w, s.settings.h)
+            w.prefer(.Instant)
+            let _ = w.step_host_with(s, mut sh, draw_settings)
+            let .Some(at) = table_pages(s).find_index(|i| pages(s, "")[i] == Page.Of(Feature.Clipboard)) else { assert false; return }
+            let .Some(hint) = w.rect_of(ui.key("root").child("main").child("foot").child("hints").child("h1")) else { assert false; return }
+            let was = s.features.clone()
+            for (x, y) in [(table_end(s) - SWITCH_COL / 2.0, table_y(s, at)), (hint.x + hint.w / 2.0, hint.y + hint.h / 2.0)] {
+                let hover = settings_pointer_pixels(mut sh, mut w, mut s, x, y, ui.engine.EV_MOVE)
+                let down = settings_pointer_pixels(mut sh, mut w, mut s, x, y, ui.engine.EV_DOWN)
+                let changed = false
+                for row in 0..48u64 {
+                    let first = (((2.0 * y).to_u64() + row - 24) * (2.0 * s.settings.w).to_u64() + (2.0 * x).to_u64() - 48) * 4
+                    for i in first..first + 384 { if hover[i] != down[i] { changed = true; break } }
+                }
+                assert changed && s.features == was
+                w.input_with(mut s, .Move { x: -1.0, y }, draw_settings, sent_on)
+                w.input_with(mut s, .Up { x: -1.0, y }, draw_settings, sent_on)
+                assert s.features == was && tab_at(s) == TAB_FEATURES
+            }
+        }
+    }
+}
+
+test "empty settings search does not offer Show" {
+    let s = test_state([])
+    open_view(mut s, View.Settings)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("unmatchedxyz"), mut cmds)
+    assert s.settings.found.len() == 0 && settings_hint(s) == "esc clear"
+    on(mut s, .Open, mut cmds)
+    assert s.settings.query == "unmatchedxyz"
+    on(mut s, .Query("vim"), mut cmds)
+    assert s.settings.found.len() > 0 && settings_hint(s).contains("↵ show")
+}
 
 test "a click on a tab opens it, and the arrows go around" {
     provide { ui.WindowHost } {
@@ -37,7 +130,7 @@ test "in the table a name selects, a switch switches and a shortcut records" {
         let y = table_y(s, at)
         click_setting(mut sh, mut w, mut s, 90.0, y)
         assert open_page(s) == .Some(Page.Of(Feature.Notes)) && s.features == was && !s.settings.recording
-        let end = table_w(s)
+        let end = table_end(s)
         click_setting(mut sh, mut w, mut s, end - SWITCH_COL / 2.0, y)
         assert !s.features.contains(Feature.Notes) && s.prefs_changed
         click_setting(mut sh, mut w, mut s, end - SWITCH_COL / 2.0, y)
@@ -86,42 +179,38 @@ test "the settings window exists only while it is open, and stays when it loses 
     }
 }
 
-test "the preview of the look follows the place of the mascot, and holds one picture of it at most" {
+test "the preview of the look follows the place of the logo, and holds one picture of it at most" {
     provide { Mac, Board, std.sys.Host, ui.WindowHost } {
         let s = test_state([])
-        s.mask.there = true
         let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
         defer r.close()
         assert r.next(mut s, shell, draw, on)
         open_view(mut s, View.Settings)
-        show_folder(mut s, Page.Look, Item.Taste(MASCOT_PLACE))
+        show_folder(mut s, Page.Look, Item.Taste(LOGO_PLACE))
         let _ = run_settings(mut s, mut r)
         assert r.next(mut s, shell, draw, on) && r.is_open(Win.Settings)
         s.art = SettingsArt { live: true }
         // A window has room for some 240 pictures, so one that stayed each time would leave none.
         for turn in 0..300u64 {
-            let place = turn % 3
-            set_taste(mut s.taste, MASCOT_PLACE, place)
-            set_taste(mut s.taste, MASCOT_SIZE, turn / 3 % 3)
+            let place = turn % 2
+            set_taste(mut s.taste, LOGO_PLACE, place)
             for _ in 0..200 { if !load_settings_art(mut s, mut r, 0) { break } }
             assert !load_settings_art(mut s, mut r, 0)
-            assert s.art.faced == .Some(mark_cut(worn_taste(s))) && s.art.face.is_none() == (place == AWAY)
+            assert s.art.faced == .Some(mark_cut(worn_taste(s), paint(s).light, 1.0)) && s.art.face.is_none() == (place == AWAY)
         }
     }
 }
 
-test "the row of the size says how big the mascot is, and that the choice is kept while it is hidden" {
-    let t = Taste {}
-    assert size_line(t) == "70 × 50 pt"
-    for (place, size, line) in [(AT_CORNER, 2u64, "79 × 56.5 pt"), (IN_BAR, 0, "47.5 × 34 pt"), (IN_BAR, 1, "60.5 × 43 pt"), (IN_BAR, 2, "73 × 52 pt, and the bar is 9 pt higher"), (AWAY, 2, "kept for when the mascot is back")] {
-        t.mascot_place = place
-        t.mascot_size = size
-        assert size_line(t) == line
-    }
+test "the logo choices wrap without changing the icon size" {
     let s = test_state([])
-    s.taste.mascot_place = AWAY
-    step_taste(mut s, MASCOT_SIZE, true, false)
-    assert s.taste == Taste { mascot_place: AWAY, mascot_size: 2 }
+    step_taste(mut s, LOGO_PLACE, false, false)
+    assert s.taste == Taste { logo_place: AWAY }
+    step_taste(mut s, LOGO_PLACE, true, false)
+    assert s.taste == Taste {}
+    for size in [2u64, 0, 1] {
+        step_taste(mut s, LOGO_SIZE, true, false)
+        assert s.taste == Taste { logo_size: size }
+    }
 }
 
 test "every tab has room at each text size, in the smallest window and on a small display" {
@@ -138,7 +227,7 @@ test "every tab has room at each text size, in the smallest window and on a smal
                 s.settings.w = size.0
                 s.settings.h = size.1
                 assert room.w < 1100.0 || !is_narrow(s)
-                assert table_w(s) - (KEY_COL + SWITCH_COL) * zoom(s) >= 180.0 * zoom(s)
+                assert table_w(s) - (KEY_COL + SWITCH_COL) * zoom(s) >= 160.0 * zoom(s)
                 assert TAB_W * TABS.len.to_f32() <= s.settings.w
                 for tab in 0..TABS.len {
                     open_tab(mut s, tab)
@@ -174,7 +263,7 @@ test "the preview of the look shines when Glow is on, and only on glass" {
         open_view(mut s, View.Settings)
         show_folder(mut s, Page.Look, Item.Taste(GLASS_GLOW))
         // Beside the frame of the preview, in the room that Glow has.
-        let x = std.f32.floor((s.settings.w - page_w(s)) / 2.0) + WING - 2.0
+        let x = std.f32.floor((s.settings.w - page_w(s)) / 2.0) + HALO - 2.0
         let y = s.settings.h - settings_foot_h(s) - 80.0
         s.taste.solid = false
         let off = settings_pixel(s, x, y)
@@ -191,12 +280,12 @@ fn settings_pixel(s: State, x: f32, y: f32) -> [u8; 4] needs { ui.WindowHost } {
 test "an open extension page and a search follow the extension when the list changes behind the window" {
     let s = test_state([])
     open_view(mut s, View.Settings)
-    let b = Extension { id: "b", title: "Tides", dir: "/x/b" }
+    let b = lx1.extensions.Extension { id: "b", title: "Tides", dir: "/x/b" }
     s.ext.list = [b.clone()]
     show_ext_page(mut s, "b")
     // The launcher is in front while it reads the folder again.
     s.settings.front = false
-    hear_extension(mut s, .Found([Extension { id: "a", title: "Lamps", dir: "/x/a" }, b.clone()]))
+    hear_extension(mut s, .Found([lx1.extensions.Extension { id: "a", title: "Lamps", dir: "/x/a" }, b.clone()]))
     assert open_page(s) == .Some(Page.Ext(1)) && open_ext(s) == "b"
     find_setting(mut s, "tides")
     assert s.settings.found[0].page == Page.Ext(1)
@@ -233,8 +322,8 @@ test "system table opens and closes by click and key, with one shortcut and swit
         assert page_lay(s).seats.len() == count && page_items(s, page) == [Item.Key(SYSTEM)]
         s.settings.pages.at = page_lay(s).last_stop()
         let y = table_y(s, at) - s.settings.pages.at
-        let key = table_w(s) - (SWITCH_COL + KEY_COL / 2.0) * zoom(s)
-        let flip = table_w(s) - SWITCH_COL * zoom(s) / 2.0
+        let key = table_end(s) - (SWITCH_COL + KEY_COL / 2.0) * zoom(s)
+        let flip = table_end(s) - SWITCH_COL * zoom(s) / 2.0
         let sh = ui.Window.headless(.Dark)
         let w = settings_scene(s, mut sh)
         click_setting(mut sh, mut w, mut s, 80.0, y)
@@ -337,7 +426,7 @@ test "system table with all commands expanded keeps turns short" {
         }
         times.sort()
         std.sys.Stdio.eprintln("system table: 44 headless turns with layout, ns p95 ${times[41]} max ${times[43]}")
-        if std.sys.Env.var("MUOI_PERF_GATE") == .Some("1") { assert times[41] < 5_000_000 }
+        if std.sys.Env.var("LX1_PERF_GATE") == .Some("1") { assert times[41] < 5_000_000 }
     }
 }
 
@@ -359,4 +448,74 @@ test "system commands shortcut records from Features and appears in Shortcuts" {
     toggle_feature(mut s, Feature.System)
     assert !page_items(s, Page.Keys).contains(Item.Key(SYSTEM))
     assert page_items(s, Page.Of(.System)).len() == 0
+}
+
+test "closing Settings resumes the launcher only when it opened Settings" {
+    for launcher in [true, false] {
+        for close in [Msg.Escape, Msg.Settings(.Close)] {
+            let s = test_state(["Sample app"])
+            let cmds = ui.Cmds.new<Msg>()
+            s.shown = launcher
+            on(mut s, .Query("Sample"), mut cmds)
+            open_settings(mut s)
+            assert s.settings.open
+            // The host has hidden the panel and given Settings the keyboard.
+            s.shown = false
+            s.done = false
+            on(mut s, close.clone(), mut cmds)
+            assert !s.settings.open && s.shown == launcher
+            assert !s.done && !s.wanted
+            assert s.way.come == launcher
+            if launcher { assert s.query == "Sample" && s.view == View.Open }
+        }
+    }
+}
+
+test "the version has the icon of the app over it where there is room, and its rows stay as they were" {
+    for size in [11u64, 14, 18] {
+        let s = test_state([])
+        s.taste.size = size
+        s.worn = worn_look(s.taste)
+        open_view(mut s, View.Settings)
+        s.settings.room = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+        s.settings.w = 916.0
+        for h in [360.0f32, 456.0, 720.0, 900.0] {
+            s.settings.h = h
+            let l = item_lay(s)
+            let .Some(at) = page_items(s, Page.General).find_index(|item| item == Item.Version) else { assert false; return }
+            let lead = l.seats[at].lead
+            assert l.seats.count(|seat| seat.lead > 0.0) == (if lead > 0.0 { 1 } else { 0 })
+            assert l.stop(at) + lead + l.caption == l.seats[at].y && l.len_all() - l.seats[at].y > 4.0 * l.row - 1.0
+            if h == 720.0 && size == 14 { assert lead == std.f32.round(VERSION_H * zoom(s)) }
+            s.settings.sel = at
+            s.settings.items = Slide {}
+            reveal_row(mut s.settings.items, l, at)
+            assert shows_version(s) == (lead > 0.0)
+        }
+    }
+}
+
+test "with no extension chosen their icons stand beside the table, and a click on them does nothing" {
+    provide { ui.WindowHost } {
+        for n in [0u64, 1, 7, 40] {
+            let s = ext_state()
+            s.ext.list = []
+            for i in 0..n { s.ext.list.push(lx1.extensions.Extension { id: "e$i", title: "Example $i", run: ["./run"], dir: "/x/e$i" }) }
+            open_view(mut s, View.Settings)
+            s.settings.room = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+            s.settings.w = 916.0
+            s.settings.h = 633.0
+            let all = pages(s, "")
+            for i in 0..all.len() { if all[i] == Page.Store { s.settings.page = i } }
+            s.settings.pane = false
+            let shown = spare_exts(s)
+            assert shown.len() == std.num.min<u64>(n, 15)
+            for i in 0..shown.len() { assert shown[i] == i }
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(2048, s.settings.w, s.settings.h)
+            w.prefer(.Instant)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+            assert settings_settle_of(s) == "none"
+        }
+    }
 }

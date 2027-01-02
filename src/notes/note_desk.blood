@@ -1,0 +1,72 @@
+/// The thread that reads and makes files for notes, so that a slow disk or a long note never stops a key.
+namespace lx1.notes
+
+/// `round`: see `Templates`. The shelf goes along, so that only a file that changed is read.
+pub enum DeskAsk { Media(MediaMail), Trash { dir: str, note: Note }, Clean { dir: str, text: str, files: Vec<str> }, Templates { round: u64, shelf: Shelf }, Markdown { text: str, notes: str, path: str }, Paper { text: str, title: str, notes: str, path: str } }
+
+/// `list`: none when nothing changed.
+pub enum DeskNews { Media(MediaMail), Trashed { dir: str, note: Note, moved: bool }, Cleaned, Templates { round: u64, list: Option<Vec<Note>> }, Sent(NoteSent) }
+
+pub linear struct DeskWire { ask: std.sync.Sink<DeskAsk>, news: std.sync.Channel<DeskNews> }
+
+pub fn desk_wire(move ask: std.sync.Sink<DeskAsk>, move news: std.sync.Channel<DeskNews>) -> DeskWire { DeskWire { ask: move ask, news: move news } }
+
+/// Room for one preview and what macOS returns with it.
+pub const DESK_BYTES: u64 = 4 * 1024 * 1024
+
+pub fn work_at_desk(work: lx1.WorkCost, asks: std.sync.Channel<DeskAsk>, reply: std.sync.Sink<DeskNews>) needs { MediaHost, Paper, lx1.WorkHost, std.sys.Fs, std.sys.Process } {
+    let mark = lx1.work_mark()
+    loop {
+        let ask = asks.recv() catch { std.sync.ChannelClosed => return }
+        let news: DeskNews = match move ask {
+            .Media(mail) => .Media(media_within(work, mut mark, move mail))
+            job => desk_answer(move job)
+        }
+        let _ = work.goes_on(mut mark, 0)
+        let _ = reply.try_send(move news)
+    }
+}
+
+/// A preview is the only job that a limit may end: a note on its way to the Trash or to a file is always finished.
+fn media_within(work: lx1.WorkCost, mut mark: u64, move mail: MediaMail) -> MediaMail needs { MediaHost, lx1.WorkHost } {
+    if mail.play || work.goes_on(mut mark, PREVIEW_BYTES) { return media_answer(move mail) }
+    mail.fault = .Some(lx1.Fault.Memory)
+    mail
+}
+
+pub fn desk_answer(move ask: DeskAsk) -> DeskNews needs { MediaHost, Paper, std.sys.Fs, std.sys.Process } {
+    match move ask {
+        .Media(mail) => .Media(media_answer(move mail))
+        .Trash { dir, note } => {
+            let path = "$dir/${note.file}"
+            let moved = note_stamp(path) == .Some((note.stamp, note.size)) && read_note(path) == .Some(note.text.clone()) && to_trash(path)
+            .Trashed { dir, note, moved }
+        }
+        .Clean { dir, text, files } => {
+            let names = if text.len() > 0 { media_in(text) } else { files }
+            clean_note_media(dir, names)
+            .Cleaned
+        }
+        .Templates { round, shelf } => {
+            let news = shelf.read()
+            .Templates { round, list: if news { .Some(shelf.list) } else { .None } }
+        }
+        .Markdown { text, notes, path } => match export_markdown(text, notes, path) {
+            .Done { path: made, missing } => { lx1.reveal(made, ""); .Sent(NoteSent { path: made, missing }) }
+            .Failed => .Sent(NoteSent {})
+        }
+        .Paper { text, title, notes, path } => {
+            if !print_paper(paper_of(text, title, notes), path) { return .Sent(NoteSent { pdf: true }) }
+            lx1.reveal(path, "")
+            .Sent(NoteSent { path, pdf: true })
+        }
+    }
+}
+
+pub fn close_note_desk(move wire: DeskWire) {
+    let DeskWire { ask, news } = move wire
+    ask.close()
+    news.close()
+    ask.release()
+    news.release()
+}

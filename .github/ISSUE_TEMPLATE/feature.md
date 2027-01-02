@@ -1,6 +1,6 @@
 ---
 name: Feature
-about: Something Muỗi should do
+about: Something LX1 should do
 labels: enhancement
 ---
 
@@ -8,4 +8,4 @@ labels: enhancement
 
 **How you do it today**
 
-**What Muỗi would need to read or store, if anything**
+**What LX1 would need to read or store, if anything**
