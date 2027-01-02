@@ -1,22 +1,22 @@
 # Questions
 
-Use these answers to decide what to try next in Muỗi.
+Use these answers to decide what to try next in LX1.
 
 ## Why does Option alone do nothing?
 
-Option is the leader key, the modifier that starts shortcuts such as <kbd>⌥M</kbd> for Monitor. It does not open Muỗi by itself. The shortcut that opens Muỗi is the one you chose in the [intro](install.md#the-first-start). To see or change it, look under *General* in settings.
+Option is the leader key, the modifier that starts shortcuts such as <kbd>⌥M</kbd> for Monitor. It does not open LX1 by itself. The shortcut that opens LX1 is the one you chose in the [intro](install.md#the-first-start). To see or change it, look under *General* in settings.
 
 ![Clipboard has ⌥V in Shortcuts. Press the two keys together.](media/steps/settings-shortcuts.webp)
 
-## Can Muỗi search inside a file?
+## Can LX1 search inside a file?
 
 File search matches names, not contents. For notes, search from [Notes](notes.md) to match text as well as titles.
 
 ## Why did a clip copy instead of paste?
 
-Without Accessibility, Muỗi can copy a clip but cannot press <kbd>⌘V</kbd> for you. [Enable automatic paste](clipboard.md) or paste it yourself.
+Without Accessibility, LX1 can copy a clip but cannot press <kbd>⌘V</kbd> for you. [Enable automatic paste](clipboard.md) or paste it yourself.
 
-## Does Muỗi keep my AI conversation?
+## Does LX1 keep my AI conversation?
 
 No. When you close the panel, Ask forgets the questions and answers. See [Privacy](privacy.md) for what Ask sends and how Improve differs.
 

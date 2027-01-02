@@ -1,5 +1,5 @@
 /// The names of the files and folders on this Mac, packed in memory, and the search through them.
-namespace muoi
+namespace lx1.files
 
 /// One file or folder. Its folder always comes before it, so one pass from the start can hand
 /// something down the whole tree.
@@ -22,8 +22,12 @@ pub struct Index {
     read: u64 = 0
     gone: u64 = 0
     home: str = ""
-    /// Folders that macOS did not let Muỗi open.
+    /// Folders that macOS did not let LX1 open.
     refused: Vec<str> = []
+    refused_bytes: u64 = 0
+    full: bool = false
+    /// A reader skipped a folder. Unlike a full index this never prevents additions.
+    skipped: bool = false
 }
 
 @derive(Copy)
@@ -52,10 +56,24 @@ const FILLED: Vec<str> = ["node_modules", "DerivedData", "Pods", "__pycache__", 
 const BUILT: Vec<str> = ["build", "dist", "target", "out", "vendor"]
 const PROJECT_FILES: Vec<str> = ["package.json", "Cargo.toml", "Makefile", "CMakeLists.txt", "package.blood", "build.gradle", "Package.swift", "pubspec.yaml", "go.mod", "composer.json"]
 /// Folders right below home that stay out: `Library`, and those macOS asks about, until the user adds them.
-const GUARDED: Vec<str> = ["Desktop", "Documents", "Downloads"]
+pub const GUARDED: Vec<str> = ["Desktop", "Documents", "Downloads"]
 
-fn new_index() -> Index {
+pub fn new_index() -> Index {
     Index { text: std.bytes.Bytes.new(), at: [0u32], own: [], parent: [], mask: [], pairs: [], kind: [], folders: [] }
+}
+
+/// Packed payload: one u32 offset beyond the end, 27 bytes per item and 24 per folder.
+/// 100,000 files in 2,000 folders take 4,209,843 bytes in the door test.
+const INDEX_LIMIT: u64 = 64 * 1_048_576
+const READER_LIMIT: u64 = 8 * 1_048_576
+
+fn index_held(ix: Index) -> u64 {
+    ix.text.len() + ix.home.len() + ix.refused_bytes + 4 + 27 * size(ix) + 24 * ix.folders.len()
+}
+
+fn admits(mut ix: Index, extra: u64) -> bool {
+    if index_held(ix) + extra > INDEX_LIMIT { ix.full = true }
+    !ix.full
 }
 
 fn size(ix: Index) -> u64 { ix.kind.len() }
@@ -117,7 +135,7 @@ fn disk_name(ix: Index, i: u64) -> [u8] from { ix } {
     ix.text.view_range(start, start + ix.own[i].to_u64())
 }
 
-fn is_folder(ix: Index, i: u64) -> bool { ix.kind[i] & FOLDER != 0u8 }
+pub fn is_folder(ix: Index, i: u64) -> bool { ix.kind[i] & FOLDER != 0u8 }
 fn is_gone(ix: Index, i: u64) -> bool { ix.kind[i] & GONE != 0u8 }
 /// Among the files of a project, whose names repeat from one project to the next.
 fn is_inside(ix: Index, i: u64) -> bool { ix.kind[i] & INSIDE != 0u8 }
@@ -130,15 +148,17 @@ fn is_home(ix: Index, i: u64) -> bool {
 }
 
 /// Whether macOS tells what changes in the folder at `path`: it is home, or in it.
-fn is_heard(home: str, path: str) -> bool { path == home || path.starts_with("$home/") }
+pub fn is_heard(home: str, path: str) -> bool { path == home || path.starts_with("$home/") }
 fn depth_of(ix: Index, i: u64) -> u64 { (ix.kind[i] >> DEPTH).to_u64() }
 
 /// Remembers a top folder that macOS keeps closed. Deeper ones are the user's own to close.
 fn note_refused(mut ix: Index, i: u64, refused: bool) {
     if !refused && ix.refused.len() == 0 || depth_of(ix, i) > 1 { return }
     let path = path_of(ix, i)
-    ix.refused.retain(|p| p != path)
-    if refused { ix.refused.push(path) }
+    let bytes = 24 + path.len()
+    if ix.refused.contains(path) {
+        if !refused { ix.refused.retain(|p| p != path); ix.refused_bytes -= bytes }
+    } else if refused && admits(mut ix, bytes) { ix.refused_bytes += bytes; ix.refused.push(path) }
 }
 
 /// The roots come first among the folders.
@@ -161,7 +181,8 @@ fn shut_folders(ix: Index) -> Vec<Shut> {
 }
 
 /// The root holds its whole path as its name, and no search finds it.
-fn add_root(mut ix: Index, path: str) {
+pub fn add_root(mut ix: Index, path: str) {
+    if path.len() > 65535 || !admits(mut ix, 51 + path.len()) { return }
     let bytes: [u8] = std.bytes.of_str(path)
     ix.folders.push(Folder { hash: path_hash(bytes), item: size(ix).to_u32() })
     let me = size(ix).to_u32()
@@ -174,13 +195,16 @@ fn add_root(mut ix: Index, path: str) {
     ix.kind.push(FOLDER)
 }
 
-fn add_item(mut ix: Index, folder: Folder, name: [u8], is_dir: bool) {
+pub fn add_item(mut ix: Index, folder: Folder, name: [u8], is_dir: bool) {
     let up = folder.item.to_u64()
-    ix.text.push_bytes(name)
+    let extra = name.len + 27 + if is_dir { 24 } else { 0 }
+    if name.len > 65535 || !admits(mut ix, extra) { return }
     let mask: u64 = 0
     let pairs: u64 = 0
-    if is_plain(name) { mask = mask_of(name); pairs = pairs_of(name) } else {
-        let (other, _) = plain_bytes(std.text.from_utf8_lossy(name))
+    if is_plain(name) { ix.text.push_bytes(name); mask = mask_of(name); pairs = pairs_of(name) } else {
+        let (other, _) = lx1.plain_bytes(std.text.from_utf8_lossy(name))
+        if !admits(mut ix, extra + other.len()) { return }
+        ix.text.push_bytes(name)
         mask = mask_of(other)
         pairs = pairs_of(other)
         ix.text.push_bytes(other)
@@ -219,7 +243,7 @@ fn put_path(ix: Index, i: u64, mut out: std.bytes.Bytes) {
     }
 }
 
-fn path_of(ix: Index, i: u64) -> str {
+pub fn path_of(ix: Index, i: u64) -> str {
     let out = std.bytes.Bytes.new()
     put_path(ix, i, mut out)
     out.into_str_lossy()
@@ -238,7 +262,8 @@ fn folder_at(ix: Index, path: [u8]) -> Option<u64> {
 }
 
 /// The item at `path`.
-fn item_at(ix: Index, path: [u8]) -> Option<u32> {
+pub fn item_at(ix: Index, path: [u8]) -> Option<u32> {
+    if path.len == 0 { return .None }
     let slash: u64 = 0
     for i in 0..path.len { if path[i] == 47u8 { slash = i } }
     let .Some(k) = folder_at(ix, path[0..slash]) else { return .None }
@@ -274,7 +299,7 @@ fn is_one_of(name: [u8], names: Vec<str>) -> bool {
 struct Seen { from: u64, len: u64, folder: bool }
 
 /// What one folder holds, without what stays out. `time` is when the folder itself last changed.
-struct Listing { names: std.bytes.Bytes, list: Vec<Seen>, time: i64 = 0, project: bool = false, refused: bool = false }
+struct Listing { stopped: bool = false, names: std.bytes.Bytes, list: Vec<Seen>, time: i64 = 0, project: bool = false, refused: bool = false }
 
 fn new_listing() -> Listing { Listing { names: std.bytes.Bytes.new(), list: [] } }
 
@@ -285,7 +310,8 @@ const DIRECTORY: u8 = 4u8
 
 /// Names and kinds only, which the disk keeps in the folder itself. Asking for dates as well makes it
 /// fetch every file, and that took four times as long.
-fn read_folder(mut l: Listing, mut chunk: std.bytes.Bytes, path: [u8], top: bool, skip: Vec<str>) -> bool needs { std.os.Libc } {
+fn read_folder(work: lx1.WorkCost, mut mark: u64, held: u64, mut l: Listing, mut chunk: std.bytes.Bytes, path: [u8], top: bool, skip: Vec<str>) -> bool needs { std.os.Libc, lx1.WorkHost } {
+    l.stopped = false
     l.names.clear()
     l.list.clear()
     // Read before the names: a change in between makes the folder look old, and it is read again.
@@ -297,10 +323,17 @@ fn read_folder(mut l: Listing, mut chunk: std.bytes.Bytes, path: [u8], top: bool
     while true {
         let entry = cursor.next(dir, mut chunk, CHUNK) catch { std.os.Errno { .. } => { whole = false; break } }
         let .Some(e) = entry else { break }
+        if e.name_off > chunk.len() || e.name_len > chunk.len() - e.name_off { whole = false; break }
         let name = chunk.view_range(e.name_off, e.name_off + e.name_len)
         if name.len == 0 || name[0] == 46u8 || e.dtype != PLAIN_FILE && e.dtype != DIRECTORY { continue }
         let folder = e.dtype == DIRECTORY
         if folder && (is_one_of(name, FILLED) || is_library(path, name)) || top && is_one_of(name, skip) { continue }
+        let bytes = held + l.names.len() + name.len + 24 * (l.list.len() + 1)
+        if (bytes > work.most_bytes || l.list.len() % 128 == 0) && !work.goes_on(mut mark, bytes) {
+            l.stopped = true
+            whole = false
+            break
+        }
         l.list.push(Seen { from: l.names.len(), len: name.len, folder })
         l.names.push_bytes(name)
     }
@@ -318,6 +351,7 @@ fn read_folder(mut l: Listing, mut chunk: std.bytes.Bytes, path: [u8], top: bool
 fn changed_at(path: [u8]) -> i64 needs { std.os.Libc } {
     let st = std.os.lstat_bytes(path) catch { std.os.Errno { .. } => return 0 }
     let t = std.sys.stat_mtime(st)
+    if t.sec > 9_223_372_035 || t.sec < -9_223_372_035 || t.nsec < 0 || t.nsec >= 1_000_000_000 { return 0 }
     t.sec * 1_000_000_000 + t.nsec
 }
 
@@ -325,31 +359,36 @@ fn changed_at(path: [u8]) -> i64 needs { std.os.Libc } {
 const READERS: u64 = 8
 
 /// Reads up to `count` folders that were never read. True while more wait.
-fn read_more(mut ix: Index, skip: Vec<str>, count: u64) -> bool needs { std.os.Libc, Threads, std.tasks.Tasks } {
+pub fn read_more(mut ix: Index, skip: Vec<str>, count: u64, work: lx1.WorkCost) -> bool needs { std.os.Libc, Threads, std.tasks.Tasks, lx1.WorkHost } {
+    if ix.full { return false }
     let next: Vec<u64> = []
     while next.len() < count && ix.read < ix.folders.len() {
         if !is_gone(ix, ix.folders[ix.read].item.to_u64()) { next.push(ix.read) }
         ix.read += 1
     }
     let (a, b, c, d, e, f, g, h) = all {
-        read_part(ix, next, 0, skip), read_part(ix, next, 1, skip), read_part(ix, next, 2, skip), read_part(ix, next, 3, skip),
-        read_part(ix, next, 4, skip), read_part(ix, next, 5, skip), read_part(ix, next, 6, skip), read_part(ix, next, 7, skip),
+        read_part(work, ix, next, 0, skip), read_part(work, ix, next, 1, skip), read_part(work, ix, next, 2, skip), read_part(work, ix, next, 3, skip),
+        read_part(work, ix, next, 4, skip), read_part(work, ix, next, 5, skip), read_part(work, ix, next, 6, skip), read_part(work, ix, next, 7, skip),
     }
     let parts = [a, b, c, d, e, f, g, h]
     for i in 0..next.len() {
-        let l = parts[i % READERS][i / READERS]
-        ix.folders[next[i]].time = l.time
-        let folder = ix.folders[next[i]]
+        let k = next[i]
+        let .Some(l) = parts[i % READERS].get_view(i / READERS) else { ix.skipped = true; continue }
+        ix.folders[k].time = l.time
+        let folder = ix.folders[k]
+        if l.stopped { ix.skipped = true; continue }
         // Nothing is in it yet, so there is nothing to mark but the folder.
         if l.project && may_be_project(ix, folder.item.to_u64()) { ix.kind[folder.item.to_u64()] |= PROJECT }
         note_refused(mut ix, folder.item.to_u64(), l.refused)
-        for s in l.list { add_seen(mut ix, folder, l, s) }
+        for s in l.list { add_seen(mut ix, folder, l, s); if ix.full { return false } }
     }
     ix.read < ix.folders.len()
 }
 
 /// One reader's share of the folders.
-fn read_part(ix: Index, next: Vec<u64>, reader: u64, skip: Vec<str>) -> Vec<Listing> needs { std.os.Libc, Threads } {
+fn read_part(work: lx1.WorkCost, ix: Index, next: Vec<u64>, reader: u64, skip: Vec<str>) -> Vec<Listing> needs { std.os.Libc, Threads, lx1.WorkHost } {
+    let mark = lx1.work_mark()
+    let held = CHUNK
     let _ = Threads.quality(UTILITY, 0i32)
     defer { let _ = Threads.quality(USUAL, 0i32) }
     let out: Vec<Listing> = []
@@ -360,8 +399,19 @@ fn read_part(ix: Index, next: Vec<u64>, reader: u64, skip: Vec<str>) -> Vec<List
         let item = ix.folders[next[i]].item.to_u64()
         put_path(ix, item, mut path)
         let l = new_listing()
-        let _ = read_folder(mut l, mut chunk, path.view_of(), is_home(ix, item), skip)
-        out.push(move l)
+        let base = held + path.len() + 64
+        if work.goes_on(mut mark, base) {
+            let _ = read_folder(work, mut mark, base, mut l, mut chunk, path.view_of(), is_home(ix, item), skip)
+        } else { l.stopped = true }
+        let bytes = base + l.names.len() + l.list.len() * 24
+        if l.stopped || !work.goes_on(mut mark, bytes) {
+            // Keep the slot, not a partial listing: later folders still belong to their original parents.
+            out.push(Listing { stopped: true, time: l.time, ..new_listing() })
+            held += 64
+        } else {
+            held = bytes - path.len()
+            out.push(move l)
+        }
         i += READERS
     }
     out
@@ -376,13 +426,16 @@ fn add_seen(mut ix: Index, folder: Folder, l: Listing, s: Seen) {
 
 /// Reads folder `k` again and takes over what changed. New folders wait for `read_more`. True when
 /// something came or went.
-fn refresh_folder(mut ix: Index, k: u64, mut l: Listing, mut chunk: std.bytes.Bytes, skip: Vec<str>) -> bool needs { std.os.Libc } {
+fn refresh_folder(mut ix: Index, k: u64, mut l: Listing, mut chunk: std.bytes.Bytes, skip: Vec<str>, work: lx1.WorkCost) -> bool needs { std.os.Libc, lx1.WorkHost } {
+    if k >= ix.folders.len() { return false }
+    let mark = lx1.work_mark()
     let folder = ix.folders[k]
     let up = folder.item.to_u64()
     if is_gone(ix, up) || k >= ix.read { return false }
     let path = std.bytes.Bytes.new()
     put_path(ix, up, mut path)
-    let whole = read_folder(mut l, mut chunk, path.view_of(), is_home(ix, up), skip)
+    let whole = read_folder(work, mut mark, CHUNK + path.len(), mut l, mut chunk, path.view_of(), is_home(ix, up), skip)
+    if l.stopped { ix.skipped = true; l = new_listing(); return false }
     note_refused(mut ix, up, l.refused)
     if !whole {
         if l.time != 0 { return false }
@@ -405,7 +458,8 @@ fn refresh_folder(mut ix: Index, k: u64, mut l: Listing, mut chunk: std.bytes.By
     let changed = false
     for s in l.list {
         let hash = path_hash(l.names.view_range(s.from, s.from + s.len))
-        if had.remove(hash) is .None {
+        // Even when no new name fits, finish the comparison so deleted names fall out.
+        if had.remove(hash) is .None && !ix.full {
             let before = size(ix)
             add_seen(mut ix, folder, l, s)
             if size(ix) > before { changed = true }
@@ -431,7 +485,7 @@ fn sweep(mut ix: Index, from: u64) {
 /// The same index without what is gone, and without spare room.
 fn packed(ix: Index) -> Index {
     let n = size(ix) - ix.gone
-    let out = Index { text: std.bytes.Bytes.with_capacity(ix.text.len()), at: Vec.with_capacity<u32>(n + 1), own: Vec.with_capacity<u16>(n), parent: Vec.with_capacity<u32>(n), mask: Vec.with_capacity<u64>(n), pairs: Vec.with_capacity<u64>(n), kind: Vec.with_capacity<u8>(n), folders: Vec.with_capacity<Folder>(ix.folders.len()), home: ix.home.clone(), refused: ix.refused.clone() }
+    let out = Index { text: std.bytes.Bytes.with_capacity(ix.text.len()), at: Vec.with_capacity<u32>(n + 1), own: Vec.with_capacity<u16>(n), parent: Vec.with_capacity<u32>(n), mask: Vec.with_capacity<u64>(n), pairs: Vec.with_capacity<u64>(n), kind: Vec.with_capacity<u8>(n), folders: Vec.with_capacity<Folder>(ix.folders.len()), home: ix.home.clone(), refused: ix.refused.clone(), refused_bytes: ix.refused_bytes, full: ix.full, skipped: ix.skipped }
     out.at.push(0u32)
     let place: Vec<u32> = Vec.with_capacity<u32>(size(ix))
     for i in 0..size(ix) {
@@ -487,13 +541,13 @@ fn put_empty(root: str, path: str) needs { std.sys.Fs } {
 }
 
 test "a scan leaves out what nobody looks for, and takes over changes" {
-    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
-        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-files-${std.sys.Clock.now()}"
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks, lx1.WorkHost } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}lx1-files-${std.sys.Clock.now()}"
         for d in ["", "/notes", "/Documents", "/.ssh", "/app", "/app/node_modules", "/app/build", "/build", "/Fish.app", "/Set.photoslibrary"] { std.sys.Fs.create_dir("$root$d") catch { std.sys.IoError { .. } => {} } }
         for f in ["notes/plan.txt", "Documents/tax.pdf", ".ssh/key", "app/package.json", "app/node_modules/x.js", "app/build/out.js", "build/house.txt", "Fish.app/in", "Set.photoslibrary/in.jpg"] { put_empty(root, f) }
         let ix = new_index()
         add_root(mut ix, root)
-        while read_more(mut ix, ["Library", "Documents"], 4) {}
+        while read_more(mut ix, ["Library", "Documents"], 4, lx1.new_work(8 * 1_048_576)) {}
         let names: Vec<str> = []
         for i in 1..size(ix) { names.push(std.text.from_utf8_lossy(disk_name(ix, i))) }
         names.sort()
@@ -501,24 +555,24 @@ test "a scan leaves out what nobody looks for, and takes over changes" {
         let l = new_listing()
         let chunk = std.bytes.Bytes.zeroed(CHUNK)
         let .Some(k) = folder_at(ix, std.bytes.of_str("$root/notes")) else { assert false; return }
-        assert !refresh_folder(mut ix, k, mut l, mut chunk, [])
+        assert !refresh_folder(mut ix, k, mut l, mut chunk, [], lx1.new_work(READER_LIMIT))
         put_empty(root, "notes/new.txt")
         assert is_stale(ix, k)
         std.sys.Fs.remove("$root/notes/plan.txt") catch { std.sys.IoError { .. } => {} }
-        assert refresh_folder(mut ix, k, mut l, mut chunk, [])
+        assert refresh_folder(mut ix, k, mut l, mut chunk, [], lx1.new_work(READER_LIMIT))
         assert item_at(ix, std.bytes.of_str("$root/notes/new.txt")).is_some() && item_at(ix, std.bytes.of_str("$root/notes/plan.txt")).is_none()
         std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
     }
 }
 
 test "home keeps its own rules when the folder around it is read" {
-    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
-        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-around-${std.sys.Clock.now()}"
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks, lx1.WorkHost } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}lx1-around-${std.sys.Clock.now()}"
         for d in ["", "/me", "/me/Library", "/me/Downloads", "/me/shop", "/me/shop/Library", "/you", "/you/Library"] { std.sys.Fs.create_dir("$root$d") catch { std.sys.IoError { .. } => {} } }
         for f in ["me/Library/mail.txt", "me/package.json", "me/a.txt", "me/Downloads/package.json", "me/Downloads/b.txt", "me/shop/package.json", "me/shop/c.txt", "me/shop/Library/d.txt", "you/Library/e.txt"] { put_empty(root, f) }
         let ix = Index { home: "$root/me", ..new_index() }
         add_root(mut ix, root)
-        while read_more(mut ix, ["Library"], 4) {}
+        while read_more(mut ix, ["Library"], 4, lx1.new_work(8 * 1_048_576)) {}
         assert item_at(ix, std.bytes.of_str("$root/me/Library")).is_none() && item_at(ix, std.bytes.of_str("$root/me/Library/mail.txt")).is_none()
         for (path, inside) in [("me/a.txt", false), ("me/Downloads/b.txt", false), ("me/shop", false), ("me/shop/c.txt", true), ("me/shop/Library/d.txt", true), ("you/Library/e.txt", false)] {
             let .Some(i) = item_at(ix, std.bytes.of_str("$root/$path")) else { assert false; return }
@@ -529,25 +583,25 @@ test "home keeps its own rules when the folder around it is read" {
 }
 
 test "a chosen folder that is gone keeps its place, and is read again when it is back" {
-    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks } {
-        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}muoi-roots-${std.sys.Clock.now()}"
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks, lx1.WorkHost } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}lx1-roots-${std.sys.Clock.now()}"
         for d in ["", "/a", "/b", "/b/deep"] { std.sys.Fs.create_dir("$root$d") catch { std.sys.IoError { .. } => {} } }
         for f in ["a/one.txt", "b/deep/two.txt"] { put_empty(root, f) }
         let ix = Index { home: root.clone(), ..new_index() }
         for r in ["/a", "/b", "/c"] { add_root(mut ix, "$root$r") }
-        while read_more(mut ix, ["a"], 8) {}
+        while read_more(mut ix, ["a"], 8, lx1.new_work(8 * 1_048_576)) {}
         assert roots_of(ix) == 3 && shut_folders(ix) == [Shut { path: "$root/c", gone: true }]
         assert item_at(ix, std.bytes.of_str("$root/b/deep/two.txt")).is_some()
         let l = new_listing()
         let chunk = std.bytes.Bytes.zeroed(CHUNK)
         std.sys.Fs.remove_tree("$root/b") catch { std.sys.IoError { .. } => {} }
-        assert is_stale(ix, 1) && refresh_folder(mut ix, 1, mut l, mut chunk, [])
+        assert is_stale(ix, 1) && refresh_folder(mut ix, 1, mut l, mut chunk, [], lx1.new_work(READER_LIMIT))
         assert item_at(ix, std.bytes.of_str("$root/b/deep/two.txt")).is_none() && shut_folders(ix).len() == 2
         ix = packed(ix)
         assert roots_of(ix) == 3
         std.sys.Fs.create_dir("$root/c") catch { std.sys.IoError { .. } => {} }
         put_empty(root, "c/three.txt")
-        assert is_stale(ix, 2) && refresh_folder(mut ix, 2, mut l, mut chunk, [])
+        assert is_stale(ix, 2) && refresh_folder(mut ix, 2, mut l, mut chunk, [], lx1.new_work(READER_LIMIT))
         assert item_at(ix, std.bytes.of_str("$root/c/three.txt")).is_some() && shut_folders(ix).len() == 1
         std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
     }

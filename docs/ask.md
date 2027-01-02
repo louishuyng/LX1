@@ -1,6 +1,10 @@
 # Ask
 
-Type a question in the main list and press <kbd>⌘J</kbd> or click the *Ask* tab to get an answer in Muỗi. After the answer, type a follow-up and press <kbd>↵</kbd>.
+Type a question in the main list and press <kbd>⌘J</kbd> or click the purple brain at the end of the search bar. After the answer, type a follow-up and press <kbd>↵</kbd>.
+
+By default, the Ask icon shows your current shortcut as you type. With *Icon only*, hover over the icon or hold the shortcut’s modifier keys to see it. If you [hide the icons](look-and-sound.md#google-and-ask-in-the-search-bar), the Ask row and shortcut still work.
+
+![The purple Ask icon beside Google and in the Ask row.](media/steps/release-1-6-0-tabs.webp "Click the brain or press ⌘J to ask your question.")
 
 ![An Ask example shows a question about longer shadows near sunset and an answer about the Sun’s lower angle.](media/steps/ask-answer.webp "An example Ask question and answer explain why shadows lengthen near sunset.")
 
@@ -14,7 +18,12 @@ Ask can use your ChatGPT plan or your Claude API key. Follow *Continue* to conne
 | Switch AI, when both are connected | <kbd>Tab</kbd> |
 | Send the next question, when only ChatGPT is connected | <kbd>Tab</kbd> |
 | Copy the answer | <kbd>⇧⌘C</kbd> |
+| Copy a code block | <kbd>⌃⌘C</kbd> |
 | Start a new question | <kbd>⌘N</kbd> |
 | Stop an answer in progress | <kbd>Esc</kbd> |
 
-Closing the panel forgets the conversation. Muỗi does not save the questions or answers. See [Privacy](privacy.md) for what goes to the AI provider. Change shortcuts in settings. To revise text rather than ask a question, see [Improve text](improve.md).
+Closing the panel forgets the conversation. LX1 does not save the questions or answers. See [Privacy](privacy.md) for what goes to the AI provider. Change shortcuts in settings. To revise text rather than ask a question, see [Improve text](improve.md).
+
+Ask shows the language above a fenced code block and colours its keywords, values and comments. Code without a recognised language stays plain.
+
+Click *Copy* on a finished block to copy it without the Markdown fences. With several blocks, <kbd>⌃⌘C</kbd> lets you choose one.

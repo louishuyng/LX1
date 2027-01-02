@@ -68,7 +68,7 @@ private func metadata(_ app: String) throws -> [String: Any] {
     }
 }
 
-// Stops only for Muỗi itself, a part of macOS or a path that is not an app the panel lists.
+// Stops only for LX1 itself, a part of macOS or a path that is not an app the panel lists.
 // An app that is not `sound` may go to the Trash, but its identifier cannot name related files.
 private func validate(_ app: String) throws -> (id: String, sound: Bool) {
     let name = (app as NSString).lastPathComponent
@@ -79,7 +79,7 @@ private func validate(_ app: String) throws -> (id: String, sound: Bool) {
             !parts.dropLast().contains { $0.lowercased().hasSuffix(".app") }
     }
     guard getuid() != 0, getuid() == geteuid(), listed, name.hasSuffix(".app"),
-          !["muoi.app", "muỗi.app"].contains(name.lowercased()),
+          name.lowercased() != "lx1.app",
           !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
     else { throw Stop.denied }
     var entry = stat()
@@ -90,7 +90,7 @@ private func validate(_ app: String) throws -> (id: String, sound: Bool) {
     guard let info = try? metadata(app) else { return ("", false) }
     let id = info["CFBundleIdentifier"] as? String ?? ""
     let executable = info["CFBundleExecutable"] as? String ?? ""
-    guard !(id.lowercased() + ".").hasPrefix("dev.louishuyng.muoi."), executable.lowercased() != "muoi"
+    guard !(id.lowercased() + ".").hasPrefix("sh.lx1.app."), executable.lowercased() != "lx1"
     else { throw Stop.denied }
     let runs = try? inspect(app + "/Contents/MacOS/" + executable) { _, s in
         s.st_mode & S_IFMT == S_IFREG && s.st_mode & 0o100 != 0 && s.st_size > 0
@@ -460,7 +460,7 @@ private func wipe(_ folder: Int32, _ name: [CChar], _ expected: stat, _ index: I
 func remove(_ item: Item, _ index: Int, wiping: Bool, before: (String) throws -> Void) throws -> String? {
     let parent = (item.path as NSString).deletingLastPathComponent
     let name = (item.path as NSString).lastPathComponent
-    let folder = "Muoi Recovery " + UUID().uuidString
+    let folder = "LX1 Recovery " + UUID().uuidString
     let stage = parent + "/" + folder
     let path = stage + "/" + name
     let flags = UInt32(RENAME_EXCL | RENAME_NOFOLLOW_ANY)
@@ -612,7 +612,7 @@ private func run(_ args: [String]) throws -> String {
 }
 
 @main
-struct MuoiUninstall {
+struct LX1Uninstall {
     static func main() {
         do {
             let args = Array(CommandLine.arguments.dropFirst())

@@ -1,0 +1,313 @@
+/// The map of Storage at every step: always full, the largest first, with no word cut.
+namespace lx1
+
+const TOLD_BEAT: u64 = 400_000_000
+
+/// What is wrong with the map as it is drawn now, or nothing. Every point of it lies under a tile or in the gap next to one.
+fn map_fault(s: State) -> str {
+    let (w, h) = map_area(s)
+    let frame = disk_frame(s)
+    if frame.len() == 0 { return "no tile" }
+    for f in frame { if f.at.x < lx1.storage.TILE_GAP - 0.1 || f.at.y < lx1.storage.TILE_GAP - 0.1 || f.at.x + f.at.w > w + lx1.storage.TILE_GAP + 0.6 || f.at.y + f.at.h > h + lx1.storage.TILE_GAP + 0.6 { return "${spot_title(s, f.tile.item.spot)} is outside at ${f.at.x} ${f.at.y} ${f.at.w} ${f.at.h}" } }
+    for a in 0..41u64 {
+        for b in 0..17u64 {
+            let (x, y) = (lx1.storage.TILE_GAP + (w - lx1.storage.TILE_GAP) * (a.to_f32() + 0.5) / 41.0, lx1.storage.TILE_GAP + (h - lx1.storage.TILE_GAP) * (b.to_f32() + 0.5) / 17.0)
+            if !frame.any(|f| x >= f.at.x - lx1.storage.TILE_GAP - 0.1 && x <= f.at.x + f.at.w + 0.1 && y >= f.at.y - lx1.storage.TILE_GAP - 0.1 && y <= f.at.y + f.at.h + 0.1) { return "nothing at $x $y of $w $h" }
+        }
+    }
+    ""
+}
+
+/// The same for every moment of the motion that began.
+fn motion_fault(mut s: State) -> str {
+    let end = s.disk.motion.lasts
+    let ms: f32 = 0.0
+    while ms < end {
+        s.disk.motion.ms = ms
+        let fault = map_fault(s)
+        if fault != "" { return "$fault after $ms ms" }
+        ms += 16.0
+    }
+    s.disk.motion = lx1.storage.DiskMotion {}
+    map_fault(s)
+}
+
+/// No tile lies over another, and together they are as large as the map.
+fn overlaps(s: State) -> bool {
+    let all = map_tiles(s)
+    let area: f32 = 0.0
+    for i in 0..all.len() {
+        let a = all[i].at
+        area += a.w * a.h
+        for k in 0..i { let b = all[k].at; if !(a.x + a.w <= b.x + 0.001 || b.x + b.w <= a.x + 0.001 || a.y + a.h <= b.y + 0.001 || b.y + b.h <= a.y + 0.001) { return true } }
+    }
+    area < 0.999 || area > 1.001
+}
+
+fn tile_names(s: State) -> str { let out: Vec<str> = []; for x in s.disk.tiles { out.push(spot_title(s, x.spot)) }; std.text.join(out, ", ") }
+
+fn sum_of(s: State) -> u64 { let n: u64 = 0; for t in map_tiles(s) { n += t.part }; n }
+
+/// Each window size with each text size.
+fn each_size(mut s: State, k: u64) -> bool {
+    let windows = [PanelSize { w: 480, h: 440 }, PanelSize { w: 600, h: 480 }, PanelSize { w: 860, h: 680 }, PanelSize { w: 1200, h: 800 }]
+    if k >= windows.len() * 3 { return false }
+    s.taste.window = CUSTOM_WINDOW
+    s.taste.custom = windows[k / 3]
+    let texts: Vec<u64> = [13, 15, 19]
+    s.taste.size = texts[k % 3]
+    s.worn = worn_look(s.taste)
+    true
+}
+
+/// What a scan has found after so many moments: every folder grows at a speed of its own, and some begin late.
+fn told_so_far(mut s: State, turn: u64) {
+    let trees: Vec<(u64, lx1.storage.DiskTree)> = []
+    for r in 0..told_roots().len() {
+        if s.disk.done[r] || turn < r % 5 { continue }
+        let whole = told_disk(r)
+        for i in 0..lx1.storage.nodes(whole) { whole.bytes[i] = whole.bytes[i] * std.num.min<u64>(20, (turn - r % 5) * (1 + r * 7 % 4)) / 20 }
+        trees.push((r, move whole))
+    }
+    let _ = take_disk(mut s, .Reading { serial: s.disk.serial, trees: move trees, near: "/Users/you/Code" }, 7)
+}
+
+test "the first map is the folders of home and what is beside them, the largest first" {
+    let s = told()
+    assert tile_names(s) == "Code, Library, Applications, Movies, System files, Pictures, Downloads, Documents, /Library, Music, 3 small items, not read"
+    let names: Vec<str> = []
+    for k in 0..5u64 { let .Node(r, i) = s.disk.tiles[k].spot else { assert false; return }; names.push(spot_path(s, r, i)) }
+    assert names == ["~/Code", "~/Library", "/Applications", "~/Movies", "/System"]
+    // Together they are what is full, and the last one is what LX1 could not read.
+    let sum: u64 = 0
+    for x in s.disk.tiles { sum += x.bytes }
+    assert sum == disk_used(s) && sum_of(s) == 100 && !overlaps(s)
+    // The lock is for what macOS keeps closed, and only for that.
+    for x in s.disk.tiles { assert (spot_icon(s, x.spot) == Icon.LockScreen) == (x.spot == lx1.storage.DiskSpot.Closed) }
+    open_told(mut s, ["Library"])
+    assert tile_names(s) == "Developer, Caches, Application Support, Logs" && sum_of(s) == 100
+    press_disk(mut s, .Escape)
+    open_told(mut s, ["3 small items"])
+    assert tile_names(s) == ".cargo, .npm, .config"
+}
+
+test "a folder opens down to its files, and Finder shows each" {
+    let s = told()
+    for (path, name) in [(["Code"], "/Users/you/Code"), (["shop-app"], "/Users/you/Code/shop-app"), (["node_modules"], "/Users/you/Code/shop-app/node_modules")] {
+        assert choose_told(mut s, path[0])
+        on_disk(mut s, .Finder)
+        assert s.job is .Reveal(p) && p == name
+        press_disk(mut s, .Open)
+        assert map_fault(s) == "" && sum_of(s) == 100
+    }
+    press_disk(mut s, .Open)
+    assert s.disk.back.len() == 3 && s.note == "a file. ⌘↵ shows it in Finder"
+}
+
+test "a tick shows on the folder, on the ones around it, and in its group" {
+    let s = told()
+    untick_all(mut s)
+    for x in s.disk.tiles { assert x.ticked == 0 }
+    open_told(mut s, ["Library", "Caches"])
+    assert choose_told(mut s, "Band Player")
+    press_disk(mut s, .Query(" "))
+    let lines: Vec<str> = []
+    for _ in 0..3 {
+        for x in s.disk.tiles { if x.ticked > 0 { lines.push("${spot_title(s, x.spot)} ${x.ticked / 1_000_000}") } }
+        if !at_disk(s) { press_disk(mut s, .Escape) }
+    }
+    assert lines == ["Band Player 4100", "Caches 4100", "Library 4100"] && group_state(s, "caches") == lx1.storage.Ticked.Part
+    // What a tick is about has not grown: the folder ticks what may go in it, and what is locked stays.
+    assert at_disk(s) && choose_told(mut s, "Library")
+    press_disk(mut s, .Query(" "))
+    assert group_state(s, "caches") == lx1.storage.Ticked.Yes && !disk_picks(s).any(|p| std.text.contains(p.path, "Application Support")) && !disk_picks(s).any(|p| !p.path.starts_with("/Users/you/Library/"))
+}
+
+test "the map is full with one tile and with five hundred, at every window and text size" {
+    let s = told()
+    open_told(mut s, ["Code"])
+    let k: u64 = 0
+    while each_size(mut s, k) {
+        for n in [1u64, 2, 3, 12, 28, 29, 500] {
+            for even in [true, false] {
+                s.disk.tiles = []
+                for i in 0..n { s.disk.tiles.push(lx1.storage.DiskItem { spot: .Node(5u32, 1u32), id: 100 + i, bytes: if even { 9_000_000 } else { 90_000_000_000 / ((i + 1) * (i + 1)) } }) }
+                assert map_fault(s) == "" && !overlaps(s) && sum_of(s) == 100
+                assert map_tiles(s).len() == std.num.min<u64>(n, lx1.storage.DISK_TILES)
+            }
+        }
+        k += 1
+    }
+    assert k == 12
+}
+
+test "while the disk is read the map is always full, and each folder keeps its colour, its keys and its place" {
+    for k in 0..12u64 {
+        let s = test_state([])
+        assert each_size(mut s, k)
+        begin_told(mut s)
+        // Before anything is counted, too.
+        assert s.disk.tiles.len() == 1 && map_fault(s) == ""
+        let inks = Map.new<u64, u64>()
+        let (now, moved, many, most): (u64, u64, u64, u64) = (1_000_000_000, 0, 0, 0)
+        for turn in 0..34u64 {
+            told_so_far(mut s, turn)
+            if turn == 12 { read_told(mut s, 11, 12); read_told(mut s, 3, 4) }
+            if turn == 8 { assert choose_told(mut s, "Movies") }
+            // The numbers and the tiles change together, and not in between.
+            let before = frame_words(s)
+            assert !beat_disk(mut s, s.disk.beat + TOLD_BEAT - 1) || s.disk.beat == 0
+            assert turn == 0 || frame_words(s) == before
+            now += TOLD_BEAT
+            assert beat_disk(mut s, now) || turn == 0
+            let list = s.disk.tiles
+            for x in list { let ink = spot_ink(s, x.spot) ?? 99; assert (inks.lookup(x.id) ?? ink) == ink; inks.insert(x.id, ink) }
+            assert sum_of(s) == 100 || disk_counted(s) == 0
+            assert !list.any(|x| x.spot == lx1.storage.DiskSpot.Closed) && !overlaps(s)
+            let far: u64 = 0
+            for (_, goes, _) in slid_tiles(s, map_tiles(s)) { if goes { far += 1 } }
+            if far > 0 { moved += 1 }
+            if far > 4 { many += 1 }
+            most = std.num.max<u64>(most, far)
+            let fault = motion_fault(mut s)
+            assert fault == ""
+            if turn >= 8 { assert disk_chosen(s) is .Some(x) && spot_title(s, x.spot) == "Movies" }
+        }
+        // In most moments none changes its place. When one does it is two of them, and a new division is rare.
+        assert moved <= 10 && many <= 3 && most <= 7
+        // The largest leads, and one step at a time the rest is in order as well.
+        for i in 1..s.disk.tiles.len() - 1 { assert s.disk.tiles[i].bytes.to_f32() <= s.disk.tiles[i - 1].bytes.to_f32() * 1.1 }
+        read_told(mut s, 0, told_roots().len())
+        assert take_disk(mut s, .Over { serial: s.disk.serial, stopped: false }, 9)
+        assert s.disk.motion.kind == lx1.storage.DiskMove.Slide && s.disk.tiles[s.disk.tiles.len() - 1].spot == lx1.storage.DiskSpot.Closed && motion_fault(mut s) == ""
+        assert disk_chosen(s) is .Some(x) && spot_title(s, x.spot) == "Movies"
+        let end = map_tiles(s)
+        let last = end[end.len() - 1].at
+        assert last.x + last.w > 0.999 && last.h > 0.999 && last.y < 0.001
+    }
+}
+
+test "a scan that is stopped, and a map that is opened, closed, searched or filtered, is full at every step" {
+    let k: u64 = 0
+    let s = told()
+    while each_size(mut s, k) {
+        for name in ["Code", "shop-app", "node_modules"] { open_told(mut s, [name.clone()]); assert motion_fault(mut s) == "" }
+        for _ in 0..3 { press_disk(mut s, .Escape); assert s.disk.motion.kind == lx1.storage.DiskMove.Back && motion_fault(mut s) == "" }
+        for q in ["m", "mo", "mov", "take", ""] { press_disk(mut s, .Query(q.clone())); assert motion_fault(mut s) == "" && map_fault(s) == "" }
+        on_disk(mut s, .Filter)
+        assert map_fault(s) == ""
+        flip_box(mut s, s.disk.boxes.find_index(|b| b.name == "over 5 GB") ?? 99)
+        assert s.disk.motion.kind == lx1.storage.DiskMove.Slide && motion_fault(mut s) == ""
+        // The window changes its size in the middle of a motion.
+        let size = s.taste.custom
+        flip_box(mut s, s.disk.boxes.find_index(|b| b.name == "over 5 GB") ?? 99)
+        s.disk.motion.ms = 120.0
+        s.taste.custom = PanelSize { w: size.w + 90, h: size.h + 60 }
+        assert map_fault(s) == ""
+        s.taste.custom = size
+        s.disk.motion = lx1.storage.DiskMotion {}
+        on_disk(mut s, .Filter)
+        k += 1
+    }
+    let half = test_state([])
+    begin_told(mut half)
+    for turn in 2..5u64 { told_so_far(mut half, turn); let _ = beat_disk(mut half, turn * 1_000_000_000) }
+    assert take_disk(mut half, .Over { serial: half.disk.serial, stopped: true }, 9) && motion_fault(mut half) == ""
+    assert half.disk.tiles[half.disk.tiles.len() - 1].spot == lx1.storage.DiskSpot.Closed && sum_of(half) == 100
+    // With Reduce Motion nothing slides, and the map is as full.
+    let calm = test_state([])
+    calm.reduced = true
+    begin_told(mut calm)
+    for turn in 2..9u64 { told_so_far(mut calm, turn); assert beat_disk(mut calm, turn * 1_000_000_000) && calm.disk.motion.kind == lx1.storage.DiskMove.Still && map_fault(calm) == "" }
+}
+
+test "after a clean-up the map is full again, and draws nothing more" {
+    let s = told()
+    on_disk(mut s, .Review)
+    looked_told(mut s)
+    on_disk(mut s, .Move)
+    let serial = s.disk.run.serial
+    for at in 0..s.disk.picks.len() { take_reply(mut s, .Cleared { serial, at, status: "ok", app: "" }, 30); assert map_fault(s) == "" && sum_of(s) == 100 }
+    take_reply(mut s, .Over { serial, total: 494 * lx1.storage.DISK_GB, free: 250 * lx1.storage.DISK_GB, lost: false }, 40)
+    let _ = escape_disk(mut s)
+    s.disk.motion = lx1.storage.DiskMotion {}
+    assert at_disk(s) && map_fault(s) == "" && !run_disk_motion(mut s, 50) && !beat_disk(mut s, 9_000_000_000)
+}
+
+fn draw_told_map(s: State, mut v: ui.View<Msg>) {
+    let lk = look(s, mut v)
+    v.col("root", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_map(s, lk, mut v) }
+}
+
+/// Draws the map and looks at the words of each tile. Returns what stands over an edge, and how many tiles have a name.
+fn drawn_words(s: State) -> (str, u64) needs { ui.WindowHost } {
+    let sh = ui.Window.open(win_w(s), win_h(s), "", .Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+    w.prefer(.Full)
+    let _ = w.step_host_with(s, mut sh, draw_told_map)
+    let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
+    let named: u64 = 0
+    let frame = disk_frame(s)
+    for k in 0..frame.len() {
+        let t = ui.key("root").child("map").child("tile$k").child("t")
+        let .Some(b) = w.rect_of(t) else { return ("tile $k is not drawn", 0) }
+        let words = t.child("words")
+        if w.rect_of(words.child("top").child("name")) is .Some(r) { named += 1; if r.h > lx1.storage.TILE_NAME * zoom(s) * 1.8 { return ("${spot_title(s, frame[k].tile.item.spot)} is on two lines", named) } }
+        for one in [words.child("top").child("name"), words.child("top").child("part"), words.child("top").child("pic"), words.child("top").child("tick"), words.child("low").child("part"), words.child("low").child("size")] {
+            if w.rect_of(one) is .Some(r) { if r.x < b.x || r.y < b.y - 0.5 || r.x + r.w > b.x + b.w + 0.5 || r.y + r.h > b.y + b.h + 0.5 { return ("${spot_title(s, frame[k].tile.item.spot)}: ${r.x} ${r.y} ${r.w} ${r.h} in ${b.x} ${b.y} ${b.w} ${b.h}", named) } }
+        }
+        if w.rect_of(words.child("top")) is .Some(top) && w.rect_of(words.child("low")) is .Some(low) { if top.y + top.h > low.y + 1.0 { return ("${spot_title(s, frame[k].tile.item.spot)}: its two lines meet", named) } }
+    }
+    ("", named)
+}
+
+test "no word on a tile is cut or stands over its edge, at every window and text size" {
+    provide { ui.WindowHost } {
+        let k: u64 = 0
+        let s = told()
+        while each_size(mut s, k) {
+            let (fault, named) = drawn_words(s)
+            assert fault == ""
+            // Most names have room in all but the smallest window.
+            assert named >= (if k >= 6 { 5u64 } else if k >= 3 { 1u64 } else { 0u64 })
+            open_told(mut s, ["Code", "shop-app"])
+            s.disk.motion = lx1.storage.DiskMotion {}
+            assert drawn_words(s).0 == ""
+            press_disk(mut s, .Query("i"))
+            for ms in [0.0f32, 90.0, 200.0, 330.0] { s.disk.motion.ms = ms; assert drawn_words(s).0 == "" }
+            press_disk(mut s, .Escape)
+            for _ in 0..2 { press_disk(mut s, .Escape) }
+            s.disk.motion = lx1.storage.DiskMotion {}
+            assert at_disk(s)
+            k += 1
+        }
+    }
+}
+
+test "Storage colours follow the kind inside a folder, not its parent" {
+    let s = told()
+    let p = paint(s)
+    let seeds = icon_ink(light_ground(p.bg))
+    let groups: [u32; 9] = [seeds.info, seeds.secondary, seeds.success, seeds.warning, seeds.danger, seeds.info, seeds.info, seeds.secondary, seeds.secondary]
+    for g in 0..lx1.storage.DISK_GROUPS.len() { assert lx1.storage.map_ink(spot_ink(s, .Group(g)), p) == groups[g] }
+    assert spot_icon(s, .Group(1)) == Icon.Files
+    assert lx1.storage.map_ink(spot_ink(s, .Node(1u32, 0u32)), p) == seeds.info
+    assert lx1.storage.map_ink(spot_ink(s, .Node(1u32, 4u32)), p) == seeds.success
+    assert lx1.storage.map_ink(spot_ink(s, .Node(3u32, 1u32)), p) == seeds.info
+    assert lx1.storage.map_ink(spot_ink(s, .Node(4u32, 1u32)), p) == seeds.danger
+    assert lx1.storage.map_ink(spot_ink(s, .Node(5u32, 0u32)), p) == seeds.secondary
+    assert lx1.storage.map_ink(spot_ink(s, .Node(6u32, 0u32)), p) == p.ink
+}
+
+test "Storage leaves the tile unselected when the row owns the keys" {
+    let s = told()
+    s.disk.list = false
+    assert disk_tile_selected(s, s.disk.sel)
+    on_disk(mut s, .Switch)
+    assert disk_row(s) == .Some(0) && !disk_tile_selected(s, 0)
+    on_disk(mut s, .Switch)
+    assert disk_tile_selected(s, 0)
+    open_told(mut s, ["Code"])
+    assert disk_row(s) == .Some(s.disk.sel) && !disk_tile_selected(s, s.disk.sel)
+}

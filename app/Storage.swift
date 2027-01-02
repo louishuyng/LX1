@@ -160,7 +160,7 @@ extension Item {
 
         let last = (path as NSString).lastPathComponent
         // The holding folder has the name of the thing in it, so what was asked about is what counts.
-        let folder = parentPath.range(of: "/Muoi Recovery ", options: .backwards).map { String(parentPath[..<$0.lowerBound]) } ?? parentPath
+        let folder = parentPath.range(of: "/LX1 Recovery ", options: .backwards).map { String(parentPath[..<$0.lowerBound]) } ?? parentPath
         let around = folder.split(separator: "/").map(String.init)
         try inspect(path) { _, s in
             let kind = s.st_mode & S_IFMT

@@ -1,6 +1,6 @@
 """Every permission that Info.plist explains has the entitlement that the hardened runtime wants for it, and no more.
 
-Without it a signed Muỗi is refused in silence, while an unsigned build still asks. With the path of an app, this
+Without it a signed LX1 is refused in silence, while an unsigned build still asks. With the path of an app, this
 also reads what it was signed with. https://developer.apple.com/documentation/xcode/configuring-the-hardened-runtime
 """
 from pathlib import Path

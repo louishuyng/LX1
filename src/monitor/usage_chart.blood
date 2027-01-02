@@ -1,0 +1,142 @@
+/// CPU of one app over the last readings, in the colour of its level. A new reading moves it once, for less than a third of a second.
+namespace lx1.monitor
+
+/// A reading goes in this long: the line glides, then its dot swells.
+pub const CHART_MS: f32 = 300.0
+const GLIDE_MS: f32 = 200.0
+const SWELL_MS: f32 = 120.0
+/// From an edge of the plate to the first and the last reading, and from its end to the lowest one.
+const CHART_IN: f32 = 12.0
+/// With fewer readings than this, each has a dot of its own.
+const EARLY: u64 = 9
+
+/// Without the value that has left the chart.
+fn shown_trail(trail: Vec<f32>) -> Vec<f32> { if trail.len() > TRAIL { trail[trail.len() - TRAIL..trail.len()].to_vec() } else { trail.clone() } }
+
+fn trail_peak(trail: Vec<f32>) -> f32 { let top: f32 = 0.0; for x in trail { top = std.num.max<f32>(top, x) }; top }
+
+/// 0: under half of the limit, 1: from half of it, 2: from the limit.
+fn cpu_band(cpu: f32, hot: f32) -> u64 { if cpu >= hot { 2 } else if cpu >= hot * 0.5 { 1 } else { 0 } }
+
+/// The line in pieces of one colour each, cut where it crosses a limit, `ms` after the last reading came.
+struct UsageLine { points: Vec<(f32, f32)>, pieces: Vec<(f32, f32, f32, f32, u64)>, top: f32, grey: u64 }
+
+fn usage_line(trail: Vec<f32>, w: f32, h: f32, hot: f32, ms: f32, still: bool) -> UsageLine {
+    let now = shown_trail(trail)
+    let n = now.len()
+    let out = UsageLine { points: [], pieces: [], top: 5.0, grey: TRAIL - n }
+    if n == 0 { return out }
+    let t = if still { 1.0f32 } else { lx1.out_cubic(ms / GLIDE_MS) }
+    let gone = trail.len() > TRAIL
+    let before = trail_peak(trail[0..trail.len() - 1].to_vec())
+    out.top = lx1.between(std.num.max<f32>(5.0, before), std.num.max<f32>(5.0, trail_peak(now)), t)
+    let step = (w - 2.0 * CHART_IN) / (TRAIL - 1).to_f32()
+    let values: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let x = CHART_IN + (TRAIL - n + i).to_f32() * step
+        values.push(if i + 1 == n { (x, if n > 1 { lx1.between(now[i - 1], now[i], t) } else { now[i] }) } else { (x + (1.0 - t) * step, now[i]) })
+    }
+    // The value that left still holds the line at the edge.
+    if gone && t < 1.0 {
+        let a = CHART_IN - t * step
+        let (x, y) = values[0]
+        let held: Vec<(f32, f32)> = [(CHART_IN, lx1.between(trail[0], y, ui.clamp01((CHART_IN - a) / (x - a))))]
+        for at in values { held.push(at) }
+        values = held
+    }
+    if t < 1.0 && n > 1 && !gone { out.grey += 1 }
+    for i in 0..values.len() {
+        let (x, v) = values[i]
+        out.points.push((x, v))
+        if i == 0 { continue }
+        let (ax, av) = values[i - 1]
+        let cuts: Vec<f32> = []
+        for limit in [hot * 0.5, hot] { if (av - limit) * (v - limit) < 0.0 { cuts.push((limit - av) / (v - av)) } }
+        if cuts.len() == 2 && cuts[0] > cuts[1] { cuts = [cuts[1], cuts[0]] }
+        cuts.push(1.0)
+        let from: f32 = 0.0
+        for to in cuts {
+            out.pieces.push((lx1.between(ax, x, from), lx1.between(av, v, from), lx1.between(ax, x, to), lx1.between(av, v, to), cpu_band(lx1.between(av, v, (from + to) / 2.0), hot)))
+            from = to
+        }
+    }
+    out
+}
+
+/// Its height is with the edges of its plate. The fill of each colour has a canvas of its own, as one holds 128 triangles.
+fn draw_usage_chart(s: Monitor, trail: Vec<f32>, hot: f32, frame: lx1.ListFrame, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let (w, h) = (frame.detail_w - 2.0 * lx1.ROW_LEFT, frame.chart)
+    let plate = lx1.chart_plate(lk.p)
+    let inks: [u32; 3] = [lk.p.roles.success, lk.p.roles.warning, lk.p.roles.danger]
+    for i in 0..3u64 { inks[i] = lx1.readable_ink(inks[i], plate, plate, lk.p.ink, 3.0) }
+    let line = usage_line(trail, w, h, hot, s.pace, frame.still)
+    let waits = s.readings < 2
+    let step = (w - 2.0 * CHART_IN) / (TRAIL - 1).to_f32()
+    let low = h - CHART_IN
+    let k = (h - CHART_IN - 14.0) / line.top
+    let size = ui.Size { w, h }
+    v.row("graph", ui.Box { w: .Fill, h: .Fixed(h), pad: ui.Insets.xy(lx1.ROW_LEFT, 0.0) }) { mut v => v.stack("plate", ui.Box { style: v.style(ui.Style { bg: .Some(lx1.c(plate)), radius: 12.0 }), w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        for band in 0..3u64 {
+            if !line.pieces.any(|x| x.4 == band) { continue }
+            v.canvas_static("fill$band", size) { mut cx =>
+                let ink = lx1.c(lx1.blend(plate, inks[band], 0.14))
+                for (ax, av, x, y, b) in line.pieces {
+                    if b != band { continue }
+                    let (tl, tr) = (ui.canvas.Pt.new(ax, low - av * k), ui.canvas.Pt.new(x, low - y * k))
+                    let (bl, br) = (ui.canvas.Pt.new(ax, h - 10.0), ui.canvas.Pt.new(x, h - 10.0))
+                    cx.tri_solid(tl, tr, bl, ink, ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA)
+                    cx.tri_solid(tr, br, bl, ink, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+                }
+            }
+        }
+        v.canvas_static("line", size) { mut cx =>
+            let lines: Vec<lx1.SignLine> = []
+            for i in 0..line.grey {
+                let x = CHART_IN + i.to_f32() * step
+                if waits && x >= w - 33.0 { break }
+                lines.push(lx1.SignLine { x, y: low, to_x: x + 0.01, to_y: low, wide: 3.0, ink: lx1.blend(plate, lk.p.ink, 0.45) })
+            }
+            for (ax, av, x, y, b) in line.pieces { lines.push(lx1.SignLine { x: ax, y: low - av * k, to_x: x, to_y: low - y * k, wide: 2.0, ink: inks[b] }) }
+            let n = line.points.len()
+            for i in 0..n {
+                let (x, y) = line.points[i]
+                let ink = inks[cpu_band(y, hot)]
+                if i + 1 < n { if n < EARLY { lines.push(lx1.SignLine { x, y: low - y * k, to_x: x + 0.01, to_y: low - y * k, wide: 5.0, ink }) }; continue }
+                let part = ui.clamp01((s.pace - SWELL_MS) / (CHART_MS - SWELL_MS))
+                let r = 4.0 + if frame.still { 0.0 } else { 2.5 * std.f32.sin(3.1415927 * part) }
+                lines.push(lx1.SignLine { x, y: low - y * k, to_x: x + 0.01, to_y: low - y * k, wide: 2.0 * r + 4.0, ink: plate })
+                lines.push(lx1.SignLine { x, y: low - y * k, to_x: x + 0.01, to_y: low - y * k, wide: 2.0 * r, ink, alpha: if frame.still { lx1.between(0.35, 1.0, ui.clamp01(s.pace / CHART_MS)) } else { 1.0 } })
+            }
+            lx1.sign_strokes(mut cx, lines, 1.0)
+        }
+        if waits && frame.seat == .Some(lx1.WaitSeat.Chart) && frame.sign is .Some(sign) { lx1.placed("wait", w - 18.0 - lx1.WAIT_SIDE / 2.0, h - 20.0 - lx1.WAIT_SIDE / 2.0, mut v) { mut v => lx1.draw_wait_sign(lx1.WAIT_SIDE, sign, lk, mut v) } }
+    } }
+}
+
+/// The chart goes to the reading that came at clock time `now`.
+pub fn glide(mut s: Monitor, now: u64) { s.came = now; s.pace = 0.0 }
+
+/// Moves the chart on at clock time `now`, if it is `seen`. Returns the milliseconds until it wants another turn.
+pub fn move_chart(mut s: Monitor, now: u64, seen: bool) -> (bool, u64) {
+    let ms = (now - std.num.min<u64>(now, s.came)).to_f32() / lx1.MS.to_f32()
+    if ms >= CHART_MS || !seen { s.came = 0; s.pace = CHART_MS; return (true, ui.app.DEFAULT_IDLE_WAIT_MS) }
+    s.pace = ms
+    (true, 16)
+}
+
+test "the line of a chart changes colour where it crosses a limit, and ends in the last reading" {
+    for n in 1..60u64 {
+        let trail: Vec<f32> = []
+        for i in 0..n { trail.push((i * 37 % 90).to_f32()) }
+        while trail.len() > TRAIL + 1 { let _ = trail.remove(0) catch { std.NotFound { .. } => 0.0 } }
+        for ms in [0.0f32, 60.0, 199.0, 300.0] {
+            let l = usage_line(trail, 300.0, 120.0, 40.0, ms, false)
+            let (x, _) = l.points[l.points.len() - 1]
+            assert (x - 288.0).abs() < 0.01 && l.points.all(|p| p.0 >= CHART_IN - 0.01 && p.0 <= 288.01 && p.1 <= l.top + 0.01)
+            for (_, a, _, b, band) in l.pieces { assert cpu_band((a + b) / 2.0, 40.0) == band && (band == 2 || a <= 40.01 && b <= 40.01) && (band == 0 || a >= 19.99 && b >= 19.99) }
+            for band in 0..3u64 { assert 2 * l.pieces.count(|p| p.4 == band) <= 128 }
+            if ms == 300.0 { assert l.points.len() == std.num.min<u64>(n, TRAIL) && l.points[l.points.len() - 1].1 == trail[trail.len() - 1] }
+        }
+    }
+}

@@ -1,0 +1,105 @@
+/// Title runs decorate the original bytes. Search, clipping and speech all use offsets into the same title.
+namespace lx1.extensions
+
+pub const TITLE_RUNS_TYPE: str = "titleRuns needs a nonempty array of objects with text, optional tone as text and optional bold as a boolean"
+
+struct ExtTitleRun { end: u64, tone: str, bold: bool }
+
+pub fn title_runs_problem(title: str, runs: std.json.Value) -> Option<str> {
+    let spans: Vec<ExtTitleRun> = []
+    read_title_runs(title, runs, mut spans)
+}
+
+fn read_title_runs(title: str, runs: std.json.Value, mut spans: Vec<ExtTitleRun>) -> Option<str> {
+    if runs is .Null { return .None }
+    if runs.len() == 0 { return .Some(TITLE_RUNS_TYPE) }
+    if runs.len() > 32 { return .Some("titleRuns allows at most 32 runs") }
+    let at: u64 = 0
+    let problem: Option<str> = .None
+    for i in 0..runs.len() {
+        let run = runs.at(i) catch { std.NotFound => return .Some(TITLE_RUNS_TYPE) }
+        let .Object { keys, values } = run else { return .Some(TITLE_RUNS_TYPE) }
+        let text = ""
+        let tone = ""
+        let bold = false
+        for k in 0..keys.len() {
+            if keys[k] == "text" {
+                let .Some(word) = values[k].as_str() else { return .Some(TITLE_RUNS_TYPE) }
+                text = word
+            } else if keys[k] == "tone" {
+                let .Some(role) = values[k].as_str() else { return .Some(TITLE_RUNS_TYPE) }
+                if !ext_role(role) { problem = .Some("titleRuns[$i].tone needs a colour role") }
+                tone = role
+            } else if keys[k] == "bold" {
+                let .Some(weight) = values[k].as_bool() else { return .Some(TITLE_RUNS_TYPE) }
+                bold = weight
+            }
+        }
+        let end = at + text.len()
+        if problem.is_none() && (text.len() == 0 || end > title.len() || ui.doc.boundary(title, end, .Before) != end || title[at..end] != text) {
+            problem = .Some("titleRuns[$i].text must match whole letters of the title")
+        }
+        spans.push(ExtTitleRun { end, tone, bold })
+        at = end
+    }
+    if problem.is_none() && at != title.len() { return .Some("titleRuns must cover the whole title") }
+    problem
+}
+
+pub fn spoken_title(item: ExtItem) -> str {
+    let spans: Vec<ExtTitleRun> = []
+    let out = item.title.clone()
+    if read_title_runs(item.title, item.titleRuns, mut spans).is_some() { return out }
+    let at: u64 = 0
+    for run in spans {
+        if run.bold || run.tone.len() > 0 && run.tone != "text" {
+            out.push(if out.len() == item.title.len() { ", emphasis: " } else { ", " })
+            let word = item.title[at..run.end]
+            out.push(if word == "_" { "underscore" } else if word == "-" { "hyphen" } else { word })
+        }
+        at = run.end
+    }
+    out
+}
+
+pub fn draw_title_runs(item: ExtItem, shown: str, hits: Vec<u64>, lk: lx1.Look, mut v: ui.View<lx1.Msg>) -> bool {
+    if item.titleRuns is .Null { return false }
+    let spans: Vec<ExtTitleRun> = []
+    if read_title_runs(item.title, item.titleRuns, mut spans).is_some() { return false }
+    let clipped = shown != item.title
+    if clipped && !shown.ends_with("…") { return false }
+    let limit = if clipped { ui.doc.boundary(item.title, shown.len() - "…".len(), .Before) } else { item.title.len() }
+    v.row("name", ui.Box { w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        let at: u64 = 0
+        for (h, end) in lx1.hit_runs(item.title, hits) {
+            if h >= limit { break }
+            title_range(item.title, spans, at, h, false, lk, mut v)
+            at = std.num.min<u64>(end, limit)
+            v.row("h$h", ui.Box { style: lk.match_mark, w: .Hug, h: .Hug }) { mut v =>
+                title_range(item.title, spans, h, at, true, lk, mut v)
+            }
+        }
+        title_range(item.title, spans, at, limit, false, lk, mut v)
+        if clipped { v.text("dots", "…", lk.name) }
+    }
+    true
+}
+
+/// A search stamp owns the colour across all runs it covers, but keeps their weight.
+fn title_range(title: str, spans: Vec<ExtTitleRun>, from: u64, to: u64, hit: bool, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let at = from
+    for run in spans {
+        if at >= to { break }
+        if run.end <= at { continue }
+        let end = std.num.min<u64>(run.end, to)
+        let style = if run.bold { lk.heading } else { lk.name }
+        if hit { style = if run.bold { lk.stamp_bold } else { lk.stamp_text } }
+        else if run.tone.len() > 0 {
+            let ink = v.lookup_style(style)
+            ink.color = .Some(lx1.c(role_text(run.tone, lk)))
+            style = v.style(ink)
+        }
+        v.text("t$at", title[at..end], style)
+        at = end
+    }
+}

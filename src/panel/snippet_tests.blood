@@ -1,0 +1,1188 @@
+namespace lx1
+
+test "snippet actions work from the list, and holding delete cannot confirm" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.clip.trusted = true
+        open_view(mut s, View.Snippets)
+        let _ = press_keys(mut s, 110, 1u32, 0)
+        assert s.snips.form is .Some(_)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Snip(.Write("Letter")), mut cmds)
+        on(mut s, .Open, mut cmds)
+        on(mut s, .Query(";mail"), mut cmds)
+        on(mut s, .Open, mut cmds)
+        on(mut s, .Snip(.Write("Private body")), mut cmds)
+        let _ = press_keys(mut s, 13, 1u32, 0)
+        assert s.snips.list.len() == 1 && selected_snippet(s) == .Some(1)
+        assert selected_actions(s) == [Action.OpenIt, Action.EditSnippet, Action.FavoriteSnippet, Action.DuplicateSnippet, Action.NewSnippet, Action.ImportSnippets, Action.ExportSnippets, Action.DeleteSnippet]
+        let _ = press_keys(mut s, 112, 1u32, 0)
+        assert s.snips.list[0].favorite && tall_group(s, 0) == "pinned"
+        let _ = press_keys(mut s, 100, 1u32, 0)
+        assert s.snips.form is .Some(f) && f.name.pad.text == "Letter copy" && f.keyword == "" && f.text.pad.text == "Private body"
+        on(mut s, .Escape, mut cmds)
+        let _ = press_keys(mut s, 127, 1u32, 5)
+        assert s.menu.armed && s.snips.list.len() == 1
+        let _ = press_keys(mut s, 127, 1u32, 5)
+        assert s.snips.list.len() == 0
+    }
+}
+
+test "snippet name and keyword find the same template without indexing text or saving answers" {
+    let s = test_state([])
+    s.snips.list = [lx1.snippets.Snippet { id: 8, name: "Letter", keyword: ";mail", text: "privatebody {argument name=\"to\"}" }]
+    s.clip.trusted = true
+    let cmds = ui.Cmds.new<Msg>()
+    for query in ["Letter", ";mail"] {
+        set_query(mut s, query.clone(), mut cmds)
+        assert selected_snippet(s) == .Some(8) && row_name(s, s.sel) == "Letter"
+    }
+    set_query(mut s, "privatebody", mut cmds)
+    assert !s.rows.any(|r| r.target is .Snippet(_))
+    open_view(mut s, View.Snippets)
+    on(mut s, .Open, mut cmds)
+    assert s.query == ";mail " && selected_snippet(s) == .Some(8)
+    set_query(mut s, ";mail Mai", mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.done && s.snips.paste is .Some(p) && p.typed.len() == 1 && p.typed[0] == "Mai"
+    assert s.uses.list.len() == 0
+    count_snippet(mut s, 8, s.uses.now)
+    assert s.uses.list.len() == 1 && s.uses.list[0].id == "snippet:8" && s.uses.list[0].typed.len() == 0
+    assert suggested(s).contains(Target.Snippet(8))
+}
+
+test "snippet access precedes clipboard or selection work and declining copies instead" {
+    let s = test_state([])
+    s.snips.list = [lx1.snippets.Snippet { id: 1, name: "Reply", text: "{clipboard}" }]
+    open_view(mut s, View.Snippets)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    assert s.access.step == AccessStep.Asking && s.snips.paste is .None
+    on(mut s, .Escape, mut cmds)
+    assert s.snips.paste is .Some(p) && p.id == 1
+    // It is not the answer about clips, so nothing is stored, and it holds until LX1 quits.
+    assert s.snips.later && !s.access.later && !s.access.later_changed
+    s.snips.paste = .None
+    use_snippet(mut s, 1, mut cmds)
+    assert s.access.step == AccessStep.Idle && s.snips.paste is .Some(_)
+    use_clip(mut s, 7)
+    assert s.access.step == AccessStep.Asking
+}
+
+test "snippet file jobs round trip only templates and keep later edits" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("lx1-snippet-jobs")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/export.json"
+        let item = lx1.snippets.Snippet { id: 7, name: "Letter", text: "Dear \"{name}\"\n", keyword: ";hi", favorite: true, uses: 4 }
+        let sent = lx1.snippets.work_on_snippets(.File([item.clone()], path.clone(), true, 10))
+        assert sent is .Read(_, note) && note == "exported 1 snippet"
+        let s = test_state([])
+        hear_snippets(mut s, lx1.snippets.work_on_snippets(.File([], path.clone(), false, 11)))
+        assert s.snips.changed && s.snips.list.len() == 1
+        assert s.snips.list[0].text == item.text && s.snips.list[0].uses == 0 && !s.snips.list[0].favorite
+        s.snips.list[0].name = "Greeting"
+        hear_snippets(mut s, lx1.snippets.work_on_snippets(.File([], path.clone(), false, 12)))
+        assert s.snips.list[0].name == "Greeting" && s.snips.say == "snippets changed, try again"
+        s.snips.changed = false
+        hear_snippets(mut s, .Saved(false))
+        assert s.snips.changed && s.snips.failed
+    }
+}
+
+/// A snippet on its way to a clipboard of the test's own. The history is on, so that nothing reads the real one.
+fn pasting_state(text: str) -> State {
+    let s = test_state([])
+    s.snips.list = [lx1.snippets.Snippet { id: 3, name: "Letter", text: text.clone() }]
+    s.clip.trusted = true
+    s.clip.keeps = true
+    use_snippet(mut s, 3, mut ui.Cmds.new<Msg>())
+    s
+}
+
+test "a snippet waits for its app, and is dropped when another one or the panel comes to the front" {
+    provide { Board, Mac, Ax, Dates, std.sys.Host } {
+        let .Some(board) = test_board("snippet-waits") else { assert false; return }
+        defer Board.release_board(board)
+        let before = Board.change(board)
+        for way in ["another app", "wanted", "shown", "nothing"] {
+            let s = pasting_state("About {selection}")
+            assert s.done && s.snips.paste is .Some(_)
+            let _ = paste_snippet(mut s, board, 71, 1000)
+            assert s.snips.paste is .Some(p) && p.pid == 71 && p.due == 1000 + BEHIND_NS
+            if way == "wanted" { s.wanted = true }
+            if way == "shown" { s.shown = true }
+            let later = if way == "nothing" { 2000u64 } else { 1000 + BEHIND_NS }
+            let _ = paste_snippet(mut s, board, if way == "another app" { 72 } else { 71 }, later)
+            assert (s.snips.paste is .Some(_)) == (way == "nothing")
+            assert (s.snips.say != "") == (way == "another app")
+            assert s.clip.paste_at == 0 && s.snips.list[0].uses == 0 && Board.change(board) == before
+        }
+    }
+}
+
+test "a pasted snippet is filled in from the history, counted, and meant for one app" {
+    provide { Board, Mac, Ax, Dates, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-snippet-paste")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let .Some(board) = test_board("snippet-pasted") else { assert false; return }
+        defer Board.release_board(board)
+        let s = pasting_state("Hi {clipboard offset=1 | uppercase},\n{clipboard}")
+        s.clip.dir = "${tmp.path()}/clipboard"
+        for text in ["mai", "Thank you"] { assert lx1.clipboard.remember(mut s.clip.clips, s.clip.dir, 300, BoardCopy { body: std.bytes.of_str(text) }, "") }
+        assert paste_snippet(mut s, board, 71, 1000) == 4
+        assert board_words(board) == "Hi MAI,\nThank you"
+        assert s.snips.paste is .None && s.snips.list[0].uses == 1 && s.snips.changed
+        assert s.clip.paste_at == 1000 + PASTE_NS && s.clip.paste_to == 71
+        assert s.improve.change == Board.change(board)
+        let copies = ""
+        for i in 0..=MOST_VALUES { copies.push("{clipboard offset=$i}") }
+        assert pasting_state(copies).snips.paste is .None && snippet_parts_error(copies) != ""
+        // Too long once filled in: the clipboard stays as it is.
+        let many = pasting_state(std.text.repeat("{clipboard | json-stringify | json-stringify}", 1400))
+        many.clip.dir = s.clip.dir.clone()
+        assert lx1.clipboard.remember(mut many.clip.clips, many.clip.dir, 300, BoardCopy { body: std.bytes.of_str(std.text.repeat("\"", 2000)) }, "")
+        let _ = paste_snippet(mut many, board, 71, 1000)
+        assert many.snips.say.contains("1 MB") && many.clip.paste_at == 0 && many.snips.list[0].uses == 0
+        assert board_words(board) == "Hi MAI,\nThank you"
+    }
+}
+
+/// The form of `item` with field `sel` in hand.
+test "snippet editor draws each wheel turn without a glide" {
+    provide { ui.WindowHost } {
+        let s = form_state(lx1.snippets.Snippet { name: "Sample", text: std.text.repeat("row\n", 80) }, 2)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+        w.prefer(.Full)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let id = lx1.snippets.snippet_pad_id()
+        for by in [-31.5f32, -4.0, 2.5, 0.0] {
+            if by != 0.0 { on(mut s, .Snip(.Turn(by)), mut ui.Cmds.new<Msg>()) }
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+            let .Some(f) = s.snips.form else { assert false; return }
+            let .Some(pad) = w.rect_of(id) else { assert false; return }
+            let .Some(rows) = w.rect_of(id.child("over").child("in")) else { assert false; return }
+            let line = line_h(s)
+            let first = lx1.snippets.snip_line(lx1.snippets.snip_near(snippet_frame(s), f.text.pad.text, f.text.top, 0.0), f.text.top)
+            let top = lx1.snippets.TEXT_Y - f.text.over - first.to_f32() * line
+            assert (rows.y - pad.y - top - lx1.snippets.first_seen(top, line, first + 1).to_f32() * line).abs() < 0.1
+        }
+    }
+}
+
+test "snippet editor scroll performance" {
+    provide { std.sys.Host } {
+        let s = form_state(lx1.snippets.Snippet { name: "Sample", text: std.text.repeat("sample row\n", 2000) }, 2)
+        let .Some(f) = s.snips.form else { assert false; return }
+        let end = f.text.top
+        measure_handlers(mut s, "snippet editor", [.Snip(.Turn(-43.0)), .Snip(.Turn(19.0))])
+        assert s.snips.form is .Some(g) && g.text.top < end && g.text.top > 0
+    }
+}
+
+fn form_state(item: lx1.snippets.Snippet, sel: u64) -> State {
+    let s = test_state([])
+    s.shown = true
+    open_snippet_form(mut s, item)
+    if s.snips.form is .Some(_) { on(mut s, .Snip(.Field(sel)), mut ui.Cmds.new<Msg>()) }
+    s
+}
+
+/// The name or the text with its caret and selection, as `pad_from` reads them.
+fn form_pad(s: State, sel: u64) -> str { if s.snips.form is .Some(f) { pad_text(if sel == 0 { f.name.pad } else { f.text.pad }) } else { "closed" } }
+
+fn says_of_keyword(s: State) -> (str, bool) { if s.snips.form is .Some(f) { let (words, no, _) = lx1.snippets.keyword_words(s.snips, fills_now(s), f); (words, no) } else { ("closed", false) } }
+
+/// What macOS sends to the panel, with everything drawn again before each.
+fn send_all(mut s: State, focus: ui.Id, inputs: Vec<ui.Input>) needs { ui.WindowHost } {
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    w.input_with(mut s, .Focus { id: focus }, draw_panel, sent_on)
+    for ev in inputs {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, ev.clone(), draw_panel, sent_on)
+    }
+}
+
+/// ⌘ goes down, which macOS says before the key that comes with it.
+fn hold_cmd(mut s: State) needs { ui.WindowHost } {
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    w.input_with(mut s, .Focus { id: bar_id(s) }, draw_panel, sent_on)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+    let _ = sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_MODS, mods: 1u32, a: 0, b: 0, t_ns: 5 }, mut w, mut s, draw_panel, sent_on)
+}
+
+fn mark_text(text: str) -> ui.Input { ui.Input.Preedit { text: text.clone(), cursor_start: text.len().to_u32(), cursor_end: text.len().to_u32() } }
+
+fn key_press(key: ui.KeyIn, mods: ui.Mods) -> ui.Input { ui.Input.Key { key, mods } }
+
+test "⌘C, ⌘X and ⌘V work in the name and the text of a snippet" {
+    provide { Board, ui.WindowHost, std.sys.Host } {
+        let .Some(board) = test_board("snippet-keys") else { assert false; return }
+        defer Board.release_board(board)
+        let cmds = ui.Cmds.new<Msg>()
+        let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear \nMai" }, 2)
+        on(mut s, .Snip(.Press(2, 5, 1u32, false)), mut cmds)
+        assert write_board(board, std.bytes.of_str("Lan,\r\nBình"), false) is .Some(_)
+        let _ = press_keys(mut s, 118, 1u32, 0)
+        assert s.snips.board == 118u32
+        use_form_board(mut s, board)
+        assert s.snips.board == 0u32 && form_pad(s, 2) == "Dear Lan,\nBình|\nMai"
+        // Nothing is chosen, so the clipboard stays.
+        let _ = press_keys(mut s, 99, 1u32, 0)
+        use_form_board(mut s, board)
+        assert board_words(board) == "Lan,\r\nBình"
+        on(mut s, .Snip(.Press(2, 12, 2u32, false)), mut cmds)
+        let _ = press_keys(mut s, 99, 1u32, 0)
+        use_form_board(mut s, board)
+        assert board_words(board) == "Bình" && form_pad(s, 2) == "Dear Lan,\n^Bình|\nMai"
+        let _ = press_keys(mut s, 120, 1u32, 0)
+        use_form_board(mut s, board)
+        assert board_words(board) == "Bình" && form_pad(s, 2) == "Dear Lan,\n|\nMai"
+        let _ = press_keys(mut s, 122, 1u32, 0)
+        assert form_pad(s, 2) == "Dear Lan,\n^Bình|\nMai"
+        // A name is one line.
+        assert write_board(board, std.bytes.of_str(" to\r\nLan\nBình"), false) is .Some(_)
+        on(mut s, .Snip(.Field(0)), mut cmds)
+        let _ = press_keys(mut s, 118, 1u32, 0)
+        use_form_board(mut s, board)
+        assert form_pad(s, 0) == "Letter to Lan Bình|"
+    }
+}
+
+test "⌘V into a half-typed word of a snippet is an undo step of its own" {
+    provide { Board, ui.WindowHost, std.sys.Host } {
+        let .Some(board) = test_board("snippet-undo") else { assert false; return }
+        defer Board.release_board(board)
+        let cmds = ui.Cmds.new<Msg>()
+        for sel in [0u64, 2] {
+            for composed in [false, true] {
+                for pasted in ["X", "👩‍👧", " Việt"] {
+                    let s = form_state(lx1.snippets.Snippet { id: 1, name: if sel == 0 { "" } else { "Letter" }, text: if sel == 2 { "" } else { "Dear" } }, sel)
+                    if composed { on(mut s, .Snip(.Compose("tiê", "tiê".len())), mut cmds) } else { for letter in ["t", "i", "ê"] { on(mut s, .Snip(.Write(letter.clone())), mut cmds) } }
+                    assert write_board(board, std.bytes.of_str(pasted), false) is .Some(_)
+                    let _ = press_keys(mut s, 118, 1u32, 0)
+                    use_form_board(mut s, board)
+                    assert form_pad(s, sel) == "tiê$pasted|"
+                    // A letter typed right behind it does not join it either.
+                    on(mut s, .Snip(.Write("n")), mut cmds)
+                    for want in ["tiê$pasted|", "tiê|", "|"] {
+                        let _ = press_keys(mut s, 122, 1u32, 0)
+                        assert form_pad(s, sel) == want
+                    }
+                }
+            }
+        }
+        // A pasted letter is not taken for Telex putting an accent on the one that was just erased.
+        let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: "" }, 2)
+        on(mut s, .Snip(.Write("a")), mut cmds)
+        on(mut s, .Snip(.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS })), mut cmds)
+        assert write_board(board, std.bytes.of_str("á"), false) is .Some(_)
+        let _ = press_keys(mut s, 118, 1u32, 0)
+        use_form_board(mut s, board)
+        assert form_pad(s, 2) == "á|"
+        for want in ["|", "a|"] {
+            let _ = press_keys(mut s, 122, 1u32, 0)
+            assert form_pad(s, 2) == want
+        }
+        // One that does not fit changes nothing.
+        let full = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: std.text.repeat("a", 65536) }, 2)
+        let before = form_pad(full, 2)
+        assert write_board(board, std.bytes.of_str(std.text.repeat("b", 65)), false) is .Some(_)
+        let _ = press_keys(mut full, 118, 1u32, 0)
+        use_form_board(mut full, board)
+        assert form_pad(full, 2) == before && full.note.contains("64 KiB")
+    }
+}
+
+test "a snippet holds 64 KiB, and a paste counts what it takes the place of" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: std.text.repeat("a", 65536) }, 2)
+    let full = form_pad(s, 2)
+    let all = Msg.Snip(.Key(Chord { key: char_key(97u32), mods: ui.Mods { cmd: true } }))
+    assert s.note == ""
+    on(mut s, .Snip(.Write(std.text.repeat("b", 65))), mut cmds)
+    assert form_pad(s, 2) == full && s.note.contains("64 KiB")
+    // A little more stays and is said at once, and cannot be saved.
+    for msg in [Msg.Snip(.Write("b")), Msg.Open, Msg.Snip(.Key(Chord { key: ui.KeyIn.Space, mods: NO_KEYS })), Msg.Snip(.Key(Chord { key: ui.KeyIn.Enter, mods: NO_KEYS }))] {
+        on(mut s, msg.clone(), mut cmds)
+        assert s.note.contains("64 KiB")
+    }
+    assert s.snips.form is .Some(e) && e.text.pad.text.ends_with("ab\n \n")
+    on(mut s, .Snip(.Save), mut cmds)
+    assert s.note.contains("64 KiB") && s.snips.form is .Some(_)
+    on(mut s, all.clone(), mut cmds)
+    on(mut s, .Snip(.Write(std.text.repeat("b", 65601))), mut cmds)
+    assert s.note.contains("64 KiB") && s.snips.form is .Some(f) && f.text.pad.selected().len() == 65540
+    on(mut s, .Snip(.Write(std.text.repeat("b", 65536))), mut cmds)
+    assert s.note == "" && s.snips.form is .Some(g) && g.text.pad.text == std.text.repeat("b", 65536)
+    on(mut s, .Snip(.Press(2, 100, 1u32, false)), mut cmds)
+    on(mut s, .Snip(.Press(2, 110, 1u32, true)), mut cmds)
+    on(mut s, .Snip(.Write(std.text.repeat("c", 75))), mut cmds)
+    assert s.note.contains("64 KiB") && s.snips.form is .Some(h) && h.text.pad.selected() == "bbbbbbbbbb"
+    on(mut s, .Snip(.Write(std.text.repeat("c", 10))), mut cmds)
+    assert s.note == "" && s.snips.form is .Some(k) && k.text.pad.text.len() == 65536 && k.text.pad.text[99..111] == "bccccccccccb"
+}
+
+test "a name that gets too long says so while its last word still stands there" {
+    provide { ui.WindowHost } {
+        let cmds = ui.Cmds.new<Msg>()
+        let long = std.text.repeat("a", 252)
+        let back = key_press(ui.KeyIn.Backspace, NO_KEYS)
+        let typed: Vec<ui.Input> = [ui.Input.Commit { text: "t", composed: false }, ui.Input.Commit { text: "i", composed: false }, ui.Input.Commit { text: "e", composed: false }, back.clone(), ui.Input.Commit { text: "ế", composed: false }, ui.Input.Commit { text: "n", composed: false }, ui.Input.Commit { text: "g", composed: false }]
+        let composed: Vec<ui.Input> = [mark_text("ti"), mark_text("tiếng"), mark_text(""), ui.Input.Commit { text: "tiếng", composed: true }]
+        for inputs in [typed, composed] {
+            let s = form_state(lx1.snippets.Snippet { id: 1, name: long.clone(), text: "Dear" }, 0)
+            send_all(mut s, bar_id(s), inputs)
+            assert form_pad(s, 0) == "${long}tiếng|" && s.note == "use a shorter name"
+            on(mut s, .Snip(.Save), mut cmds)
+            assert form_pad(s, 0) == "${long}tiếng|" && s.note == "use a shorter name"
+            on(mut s, .Snip(.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS })), mut cmds)
+            on(mut s, .Snip(.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS })), mut cmds)
+            on(mut s, .Snip(.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS })), mut cmds)
+            assert s.note == ""
+        }
+        // The word in the making stays when no more of it fits, and a paste that is too long changes nothing.
+        let s = form_state(lx1.snippets.Snippet { id: 1, name: long, text: "Dear" }, 0)
+        on(mut s, .Snip(.Compose("ti", 2)), mut cmds)
+        on(mut s, .Snip(.Compose(std.text.repeat("t", 69), 69)), mut cmds)
+        on(mut s, .Snip(.Write(std.text.repeat("t", 69))), mut cmds)
+        assert s.note == "use a shorter name" && s.snips.form is .Some(f) && f.name.pad.text.ends_with("ati") && f.name.pad.text.len() == 254
+    }
+}
+
+test "an imported snippet with line ends of Windows is not changed by opening it" {
+    let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter\nhome", text: "Dear Mai,\r\nThank you\r" }, 2)
+    assert form_pad(s, 0) == "Letter home|" && form_pad(s, 2) == "Dear Mai,\nThank you\n|"
+    on(mut s, .Escape, mut ui.Cmds.new<Msg>())
+    assert s.snips.form is .None
+}
+
+test "the text of a snippet and a note do the same with every key they both take" {
+    let words = "Dear Mai, tiếng Việt\n\nab\n  the long line under it: 日本語, 👩‍👩‍👧!\ncảm ơn"
+    let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: words.clone() }, 2)
+    let n = notes_state()
+    // Vertical movement compares visual lines. Give both editors 653 pt of text after the Notes rail.
+    s.worn.window = 1
+    n.worn.window = CUSTOM_WINDOW
+    n.worn.custom = PanelSize { w: 1022, h: 620 }
+    assert inner_w(n) - note_offset(n) - lx1.notes.NOTE_X - lx1.notes.NOTE_END == inner_w(s) - 35.0
+    n.notes.page = lx1.notes.Sheet { id: 9, pad: new_pad(words, words.len()) }
+    lay_notes(mut n)
+    let cmds = ui.Cmds.new<Msg>()
+    let keys: Vec<ui.KeyIn> = [.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown, .Backspace, .Delete, .Space, .Enter, char_key(97u32), char_key(101u32), char_key(122u32)]
+    let turn: u64 = 7
+    let done: u64 = 0
+    for _ in 0..6000u64 {
+        turn = (turn * 1103515245 + 12345) % 2147483648
+        let pick = turn / 65536
+        let c = Chord { key: keys[pick % keys.len()], mods: ui.Mods { shift: pick / 16 % 2 == 1, cmd: pick / 32 % 4 == 1, opt: pick / 32 % 4 == 2, ctrl: pick / 32 % 8 == 3 } }
+        // ↑ in the first line leaves the text of a snippet.
+        if !lx1.snippets.snip_takes(c, false) || c.key is .Backspace && c.mods.cmd && c.mods.shift || c.key is .Up && !c.mods.shift && !c.mods.cmd { continue }
+        assert lx1.notes.note_takes(c)
+        // ↑ and ↓ after a letter: a snippet counts the column anew, a note goes on with the old one.
+        if turn % 5 == 0 { on(mut s, .Snip(.Write("ế")), mut cmds); on(mut n, .Note(.Write(false, "ế")), mut cmds); lay_notes(mut n); n.notes.page.view.goal = .None }
+        on(mut s, .Snip(.Key(c)), mut cmds)
+        on(mut n, .Note(.Key(false, c)), mut cmds)
+        lay_notes(mut n)
+        assert form_pad(s, 2) == pad_text(n.notes.page.pad)
+        done += 1
+        if n.notes.page.pad.text.len() > 400 || n.notes.page.pad.text.len() < 20 {
+            n.notes.page = lx1.notes.Sheet { id: 9, pad: new_pad(words, words.len()) }
+            lay_notes(mut n)
+            s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: words.clone() }, 2)
+        }
+    }
+    assert done > 2000
+}
+
+/// What both a note and a snippet take, as macOS sends it.
+fn shared_keys() -> Vec<(ui.KeyIn, ui.Mods)> {
+    let out: Vec<(ui.KeyIn, ui.Mods)> = []
+    let steps: Vec<ui.KeyIn> = [.Left, .Right, .Up, .Down, .Home, .End, .Backspace, .Delete]
+    for key in steps {
+        for (cmd, opt) in [(false, false), (true, false), (false, true)] {
+            for shift in [false, true] {
+                // ⇧⌘⌫ moves an open note to the Trash.
+                if !(cmd && shift && key == ui.KeyIn.Backspace) { out.push((key, ui.Mods { cmd, opt, shift })) }
+            }
+        }
+    }
+    let pages: Vec<ui.KeyIn> = [.PageUp, .PageDown, .Space, .Enter]
+    for key in pages { for shift in [false, true] { out.push((key, ui.Mods { shift })) } }
+    for ch in [97u32, 101] { out.push((char_key(ch), ui.Mods { ctrl: true })) }
+    out.push((char_key(97u32), ui.Mods { cmd: true }))
+    for shift in [false, true] { out.push((char_key(122u32), ui.Mods { cmd: true, shift })) }
+    out
+}
+
+test "one table of keys does in the window of a snippet what it does in that of a note" {
+    provide { ui.WindowHost } {
+        let words = "Dear Mai, tiếng Việt\n  the lamp\n\nab cd"
+        let item = lx1.snippets.Snippet { id: 1, name: "Letter", text: words.clone() }
+        let s = form_state(item, 2)
+        let n = notes_state()
+        n.shown = true
+        n.notes.page = lx1.notes.Sheet { id: 9, pad: new_pad(words, 0) }
+        lay_notes(mut n)
+        let sh = ui.Window.headless(.Dark)
+        let one = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+        let two = ui.Scene.open<Msg>(4096, win_w(n), win_h(n))
+        let _ = one.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        let _ = two.step_with(n, mut sh, ui.OutlineText {}, draw_panel)
+        one.input_with(mut s, .Focus { id: lx1.snippets.snippet_pad_id() }, draw_panel, sent_on)
+        two.input_with(mut n, .Focus { id: lx1.notes.pad_id(false) }, draw_panel, sent_on)
+        let off = ""
+        for (key, mods) in shared_keys() {
+            for chosen in [false, true] {
+                // In the second line, with something to undo and something to do again.
+                let pad = new_pad(words, 30)
+                for text in ["a", " ", "b"] { pad.write(text) }
+                pad.undo()
+                if chosen { pad.step(Unit.Word, true, true) }
+                n.notes.page = lx1.notes.Sheet { id: 9, pad: pad.clone() }
+                lay_notes(mut n)
+                pad.exact = true
+                let f = lx1.snippets.new_snippet_form(item)
+                f.sel = 2
+                f.text.pad = pad
+                s.snips.form = .Some(f)
+                let was = form_pad(s, 2)
+                let _ = one.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                let _ = two.step_with(n, mut sh, ui.OutlineText {}, draw_panel)
+                one.input_with(mut s, key_press(key, mods), draw_panel, sent_on)
+                two.input_with(mut n, key_press(key, mods), draw_panel, sent_on)
+                if form_pad(s, 2) != pad_text(n.notes.page.pad) { off = "$off ${chord_text(Chord { key, mods }, NO_KEYS)} on $was: ${form_pad(s, 2)}, not ${pad_text(n.notes.page.pad)}." }
+            }
+        }
+        assert off == ""
+        for (ch, ask) in [(99u32, lx1.notes.NoteBoard.Copy(false)), (120, lx1.notes.NoteBoard.Cut(false)), (118, lx1.notes.NoteBoard.Paste(false))] {
+            one.input_with(mut s, key_press(char_key(ch), ui.Mods { cmd: true }), draw_panel, sent_on)
+            two.input_with(mut n, key_press(char_key(ch), ui.Mods { cmd: true }), draw_panel, sent_on)
+            assert s.snips.board == ch && n.notes.board == ask
+        }
+    }
+}
+
+test "a click, two and three choose a place, a word and a line, and the mouse pulls a selection" {
+    provide { ui.WindowHost } {
+        for sel in [0u64, 2] {
+            let s = form_state(lx1.snippets.Snippet { id: 1, name: "Dear Mai Lan", text: "Dear Mai Lan\nBình" }, 1)
+            let em = 0.605 * (if sel == 0 { text_pt(s) + 2.0 } else { text_pt(s) })
+            let from = snippet_caret(form_state(lx1.snippets.Snippet {}, sel))
+            let y = from.y + from.h / 2.0
+            // Beside the middle of "Mai".
+            let x = win_w(s) - 260.0
+            if sel == 2 { x = from.x + 6.4 * em }
+            let id = bar_id(form_state(lx1.snippets.Snippet {}, sel))
+            if sel == 2 {
+                send_all(mut s, id, [ui.Input.Down { x, y }, ui.Input.Up { x, y }])
+                assert form_pad(s, 2) == "Dear M|ai Lan\nBình"
+                send_all(mut s, id, [ui.Input.Down { x, y }, ui.Input.Up { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }])
+                assert form_pad(s, 2) == "Dear ^Mai| Lan\nBình"
+                send_all(mut s, id, [ui.Input.Down { x, y }, ui.Input.Move { x: from.x, y: y + line_h(s) }, ui.Input.Up { x: from.x, y: y + line_h(s) }])
+                assert form_pad(s, 2) == "Dear M^ai Lan\n|Bình" && s.snips.form is .Some(f) && !f.text.held
+                send_all(mut s, id, [ui.Input.Down { x, y }, ui.Input.Up { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }, ui.Input.Down { x, y }, ui.Input.Up { x, y }])
+                assert form_pad(s, 2) == "^Dear Mai Lan|\nBình"
+            } else {
+                on(mut s, .Snip(.Field(0)), mut ui.Cmds.new<Msg>())
+                send_all(mut s, id, [ui.Input.Down { x, y }, ui.Input.Up { x, y }])
+                assert form_pad(s, 0) == "Dear Mai Lan|"
+            }
+        }
+    }
+}
+
+test "keys that mean something in Markdown alone write nothing in a snippet" {
+    provide { ui.WindowHost } {
+        let cmd = ui.Mods { cmd: true }
+        let both = ui.Mods { cmd: true, shift: true }
+        let keys: Vec<ui.Input> = []
+        for ch in [98u32, 105, 108, 101] { keys.push(key_press(char_key(ch), cmd)) }
+        for ch in [115u32, 55, 56, 57] { keys.push(key_press(char_key(ch), both)) }
+        for ch in [49u32, 50, 51] { keys.push(key_press(char_key(ch), ui.Mods { cmd: true, opt: true })) }
+        keys.push(key_press(ui.KeyIn.Enter, both))
+        for sel in [0u64, 2] {
+            let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: "- [ ] tea\n1. one" }, sel)
+            let was = form_pad(s, sel)
+            send_all(mut s, bar_id(s), keys)
+            assert form_pad(s, sel) == was && s.snips.form is .Some(f) && !f.changed() && f.sel == sel
+        }
+    }
+}
+
+test "a word that is being composed is kept once, whatever ends it" {
+    provide { ui.WindowHost } {
+        let marks: Vec<Vec<str>> = [["t", "ti", "tie", "tiê", "tiên", "tiêng", "tiếng"], ["t", "ti", "tie", "tie1", "tié", "tiến", "tiếng"]]
+        for word in marks {
+            for sel in [0u64, 2] {
+                // Before the first letter. A test draws with a narrower font than the one that this counts with.
+                let start = snippet_caret(form_state(lx1.snippets.Snippet {}, sel))
+                let (x, y) = (start.x - 3.0, start.y + start.h / 2.0)
+                for way in ["click", "commit", "space", "save", "esc", "field", "tab", "left", "back", "all", "undo", "leave", "away", "paste"] {
+                    let s = form_state(lx1.snippets.Snippet { id: 0, name: if sel == 0 { "" } else { "Letter" }, text: if sel == 2 { "" } else { "Dear" } }, sel)
+                    let all: Vec<ui.Input> = []
+                    for m in word { all.push(mark_text(m)) }
+                    let end: Vec<ui.Input> = match way {
+                        "commit" => [mark_text(""), ui.Input.Commit { text: "tiếng", composed: true }]
+                        "space" => [mark_text(""), ui.Input.Commit { text: "tiếng ", composed: true }]
+                        "click" => [ui.Input.Down { x, y }, ui.Input.Up { x, y }]
+                        "save" => [key_press(ui.KeyIn.Enter, ui.Mods { cmd: true })]
+                        "esc" => [key_press(ui.KeyIn.Escape, NO_KEYS)]
+                        "tab" => [key_press(ui.KeyIn.Tab, NO_KEYS)]
+                        "left" => [key_press(ui.KeyIn.Left, NO_KEYS)]
+                        "back" => [key_press(ui.KeyIn.Backspace, NO_KEYS)]
+                        "all" => [key_press(char_key(97u32), ui.Mods { cmd: true })]
+                        "undo" => [key_press(char_key(122u32), ui.Mods { cmd: true })]
+                        _ => []
+                    }
+                    for ev in end { all.push(ev.clone()) }
+                    send_all(mut s, bar_id(s), all)
+                    if way == "field" { on(mut s, .Snip(.Press(2 - sel, 0, 1u32, false)), mut ui.Cmds.new<Msg>()) }
+                    if way == "paste" { on(mut s, .Snip(.Key(Chord { key: char_key(118u32), mods: ui.Mods { cmd: true } })), mut ui.Cmds.new<Msg>()); on(mut s, .Snip(.Write(" Việt")), mut ui.Cmds.new<Msg>()) }
+                    if way == "away" { on(mut s, .Focus(false), mut ui.Cmds.new<Msg>()); on(mut s, .Snip(.Compose("", 0)), mut ui.Cmds.new<Msg>()) }
+                    if way == "leave" { open_view(mut s, View.Open); open_view(mut s, View.Snippets) }
+                    if way == "save" {
+                        assert s.snips.form is .None && s.snips.list.len() == 1
+                        assert (if sel == 0 { s.snips.list[0].name } else { s.snips.list[0].text }) == "tiếng"
+                        continue
+                    }
+                    let want = match way { "space" => "tiếng |", "left" => "tiến|g", "back" => "tiến|", "all" => "^tiếng|", "undo" => "|", "click" => "|tiếng", "paste" => "tiếng Việt|", _ => "tiếng|" }
+                    assert form_pad(s, sel) == want
+                    assert s.snips.form is .Some(f) && f.name.pad.mark is .None && f.text.pad.mark is .None
+                    if way == "esc" { assert s.note == "esc again to drop it" }
+                    // The input method hears once that its word is taken.
+                    if way != "commit" && way != "space" && way != "esc" && way != "leave" { assert snippet_broke(mut s) && !snippet_broke(mut s) }
+                }
+            }
+        }
+    }
+}
+
+test "tiếng Việt comes out whole from macOS, a dead key, and an app that erases and types again" {
+    provide { ui.WindowHost } {
+        for sel in [0u64, 2] {
+            let s = form_state(lx1.snippets.Snippet {}, sel)
+            send_all(mut s, bar_id(s), [mark_text("tiê"), mark_text("tiếng"), mark_text(""), ui.Input.Commit { text: "tiếng", composed: true }, key_press(ui.KeyIn.Space, NO_KEYS), mark_text("Viê"), mark_text("Việt"), mark_text(""), ui.Input.Commit { text: "Việt", composed: true }])
+            assert form_pad(s, sel) == "tiếng Việt|"
+            let _ = press_keys(mut s, 122, 1u32, 0)
+            assert form_pad(s, sel) == "tiếng |"
+            let e = form_state(lx1.snippets.Snippet {}, sel)
+            send_all(mut e, bar_id(e), [mark_text("´"), mark_text(""), ui.Input.Commit { text: "é", composed: true }, ui.Input.Commit { text: "t", composed: false }])
+            assert form_pad(e, sel) == "ét|"
+            let o = form_state(lx1.snippets.Snippet {}, sel)
+            let keys: Vec<ui.Input> = []
+            for (gone, text) in [(0u64, "t"), (0, "i"), (0, "e"), (1, "ê"), (0, "n"), (0, "g"), (3, "ếng"), (0, " "), (0, "V"), (0, "i"), (0, "e"), (1, "ê"), (0, "t"), (2, "ệt")] {
+                for _ in 0..gone { keys.push(key_press(ui.KeyIn.Backspace, NO_KEYS)) }
+                if text == " " { keys.push(key_press(ui.KeyIn.Space, NO_KEYS)) } else { for ch in text.chars() { keys.push(ui.Input.Commit { text: std.text.from_scalar(ch), composed: false }) } }
+            }
+            send_all(mut o, bar_id(o), keys)
+            assert form_pad(o, sel) == "tiếng Việt|"
+            let _ = press_keys(mut o, 122, 1u32, 0)
+            assert form_pad(o, sel) == "tiếng |"
+            let _ = press_keys(mut o, 122, 1u32, 0)
+            assert form_pad(o, sel) == "|"
+            // All letters in one event, and an empty character first, which ends what a browser suggests.
+            let p = form_state(lx1.snippets.Snippet {}, sel)
+            let back = key_press(ui.KeyIn.Backspace, NO_KEYS)
+            let sent: Vec<ui.Input> = []
+            for text in ["t", "i", "e", "\u{202f}"] { sent.push(ui.Input.Commit { text: text.clone(), composed: false }) }
+            for _ in 0..2 { sent.push(back.clone()) }
+            for text in ["ê", "n", "g"] { sent.push(ui.Input.Commit { text: text.clone(), composed: false }) }
+            for _ in 0..3 { sent.push(back.clone()) }
+            sent.push(ui.Input.Commit { text: "ếng", composed: false })
+            send_all(mut p, bar_id(p), sent)
+            assert form_pad(p, sel) == "tiếng|"
+            let _ = press_keys(mut p, 122, 1u32, 0)
+            assert form_pad(p, sel) == "|"
+        }
+    }
+}
+
+test "only the name and the text of a snippet and a note are written with the user's own keyboard" {
+    let cmds = ui.Cmds.new<Msg>()
+    for v in [View.Open, View.Monitor, View.Clipboard, View.Improve, View.Ask, View.Notes, View.Snippets, View.Links, View.Functions, View.Extensions, View.News, View.Files, View.Settings] {
+        let s = test_state([])
+        s.shown = true
+        open_view(mut s, v)
+        assert wants_latin(s) && writes_in(s) is .None
+    }
+    let s = form_state(lx1.snippets.Snippet {}, 0)
+    for sel in [0u64, 1, 2] {
+        on(mut s, .Snip(.Field(sel)), mut cmds)
+        assert wants_latin(s) == (sel == 1) && writes_in(s) == (if sel == 1 { .None } else { .Some(Win.Panel) })
+    }
+    let one = caret_box(s, Win.Panel)
+    on(mut s, .Snip(.Write("ab\ncd")), mut cmds)
+    let two = caret_box(s, Win.Panel)
+    assert two.x > one.x && two.y > one.y
+    on(mut s, .Snip(.Compose("ê", 2)), mut cmds)
+    assert caret_box(s, Win.Panel) == two
+    s.shown = false
+    assert !wants_latin(s) && writes_in(s) is .None
+}
+
+test "undoing every change leaves nothing to drop, and any key takes back the first esc" {
+    provide { ui.WindowHost } {
+        let esc = key_press(ui.KeyIn.Escape, NO_KEYS)
+        for sel in [0u64, 2] {
+            let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear" }, sel)
+            send_all(mut s, bar_id(s), [ui.Input.Commit { text: "x", composed: false }, key_press(char_key(122u32), ui.Mods { cmd: true }), esc.clone()])
+            assert s.snips.form is .None
+            // The first esc keeps the word in the making, ⌘Z takes it away, and nothing is left to drop.
+            let u = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear" }, sel)
+            send_all(mut u, bar_id(u), [mark_text("tiếng"), esc.clone()])
+            assert u.snips.form is .Some(f) && f.sure && f.changed()
+            send_all(mut u, bar_id(u), [key_press(char_key(122u32), ui.Mods { cmd: true })])
+            assert u.snips.form is .Some(g) && !g.sure && !g.changed()
+            send_all(mut u, bar_id(u), [esc.clone()])
+            assert u.snips.form is .None
+            for key in [key_press(char_key(122u32), ui.Mods { cmd: true }), key_press(char_key(99u32), ui.Mods { cmd: true }), key_press(ui.KeyIn.Left, NO_KEYS), key_press(ui.KeyIn.Tab, NO_KEYS), key_press(char_key(110u32), ui.Mods { cmd: true })] {
+                let t = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear" }, sel)
+                send_all(mut t, bar_id(t), [ui.Input.Commit { text: "x", composed: false }, ui.Input.Commit { text: " ", composed: false }, ui.Input.Commit { text: "y", composed: false }, esc.clone()])
+                assert t.snips.form is .Some(e) && e.sure
+                if key is .Key { mods, .. } && mods.cmd { hold_cmd(mut t) }
+                send_all(mut t, bar_id(t), [key.clone()])
+                assert t.snips.form is .Some(f) && !f.sure && f.changed()
+                send_all(mut t, bar_id(t), [esc.clone()])
+                assert t.snips.form is .Some(_) && t.note == "esc again to drop it"
+                send_all(mut t, bar_id(t), [esc.clone()])
+                assert t.snips.form is .None
+            }
+        }
+    }
+}
+
+test "chosen words look in a snippet as they do in a note, on glass and on solid" {
+    provide { ui.WindowHost } {
+        let cmds = ui.Cmds.new<Msg>()
+        for glass in [false, true] {
+            // Sample the middle of the gap, clear of antialiased letter edges.
+            let words = "Dear     Mai Lan"
+            let s = form_state(lx1.snippets.Snippet { name: "Letter", text: words.clone() }, 2)
+            on(mut s, .Snip(.Press(2, 6, 1u32, false)), mut cmds)
+            let n = notes_state()
+            n.notes.page = lx1.notes.Sheet { id: 9, pad: new_pad(words, 6) }
+            lay_notes(mut n)
+            let (a, b) = (caret_box(s, Win.Panel), caret_box(n, Win.Panel))
+            on(mut s, .Snip(.Key(Chord { key: char_key(97u32), mods: ui.Mods { cmd: true } })), mut cmds)
+            on(mut n, .Note(.Key(false, Chord { key: char_key(97u32), mods: ui.Mods { cmd: true } })), mut cmds)
+            s.liquid = glass
+            n.liquid = glass
+            s.glass = Glazing { on: glass, k: if glass { 1.0 } else { 0.0 } }
+            n.glass = s.glass
+            let one = panel_pixel(s, a.x + 4.0, a.y + a.h / 2.0)
+            assert one == panel_pixel(n, b.x + 4.0, b.y + b.h / 2.0)
+            let p = paint(s)
+            let ground = if glass { pane_of(true).mid(p, pane_of(true).list) } else { p.bg }
+            let expected = blend(ground, p.accent, 0.42)
+            assert one[3] == 255u8
+            for i in 0..3u64 { assert one[i].to_f32() == channel(expected, i.to_u32() * 8u32) }
+        }
+    }
+}
+
+test "the wheel turns a long text, and the next key brings the caret back" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: std.text.repeat("line\n", 80) }, 2)
+    let end = if s.snips.form is .Some(f) { f.text.top } else { 0 }
+    assert end > 300
+    on(mut s, .Snip(.Turn(0.0 - 2.5 * line_h(s))), mut cmds)
+    assert s.snips.form is .Some(f) && f.text.top < end && f.text.over > 0.0 && f.text.pad.caret == 400
+    on(mut s, .Snip(.Turn(-90_000.0)), mut cmds)
+    assert s.snips.form is .Some(g) && g.text.top == 0 && g.text.over == 0.0
+    on(mut s, .Snip(.Turn(90_000.0)), mut cmds)
+    assert s.snips.form is .Some(h) && h.text.top == end
+    on(mut s, .Snip(.Turn(-90_000.0)), mut cmds)
+    on(mut s, .Snip(.Key(Chord { key: ui.KeyIn.Left, mods: NO_KEYS })), mut cmds)
+    assert s.snips.form is .Some(k) && k.text.pad.caret == 399 && k.text.top > 300
+}
+
+test "scrolling leaves the caret on its line" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: std.text.repeat("line\n", 80) }, 2)
+    let was: Option<f32> = .None
+    for by in [0.0f32, -0.3, -0.9, -1.0, 0.6, 1.6] {
+        on(mut s, .Snip(.Turn(by * line_h(s))), mut cmds)
+        let .Some(f) = s.snips.form else { assert false; return }
+        let lines = lx1.snippets.snip_near(snippet_frame(s), f.text.pad.text, f.text.top, 0.0)
+        let now = f.text.down(lx1.snippets.snip_line(lines, f.text.pad.caret), lx1.snippets.snip_line(lines, f.text.top), line_h(s))
+        if was is .Some(y) { assert (y - now).abs() < 0.1 }
+        was = .Some(now)
+    }
+}
+
+test "a long text that goes away while it still glides leaves an empty box" {
+    provide { ui.WindowHost } {
+        assert lx1.snippets.first_seen(-64.0, 20.0, 9) == 3 && lx1.snippets.first_seen(8.0, 20.0, 9) == 0 && lx1.snippets.first_seen(-64.0, 20.0, 1) == 0
+        let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: std.text.repeat("line\n", 80) }, 2)
+        let up = key_press(ui.KeyIn.PageUp, NO_KEYS)
+        send_all(mut s, bar_id(s), [up.clone(), up.clone(), up, key_press(char_key(97u32), ui.Mods { cmd: true }), key_press(ui.KeyIn.Backspace, NO_KEYS), ui.Input.Commit { text: "a", composed: false }, key_press(ui.KeyIn.Left, NO_KEYS)])
+        assert form_pad(s, 2) == "|a"
+    }
+}
+
+test "a form that went out of sight comes back with nothing half done" {
+    let cmds = ui.Cmds.new<Msg>()
+    for away in [Msg.Focus(false), Msg.Toggle] {
+        let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear" }, 2)
+        on(mut s, .Snip(.Press(2, 1, 1u32, false)), mut cmds)
+        on(mut s, .Snip(.Compose("ê", 2)), mut cmds)
+        on(mut s, .Escape, mut cmds)
+        assert s.snips.form is .Some(f) && f.sure && f.text.held
+        on(mut s, away.clone(), mut cmds)
+        assert s.snips.form is .Some(g) && !g.sure && !g.text.held && form_pad(s, 2) == "Dê|ear"
+        on(mut s, .Escape, mut cmds)
+        assert s.snips.form is .Some(_)
+    }
+}
+
+test "the caret of the form blinks, and stands still after a key" {
+    let s = form_state(lx1.snippets.Snippet {}, 2)
+    let ms = 1_000_000u64
+    assert blink_form(mut s, 1000 * ms) == (false, 531)
+    assert blink_form(mut s, 1600 * ms).0 && s.snips.form is .Some(f) && f.dark
+    on(mut s, .Snip(.Write("a")), mut ui.Cmds.new<Msg>())
+    assert s.snips.form is .Some(g) && !g.dark && !blink_form(mut s, 1700 * ms).0
+    s.reduced = true
+    assert !blink_form(mut s, 2300 * ms).0
+    on(mut s, .Snip(.Field(1)), mut ui.Cmds.new<Msg>())
+    assert blink_form(mut s, 2400 * ms) == (false, ui.app.DEFAULT_IDLE_WAIT_MS)
+}
+
+test "a keyword that can stay says how it works" {
+    let s = form_state(lx1.snippets.Snippet { id: 1, name: "Letter", keyword: ";mai", text: "Dear Mai" }, 1)
+    s.snips.asked = false
+    assert says_of_keyword(s) == ("finds it first in the list", false)
+    s.snips.asked = true
+    assert says_of_keyword(s) == ("filling in is off. Settings can turn it on", false)
+    s.snips.fills = true
+    s.clip.trusted = true
+    assert says_of_keyword(s) == ("fills in as soon as you type it", false)
+}
+
+test "a keyword says what is wrong with it once it is left, and saving goes to the field that needs work" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = form_state(lx1.snippets.Snippet {}, 1)
+    s.snips.list = [lx1.snippets.Snippet { id: 5, name: "Letter", keyword: ";mail", text: "Dear" }]
+    on(mut s, .Query(";mai"), mut cmds)
+    assert says_of_keyword(s) == ("starts with a sign, 2 to 32 characters", false)
+    on(mut s, .Open, mut cmds)
+    assert says_of_keyword(s) == (";mail starts the same. Change a letter", true) && s.snips.form is .Some(f) && f.sel == 1
+    on(mut s, .Query(";addr"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert says_of_keyword(s) == ("Telex shows it as ;ađr. You can keep it", false) && s.snips.form is .Some(g) && g.sel == 2
+    s.cue = .None
+    on(mut s, .Snip(.Save), mut cmds)
+    assert s.cue is .Some(.No) && s.note == "a name is missing" && s.snips.form is .Some(h) && h.sel == 0
+    on(mut s, .Snip(.Write("Address")), mut cmds)
+    on(mut s, .Snip(.Save), mut cmds)
+    assert s.note == "the text is missing" && s.snips.form is .Some(k) && k.sel == 2
+    on(mut s, .Snip(.Write("12 Lantern Lane")), mut cmds)
+    on(mut s, .Snip(.Field(1)), mut cmds)
+    on(mut s, .Query("mail"), mut cmds)
+    on(mut s, .Snip(.Field(2)), mut cmds)
+    on(mut s, .Snip(.Save), mut cmds)
+    assert s.note == "" && says_of_keyword(s) == ("Start with a sign, such as ;mail", true) && s.snips.form is .Some(m) && m.sel == 1
+    on(mut s, .Query(";home"), mut cmds)
+    s.cue = .None
+    on(mut s, .Snip(.Save), mut cmds)
+    assert s.cue is .Some(.Done) && s.note == "saved Address" && s.snips.form is .None && selected_snippet(s) == .Some(6)
+}
+
+test "the main list says what a snippet still asks for" {
+    let s = test_state([])
+    s.snips.list = [lx1.snippets.Snippet { id: 1, name: "Label", keyword: ";ret", text: "Order {order} for {name default=\"Mai\"}, {date}. {snippet name=\"Shop\"}" }, lx1.snippets.Snippet { id: 2, name: "Shop", text: "{city}" }]
+    assert lx1.snippets.snippet_asks(s.snips, s.snips.list[0]) == ""
+    // Saving either of them works it out.
+    for i in 0..2u64 { let item = s.snips.list[i].clone(); assert save_snippet(mut s, item) == "" }
+    assert lx1.snippets.snippet_asks(s.snips, s.snips.list[0]) == "+ order city" && lx1.snippets.snippet_asks(s.snips, lx1.snippets.Snippet { text: "Dear" }) == ""
+    assert save_snippet(mut s, lx1.snippets.Snippet { id: 2, name: "Shop", text: "{street} {Order}" }) == ""
+    assert lx1.snippets.snippet_asks(s.snips, s.snips.list[0]) == "+ order street order"
+    assert save_snippet(mut s, lx1.snippets.Snippet { id: 2, name: "Lamp shop", text: "{city}" }) == ""
+    assert lx1.snippets.snippet_asks(s.snips, s.snips.list[0]) == ""
+    // It comes back from the file, and what a row cannot show is left out.
+    let read = lx1.snippets.read_snippet_index(std.bytes.of_str(lx1.snippets.snippet_export(s.snips.list, true))) ?? []
+    assert read.len() == 2 && read[0].wants == s.snips.list[0].wants && read[1].wants == [lx1.snippets.Want.Asks("city")]
+    let many = ""
+    for i in 0..99u64 { many.push("{snippet name=\"$i\"}") }
+    assert lx1.snippets.wants_of(link_parts(many, true)).len() == lx1.snippets.MOST_WANTS && lx1.snippets.wants_of(link_parts(std.text.repeat("{date} ", 50), true)).len() == 0
+}
+
+test "↵ on a snippet in the main list says where it goes" {
+    let s = test_state([])
+    s.snips.list = [lx1.snippets.Snippet { id: 5, name: "Letter", text: "Dear" }]
+    s.clip.trusted = true
+    s.clip.target = "Mail"
+    set_query(mut s, "letter", mut ui.Cmds.new<Msg>())
+    assert s.rows[0].target == Target.Snippet(5) && footer_hint(s).ends_with("↵ paste to Mail")
+}
+
+test "a snippet stands below the answer to a sum, and is the one match in the footer" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    set_query(mut s, "24/7", mut cmds)
+    assert s.rows[0].target == Target.Sum && counted(s) == 0 && count_label(s) == " answer"
+    s.snips.list = [lx1.snippets.Snippet { id: 5, name: "24/7 support", text: "We answer day and night" }]
+    set_query(mut s, "24/7", mut cmds)
+    assert s.rows[0].target == Target.Sum && s.rows[1].target == Target.Snippet(5)
+    assert counted(s) == 1 && count_label(s) == " match" && selected_actions(s) == [Action.CopyResult]
+    select(mut s, 1)
+    assert selected_actions(s).contains(Action.EditSnippet) && !selected_actions(s).contains(Action.CopyResult)
+}
+
+test "snippets that cannot be read turn saving off and leave the file alone" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.test.TempDir.with_prefix("lx1-snippets-off")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/snippets"
+        let first = lx1.snippets.load_snippets(dir)
+        assert first.off == "" && first.say == ""
+        assert lx1.snippets.save_snippets(dir, [lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear Mai" }])
+        let path = "$dir/index.json"
+        let good = std.sys.Fs.read_text(path)?
+        for way in ["open to others", "a folder", "a link", "newer"] {
+            let kept = good.clone()
+            if way == "open to others" {
+                let fd = std.sys.Fs.open(dir, .ReadNonBlockNoFollow)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.os.fchmod(fd.borrow().raw_fd(), 0o755)?
+            }
+            if way == "a folder" { std.sys.Fs.rename(path, "$dir/real.json")?; std.sys.Fs.make_dir_all(path)? }
+            if way == "a link" { std.sys.Fs.rename(path, "$dir/real.json")?; std.sys.Fs.symlink("$dir/real.json", path)? }
+            if way == "newer" { kept = std.text.replace(good, "\"version\":1", "\"version\":2"); std.sys.Fs.write(path, std.bytes.of_str(kept))? }
+            let s = test_state([])
+            s.snips = lx1.snippets.load_snippets(dir)
+            assert s.snips.list.len() == 0 && s.snips.off != "" && s.snips.say == s.snips.off
+            open_snippet_form(mut s, lx1.snippets.Snippet {})
+            assert s.snips.form is .None && s.note == s.snips.off
+            do_snippet(mut s, Action.ImportSnippets)
+            assert s.snips.ask is .None
+            close_dir(dir)
+            if way == "newer" { assert !lx1.snippets.save_snippets(dir, []) }
+            if way == "a folder" || way == "a link" { std.sys.Fs.remove_tree(path)?; std.sys.Fs.rename("$dir/real.json", path)? }
+            assert std.sys.Fs.read_text(path)? == kept && !std.sys.Fs.exists("$dir/unread.json")?
+        }
+    }
+}
+
+test "quitting while a save is on its way keeps the last snippet too" {
+    provide { WorkHost, std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("lx1-snippets-quit")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/snippets"
+        let s = test_state([])
+        s.snips.list = [lx1.snippets.Snippet { id: 1, name: "Letter", text: std.text.repeat("Dear Mai ", 7000) }]
+        scope {
+            let inbox = std.sync.Channel.new<lx1.functions.FnAsk>(64)
+            // One place, which the first answer fills: the thread then waits to be heard.
+            let news = std.sync.Channel.new<lx1.functions.FnNews>(1)
+            let ask = inbox.sink()
+            let tell = news.sink()
+            let job = fork { lx1.functions.run_functions(home, [], .None, inbox, tell, new_work(2 * MIB), new_work(MIB)) }
+            let wire = FnWire { ask: move ask, news: move news }
+            for _ in 0..3 { assert send_snippet_job(wire, .Save(dir.clone(), s.snips.list.clone())) }
+            let _ = save_snippet(mut s, lx1.snippets.Snippet { name: "Reply", text: "Thank you" })
+            keep_snippets(s, wire, dir)
+            close_fn_wire(move wire)
+            job.join_ok()
+            tell.release()
+            inbox.release()
+        }
+        let saved = lx1.snippets.load_snippets(dir)
+        assert saved.list.len() == 2 && saved.list[1].name == "Reply"
+    }
+}
+
+/// Everything LX1 keeps of snippets, full: 8 MB in a thousand of them, some of 64 KiB.
+fn fill_snippets(mut s: State) {
+    s.clip.trusted = true
+    s.clip.keeps = true
+    let body = std.text.repeat("Dear Mai, thank you for the \"photo\". ", 186)
+    for i in 1..=1000u64 { s.snips.list.push(lx1.snippets.Snippet { id: i, name: "Letter $i", keyword: ";${1000 + i}", text: "Hi {date} $body" }) }
+    for i in 0..18u64 { s.snips.list[i].text = "{date}${std.text.repeat("a line of a long letter\n", 2700)}" }
+    s.snips.list[18].text = std.text.repeat("a long letter without a line ", 2240)
+    let filled = ""
+    for i in 0..290u64 { filled.push("{clipboard offset=${i % 10}}") }
+    for i in 0..10u64 { filled.push("{date offset=+${i + 1}d}") }
+    s.snips.list[19].text = filled.clone()
+    // Nothing but parts: the most there is to read for one row of the main list.
+    for i in 20..25u64 { s.snips.list[i].text = std.text.repeat("{day} {time} ", 5000) }
+    for i in 0..s.snips.list.len() { s.snips.list[i].wants = lx1.snippets.wants_of(link_parts(s.snips.list[i].text, true)) }
+    let size = 0u64
+    for item in s.snips.list { size += lx1.snippets.snippet_size(item) }
+    assert size > 8_200_000 && lx1.snippets.snippet_refusal(s.snips.list, s.snips.list[0]) == ""
+}
+
+/// Nanoseconds of CPU that this program has had. A clock on the wall would measure what else the Mac is doing.
+fn cpu_now() -> u64 needs { std.sys.HostTelemetry } { std.sys.HostTelemetry.sample().proc_cpu_ns }
+
+/// Does everything a full list is slowest at, `times` over, and gives the least CPU time of each.
+fn slow_turns(mut s: State, board: Obj, times: u64) -> Vec<(str, u64)> needs { Board, Mac, Ax, Dates, ui.WindowHost, std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.HostTelemetry } {
+    let cmds = ui.Cmds.new<Msg>()
+    let took: Vec<(str, u64)> = []
+    let list_sh = ui.Window.headless(.Dark)
+    let list_w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+    for view in [View.Snippets, View.Open] {
+        open_view(mut s, view)
+        for q in ["l", "let", "letter 1", "letter 2", "letter 8", ";1", ";1001", ""] {
+            let best = std.u64.MAX
+            for _ in 0..times {
+                let start = cpu_now()
+                on(mut s, .Query(q.clone()), mut cmds)
+                let _ = list_w.step_with(s, mut list_sh, ui.OutlineText {}, draw_panel)
+                best = std.num.min<u64>(best, cpu_now() - start)
+            }
+            took.push(("${view_word(view)}, $q", best))
+        }
+    }
+    let best = std.u64.MAX
+    for _ in 0..times {
+        s.wanted = false
+        use_snippet(mut s, 20, mut cmds)
+        let start = cpu_now()
+        let _ = paste_snippet(mut s, board, 71, 1000)
+        best = std.num.min<u64>(best, cpu_now() - start)
+        assert s.snips.say == ""
+    }
+    assert board_words(board).len() > 1_000_000
+    took.push(("a paste of 1 MB", best))
+    best = std.u64.MAX
+    let fills = std.u64.MAX
+    for _ in 0..times {
+        s.wanted = false
+        let start = cpu_now()
+        use_snippet(mut s, 21, mut cmds)
+        best = std.num.min<u64>(best, cpu_now() - start)
+        let filling = cpu_now()
+        let _ = paste_snippet(mut s, board, 71, 1000)
+        fills = std.num.min<u64>(fills, cpu_now() - filling)
+        assert s.snips.say == ""
+    }
+    took.push(("↵ on 64 KB of nothing but parts", best))
+    took.push(("filling in 64 KB of nothing but parts", fills))
+    for (name, i) in [("lines", 0u64), ("nothing but parts", 20)] {
+        best = std.u64.MAX
+        for k in 0..times {
+            let f = lx1.snippets.new_snippet_form(s.snips.list[i])
+            f.keyword = ";new$i-$k"
+            s.snips.form = .Some(f)
+            let start = cpu_now()
+            on(mut s, .Snip(.Save), mut cmds)
+            let copy = s.snips.list.clone()
+            best = std.num.min<u64>(best, cpu_now() - start)
+            assert copy.len() == 1000 && copy[i].keyword == ";new$i-$k" && s.snips.form is .None
+        }
+        took.push(("⌘↵ in the form with 64 KB of $name, and the copy to save", best))
+    }
+    let cmd = ui.Mods { cmd: true }
+    for (name, i) in [("lines", 0u64), ("one line", 18)] {
+        open_view(mut s, View.Snippets)
+        s.snips.form = .Some(lx1.snippets.new_snippet_form(s.snips.list[i]))
+        on(mut s, .Snip(.Press(2, 50_000, 1u32, false)), mut cmds)
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: lx1.snippets.snippet_pad_id() }, draw_panel, sent_on)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        // What comes after ⌘A has all of the text chosen; ⌘Z brings it back for the next time.
+        let turns: Vec<(str, ui.Input)> = [("⌫", key_press(ui.KeyIn.Backspace, NO_KEYS)), ("↓", key_press(ui.KeyIn.Down, NO_KEYS)), ("a letter being composed", mark_text("ê")), ("a composed letter", ui.Input.Commit { text: "ê", composed: true }), ("⌘A", key_press(char_key(97u32), cmd)), ("⇧← with all chosen", key_press(ui.KeyIn.Left, ui.Mods { shift: true })), ("⌘A again", key_press(char_key(97u32), cmd)), ("a letter over all", ui.Input.Commit { text: "x", composed: false }), ("⌘Z", key_press(char_key(122u32), cmd)), ("64 KB over all", ui.Input.Commit { text: std.text.repeat("đ ", 21845), composed: false }), ("⌘Z of 64 KB", key_press(char_key(122u32), cmd)), ("→", key_press(ui.KeyIn.Right, NO_KEYS))]
+        let least: Vec<u64> = []
+        for _ in turns { least.push(std.u64.MAX) }
+        for _ in 0..times {
+            for t in 0..turns.len() {
+                let start = cpu_now()
+                w.input_with(mut s, turns[t].1.clone(), draw_panel, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                least[t] = std.num.min<u64>(least[t], cpu_now() - start)
+            }
+        }
+        assert s.snips.form is .Some(f) && f.text.pad.text.len() > 64_000 && lx1.snippets.snip_near(snippet_frame(s), f.text.pad.text, f.text.pad.caret, 0.0).len() < 200
+        for t in 0..turns.len() { took.push(("${turns[t].0} in 64 KB of $name", least[t])) }
+        best = std.u64.MAX
+        for _ in 0..times {
+            let start = cpu_now()
+            on(mut s, .Snip(.Press(2, 30_000, 2u32, false)), mut cmds)
+            best = std.num.min<u64>(best, cpu_now() - start)
+        }
+        took.push(("two clicks in 64 KB of $name", best))
+        on(mut s, .Snip(.Key(Chord { key: char_key(97u32), mods: cmd })), mut cmds)
+        for (what, msg) in [("the wheel", lx1.snippets.SnipMsg.Turn(-40.0)), ("⌘A and ⌘C", lx1.snippets.SnipMsg.Key(Chord { key: char_key(99u32), mods: cmd }))] {
+            best = std.u64.MAX
+            for _ in 0..times {
+                let start = cpu_now()
+                on(mut s, .Snip(msg.clone()), mut cmds)
+                if s.snips.board != 0u32 { use_form_board(mut s, board) }
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                best = std.num.min<u64>(best, cpu_now() - start)
+            }
+            took.push(("$what in 64 KB of $name", best))
+        }
+    }
+    s.snips.form = .None
+    took
+}
+
+test "a thousand snippets of 8 MB are found, pasted, edited and saved" {
+    provide { Board, Mac, Ax, Dates, ui.WindowHost, std.sys.Host, std.sys.HostTelemetry.Live, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("lx1-snippets-full")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let .Some(board) = test_board("snippet-full") else { assert false; return }
+        defer Board.release_board(board)
+        let s = test_state([])
+        s.clip.dir = "${tmp.path()}/clipboard"
+        for i in 0..10u64 { assert lx1.clipboard.remember(mut s.clip.clips, s.clip.dir, 300, BoardCopy { body: std.bytes.of_str(std.text.repeat("clip $i ", 500)) }, "") }
+        fill_snippets(mut s)
+        assert slow_turns(mut s, board, 1).len() > 30
+        let dir = "${tmp.path()}/snippets"
+        assert lx1.snippets.save_snippets(dir, s.snips.list) && lx1.snippets.load_snippets(dir).list.len() == 1000
+    }
+}
+
+/// A turn has 5 ms in the program that people get, and a test, which is not optimised, takes about eight times as long.
+/// `blood test --release --show-output -k "every turn short"` prints the real times.
+const TURN_NS: u64 = 40_000_000
+
+// The builds that watch memory and threads take ten times as long again, so they leave this one out.
+@tag("tape") test "a thousand snippets of 8 MB leave every turn short" {
+    provide { Board, Mac, Ax, Dates, ui.WindowHost, std.sys.Host, std.sys.HostTelemetry.Live, std.os.Libc, std.tasks.PoolTasks } {
+        let tmp = std.test.TempDir.with_prefix("lx1-snippets-short")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let .Some(board) = test_board("snippet-short") else { assert false; return }
+        defer Board.release_board(board)
+        let s = test_state([])
+        s.clip.dir = "${tmp.path()}/clipboard"
+        for i in 0..10u64 { assert lx1.clipboard.remember(mut s.clip.clips, s.clip.dir, 300, BoardCopy { body: std.bytes.of_str(std.text.repeat("clip $i ", 500)) }, "") }
+        fill_snippets(mut s)
+        let slow = ""
+        for (what, ns) in slow_turns(mut s, board, 10) {
+            std.sys.Stdio.eprintln("$what: ${ns / 1000} us of CPU")
+            if ns > TURN_NS { slow = "$slow $what: ${ns / 1000} us." }
+        }
+        assert slow == ""
+        let dir = "${tmp.path()}/snippets"
+        let start = cpu_now()
+        assert lx1.snippets.save_snippets(dir, s.snips.list) && lx1.snippets.save_snippets(dir, s.snips.list)
+        let saved = cpu_now()
+        assert lx1.snippets.load_snippets(dir).list.len() == 1000
+        std.sys.Stdio.eprintln("two saves on the thread: ${(saved - start) / 1000} us, the load at the start: ${(cpu_now() - saved) / 1000} us")
+    }
+}
+
+test "LX1 hears keys only when everything allows it" {
+    let s = test_state([])
+    assert s.features.contains(Feature.Snippets) && !wants_typing(s)
+    s.snips.fills = true
+    assert wants_typing(s)
+    s.features.retain(|f| f != Feature.Snippets)
+    assert !wants_typing(s)
+    let yes = lx1.snippets.Facts { on: true, words: true, trusted: true, shown: false, away: false }
+    let quiet = lx1.snippets.password_apps()
+    assert lx1.snippets.may_hear(yes, "com.apple.TextEdit", quiet)
+    for no in [lx1.snippets.Facts { on: false, ..yes }, lx1.snippets.Facts { words: false, ..yes }, lx1.snippets.Facts { trusted: false, ..yes }, lx1.snippets.Facts { shown: true, ..yes }, lx1.snippets.Facts { away: true, ..yes }] { assert !lx1.snippets.may_hear(no, "com.apple.TextEdit", quiet) }
+    for id in ["", "com.apple.loginwindow", "com.1password.1password", "com.apple.Passwords", "com.apple.Passwords.MenuBarExtra", "com.apple.keychainaccess", "com.bitwarden.desktop", "com.agilebits.onepassword7"] { assert !lx1.snippets.may_hear(yes, id, quiet) }
+    assert lx1.snippets.may_hear(yes, "com.apple.PasswordsLater", quiet) && !lx1.snippets.may_hear(yes, "com.apple.TextEdit", [lx1.snippets.QuietApp { id: "com.apple.TextEdit", name: "TextEdit" }])
+}
+
+test "snippet form keeps newlines, editing inside a line and confirming discard" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, lx1.snippets.Snippet {})
+    assert snippet_label(s) == "new snippet"
+    assert in_snippet_form(mut s, .Snip(.Write("Greeting")), mut cmds)
+    assert snippet_bar(s) == "Greeting"
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Query(";hi"), mut cmds)
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("Chào ")), mut cmds)
+    assert in_snippet_form(mut s, .Open, mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("Mai")), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Press(2, 0, 1u32, false)), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Write("!")), mut cmds)
+    assert in_snippet_form(mut s, .Snip(.Key(Chord { key: ui.KeyIn.Backspace, mods: NO_KEYS })), mut cmds)
+    assert s.snips.form is .Some(f) && f.text.pad.text == "Chào \nMai" && f.keyword == ";hi"
+    assert in_snippet_form(mut s, .Escape, mut cmds)
+    assert s.snips.form is .Some(armed) && armed.sure
+    assert in_snippet_form(mut s, .Escape, mut cmds)
+    assert s.snips.form is .None && s.snips.list.len() == 0
+}
+
+test "invalid snippet stays open on save" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, lx1.snippets.Snippet { name: "Empty" })
+    assert in_snippet_form(mut s, .Snip(.Save), mut cmds)
+    assert s.snips.form is .Some(_) && s.note != ""
+}
+
+test "a held esc never drops a snippet that is not saved, a new press does" {
+    provide { ui.WindowHost } {
+        for sel in 0..3u64 {
+            let s = test_state([])
+            open_snippet_form(mut s, lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear Mai" })
+            let f = lx1.snippets.new_snippet_form(lx1.snippets.Snippet { id: 1, name: "Letter", text: "Dear Mai" })
+            f.text.pad.write(",")
+            f.sel = sel
+            s.snips.form = .Some(f)
+            let _ = press_keys(mut s, 27, 0u32, 5)
+            assert s.snips.form is .Some(f) && f.sure && f.text.pad.text == "Dear Mai,"
+            // Leaving and coming back asks again.
+            open_view(mut s, View.Open)
+            open_view(mut s, View.Snippets)
+            let _ = press_keys(mut s, 27, 0u32, 0)
+            assert s.snips.form is .Some(again) && again.sure
+            let _ = press_keys(mut s, 27, 0u32, 0)
+            assert s.snips.form is .None
+        }
+    }
+}
+
+test "opening another snippet does not replace an unsaved draft" {
+    let s = test_state([])
+    let cmds = ui.Cmds.new<Msg>()
+    open_snippet_form(mut s, lx1.snippets.Snippet { id: 1, name: "Letter" })
+    assert in_snippet_form(mut s, .Snip(.Write(", not sent")), mut cmds)
+    open_snippet_form(mut s, lx1.snippets.Snippet { id: 2, name: "Reply" })
+    assert s.snips.form is .Some(f) && f.was.id == 1 && f.name.pad.text == "Letter, not sent"
+    assert s.note != ""
+}
+
+test "the text of a snippet stands on a box that no glass shows through" {
+    provide { ui.WindowHost } {
+        let s = test_state([])
+        s.shown = true
+        s.liquid = true
+        open_snippet_form(mut s, lx1.snippets.Snippet { name: "Letter", text: "Dear Mai" })
+        s.glass = Glazing { on: true, k: 1.0 }
+        let y = 19.0 + head_h(s) + 3.0 * row_h(s) + 20.0 * zoom(s) + line_h(s) + 20.0
+        let bg = paint(s).bg
+        assert panel_pixel(s, 300.0, y) == [(bg & 0xffu32).to_u8(), (bg >> 8 & 0xffu32).to_u8(), (bg >> 16 & 0xffu32).to_u8(), 255u8]
+    }
+}
+
+test "snippet information omits an absent keyword and counts uses" {
+    let s = test_state([])
+    let info = snippet_facts(s, lx1.snippets.Snippet { changed: 100 })
+    assert info.len() == 2 && info[0].value == "not yet" && info[1].name == "changed"
+    let used = snippet_facts(s, lx1.snippets.Snippet { keyword: ";hi", uses: 2, last: 120, changed: 100 })
+    assert used.len() == 4 && used[0].value == ";hi" && used[1].value == "off" && used[2].value.ends_with("2×")
+    s.snips.fills = true
+    assert snippet_facts(s, lx1.snippets.Snippet { keyword: ";hi" })[1].value == "off"
+    s.clip.trusted = true
+    assert snippet_facts(s, lx1.snippets.Snippet { keyword: ";hi" })[1].value == "on"
+}
+
+test "saving a snippet draft keeps current usage and favorite" {
+    let s = test_state([])
+    s.snips.list = [lx1.snippets.Snippet { id: 1, name: "Letter", text: "Old", favorite: true, uses: 4, last: 7 }]
+    assert save_snippet(mut s, lx1.snippets.Snippet { id: 1, name: "Reply", text: "New", keyword: ";reply" }) == ""
+    let item = s.snips.list[0]
+    assert item.name == "Reply" && item.text == "New" && item.keyword == ";reply"
+    assert item.favorite && item.uses == 4 && item.last == 7
+}

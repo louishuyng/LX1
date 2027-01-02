@@ -1,0 +1,168 @@
+/// Optional art is never the source of the words a user searches or copies.
+namespace lx1.extensions
+
+pub const ROW_DRAWINGS: u64 = 24
+const DECORATION_BYTES: u64 = 262144
+
+pub fn ext_role(name: str) -> bool {
+    name == "text" || name == "muted" || name == "accent" || name == "ground" || name == "good" || name == "warning" || name == "bad" || name == "day" || name == "night" || series_of(name).is_some()
+}
+
+pub fn role_text(name: str, lk: lx1.Look) -> u32 {
+    let rgb = scene_ink(name, lk) ?? lk.p.ink
+    if lx1.contrast(rgb, lk.mid) >= 4.5 && lx1.contrast(rgb, lk.p.selection) >= 4.5 { rgb } else { lk.p.ink }
+}
+
+pub fn has_decoration(x: ExtItem) -> bool {
+    !(x.mark is .Null) || !(x.titleRuns is .Null) || x.page is .Some(p) && !(p.parts is .Null)
+}
+
+/// A detail is a passive illustration, never a second list. Check the raw tree before
+/// the part decoder can follow items back into another item's page.
+fn passive_tree(data: std.json.Value, depth: u64) -> bool {
+    if depth > DEEPEST_PART || data.len() > MOST_PARTS { return false }
+    for i in 0..data.len() {
+        let p = data.at(i) catch { std.NotFound => return false }
+        if !(lx1.json_get(p, "items") is .Null) { return false }
+        let kids = lx1.json_get(p, "parts")
+        if !(kids is .Null) && !passive_tree(kids, depth + 1) { return false }
+    }
+    true
+}
+
+fn passive_colours(p: ExtPart) -> bool {
+    if p.kind != "row" && p.kind != "column" && p.kind != "text" && p.kind != "canvas" && p.kind != "icon" && p.kind != "bar" && p.kind != "facts" { return false }
+    if p.kind == "icon" && scene_icon(p.icon).is_none() { return false }
+    if p.kind == "canvas" && (p.shapes.len() == 0 || p.box.len() > 0 && (p.box.len() != 2 || p.box[0] <= 0.0 || p.box[1] <= 0.0)) { return false }
+    for name in [p.tone.clone(), p.fill.clone()] { if name.len() > 0 && !ext_role(name) { return false } }
+    for f in p.facts { if f.color.len() > 0 || f.behind.len() > 0 || f.tone.len() > 0 && !ext_role(f.tone) { return false } }
+    for shape in p.shapes {
+        if shape.kind != "box" && shape.kind != "text" && shape.kind != "icon" && shape.kind != "line" && shape.kind != "arc" && shape.kind != "path" && shape.kind != "tick" { return false }
+        if shape.click.len() > 0 || shape.name.len() > 0 || shape.actions.is_some() || shape.gone { return false }
+        if shape.kind == "line" && (shape.points.len() < 4 || shape.points.len() % 2 != 0) { return false }
+        if shape.fill.len() > 0 && !ext_role(shape.fill) || shape.edge.len() > 0 && !ext_role(shape.edge) { return false }
+    }
+    for child in p.parts { if !passive_colours(child) { return false } }
+    true
+}
+
+pub fn passive_part(raw: std.json.Value, mark: bool) -> Option<ExtPart> {
+    if raw is .Null { return .None }
+    if mark {
+        if lx1.json_text(raw, "kind") != "canvas" || !(lx1.json_get(raw, "items") is .Null) || !(lx1.json_get(raw, "parts") is .Null) { return .None }
+    } else if !passive_tree(raw, 1) { return .None }
+    let text = std.json.encode(raw)
+    if text.len() > (if mark { 1024 } else { DECORATION_BYTES }) { return .None }
+    let body = if mark { text.clone() } else { "{\"kind\":\"column\",\"parts\":$text}" }
+    let p = std.json.decode<ExtPart>(body) catch { std.json.Bad { .. } => return .None }
+    if !passive_colours(p) { return .None }
+    if mark {
+        if p.id.len() == 0 || p.shapes.len() == 0 || p.shapes.len() > 8 || p.box != [32.0, 32.0] || shapes_refusal(p.shapes).is_some() { return .None }
+    } else if p.parts.len() == 0 || layout_refusal(p.parts).is_some() { return .None }
+    .Some(move p)
+}
+
+pub fn good_mark(mark: std.json.Value) -> bool {
+    if mark.as_str() is .Some(word) { return word.len() > 0 && lx1.columns(word) <= 4 && word.len() <= 32 && !word.contains("\n") && !word.contains("\r") }
+    passive_part(mark, true).is_some()
+}
+
+@derive(Copy) struct DecorationBudget { bytes: u64 = 0, parts: u64 = 0, canvases: u64 = 0, shapes: u64 = 0, marks: u64 = 0 }
+
+fn count_passive(mut total: DecorationBudget, parts: Vec<ExtPart>) {
+    for p in parts {
+        total.parts += 1
+        if p.kind == "canvas" { total.canvases += 1 }
+        total.shapes += p.shapes.len()
+        count_passive(mut total, p.parts)
+    }
+}
+
+/// Apply the same budget after paging. The checker reports the first error. The
+/// launcher drops only the offending decoration, not the row or its actions.
+pub fn check_decorations(mut items: Vec<ExtItem>) -> Option<str> {
+    let used = DecorationBudget {}
+    let why: Option<str> = .None
+    for i in 0..items.len() {
+        if !has_decoration(items[i]) { continue }
+        if !(items[i].titleRuns is .Null) {
+            let n = std.json.encode(items[i].titleRuns).len()
+            let problem = title_runs_problem(items[i].title, items[i].titleRuns)
+            if problem.is_some() || used.bytes + n > DECORATION_BYTES {
+                if why.is_none() { why = .Some("items[$i].titleRuns: ${problem ?? "over the decoration limit"}") }
+                items[i].titleRuns = .Null
+            } else { used.bytes += n }
+        }
+        if !(items[i].mark is .Null) {
+            let n = std.json.encode(items[i].mark).len()
+            let drawing = items[i].mark.as_str().is_none()
+            if n > 1024 || used.bytes + n > DECORATION_BYTES || !good_mark(items[i].mark) || drawing && used.shapes + std.num.min<u64>(used.marks + 1, ROW_DRAWINGS) * 8 > MOST_SHAPES {
+                if why.is_none() { why = .Some("items[$i].mark: use up to four characters or a 32 by 32 canvas with up to eight shapes, role colours and at most 1 KiB") }
+                items[i].mark = .Null
+            } else { used.bytes += n; if drawing { used.marks += 1 } }
+        }
+        if items[i].page is .Some(page) && !(page.parts is .Null) {
+            let next = used
+            next.bytes += std.json.encode(page.parts).len()
+            if next.bytes <= DECORATION_BYTES && passive_part(page.parts, false) is .Some(part) {
+                count_passive(mut next, part.parts)
+                if next.parts <= MOST_PARTS && next.canvases <= MOST_CANVASES && next.shapes + std.num.min<u64>(next.marks, ROW_DRAWINGS) * 8 <= MOST_SHAPES { used = next; continue }
+            }
+            if why.is_none() { why = .Some("items[$i].page.parts: use passive parts with role colours within the screen limits") }
+            let plain = page.clone()
+            plain.parts = .Null
+            items[i].page = .Some(move plain)
+        }
+    }
+    why
+}
+
+pub fn spoken_row(item: ExtItem) -> str {
+    if item.note.len() == 0 { spoken_title(item) } else { "${spoken_title(item)}, ${item.note}" }
+}
+
+pub fn hand_ink(ink: u32, face: u32) -> u32 {
+    if lx1.contrast(ink, face) >= 3.0 { ink } else if lx1.contrast(0u32, face) >= lx1.contrast(0xffffffu32, face) { 0u32 } else { 0xffffffu32 }
+}
+
+/// Keep parsed drawings with the list. Replacing the list, paging or leaving drops the old drawings.
+pub fn prepare_rows(mut pane: ExtPane) {
+    pane.faces = []
+    pane.details = []
+    pane.bytes = screen_bytes(pane.screen)
+    let .List { items, .. } = pane.screen else { return }
+    for i in 0..items.len() {
+        let item = items[i]
+        if !(item.mark is .Null) && item.mark.as_str().is_none() && mark_scene(item.mark) is .Some(scene) {
+            while pane.faces.len() < i { pane.faces.push(ExtScene { part: "" }) }
+            pane.faces.push(scene)
+        }
+        if item.page is .Some(page) && passive_part(page.parts, false) is .Some(p) {
+            part_signs(p.parts, mut pane.signs)
+            while pane.details.len() < i { pane.details.push(ExtPart { kind: "" }) }
+            pane.details.push(p)
+        }
+    }
+    for f in pane.faces { pane.bytes += f.bytes }
+    pane.bytes += parts_bytes(pane.details)
+}
+
+pub fn mark_scene(mark: std.json.Value) -> Option<ExtScene> {
+    let .Some(p) = passive_part(mark, true) else { return .None }
+    let scene = ExtScene { part: p.id.clone() }
+    if merge_draw(mut scene, ExtDraw { draw: p.id.clone(), shapes: p.shapes.clone(), box: p.box.clone(), clear: true }, 0, true).is_some() { return .None }
+    .Some(move scene)
+}
+
+pub fn draw_clock_face(shop: Shop, exts: Extensions, icons: lx1.Icons, scene: ExtScene, size: ui.Size, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let pen = lk
+    pen.k = size.w / 32.0
+    for shape in scene.shapes {
+        if shape.to.kind == "box" && (shape.to.fill == "day" || shape.to.fill == "night") {
+            pen.p.ink = hand_ink(lk.p.ink, scene_ink(shape.to.fill, lk) ?? lk.mid)
+            break
+        }
+    }
+    let pv = PartView { clock: 0, row: size.h, side: size.w, quiet: true, still: true, mark: true }
+    draw_scene(shop, exts, icons, scene, 0, size, "", pv, pen, mut v)
+}

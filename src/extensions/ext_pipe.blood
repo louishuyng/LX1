@@ -1,0 +1,115 @@
+/// A program with three pipes. LX1 keeps the end that the program reads too, so afterwards it can see which bytes
+/// nobody read. That is how an action that ran is told from one that never arrived.
+namespace lx1.extensions
+
+pub linear struct Pipes { pid: i32, input: std.os.Fd, unread: std.os.Fd, output: std.os.Fd, errors: std.os.Fd }
+
+/// Both ends are closed in every program that starts meanwhile. The lock is the one that Blood's own spawn takes.
+fn make_pipe() -> Option<(std.os.Fd, std.os.Fd)> needs { std.sys.ProcSys, std.os.Libc } {
+    let pair = std.sys.PipePair { read: -1i32, write: -1i32 }
+    let held = std.sys.WatchedSpawn.hold()
+    defer std.sys.WatchedSpawn.release(move held)
+    let _ = std.sys.ProcSys.pipe(mut pair) catch { std.os.Errno { .. } => return .None }
+    let (from, to) = (std.os.from_raw(pair.read), std.os.from_raw(pair.write))
+    try { std.sys.close_on_exec(pair.read)?; std.sys.close_on_exec(pair.write)? } catch { std.os.Errno { .. } => {} }
+    .Some((move from, move to))
+}
+
+fn start_pipes(argv: Vec<str>, dir: str, env: Vec<str>) -> Option<Pipes> needs { std.sys.ProcSys, std.os.Libc } {
+    let .Some((unread, input)) = make_pipe() else { return .None }
+    let .Some((output, output_end)) = make_pipe() else { std.os.close_quiet(move unread); std.os.close_quiet(move input); return .None }
+    let .Some((errors, errors_end)) = make_pipe() else { std.os.close_quiet(move unread); std.os.close_quiet(move input); std.os.close_quiet(move output); std.os.close_quiet(move output_end); return .None }
+    let pid = spawn_on(argv, dir, env, unread.borrow().raw_fd(), output_end.borrow().raw_fd(), errors_end.borrow().raw_fd())
+    std.os.close_quiet(move output_end)
+    std.os.close_quiet(move errors_end)
+    // Only LX1's own ends, as `unread` shares its settings with the input of the program.
+    try { std.os.set_nonblocking(input)?; std.os.set_nonblocking(output)?; std.os.set_nonblocking(errors)? } catch { std.os.Errno { .. } => {} }
+    let p = Pipes { pid, input: move input, unread: move unread, output: move output, errors: move errors }
+    if pid <= 0i32 { let _ = close_pipes(move p); return .None }
+    .Some(move p)
+}
+
+/// The id of the program, which leads a process group of its own, or 0.
+fn spawn_on(argv: Vec<str>, dir: str, env: Vec<str>, input: i32, output: i32, errors: i32) -> i32 needs { std.sys.ProcSys } {
+    if argv.len() == 0 { return 0i32 }
+    let nothing: [u64; 12] = [0; 12]
+    let actions = std.sys.SpawnActions { words: nothing }
+    if std.sys.ProcSys.actions_init(mut actions) != 0i32 { return 0i32 }
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut actions) }
+    let words: [u64; 48] = [0; 48]
+    let attrs = std.sys.SpawnAttrs { words }
+    if std.sys.ProcSys.attrs_init(mut attrs) != 0i32 { return 0i32 }
+    defer { let _ = std.sys.ProcSys.attrs_destroy(mut attrs) }
+    for (from, to) in [(input, 0i32), (output, 1i32), (errors, 2i32)] { if std.sys.ProcSys.actions_dup(mut actions, from, to) != 0i32 { return 0i32 } }
+    if dir.len() > 0 && std.sys.actions_dir(mut actions, dir) != 0i32 { return 0i32 }
+    let held = std.sys.WatchedSpawn.hold()
+    defer std.sys.WatchedSpawn.release(move held)
+    let first: [u64; 16] = [0; 16]
+    first[0] = held.sigdef | 1u64 << (std.sys.SIGPIPE - 1i32).to_u64()
+    let plain_signals = std.sys.SigSet { words: first }
+    if std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETPGROUP | std.sys.SPAWN_SETSIGDEF) != 0i32 || std.sys.ProcSys.attrs_pgroup(mut attrs, 0i32) != 0i32 || std.sys.ProcSys.attrs_sigdefault(mut attrs, mut plain_signals) != 0i32 { return 0i32 }
+    let pid = std.sys.SpawnPid { value: 0i32 }
+    let failed = std.sys.ProcSys.spawn_attrs(mut pid, argv[0], .Some(actions), .Some(attrs), argv, env) catch { std.os.Errno { code } => code }
+    if failed == 0i32 { pid.value } else { 0i32 }
+}
+
+/// How many of `bytes` went in. The pipe can be full, as it holds 64 KB and the program may be busy. It never breaks,
+/// because LX1 has the reading end too.
+pub fn Pipes.write(p: Pipes, bytes: [u8]) -> u64 needs { std.os.Libc } {
+    let n = std.os.Libc.write(p.input.borrow().raw_fd(), bytes) catch { std.os.Errno { .. } => return 0 }
+    std.num.max<i64>(n, 0).to_u64()
+}
+
+/// Adds what came. False once nobody can write any more.
+fn read_pipe(fd: std.os.Fd, mut into: Vec<u8>) -> bool needs { std.os.Libc } {
+    let room: [u8; 8192] = [0; 8192]
+    // A program that never stops writing waits for its next turn.
+    for _ in 0..128u64 {
+        let n = fd.read(mut room) catch { std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR }
+        if n == 0 { return false }
+        into.append_copy(room[0..n].to_vec())
+    }
+    true
+}
+
+/// WNOWAIT keeps the group number reserved until the last signal has gone out.
+const WAIT_PID: i32 = 1
+const WAIT_EXITED: i32 = 4
+const WAIT_KEEP: i32 = 32
+const WNOHANG: i32 = 1
+
+/// None means we cannot prove we still own this group number.
+fn leader_exited(pid: i32) -> Option<bool> needs { lx1.ProgramSys } {
+    for _ in 0..4u64 {
+        let info: [u64; 16] = [0; 16]
+        let _ = lx1.ProgramSys.wait_event(WAIT_PID, pid.to_u32(), mut info, WAIT_EXITED | WAIT_KEEP | WNOHANG) catch { std.os.Errno { code } => if code == std.os.EINTR { continue } else { return .None } }
+        return .Some(info[0] != 0)
+    }
+    .None
+}
+
+/// Ends all writers before counting the bytes the extension never read.
+fn finish_pipes(move pipes: Pipes, members: Vec<ExtProcess>) -> (Vec<u8>, bool) needs { lx1.ProgramSys, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    let pid = pipes.pid
+    let stopped = stop_process_tree(pid, members)
+    let status = std.sys.SpawnStatus { value: 0i32 }
+    let reaped = 0i32
+    for _ in 0..4u64 {
+        reaped = std.sys.ProcSys.wait(pid, mut status, WNOHANG) catch { std.os.Errno { code } => if code == std.os.EINTR { continue } else { 0i32 } }
+        break
+    }
+    (close_pipes(move pipes), stopped && reaped == pid && signal_absent(0i32 - pid))
+}
+
+fn close_pipes(move p: Pipes) -> Vec<u8> needs { std.os.Libc } {
+    let Pipes { input, unread, output, errors, .. } = move p
+    let left: Vec<u8> = []
+    try { std.os.set_nonblocking(unread)? } catch { std.os.Errno { .. } => {} }
+    // A pipe of macOS holds 64 KB, which one call takes.
+    let _ = read_pipe(unread, mut left)
+    std.os.close_quiet(move input)
+    std.os.close_quiet(move unread)
+    std.os.close_quiet(move output)
+    std.os.close_quiet(move errors)
+    move left
+}

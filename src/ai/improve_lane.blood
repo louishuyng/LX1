@@ -1,0 +1,195 @@
+/// The lane beside the text of Improve: the strokes while it waits, the line beside what is written, and the sign of the end.
+namespace lx1.ai
+
+/// How long the nearest stroke takes to become the line, or the line to become the strokes again.
+const LANE_MS: f32 = 160.0
+/// New text that stays away this long is a wait, whose sign comes `SIGN_AFTER_MS` later.
+const QUIET_MS: u64 = 200
+/// From here on the footer says how long a wait lasts.
+const LONG_WAIT_S: u64 = 10
+/// What the seconds may take in the footer, in columns. It is free from the start of the wait.
+const SECONDS_COLS: f32 = 7.0
+/// Points of a sign that is not the strokes.
+const LANE_SIGN: f32 = 16.0
+
+/// `waits`: the strokes have taken the place of the line. `since`: when that changed last. `part`: how far the change is,
+/// to 1. `lead`: the stroke that is the line. `floor`: the row that the line came from.
+@derive(Copy) pub struct Lane { waits: bool = false, since: u64 = 0, part: f32 = 1.0, lead: u64 = 0, floor: u64 = 0 }
+
+/// No text has come, or none for a moment. `asks`: the box is open with a text.
+pub fn improve_waits(i: Improve, asks: bool) -> bool { asks && i.step == Step.Asking && (i.new.len() == 0 || i.quiet) }
+
+/// Points to a unit of the strokes, and the middles of the line and of the signs from the left edge of the words.
+pub fn lane_place(f: BoxFrame) -> (f32, f32, f32) { if f.bare { (1.21, 2.0, -2.0) } else { (1.5, 8.0, 8.0) } }
+
+/// The ink of the line and of a sign. Where the glass makes one too weak, it moves as far as 3:1 needs.
+fn lane_ink(f: BoxFrame, seed: u32, p: lx1.Paint, ratio: f32 = 3.0) -> u32 { lx1.readable_ink(seed, f.low, f.low, p.ink, ratio) }
+
+/// The row that is being written, the first one on show, and how much of it is there.
+fn written_row(i: Improve, f: BoxFrame) -> (u64, u64, f32) {
+    let (text, at) = box_text(i)
+    let lines = lx1.text_lines(text, box_cols(f))
+    let top = box_top(i, lines, at)
+    let row = std.num.max<u64>(top, lines.find_index(|l| at <= l.1) ?? std.num.max<u64>(lines.len(), 1) - 1)
+    if at == 0 || row >= lines.len() { return (row, top, 0.0) }
+    let edge = if lx1.is_blank(std.text.byte(text, at - 1)) { at - 1 } else { at }
+    let (a, z) = lines[row]
+    (row, top, ui.clamp01((edge - std.num.min<u64>(edge, a)).to_f32() / std.num.max<u64>(z - a, 1).to_f32()))
+}
+
+/// Follows the wait at clock time `now`. True when the seconds in the footer change.
+pub fn count_wait(mut i: Improve, open: bool, now: u64) -> bool {
+    if i.step == Step.Asking && i.wait_since == 0 { i.wait_since = now }
+    let asks = open && i.step == Step.Asking
+    i.quiet = asks && i.bite.typed >= i.new.len() && now >= i.wait_since + QUIET_MS * lx1.MS
+    let seconds = if asks { (now - std.num.min<u64>(now, i.wait_since)) / 1_000_000_000 } else { 0 }
+    if seconds < LONG_WAIT_S { seconds = 0 }
+    let fresh = seconds != i.seconds
+    i.seconds = seconds
+    fresh
+}
+
+/// Turns the strokes into the line and back, after `count_wait`. `waits`: the sign of the wait is in sight. Returns whether
+/// the box is to be drawn again, and whether something moves on.
+pub fn turn_lane(mut i: Improve, f: BoxFrame, waits: bool, reduced: bool, now: u64) -> (bool, bool) {
+    let fresh = false
+    if !is_writing(i) { if i.lane.since > 0 || i.lane.waits { i.lane = Lane {}; fresh = true }; return (fresh, false) }
+    if waits != i.lane.waits {
+        let ms = now / lx1.MS
+        let lead = if lx1.running_stroke(ms, 0, false).0.abs() <= lx1.running_stroke(ms, 1, false).0.abs() { 0u64 } else { 1u64 }
+        i.lane = Lane { waits, since: now, part: if reduced { 1.0 } else { 0.0 }, lead, floor: written_row(i, f).0 }
+        fresh = true
+    } else if i.lane.part < 1.0 {
+        i.lane.part = ui.clamp01((now - std.num.min<u64>(now, i.lane.since)).to_f32() / (LANE_MS * lx1.MS.to_f32()))
+        fresh = true
+    }
+    (fresh, i.lane.part < 1.0)
+}
+
+/// The first words of an answer, or more of it: the wait is over and counts from here again.
+fn end_lane_wait(mut i: Improve, strokes: bool, now: u64) {
+    // Strokes that were in sight become the line.
+    if strokes { i.lane.waits = true }
+    i.wait_since = now
+    i.quiet = false
+    i.seconds = 0
+}
+
+/// Rows with a change that follow each other share one line: the first and how many.
+pub fn changed_rows(i: Improve, f: BoxFrame) -> Vec<(u64, u64)> {
+    let lines = lx1.text_lines(box_text(i).0, box_cols(f))
+    let out: Vec<(u64, u64)> = []
+    for row in 0..lines.len() {
+        let (a, z) = lines[row]
+        if !i.proof.changes.any(|x| x.0 < z && x.1 > a) { continue }
+        let k = out.len()
+        if k > 0 && out[k - 1].0 + out[k - 1].1 == row { out[k - 1].1 += 1 } else { out.push((row, 1)) }
+    }
+    out
+}
+
+/// Over the panel, as the strokes reach into its edge when the logo is hidden.
+pub fn draw_lane(i: Improve, f: BoxFrame, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let (unit, line_x, sign_x) = lane_place(f)
+    let (bx, mx) = (lx1.PAD + line_x, lx1.PAD + sign_x)
+    let row = box_line_h(f)
+    let sky = 10.0 + BOX_SKY
+    let side = unit * 24.0 / lx1.LONE_SIGN.run_k
+    let p = lk.p
+    let pen = lane_ink(f, p.accent, p)
+    let done = i.step == Step.Ready && !is_writing(i)
+    let all = if done { lx1.text_lines(box_text(i).0, box_cols(f)).len() } else { 0u64 }
+    if all > BOX_LINES {
+        let shown = BOX_LINES.to_f32() * row
+        v.col("more", ui.Box { w: .Fill, h: .Fixed(sky + shown), pad: ui.Insets { top: sky } }) { mut v => lx1.scroll_bar(f.win_w, shown, all.to_f32() * row, improve_offset(i, f), .Wheel, lk, mut v) }
+    }
+    if i.step == Step.Failed || done && is_same(i) {
+        let (mark, ink) = if i.step == Step.Failed { (lx1.Mark.Failed, p.roles.danger) } else { (lx1.Mark.Same, p.roles.success) }
+        lx1.placed("lane", mx - LANE_SIGN / 2.0, (sky + row / 2.0) - LANE_SIGN / 2.0, mut v) { mut v => lx1.draw_mark("sign", mark, LANE_SIGN, lane_ink(f, ink, p), lk, mut v) }
+        return
+    }
+    if done {
+        let (from, shown) = (improve_offset(i, f), box_lines(i, f).to_f32() * row)
+        for (at, n) in changed_rows(i, f) {
+            let top = std.num.max<f32>(0.0, at.to_f32() * row + 3.0 - from)
+            let end = std.num.min<f32>(shown, (at + n).to_f32() * row - 3.0 - from)
+            lx1.block("change$at", ui.Rect { x: bx - 1.0, y: sky + top, w: 2.0, h: end - top }, lx1.c(pen), 0.0, mut v)
+        }
+        return
+    }
+    if i.step != Step.Asking && !is_writing(i) { return }
+    let lane = i.lane
+    if i.new.len() == 0 || lane.waits && lane.part >= 1.0 {
+        let (at, top, _) = written_row(i, f)
+        if i.new.len() > 0 && at > top { lx1.block("above", ui.Rect { x: bx - 1.0, y: sky + 3.0, w: 2.0, h: (at - top).to_f32() * row - 8.0 }, lx1.c(pen), 0.0, mut v) }
+        let .Some(sign) = f.sign else { return }
+        lx1.placed("lane", mx - side / 2.0, (sky + (at - top).to_f32() * row + row / 2.0) - side / 2.0, mut v) { mut v => v.describe(0u8, "working"); lx1.draw_work_sign("s", side, sign, p, mut v) }
+        return
+    }
+    if i.bite.typed == 0 { return }
+    let strokes = lane_strokes(i, f, unit, line_x, sign_x, p, pen)
+    let h = sky + box_lines(i, f).to_f32() * row + 2.0
+    lx1.placed("lane", 0.0, 0.0, mut v) { mut v => lane_line(strokes, h, mut v) }
+}
+
+fn lane_line(strokes: Vec<lx1.SignLine>, h: f32, mut v: ui.View<lx1.Msg>) {
+    v.canvas_static("line", ui.Size { w: lx1.PAD + BOX_LANE, h }) { mut cx => lx1.sign_strokes(mut cx, strokes, 1.0) }
+}
+
+/// The line down to what is written, with its foot, and the strokes while they turn into it or out of it. In points from
+/// the corner of the panel.
+pub fn lane_strokes(i: Improve, f: BoxFrame, unit: f32, line_x: f32, sign_x: f32, p: lx1.Paint, pen: u32) -> Vec<lx1.SignLine> {
+    let out: Vec<lx1.SignLine> = []
+    let lane = i.lane
+    let (at, top, part) = written_row(i, f)
+    let (row, sky, bx) = (box_line_h(f), 10.0 + BOX_SKY, lx1.PAD + line_x)
+    let goes = if lane.since == 0 { 1.0f32 } else if lane.waits { 1.0 - lane.part } else { lane.part }
+    let e = lx1.out_cubic(goes)
+    let y = sky + (at - top).to_f32() * row
+    let centre = y + row / 2.0
+    let tip = y + 3.0 + std.f32.round(6.0 + part * (row - 12.0))
+    let foot = if lane.since > 0 && at == lane.floor { std.num.max<f32>(tip, std.f32.round(centre + 3.9 * unit)) } else { tip }
+    if at > top { out.push(lx1.SignLine { x: bx, y: sky + if top > 0 { 0.0 } else { 3.0 }, to_x: bx, to_y: lx1.between(y - 5.0, y, e), wide: 2.0, ink: pen, square: true }) }
+    let head = if at > top || top > 0 { y } else { y + 3.0 }
+    if goes >= 1.0 {
+        out.push(lx1.SignLine { x: bx, y: head, to_x: bx, to_y: foot, wide: 2.0, ink: pen, square: true })
+    } else {
+        for k in 0..2u64 {
+            let (side, alpha) = lx1.running_stroke(f.now / lx1.MS, k, false)
+            let x = lx1.PAD + sign_x + side * unit
+            let (ax, ay, zx, zy) = (x + 1.5 * unit, centre - 3.9 * unit, x - 1.5 * unit, centre + 3.9 * unit)
+            if k != lane.lead {
+                if goes < 0.5 { out.push(lx1.SignLine { x: ax, y: ay, to_x: zx, to_y: zy, wide: 2.2 * unit, ink: p.roles.info, alpha: alpha * (1.0 - 2.0 * goes) }) }
+                continue
+            }
+            out.push(lx1.SignLine { x: lx1.between(ax, bx, e), y: lx1.between(ay, head, e), to_x: lx1.between(zx, bx, e), to_y: lx1.between(zy, foot, e), wide: lx1.between(2.2 * unit, 2.0, e), ink: lx1.blend(p.roles.info, pen, e), alpha: lx1.between(alpha, 1.0, e), square: goes >= 0.5 })
+        }
+    }
+    // A square of six points, drawn as a short wide line.
+    let size = 6.0 * e
+    if size > 0.3 { out.push(lx1.SignLine { x: bx - size / 2.0, y: foot - size / 2.0, to_x: bx + size / 2.0, to_y: foot - size / 2.0, wide: size, ink: pen, alpha: e, square: true }) }
+    out
+}
+
+/// The answer is the text as it was.
+pub fn is_same(i: Improve) -> bool { i.new.len() > 0 && (i.old == i.new || i.proof.text.len() > 0 && i.proof.changes.len() == 0) }
+
+/// What VoiceOver says when the question is sent, and once when it ends. Nothing for a stall, and nothing when the box closes.
+fn tell_start(mut i: Improve, ai: Ai) { i.says = ["Improving your text, ${improve_label(i, ai)}"]; i.told = false }
+
+pub fn tell_end(mut i: Improve) {
+    if i.told { return }
+    i.told = true
+    i.says.push(if i.step == Step.Failed { "Your text was not improved: ${std.text.replace(i.wrong, "↵", "Return")}" } else { "Your text is ready" })
+}
+
+/// The seconds of a long wait. Each digit has a column of its own, so that nothing moves with them.
+pub fn draw_seconds(i: Improve, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    v.row("seconds", ui.Box { w: .Fixed(SECONDS_COLS * lk.em), h: .Hug }) { mut v =>
+        v.decorative()
+        if i.seconds < LONG_WAIT_S { return }
+        v.spacer("before", .Fixed(lk.em), .Fixed(1.0))
+        let text = "${i.seconds} s"
+        for at in 0..text.len() { v.row("d$at", ui.Box { w: .Fixed(lk.em), h: .Hug, justify: .Center }) { mut v => v.text("t", text[at..at + 1], lk.muted) } }
+    }
+}

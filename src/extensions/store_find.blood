@@ -1,0 +1,128 @@
+/// Which extensions the store lists: the words typed, the boxes ticked and the order.
+namespace lx1.extensions
+
+const OFFER_HEADS: [str; 3] = ["on this Mac", "category", "what it touches"]
+/// The boxes of each group, with the words and the order of the store on the website.
+pub const OFFER_BOXES: [Vec<str>; 3] = [["installed", "updates"], ["developer", "system", "writing", "web", "fun", "more"], ["nothing", "network", "files", "programs"]]
+const OFFER_SORTS: Vec<str> = ["name", "category"]
+/// Where the order and the last row come after the groups.
+pub const SORT_GROUP: u64 = 3
+pub const CLEAR_GROUP: u64 = 4
+
+/// The ticked boxes of each group as bits: only these, and without these. `sort`: a place in `OFFER_SORTS`.
+@derive(Copy, Eq)
+pub struct OfferSieve { only: [u32; 3] = [0u32, 0u32, 0u32], without: [u32; 3] = [0u32, 0u32, 0u32], sort: u64 = 0 }
+
+/// What stands in the boxes' groups about one offer, and how well the words fit. `title`: for the order by name.
+struct OfferMark { at: u64, points: i64, marks: [u32; 3] }
+
+/// `list`: places in the store's list. `ticks`: the group and the value of each of `boxes`.
+pub struct OfferFound { list: Vec<u64> = [], boxes: Vec<lx1.TickBox> = [], ticks: Vec<(u64, u64)> = [] }
+
+pub fn sifts_offers(v: OfferSieve) -> bool { for g in 0..3u64 { if v.only[g] != 0u32 || v.without[g] != 0u32 { return true } }; false }
+
+fn bit(k: u64) -> u32 { 1u32 << k.to_u32() }
+
+fn box_state(v: OfferSieve, g: u64, k: u64) -> u8 { if v.only[g] & bit(k) != 0u32 { lx1.ONLY } else if v.without[g] & bit(k) != 0u32 { lx1.WITHOUT } else { lx1.ANY } }
+
+/// A box goes from only these to without these to nothing, as in Files.
+pub fn tick_offer_box(mut v: OfferSieve, g: u64, k: u64) {
+    if g == SORT_GROUP { v.sort = k; return }
+    if g >= CLEAR_GROUP { v = OfferSieve { sort: v.sort }; return }
+    let state = box_state(v, g, k)
+    v.only[g] = if state == lx1.ANY { v.only[g] | bit(k) } else { v.only[g] & ~bit(k) }
+    v.without[g] = if state == lx1.ONLY { v.without[g] | bit(k) } else { v.without[g] & ~bit(k) }
+}
+
+fn fits_group(v: OfferSieve, marks: [u32; 3], g: u64) -> bool { (v.only[g] == 0u32 || marks[g] & v.only[g] != 0u32) && marks[g] & v.without[g] == 0u32 }
+
+fn offer_marks(exts: Extensions, o: Offer) -> [u32; 3] {
+    let out: [u32; 3] = [0u32, 0u32, 0u32]
+    if ext_named(exts, o.id) is .Some(_) {
+        let have = owned(exts, o.id).version
+        out[0] = bit(0) | (if have.len() > 0 && o.stopped.len() == 0 && lx1.is_newer(o.version, have) { bit(1) } else { 0u32 })
+    }
+    out[1] = bit(OFFER_BOXES[1].find_index(|c| c == o.category) ?? 5)
+    for u in o.uses { if OFFER_BOXES[2].find_index(|b| b == u) is .Some(k) { out[2] = out[2] | bit(k) } }
+    if out[2] == 0u32 { out[2] = bit(0) }
+    out
+}
+
+/// The words of one offer, without accents, for the search to look in.
+pub fn offer_words(o: Offer) -> str { lx1.plain("${o.about} ${o.category} ${o.author} ${std.text.join(o.words, " ")}") }
+
+pub fn find_offers(store: ExtStore, exts: Extensions, words: Vec<str>, query: str, v: OfferSieve) -> OfferFound {
+    let key = lx1.query_key(query)
+    let asked = std.text.split_whitespace(lx1.plain(query))
+    let fits: Vec<OfferMark> = []
+    for i in 0..store.list.len() {
+        let o = store.list[i]
+        let points: i64 = 0
+        if key.len() > 0 {
+            let hits: Vec<u64> = []
+            if lx1.score(o.title, key, 0, mut hits) is .Some(p) { points = p } else if i >= words.len() || !asked.all(|w| words[i].contains(w)) { continue }
+        }
+        fits.push(OfferMark { at: i, points, marks: offer_marks(exts, o) })
+    }
+    let out = OfferFound {}
+    let counts: Vec<lx1.Count> = Vec.filled<lx1.Count>(18, lx1.Count {})
+    for m in fits {
+        let pass: [bool; 3] = [fits_group(v, m.marks, 0), fits_group(v, m.marks, 1), fits_group(v, m.marks, 2)]
+        for g in 0..3u64 { for k in 0..OFFER_BOXES[g].len() { if m.marks[g] & bit(k) != 0u32 { lx1.tally(mut counts[6 * g + k], pass[(g + 1) % 3] && pass[(g + 2) % 3]) } } }
+        if pass[0] && pass[1] && pass[2] { out.list.push(m.at) }
+    }
+    sort_offers(store, mut out.list, fits, v.sort)
+    for g in 0..3u64 {
+        for k in 0..OFFER_BOXES[g].len() {
+            let count = counts[6 * g + k]
+            let state = box_state(v, g, k)
+            // A box that nothing in the store fits would be a dead end.
+            if count.all == 0 && state == lx1.ANY { continue }
+            out.ticks.push((g, k))
+            out.boxes.push(lx1.TickBox { head: OFFER_HEADS[g].clone(), name: OFFER_BOXES[g][k].clone(), state, count })
+        }
+    }
+    for k in 0..OFFER_SORTS.len() {
+        out.ticks.push((SORT_GROUP, k))
+        out.boxes.push(lx1.TickBox { head: "sort by", name: OFFER_SORTS[k].clone(), state: if v.sort == k { lx1.ONLY } else { lx1.ANY }, round: true, counts: false })
+    }
+    if sifts_offers(v) { out.ticks.push((CLEAR_GROUP, 0)); out.boxes.push(lx1.clear_box()) }
+    out
+}
+
+/// The best fit for the words first, then by category when asked, then by name.
+fn sort_offers(store: ExtStore, mut list: Vec<u64>, fits: Vec<OfferMark>, sort: u64) {
+    let keys: Vec<(i64, str, u64)> = []
+    let k: u64 = 0
+    for at in list {
+        while fits[k].at != at { k += 1 }
+        let group: i64 = if sort == 1 { (OFFER_BOXES[1].find_index(|c| c == store.list[at].category) ?? 5).to_i64() } else { 0 }
+        keys.push((group - 8 * fits[k].points, lx1.plain(store.list[at].title), at))
+    }
+    keys.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else { std.text.cmp(a.1, b.1) } }
+    list = []
+    for (_, _, at) in keys { list.push(at) }
+}
+
+/// What the ticked boxes are called, for the line over the list.
+pub fn sieve_text(v: OfferSieve) -> str {
+    let out: Vec<str> = []
+    for g in 0..3u64 {
+        for k in 0..OFFER_BOXES[g].len() {
+            let state = box_state(v, g, k)
+            if state == lx1.ONLY { out.push(lx1.cased(OFFER_BOXES[g][k])) } else if state == lx1.WITHOUT { out.push("not ${OFFER_BOXES[g][k]}") }
+        }
+    }
+    std.text.join(out, ", ")
+}
+
+pub fn found_ids(store: ExtStore, exts: Extensions, words: Vec<str>, query: str, v: OfferSieve) -> str {
+    let out: Vec<str> = []
+    for i in find_offers(store, exts, words, query, v).list { out.push(store.list[i].id.clone()) }
+    std.text.join(out, " ")
+}
+
+pub fn box_count(f: OfferFound, name: str) -> Option<u64> {
+    for b in f.boxes { if b.name == name { return .Some(b.count.now) } }
+    .None
+}

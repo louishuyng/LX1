@@ -1,18 +1,18 @@
 /// What the main list shows of the chores: one row under it for all of them, and the list that the row opens.
-namespace muoi
+namespace lx1
 
 /// A chore is often over within this time. The row waits for it, so that the list above does not jump for nothing.
 const ROW_AFTER_NS: u64 = 1_000_000_000
 const CHORES_KEY: Chord = Chord { key: ui.KeyIn.Char { ch: 98u32 }, mods: ui.Mods { cmd: true } }
 const CHORES_W: f32 = 460.0
-/// The stickers that the row has room for.
-const MOST_STICKERS: u64 = 4
+/// The icons that the row has room for.
+const MOST_ICONS: u64 = 4
 
 /// `Strip`: the strip was clicked, which also works while the panel is hidden.
 @derive(Copy, Eq) pub enum ChoreMsg { Show, Pick(ChoreId), Stop, Strip }
 
 /// `open`: the list is. `id` is selected there, and `at` is where it stood, for when it goes. `now`: the clock of this
-/// turn. `h`: what the rows under the main list took last. `lands`: opens as soon as the panel shows.
+/// turn. `h`: what the rows under the main list took last. `lands`: opens as soon as the panel shows. `waits`: failures whose strip was cut short.
 pub struct Background {
     open: bool = false
     id: Option<ChoreId> = .None
@@ -22,11 +22,11 @@ pub struct Background {
     h: f32 = 0.0
     lands: Option<ChoreId> = .None
     strip: Option<Strip> = .None
+    waits: Vec<Strip> = []
     notices: Notices = Notices {}
 }
 
-/// The chores that the row tells about, none while there is no row. While something is typed, and with the search bar
-/// alone, the face beside the search tells instead. A page of a system command and the size editor stand over the list.
+/// The chores that the row tells about, none while there is no row. It stays out of the way while typing.
 fn row_chores(s: State) -> Vec<Chore> {
     if s.view != View.Open || s.query.len() > 0 || s.rolled || s.controls.page.owner.is_some() || s.dimensions.open { return [] }
     let out = chores(s)
@@ -123,11 +123,11 @@ fn move_background(mut s: State, now: u64) -> bool {
 /// What was ticked in Storage lasts until it is cleared or let go. Nothing about it is on or off.
 fn is_ticked(c: Chore) -> bool { c.id is .Disk(_) && c.state == ChoreState.On }
 
-/// `Backup Photos is running`
-fn chore_news(c: Chore) -> str {
+/// `Backup Photos is running`, in `cols` columns when it has to be shorter than it is.
+fn chore_news(c: Chore, cols: u64 = 0) -> str {
     if is_ticked(c) { return "Storage waits for you" }
     let way = match c.state { .Failed => "failed", .Done => "is done", .Running => "is running", .On => "is on" }
-    "${cut(c.title, 28)} $way"
+    "${cut(c.title, std.num.max<u64>(28, cols - std.num.min<u64>(cols, way.len() + 1)))} $way"
 }
 
 fn state_word(state: ChoreState) -> str { match state { .Failed => "Failed", .Done => "Done", .Running => "Running", .On => "On" } }
@@ -142,19 +142,32 @@ fn chores_sum(list: Vec<Chore>) -> str {
     std.text.join(parts, " · ")
 }
 
-/// The words of a state in its own colour of the theme, or in ink where that colour would be hard to read.
-fn state_style(s: State, state: ChoreState, lk: Look, mut v: ui.View<Msg>) -> ui.StyleId {
-    let kind: u64 = match state { .Running => 0, .Done => 1, .Failed => 2, .On => return lk.muted }
-    let own = BADGE_COLOURS[lk.theme][kind]
-    let ink = if contrast(own, lk.p.bg) >= 4.5 { own } else if state == ChoreState.Failed { lk.p.danger } else { lk.p.ink }
-    v.style(ui.Style { color: .Some(c(ink)), font: ui.Font.sized(text_pt(s), FONT) })
+/// Use ink when the icon colour is too faint for words.
+fn state_style(state: ChoreState, lk: Look, mut v: ui.View<Msg>, on: bool = false) -> ui.StyleId {
+    if state == ChoreState.On { return lk.muted }
+    v.style(ui.Style { color: .Some(c(state_ink(.Some(state), lk, on))), font: ui.Font.sized(std.f32.round(13.0 * lk.k), FONT) })
 }
 
-/// The sticker of a chore. A function has one that shows how its run goes.
-fn chore_sticker(s: State, c: Chore, lk: Look, mut v: ui.View<Msg>) {
-    let face: Option<ui.ImageId> = match c.id { .Function(serial) => if run_with(s, serial) is .Some(k) { fn_picture(s, Win.Panel, s.fns.runs[k].face, true) } else { .None }, .Disk(_) | .Awake => .None }
-    if face is .Some(image) { v.image("face", ui.Size { w: s.icons.large, h: s.icons.large }, image) } else { draw_icon(s, c.icon, true, false, lk, mut v) }
+/// The colour of a state, or ink without one. `on`: it stands on the selected row.
+fn state_ink(state: Option<ChoreState>, lk: Look, on: bool = false) -> u32 {
+    let .Some(x) = state else { return lk.p.ink }
+    let own = match x { .Running => lk.p.roles.info, .Done => lk.p.roles.success, .Failed => lk.p.roles.danger, .On => return lk.p.muted }
+    let word = if contrast(own, lk.p.bg) >= 4.5 { own } else if x == ChoreState.Failed { lk.p.danger } else { lk.p.ink }
+    if on { readable_ink(word, lk.p.bg, lk.p.selection, lk.p.ink) } else { word }
 }
+
+fn chore_sign(c: Chore) -> Sign { match c.state { .Running => .Running, .Done => .Done, .Failed => .Failed, .On => .On } }
+
+/// The icon of a chore, with how it goes in it.
+fn chore_icon(s: State, place: SignPlace, c: Chore, lk: Look, mut v: ui.View<Msg>) {
+    let part = c.part ?? if c.state == ChoreState.Running { 0.0 } else { 1.0 }
+    draw_sign_icon("icon", c.icon, s.icons.large, placed_sign(s, place, c.id, chore_sign(c), c.ended), part, lk.p, mut v)
+}
+
+/// The space between the icons of the row.
+const PILE_GAP: f32 = 4.0
+
+fn pile_w(n: u64, side: f32) -> f32 { n.to_f32() * (side + PILE_GAP) - PILE_GAP }
 
 /// The row under the main list.
 fn draw_chores_row(s: State, lk: Look, mut v: ui.View<Msg>) {
@@ -165,36 +178,34 @@ fn draw_chores_row(s: State, lk: Look, mut v: ui.View<Msg>) {
     let titles: Vec<str> = []
     for chore in list { titles.push(chore.title.clone()) }
     let about = if one { list[0].said.clone() } else { std.text.join(titles, ", ") }
-    let n = std.num.min<u64>(list.len(), MOST_STICKERS)
-    let pile = side + (n - 1).to_f32() * std.f32.round(side * 0.6)
+    let n = std.num.min<u64>(list.len(), MOST_ICONS)
     let keys = if chores_key(s) is .Some(k) { chord_text(k, s.leader) } else { "" }
-    // Between the stickers and the keys. A narrow window drops the word before the keys to keep the news whole.
-    let free = inner_w(s) - ROW_LEFT - 10.0 - pile - caps_w(keys, lk) - 36.0
-    let wordy = columns(name).to_f32() * lk.em <= free - 4.0 * lk.em - 12.0 || keys.len() == 0
+    // Between the icons and the keys. A narrow window drops icons, then the word before the keys, to keep the news whole.
+    let long = drawn_span(name, lk, mut v).to_f32() * lk.em
+    let room = inner_w(s) - ROW_LEFT - 10.0 - caps_w(keys, lk) - 36.0
+    while n > 1 && long > room - pile_w(n, side) { n -= 1 }
+    let pile = pile_w(n, side)
+    let free = room - pile
+    let wordy = long <= free - 4.0 * lk.em - 12.0 || keys.len() == 0
     if wordy { free -= 4.0 * lk.em + 12.0 }
     let cols = std.num.max<f32>(8.0, free / lk.em).to_u64()
-    let ground = if shows_chores(s) { v.style(ui.Style { bg: .Some(c(lk.mix(lk.p.ink, QUIET_TINT))) }) } else { ui.StyleId.none() }
-    hairline(lk, mut v, "h4")
+    let ground = if shows_chores(s) { v.style(ui.Style { bg: .Some(c(lk.mix(lk.p.ink, QUIET_TINT))), radius: row_corner(h) }) } else { ui.StyleId.none() }
+    v.spacer("h4", .Fill, .Fixed(1.0))
     v.stack("chores", ui.Box { w: .Fill, h: .Fixed(h), style: ground }) { mut v =>
         v.row("row", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 12.0, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
             v.on_click(.Chore(.Show))
             v.describe(ui.SELECTABLE, if one { "Open $name" } else { "Show $name" })
-            v.stack("pile", ui.Box { w: .Fixed(pile), h: .Fixed(side) }) { mut v =>
-                for i in 0..n { placed("s$i", i.to_f32() * std.f32.round(side * 0.6), 0.0, mut v) { mut v => chore_sticker(s, list[i], lk, mut v) } }
+            let shown = cut_to(if one { chore_news(list[0], cols) } else { name }, cols, lk, mut v)
+            // After one icon the words stand under the names of the list. Those follow a wider picture, of an app.
+            v.row("news", ui.Box { w: .Hug, h: .Fixed(side), align: .Center, gap: if n == 1 { mark_w(s) - side } else { 12.0 } }) { mut v =>
+                v.row("pile", ui.Box { w: .Fixed(pile), h: .Fixed(side), gap: PILE_GAP }) { mut v => for i in 0..n { v.row("s$i", ui.Box { w: .Hug, h: .Hug }) { mut v => chore_icon(s, .Pile, list[i], lk, mut v) } } }
+                v.text("name", shown, lk.heading)
             }
-            let shown = cut(name, cols)
-            v.text("name", shown, lk.heading)
-            let left = std.num.max<f32>(0.0, (free - 12.0) / lk.em - columns(shown).to_f32()).to_u64()
-            if about.len() > 0 && left >= 12 { v.text("about", cut(about, left), lk.about) }
+            let left = std.num.max<f32>(0.0, (free - 12.0) / lk.em - drawn_span(shown, lk, mut v).to_f32()).to_u64()
+            if about.len() > 0 && left >= 12 { v.text("about", cut_to(about, left, lk, mut v, false), lk.about) }
             v.spacer("gap", .Fill, .Fixed(1.0))
             if wordy { v.text("do", if one { "Open" } else { "Show" }, lk.heading) }
             if keys.len() > 0 { key_caps("keys", keys, NO_KEYS, false, lk, mut v) }
-        }
-        if one && list[0].part is .Some(part) {
-            v.col("part", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
-                v.decorative()
-                v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }), w: .Fixed(inner_w(s) * ui.clamp01(part)), h: .Fixed(2.0) })
-            }
         }
     }
 }
@@ -214,10 +225,7 @@ fn draw_chores(s: State, lk: Look, mut v: ui.View<Msg>) {
     if !s.background.open || list.len() == 0 { return }
     let lk = lk
     lk.row = list_row_h(s)
-    let box_st = v.style(ui.Style {
-        bg: .Some(lk.tint(lk.p.ink, 0.05)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: CORNER
-        pad: ui.Insets.xy(6.0, 6.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
-    })
+    let box_st = popup_style(lk, mut v)
     let at = chore_at(s, list)
     let lay = chores_lay(s, list.len())
     let h = lay.h
@@ -234,9 +242,8 @@ fn draw_chores(s: State, lk: Look, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            v.spacer("gap", .Fill, .Fixed(6.0))
-            hairline(lk, mut v, "rule")
-            v.row("tools", ui.Box { w: .Fill, h: .Fixed(find_row_h(s)), align: .Center, gap: 16.0, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
+            v.spacer("gap", .Fill, .Fixed(7.0))
+            v.row("tools", ui.Box { w: .Fill, h: .Fixed(find_row_h(s)), align: .Center, gap: 16.0, pad: ui.Insets { left: ROW_LEFT, right: ROW_END } }) { mut v =>
                 v.spacer("fill", .Fill, .Fixed(1.0))
                 if can_stop(list[at]) { menu_tool("stop", if is_ticked(list[at]) { "untick" } else if list[at].state == ChoreState.On { "turn off" } else { "stop" }, key_of(s, STOP_FUNCTION), Msg.Chore(.Stop), lk, mut v) }
                 menu_tool("open", "open", "↵", Msg.Chore(.Pick(list[at].id)), lk, mut v)
@@ -248,17 +255,20 @@ fn draw_chores(s: State, lk: Look, mut v: ui.View<Msg>) {
 
 fn chore_row(s: State, chore: Chore, i: u64, selected: bool, w: f32, lk: Look, mut v: ui.View<Msg>) {
     let word = if is_ticked(chore) { "Ticked" } else { state_word(chore.state) }
-    let word_st = if selected { lk.text } else { state_style(s, chore.state, lk, mut v) }
+    let word_st = if selected { lk.text } else { state_style(chore.state, lk, mut v) }
     v.row("c$i", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, gap: 12.0, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
         v.on_click(.Chore(.Pick(chore.id)))
         v.describe(if selected { ui.SELECTED } else { ui.SELECTABLE }, "${chore.title}, $word")
-        chore_sticker(s, chore, lk, mut v)
-        // Five things with four gaps between them.
-        let cols = std.num.max<f32>(6.0, (w - ROW_LEFT - 10.0 - 48.0 - s.icons.large) / lk.em - columns(word).to_f32()).to_u64()
-        let name = cut(chore.title, std.num.min<u64>(cols, 28))
+        chore_icon(s, .List, chore, lk, mut v)
+        // Four things with three gaps between them, and a fourth gap before what it said.
+        let free = std.num.max<f32>(6.0, (w - ROW_LEFT - 10.0 - 36.0 - s.icons.large) / lk.em - exact_span(word, lk, mut v, false))
+        // What it said has its room first, and the title never less than 28 columns.
+        let gap = 12.0 / lk.em
+        let said = if chore.said.len() > 0 && free - gap >= 36.0 { exact_span(chore.said, lk, mut v, false) + gap } else { 0.0 }
+        let name = cut_to(chore.title, if said > 0.0 { std.num.max<f32>(28.0, free - said) } else { free }.to_u64(), lk, mut v)
         v.text("name", name, lk.name)
-        let left = cols - std.num.min<u64>(cols, columns(name))
-        if chore.said.len() > 0 && left >= 8 { v.text("about", cut(chore.said, left), lk.about) }
+        let left = free - gap - exact_span(name, lk, mut v)
+        if chore.said.len() > 0 && left >= 8.0 { v.text("about", cut_to(chore.said, left.to_u64(), lk, mut v, false), lk.about) }
         v.spacer("gap", .Fill, .Fixed(1.0))
         v.text("state", word, word_st)
     }

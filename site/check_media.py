@@ -17,11 +17,10 @@ from check import Look, check
 
 # Keep identities rather than totals: adding a demo cannot hide a lost one.
 UI = set("""install list files monitor clipboard notes improve ask google quick-links snippets
-import calculator system-commands emoji look-and-sound settings updates shortcuts storage functions/first
+import calculator system-commands emoji look-and-sound themes settings updates shortcuts storage functions/first
 extensions extensions/first examples/blood-rush examples/homebrew examples/ports translate""".split())
-ART = set("""monitor open search clipboard notes calculator emoji improve ask snippets whats-new
-extensions google quick-links import functions system-commands settings look-and-sound
-translate resize shortcuts background storage system-controls notes-undo""".split())
+
+HERO = "site/home/media/launcher-dark.webp"
 
 
 class Players(HTMLParser):
@@ -70,14 +69,9 @@ def animation(data):
     return i == len(data) and frames >= 2
 
 
-def art_names(page):
-    pattern = re.compile(r"docs/media/clip-(.+?)(?:-still)?\.webp")
-    return {m[1] for src in page.loads if (m := pattern.fullmatch(src))}
-
-
 def baseline(revision):
     if not revision:
-        return UI, ART, set()
+        return UI, set()
     if not re.fullmatch(r"[a-fA-F0-9]{40}", revision):
         raise ValueError("--base needs a full commit SHA")
 
@@ -89,15 +83,11 @@ def baseline(revision):
     clips = {p["at"][6:-1] for g in groups for p in g["pages"]
              if p["at"].startswith("/docs/") and p.get("clip")}
     files = git("ls-tree", "-r", "--name-only", revision, "extensions").splitlines()
-    store = {p.split("/")[1] for p in files if re.fullmatch(r"extensions/[a-z0-9-]+/muoi.json", p)}
-    return UI | clips, ART | art_names(Look(git("show", revision + ":README.md"))), store
+    store = {p.split("/")[1] for p in files if re.fullmatch(r"extensions/[a-z0-9-]+/lx1.json", p)}
+    return UI | clips, store
 
 
-def gallery():
-    return build.read("art/readme/gallery.md").replace("../../docs/media/", "docs/media/")
-
-
-def readme(root, text, required, film="docs/media/muoi-film.mp4"):
+def readme(root, text):
     page = Look(text)
     links = page.links + page.loads + re.findall(r"\]\(([^)\s]+)", text)
     for url in sorted(set(links)):
@@ -112,33 +102,37 @@ def readme(root, text, required, film="docs/media/muoi-film.mp4"):
             if unquote(part.fragment) not in {h[3] for h in heads}:
                 yield "broken README anchor: " + url
 
-    if film not in page.links or not probe(root / film, sound=True):
-        yield "README needs linked film with sound: " + film
-    for name in sorted(required | art_names(page)):
-        base = "docs/media/clip-" + name
-        motion, still = base + ".webp", base + "-still.webp"
-        if motion not in page.loads or still not in page.loads:
-            yield "README needs linked animation and still: " + name
-            continue
-        try:
-            if not animation(build.read(motion, raw=True)):
-                yield "README not animated: " + motion
-            body = build.read(still, raw=True)
-            build.size(body, still)
-            if animation(body):
-                yield "README still moves: " + still
-        except (build.Stop, struct.error) as error:
-            yield "README %s: %s" % (name, error)
+
+def hero(text):
+    """One still picture opens the README, the dark launcher that home shows, and no other."""
+    loads = {src for src in Look(text).loads if not src.startswith("https://")}
+    if HERO not in loads:
+        yield "README needs its picture: " + HERO
+    elif animation(build.read(HERO, raw=True)):
+        yield "README picture moves: " + HERO
+    for path in sorted(loads - {HERO}):
+        yield "README shows more than its one picture: " + path
+
+
+def films(words, store):
+    """The films of the store that belong to no guide. Each one is named by the id of its extension."""
+    for name in sorted(words.keys() - store.keys()):
+        yield "a film of no extension: " + name
+    yield from files({"/store/" + name + "/": [name, said] for name, said in words.items() if name in store})
 
 
 def docs(pages, required):
     for slug in sorted(required - pages.keys()):
         yield "missing UI page: /docs/" + slug + "/"
     for slug, clip in sorted(pages.items()):
-        if clip is None:
-            if slug in required:
-                yield "missing docs video: /docs/" + slug + "/"
-            continue
+        if clip is None and slug in required:
+            yield "missing docs video: /docs/" + slug + "/"
+    yield from files({slug: clip for slug, clip in pages.items() if clip is not None})
+
+
+def files(clips):
+    """Whether each clip has its words, and its film and still in both sizes."""
+    for slug, clip in sorted(clips.items()):
         if not (isinstance(clip, list) and len(clip) == 2 and all(isinstance(x, str) and x.strip() for x in clip)
                 and re.fullmatch(r"[a-z0-9-]+", clip[0])):
             yield "invalid clip or caption: " + slug
@@ -175,17 +169,10 @@ def published(out, route, clip=None):
 
 def audit(out, revision):
     root = Path(build.ROOT)
-    ui, art, store = baseline(revision)
-    yield from readme(root, gallery(), art)
+    ui, store = baseline(revision)
     text = build.read("README.md")
-    yield from readme(root, text, set(), "site/clips/open.mp4")
-    loads = Look(text).loads
-    for suffix in ("", "-s"):
-        base = "docs/media/readme-app" + suffix
-        for ending, moving in ((".webp", True), ("-still.webp", False)):
-            path = base + ending
-            if path not in loads or animation(build.read(path, raw=True)) != moving:
-                yield "missing or incorrect launcher preview: " + path
+    yield from readme(root, text)
+    yield from hero(text)
     site = build.Site("https://example.org", str(out))
     registry = build.Docs(site)
     for at in sorted(registry.waiting):
@@ -193,6 +180,7 @@ def audit(out, revision):
     pages = {p.at[6:-1]: p.clip for p in registry.pages if p.at.startswith("/docs/")}
     yield from docs(pages, ui)
     site.build()
+    yield from films(site.store.films, site.store.at)
     wrong, _ = check(str(out), site.address)
     yield from wrong
     for page in site.docs.pages:
@@ -201,17 +189,17 @@ def audit(out, revision):
     for name in sorted(store - site.store.at.keys() - set(site.store.withdrawn)):
         yield "missing Store listing: " + name
     for name in sorted(site.store.at):
-        clip = pages.get("examples/" + name)
+        clip = site.store.clip(name)
         route = "/store/" + name + "/"
         issues = list(published(out, route, clip[0] if clip else None))
         if not issues and not clip:
-            yield "no matching example video for Store: " + route
+            yield "no matching video for Store: " + route
         yield from issues
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", help="also require clips and art from this local commit SHA")
+    parser.add_argument("--base", help="also require the clips and extensions of this local commit SHA")
     args = parser.parse_args()
     errors = 0
     try:

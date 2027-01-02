@@ -1,6 +1,6 @@
 # The File Search Benchmark
 
-It runs the same index and search that Muỗi ships: `index.blood`, `find.blood` and `watch.blood` are exact copies, because Blood reads no links, `plain.blood` is a copy without its tests, `sift.blood` and `paths.blood` are what the *files* page needs, and `marks.blood` is the part of `src/panel/rank.blood` that the search calls. Copy them again after you change the app.
+It runs the same index and search that LX1 ships: `index.blood`, `find.blood` and `watch.blood` are exact copies, because Blood reads no links, `plain.blood` is a copy without its tests, `sift.blood` and `paths.blood` are what the *files* page needs, and `marks.blood` is the part of `src/panel/rank.blood` that the search calls. Copy them again after you change the app.
 
 ## Run it
 
@@ -39,4 +39,4 @@ On 25 December the load was 4 to 7 and every tool was faster: a key took 0.9 ms 
 
 ## Results
 
-In [`results`](results): `muoi-*.txt`, `keys-*.csv`, `ways-*.csv`, `live-*.csv`, `memory-*.csv`, `tools-*.csv`, `repeats-1m.txt`, `home-counts.txt`, and `contents-home.txt`, which is ripgrep 16.0.0 looking for a word that is nowhere, three times. The first read of a million files took 24.8 s once and 3.4 to 4.1 s in three later runs, and we did not find out why. `memory-1m.csv` is the second run: the first, `memory-1m-after-live.csv`, came right after `live` and was still busy. `CORPUS` stands for the folder of the made-up files.
+In [`results`](results): `lx1-*.txt`, `keys-*.csv`, `ways-*.csv`, `live-*.csv`, `memory-*.csv`, `tools-*.csv`, `repeats-1m.txt`, `home-counts.txt`, and `contents-home.txt`, which is ripgrep 16.0.0 looking for a word that is nowhere, three times. The first read of a million files took 24.8 s once and 3.4 to 4.1 s in three later runs, and we did not find out why. `memory-1m.csv` is the second run: the first, `memory-1m-after-live.csv`, came right after `live` and was still busy. `CORPUS` stands for the folder of the made-up files.

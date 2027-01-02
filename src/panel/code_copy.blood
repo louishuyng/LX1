@@ -1,0 +1,179 @@
+/// Pick from source spans, then queue one clipboard write in the main loop.
+namespace lx1
+
+fn note_code_target(s: State, float: bool) -> Option<CodePick> {
+    if float && (!floats(s) || s.notes.find.is_some()) || !float && !holds_note(s) { return .None }
+    let sheet = if float { s.notes.float } else { s.notes.page }
+    if sheet.template { return .None }
+    let caret = sheet.cursor()
+    for row in sheet.view.sp.rows {
+        if row.line > caret { break }
+        if row.code is .Some(code) && caret <= code.end { return .Some(CodePick.Note(float, sheet.id, code)) }
+    }
+    .None
+}
+
+fn prose_code_lines(s: State) -> Vec<Line> {
+    if s.controls.page.owner.is_some() || s.access.step != AccessStep.Idle || is_slash(s.query) { return [] }
+    if shows_chat(s) && !s.chat.connecting { return s.chat.lines.clone() }
+    if ext_pane(s) is .Some(pane) && pane.screen is .Page { .. } { return pane.lines.clone() }
+    []
+}
+
+fn offers_code(s: State) -> bool {
+    if holds_note(s) { return note_code_target(s, false).is_some() }
+    if shows_chat(s) { return !s.chat.connecting && s.access.step == AccessStep.Idle && s.chat.lines.any(|line| line.code.is_some()) }
+    prose_code_lines(s).any(|line| line.code.is_some())
+}
+
+fn code_choices(s: State) -> Vec<Action> {
+    let out: Vec<Action> = []
+    for line in prose_code_lines(s) {
+        if line.code is .Some(code) { out.push(Action.CopyBlock(CodePick.Prose(line.turn, code), out.len() + 1)) }
+    }
+    out
+}
+
+fn code_footer(s: State, hints: str) -> str {
+    if !offers_code(s) || s.menu.code { return hints.clone() }
+    let actions = if hints.starts_with(hint(s, ACTIONS, "actions")) { "" } else { hint(s, ACTIONS, "actions") }
+    ended("$actions${hint(s, COPY_CODE, "copy code")}$hints")
+}
+
+fn code_choice_text(s: State, pick: CodePick, i: u64) -> str {
+    if pick is .Prose(turn, code) {
+        let text = prose_code_text(s, turn)
+        if code.to <= text.len() {
+            let to = std.text.find_byte_in(text, code.from, code.to, 10)
+            let first = cut(std.text.trim(text[code.from..to]), 20)
+            if first != "" { return "$i · $first" }
+        }
+    }
+    "Code block $i"
+}
+
+fn prose_code_text(s: State, turn: u64) -> str {
+    if shows_chat(s) && turn < s.chat.turns.len() { return s.chat.turns[turn].answer.clone() }
+    if ext_pane(s) is .Some(pane) && pane.screen is .Page { text, .. } { return text.clone() }
+    ""
+}
+
+fn code_source(s: State, pick: CodePick) -> Option<str> {
+    match pick {
+        .Note(float, id, code) => {
+            let sheet = if float { s.notes.float } else { s.notes.page }
+            if sheet.template || sheet.id != id || id == 0 || !float && !holds_note(s) || float && (!floats(s) || s.notes.find.is_some()) { return .None }
+            if sheet.view.sp.rows.any(|r| r.code == .Some(code)) && code.to <= sheet.pad.text.len() {
+                return .Some(sheet.pad.text[code.from..code.to].clone())
+            }
+        }
+        .Prose(turn, code) => {
+            if !prose_code_lines(s).any(|l| l.turn == turn && l.code == .Some(code)) { return .None }
+            let text = prose_code_text(s, turn)
+            if code.to <= text.len() { return .Some(text[code.from..code.to].clone()) }
+        }
+    }
+    .None
+}
+
+fn queue_code_copy(mut s: State, pick: CodePick) {
+    if code_source(s, pick) is .Some(text) {
+        s.menu = Menu {}
+        s.job = Job.CopyCode(text, pick is .Note(true, _, _))
+    }
+}
+
+fn choose_code_copy(mut s: State, float: bool) {
+    if note_code_target(s, float) is .Some(pick) { queue_code_copy(mut s, pick); return }
+    if float { return }
+    let choices = code_choices(s)
+    if choices.len() == 1 && choices[0] is .CopyBlock(pick, _) { queue_code_copy(mut s, pick) }
+    if choices.len() > 1 { s.menu = Menu { open: true, code: true } }
+}
+
+test "code copy chooses the complete Ask block and preserves the raw text" {
+    let s = chat_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_view(mut s, View.Ask)
+    s.reduced = true
+    let body = "\tlet trà = 3\n\n"
+    let text = "```ts\n${body}\n```\n\n```sh\necho tea"
+    s.chat.turns = [lx1.ai.Turn { question: "Show a timer", answer: text.clone() }]
+    s.chat.typed = text.len()
+    s.chat.work = lx1.ai.ChatWork.Answer
+    assert lay_chat(mut s) && code_choices(s).len() == 1
+    on(mut s, .Press(key_of(s, COPY_CODE)), mut cmds)
+    assert s.job is .CopyCode(words, false) && words == body
+    s.job = Job.None
+    s.chat.turns[0].answer.push("\n```\n")
+    s.chat.typed = s.chat.turns[0].answer.len()
+    assert lay_chat(mut s) && code_choices(s).len() == 2
+    on(mut s, .Act(.CopyCode), mut cmds)
+    assert s.menu.open && s.menu.code && s.job is .None
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.job is .CopyCode(words, false) && words == "echo tea" && !s.menu.open
+}
+
+test "code copy in Notes follows the caret and leaves text selection alone" {
+    let s = notes_state()
+    s.view = View.Notes
+    s.notes.page = lx1.notes.sheet_with(mut s.notes.shelf, "Intro\n```sh\n\techo trà\n```\n")
+    assert note_code_target(s, false).is_none()
+    s.notes.page.pad.caret = 17
+    lay_notes(mut s)
+    let .Some(pick) = note_code_target(s, false) else { assert false; return }
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Act(.CopyCode), mut cmds)
+    assert s.job is .CopyCode(words, false) && words == "\techo trà"
+    s.job = Job.None
+    s.notes.page.pad.mark = .Some((0, 5))
+    on(mut s, .Note(.Key(false, Chord { key: char_key(99u32), mods: ui.Mods { cmd: true } })), mut cmds)
+    assert s.job is .None && s.notes.board == lx1.notes.NoteBoard.Copy(false)
+    on(mut s, .CodePick(pick), mut cmds)
+    assert s.job is .CopyCode(words, false) && words == "\techo trà"
+}
+
+test "code copy on an extension page is local and leaves extension actions intact" {
+    let s = chat_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.view = View.Extensions
+    s.ext.open = .Some(lx1.extensions.Extension { id: "timer", title: "Timer", about: "", run: [], dir: "" })
+    let text = "```json\n{ \"seconds\": 3 }\n```"
+    s.ext.panes = [lx1.extensions.ExtPane { screen: .Page { title: "Timer", text: text.clone(), actions: [lx1.extensions.ExtAction { id: "start", title: "Start" }] }, lines: markdown(text, 60, false) }]
+    assert selected_actions(s) == [Action.Deed(0), Action.CopyCode]
+    on(mut s, .Press(key_of(s, COPY_CODE)), mut cmds)
+    assert s.job is .CopyCode(words, false) && words == "{ \"seconds\": 3 }"
+    assert s.ext.asks.len() == 0
+}
+
+test "code copy button and shortcut work in a floating note" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        s.notes.float = lx1.notes.sheet_with(mut s.notes.shelf, "```sh\necho trà\n```")
+        s.notes.float.file = "demo.md"
+        s.notes.float.pad.caret = 7
+        s.shown = false
+        lay_notes(mut s)
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        let row = lx1.notes.pad_id(true).child("over").child("in").child("rows").child("r0")
+        let .Some(button) = w.rect_of(row.child("code-copy").child("copy")) else { assert false; return }
+        let .Some(cap) = w.rect_of(row.child("code-copy").child("copy").child("cap")) else { assert false; return }
+        assert cap.y >= button.y + 2.0 && cap.y + cap.h <= button.y + button.h
+        let x = ((button.x + button.w / 2.0) * 16.0).to_i32()
+        let y = ((button.y + button.h / 2.0) * 16.0).to_i32()
+        for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+            let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: x, b: y, t_ns: 9 }, mut w, mut s, draw_note_window, sent_on)
+        }
+        assert s.job is .CopyCode(words, true) && words == "echo trà"
+        s.job = Job.None
+        let .Some(k) = s.keys[COPY_CODE] else { assert false; return }
+        w.input_with(mut s, .Focus { id: lx1.notes.pad_id(true) }, draw_note_window, sent_on)
+        w.input_with(mut s, .Key { key: k.key, mods: k.mods }, draw_note_window, sent_on)
+        assert s.job is .CopyCode(words, true) && words == "echo trà"
+    }
+}

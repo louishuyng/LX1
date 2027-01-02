@@ -1,5 +1,5 @@
 /// Pictures on their way to the screen and off it.
-namespace muoi
+namespace lx1
 
 /// Uploads RGBA to the panel's GPU images; none when the panel is not open.
 fn upload(mut r: ui.app.Runner<Win, Msg>, rgba: Vec<u8>, side: u64) -> ui.ImageId needs { ui.WindowHost } { upload_sized(mut r, rgba, side, side) }
@@ -27,4 +27,80 @@ fn release_from(mut r: ui.app.Runner<Win, Msg>, win: Win, id: ui.ImageId) needs 
     let .Some(slot) = r.take_slot(ix) else { return }
     slot.sh.release_image(id)
     r.restore_slot(ix, move slot)
+}
+
+/// The width and height in the header of a PNG.
+fn png_size(png: [u8]) -> Option<(u64, u64)> {
+    if png.len < 24 || png[0] != 137u8 || png[1] != 80u8 { return .None }
+    let w: u64 = 0
+    let h: u64 = 0
+    for i in 0..4u64 {
+        w = w * 256 + png[16 + i].to_u64()
+        h = h * 256 + png[20 + i].to_u64()
+    }
+    if w == 0 || h == 0 { .None } else { .Some((w, h)) }
+}
+
+/// Draws `art`, on `w` by `h`, as `pw` by `ph` pixels in the colours of the theme.
+fn scene_pixels(art: str, w: f32, h: f32, pw: u64, ph: u64, p: Paint) -> Vec<u8> {
+    let r = p.roles
+    let out = art.clone()
+    for (name, ink) in [("bg", p.bg), ("fg", p.ink), ("tileInfo", blend(p.bg, r.info, 0.16)), ("info", r.info), ("secondary", r.secondary), ("warning", r.warning)] { out = std.text.replace(out, "var(--$name)", hex(ink)) }
+    let drawn = svg.render(std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $w $h\" color=\"${hex(p.ink)}\">$out</svg>"), pw, ph) catch { _ => return [] }
+    drawn.pixels
+}
+
+/// The icon of the app, which is the same in every theme.
+fn app_icon_art(px: u64) -> Vec<u8> {
+    let drawn = svg.render(std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">$APP_ART</svg>"), px, px) catch { _ => return [] }
+    drawn.pixels
+}
+
+/// A drawing that comes to rest once after it came into sight. `part`: how far it is, from 0 to 1.
+pub struct Settle { of: str = "", began: u64 = 0, part: f32 = 1.0 }
+
+const SETTLE_MS: f32 = 220.0
+const SETTLE_RISE: f32 = 4.0
+
+/// Moves it to clock time `now`. `of`: what is in sight, or empty. `still`: with Reduce Motion it is at rest at once.
+/// True when it has to be drawn again.
+fn settles(mut a: Settle, of: str, now: u64, still: bool) -> bool {
+    if a.of != of {
+        a = Settle { of: of.clone(), began: now, part: if still || of == "" { 1.0 } else { 0.0 } }
+        return of != ""
+    }
+    if a.part >= 1.0 { return false }
+    let left = 1.0 - ui.clamp01((now - std.num.min<u64>(now, a.began)).to_f32() / 1_000_000.0 / SETTLE_MS)
+    a.part = 1.0 - left * left * left
+    true
+}
+
+/// The box that keeps the place of a drawing of `size`. What stands around it never moves.
+fn held(size: ui.Size) -> ui.Box { ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) } }
+
+/// The box in it, a little low and faint until the drawing rests. `aside`: it comes from so far to the right instead.
+fn resting(size: ui.Size, part: f32, mut v: ui.View<Msg>, aside: f32 = 0.0) -> ui.Box {
+    let (x, y) = (aside * (1.0 - part), if aside > 0.0 { 0.0 } else { SETTLE_RISE * (1.0 - part) })
+    ui.Box { style: v.style(ui.Style { opacity: part }), w: .Fixed(size.w + x), h: .Fixed(size.h + y), pad: ui.Insets { left: x, top: y } }
+}
+
+test "a drawing settles once, and is at rest at once with Reduce Motion" {
+    let a = Settle {}
+    assert !settles(mut a, "", 5, false)
+    assert settles(mut a, "page", 1_000_000_000, false) && a.part == 0.0
+    assert settles(mut a, "page", 1_100_000_000, false) && a.part > 0.5 && a.part < 1.0
+    assert settles(mut a, "page", 1_220_000_000, false) && a.part == 1.0
+    assert !settles(mut a, "page", 1_300_000_000, false)
+    assert settles(mut a, "next", 2_000_000_000, true) && a.part == 1.0 && !settles(mut a, "next", 2_100_000_000, true)
+}
+
+test "the icons of LX1 and of the store are clear outside their round corners" {
+    let all: Vec<(str, u64, str)> = [("0 0 100 100", 9, APP_ART)]
+    for art in STORE_ICONS { all.push(("0 0 128 128", 0, art.clone())) }
+    for (box, edge, art) in all {
+        let drawn = svg.render(std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"$box\">$art</svg>"), 200, 200) catch { _ => { assert false; return } }
+        let near: u64 = edge * 2 + 4
+        for (x, y) in [(near, near), (199 - near, near), (near, 199 - near), (199 - near, 199 - near)] { assert drawn.pixels[(y * 200 + x) * 4 + 3] == 0 }
+        assert drawn.pixels[(100 * 200 + near) * 4 + 3] == 255
+    }
 }

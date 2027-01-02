@@ -68,22 +68,22 @@ static void drainUntil(BOOL (^done)(void)) {
     }
 }
 static void drain(void) { drainUntil(^{ return YES; }); }
-static void drainLoss(void) { drainUntil(^BOOL { return !muoiLoss; }); }
+static void drainLoss(void) { drainUntil(^BOOL { return !lx1Loss; }); }
 
 // What macOS does to a launcher with the key. `how` says what came before. Returns how often the app heard of the loss.
 typedef enum { Nothing, Space, SpaceLongAgo, SpaceThenNote, SpaceThenHide } How;
 static int lose(UiPanel *p, How how) {
     static int blurs;
     blurs = 0;
-    MuoiRevealPanel(p, p.contentView);
+    LX1RevealPanel(p, p.contentView);
     if (how != Nothing) [NSWorkspace.sharedWorkspace.notificationCenter
         postNotificationName:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
-    if (how == SpaceLongAgo) [NSThread sleepForTimeInterval:MuoiSpaceSettles + 0.1];
+    if (how == SpaceLongAgo) [NSThread sleepForTimeInterval:LX1SpaceSettles + 0.1];
     p.simulatedKey = NO;
-    MuoiPanelResigned(p, p.contentView, ^{ ++blurs; });
+    LX1PanelResigned(p, p.contentView, ^{ ++blurs; });
     UiPanel *note = nil;
     if (how == SpaceThenNote) {
-        note = panel(@"Muỗi note", 0);
+        note = panel(@"LX1 note", 0);
         [note orderFrontRegardless];
         [note makeKeyWindow];
     }
@@ -95,55 +95,55 @@ static int lose(UiPanel *p, How how) {
 
 #ifndef REAL_KEY
 // Simulate the owner of an alert changing off the main thread, never a real permission.
-static MuoiFront alertThenReturn(pid_t previous) {
+static LX1Front alertThenReturn(pid_t previous) {
     assert(!NSThread.isMainThread);
     static int sample;
-    return sample++ % 6 == 4 ? MuoiQuestion : MuoiNoQuestion;
+    return sample++ % 6 == 4 ? LX1Question : LX1NoQuestion;
 }
-static MuoiFront alertStillUp(pid_t previous) {
+static LX1Front alertStillUp(pid_t previous) {
     assert(!NSThread.isMainThread);
-    return MuoiQuestion;
+    return LX1Question;
 }
 
 static void checkQuestions(void) {
-    for (NSString *identifier in MuoiAgents()) {
-        assert(MuoiQuestionAgent(identifier, @"/System/Library/CoreServices/Test.app"));
-        assert(!MuoiQuestionAgent(identifier, @"/Applications/Test.app"));
+    for (NSString *identifier in LX1Agents()) {
+        assert(LX1QuestionAgent(identifier, @"/System/Library/CoreServices/Test.app"));
+        assert(!LX1QuestionAgent(identifier, @"/Applications/Test.app"));
     }
-    assert(!MuoiQuestionAgent(@"com.apple.finder", @"/System/Library/CoreServices/Finder.app"));
-    assert(!MuoiQuestionAgent(nil, nil));
-    UiPanel *p = panel(@"Muỗi", 0);
+    assert(!LX1QuestionAgent(@"com.apple.finder", @"/System/Library/CoreServices/Finder.app"));
+    assert(!LX1QuestionAgent(nil, nil));
+    UiPanel *p = panel(@"LX1", 0);
     __block int blurs = 0;
     void (^blur)(void) = ^{ ++blurs; };
     for (int answer = 0; answer < 2; ++answer) {
-        MuoiRevealPanel(p, p.contentView);
+        LX1RevealPanel(p, p.contentView);
         p.simulatedKey = NO;
-        MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertThenReturn);
+        LX1WatchKeyLoss(p, p.contentView, blur, NO, alertThenReturn);
         // The question comes at the fifth look, however long that takes here.
-        muoiLoss.settle = muoiLoss.deadline;
+        lx1Loss.settle = lx1Loss.deadline;
         drainLoss();
-        assert(!muoiLoss && !blurs && p.keyWindow && p.firstResponder == p.contentView);
+        assert(!lx1Loss && !blurs && p.keyWindow && p.firstResponder == p.contentView);
     }
     p.simulatedKey = NO;
-    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
-    drainUntil(^BOOL { return muoiLoss.sawQuestion; });
-    assert(muoiLoss.sawQuestion && !blurs && !p.keyWindow);
-    [muoiLoss received:MuoiSwitched];
+    LX1WatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    drainUntil(^BOOL { return lx1Loss.sawQuestion; });
+    assert(lx1Loss.sawQuestion && !blurs && !p.keyWindow);
+    [lx1Loss received:LX1Switched];
     drainLoss();
-    assert(!muoiLoss && blurs == 1 && !p.keyWindow);
-    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
-    muoiLoss.deadline = 0;
+    assert(!lx1Loss && blurs == 1 && !p.keyWindow);
+    LX1WatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    lx1Loss.deadline = 0;
     drainLoss();
-    assert(!muoiLoss && blurs == 2 && !p.keyWindow);
-    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
-    MuoiRevealPanel(p, p.contentView);
+    assert(!lx1Loss && blurs == 2 && !p.keyWindow);
+    LX1WatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    LX1RevealPanel(p, p.contentView);
     drainLoss();
-    assert(!muoiLoss && blurs == 2 && p.keyWindow);
+    assert(!lx1Loss && blurs == 2 && p.keyWindow);
     p.simulatedKey = NO;
-    MuoiWatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
+    LX1WatchKeyLoss(p, p.contentView, blur, NO, alertStillUp);
     [p orderOut:nil];
     drainLoss();
-    assert(!muoiLoss && blurs == 2 && !p.visible);
+    assert(!lx1Loss && blurs == 2 && !p.visible);
 }
 #endif
 
@@ -152,22 +152,22 @@ int main(void) {
         [App sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         [NSApp finishLaunching];
-        UiPanel *launcher = panel(@"Muỗi", 1);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        UiPanel *launcher = panel(@"LX1", 1);
+        LX1RevealPanel(launcher, launcher.contentView);
         assert(!launcher.keyWindow && launcher.attempts == 1);
         drain();
         assert(launcher.keyWindow && launcher.firstResponder == launcher.contentView && launcher.attempts == 2);
         [launcher orderOut:nil];
 
-        launcher = panel(@"Muỗi", 3);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher = panel(@"LX1", 3);
+        LX1RevealPanel(launcher, launcher.contentView);
         drain();
         assert(launcher.attempts == 2);
         [launcher orderOut:nil];
 
-        launcher = panel(@"Muỗi", 1);
-        UiPanel *peer = panel(@"Muỗi note", 0);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher = panel(@"LX1", 1);
+        UiPanel *peer = panel(@"LX1 note", 0);
+        LX1RevealPanel(launcher, launcher.contentView);
         [peer orderFrontRegardless];
         [peer makeKeyWindow];
         assert(peer.keyWindow);
@@ -176,38 +176,38 @@ int main(void) {
         [peer orderOut:nil];
         [launcher orderOut:nil];
 
-        launcher = panel(@"Muỗi", 4);
-        MuoiRevealPanel(launcher, launcher.contentView);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher = panel(@"LX1", 4);
+        LX1RevealPanel(launcher, launcher.contentView);
+        LX1RevealPanel(launcher, launcher.contentView);
         drain();
         assert(launcher.attempts == 3 && !launcher.keyWindow);
         [launcher orderOut:nil];
 
-        launcher = panel(@"Muỗi", 1);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher = panel(@"LX1", 1);
+        LX1RevealPanel(launcher, launcher.contentView);
         [launcher orderOut:nil];
         drain();
         assert(launcher.attempts == 1);
-        launcher = panel(@"Muỗi", 1);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher = panel(@"LX1", 1);
+        LX1RevealPanel(launcher, launcher.contentView);
         [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidResignKeyNotification object:launcher];
         drain();
         assert(launcher.attempts == 1);
         [launcher orderOut:nil];
 
-        launcher = panel(@"Muỗi", 1);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher = panel(@"LX1", 1);
+        LX1RevealPanel(launcher, launcher.contentView);
         [NSWorkspace.sharedWorkspace.notificationCenter postNotificationName:NSWorkspaceDidActivateApplicationNotification object:nil];
         drain();
         assert(launcher.attempts == 1);
         [launcher orderOut:nil];
 #ifndef REAL_KEY
-        launcher = panel(@"Muỗi", 0);
+        launcher = panel(@"LX1", 0);
         assert(lose(launcher, Space) == 0 && launcher.keyWindow && launcher.firstResponder == launcher.contentView);
         // One change of Space gives the key back once. After that somebody else wants it.
         launcher.simulatedKey = NO;
         __block int blurs = 0;
-        MuoiPanelResigned(launcher, launcher.contentView, ^{ ++blurs; });
+        LX1PanelResigned(launcher, launcher.contentView, ^{ ++blurs; });
         drainLoss();
         assert(blurs == 1 && !launcher.keyWindow);
         assert(lose(launcher, Nothing) == 1 && !launcher.keyWindow);
@@ -215,12 +215,12 @@ int main(void) {
         assert(lose(launcher, SpaceThenNote) == 1 && !launcher.keyWindow);
         lose(launcher, SpaceThenHide);
         assert(!launcher.visible && !launcher.keyWindow);
-        launcher = panel(@"Muỗi", 0);
-        MuoiRevealPanel(launcher, launcher.contentView);
+        launcher = panel(@"LX1", 0);
+        LX1RevealPanel(launcher, launcher.contentView);
         launcher.failures = 9;
         assert(lose(launcher, Space) == 1 && !launcher.keyWindow);
         [launcher orderOut:nil];
-        peer = panel(@"Muỗi note", 0);
+        peer = panel(@"LX1 note", 0);
         assert(lose(peer, Space) == 1);
         [peer orderOut:nil];
         checkQuestions();

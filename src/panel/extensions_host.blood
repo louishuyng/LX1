@@ -1,0 +1,2517 @@
+/// What an open extension needs of the panel: the rows, the query, the menu, the footer, the keys and the main loop.
+/// The feature itself is in `src/extensions/` and takes none of them.
+namespace lx1
+
+fn holds_ext(s: State) -> bool { s.view == View.Extensions && s.ext.open is .Some(_) }
+
+/// The screen on top, unless the features after `/` or a question cover it.
+fn ext_pane(s: State) -> Option<view lx1.extensions.ExtPane> {
+    if !holds_ext(s) || is_slash(s.query) || s.ext.hash.len() > 0 || s.ext.panes.len() == 0 { return .None }
+    .Some(s.ext.panes[s.ext.panes.len() - 1])
+}
+
+fn ext_form(s: State) -> Option<lx1.extensions.ExtPane> { if ext_pane(s) is .Some(pane) && pane.screen is .Form { .. } { .Some(pane.to_owned()) } else { .None } }
+
+/// The places of the actions that fit what is selected, as `ext_actions` counts them. The first one is ↵.
+fn deeds(s: State) -> Vec<u64> {
+    let .Some(pane) = ext_pane(s) else { return [] }
+    if has_layout(s) { return layout_deeds(s, pane) }
+    let .List { items, actions, .. } = pane.screen else { return lx1.extensions.fitting(lx1.extensions.ext_actions(pane.screen), .None) }
+    // Without a row only what fits the screen is left.
+    let nothing: Option<Vec<str>> = .Some([])
+    if s.sel >= s.rows.len() { return lx1.extensions.fitting(actions, nothing) }
+    let .Item(k) = s.rows[s.sel].target else { return lx1.extensions.fitting(actions, nothing) }
+    lx1.extensions.fitting(actions, if k < items.len() { items[k].actions.clone() } else { nothing })
+}
+
+fn ext_rows(s: State) -> Vec<Row> {
+    let key = query_key(if program_finds(s) { "" } else { s.query })
+    let found: Vec<(i64, u64, Vec<u64>)> = []
+    let inside = holds_ext(s)
+    let n = if !inside { s.ext.list.len() } else if ext_pane(s) is .Some(pane) && pane.screen is .List { items, .. } { items.len() } else { 0 }
+    for i in 0..n {
+        if !inside && !lx1.extensions.is_ext_on(s.ext, s.ext.list[i].id) { continue }
+        let hits: Vec<u64> = []
+        if key.len() == 0 { found.push((0, i, hits)); continue }
+        if score(lx1.extensions.ext_row_title(s.ext, inside, i), key, 0, mut hits) is .Some(points) { found.push((0 - points, i, hits)) } else if inside && std.text.contains(plain(lx1.extensions.ext_row_note(s.ext, i)), plain(std.text.trim(s.query))) { found.push((0, i, [])) }
+    }
+    found.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 < b.1 { .Less } else { .Greater } }
+    let rows: Vec<Row> = []
+    for f in found { rows.push(Row { target: if inside { Target.Item(f.1) } else { Target.Extension(f.1) }, hits: f.2.clone() }) }
+    if inside && key.len() == 0 { in_sections(s, mut rows) }
+    if inside { return rows }
+    let store = Place { view: View.Store, feature: .None }
+    let hits: Vec<u64> = []
+    if key.len() == 0 || score(place_name(store), key, 0, mut hits) is .Some(_) { rows.push(Row { target: Target.Place(store), hits, under: true }) }
+    rows
+}
+
+/// Ends what runs and forgets its screens.
+/// Every change of screen comes through here, mostly with nothing open.
+fn close_extension(mut s: State) {
+    if s.ext.open is .None { return }
+    for image in lx1.extensions.leave(mut s.ext) { loosen(mut s, image) }
+}
+
+fn open_extension(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
+    let ext = s.ext.list[i].clone()
+    if ext.wrong.len() > 0 { refuse(mut s, ext.wrong); return }
+    if lx1.extensions.stop_reason(s.store, s.ext, ext.id) is .Some(why) { refuse(mut s, "stopped: $why"); return }
+    let from_search = s.view == View.Open
+    open_view(mut s, View.Extensions)
+    s.ext.from_search = from_search
+    if lx1.extensions.lacks_setting(s.ext, ext) { show_set_up(mut s, ext, true); cmds.focus(field_id()); return }
+    s.ext.open = .Some(ext)
+    start_extension(mut s)
+    cmds.focus(field_id())
+}
+
+fn start_extension(mut s: State) {
+    let .Some(ext) = s.ext.open.clone() else { return }
+    s.ext.serial += 1
+    s.ext.hash = ""
+    s.ext.wrong = ""
+    s.ext.wrong_head = ""
+    let (line, n) = lx1.extensions.number_line(mut s.ext, lx1.extensions.json_line([("on", "open")]), "")
+    // A replacement may be queued immediately before Open. The worker checks its result first.
+    let secrets = lx1.extensions.stored_settings(s.ext, ext.id).secrets
+    secrets.retain(|id| ext.settings.any(|f| f.kind == "secret" && f.id == id))
+    s.ext.asks.push(lx1.extensions.ExtAsk.Open { serial: s.ext.serial, known: lx1.extensions.known_hash(s.ext, ext.id), line, n, settings: lx1.extensions.setting_pairs(s.ext, ext), secrets, ext })
+    show_ext(mut s)
+}
+
+/// Lists the rows of what is on top now.
+fn show_ext(mut s: State) {
+    s.menu = Menu {}
+    // With no screen yet, the bar keeps the search through a retry.
+    if ext_pane(s) is .Some(pane) { s.query = pane.query.clone() }
+    s.rows = list_rows(s)
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    count_to(mut s, counted(s), true)
+    if ext_pane(s) is .Some(pane) { select(mut s, pane.sel) }
+}
+
+/// Puts away where the user is on the top screen, for when it is on top again.
+fn keep_place(mut s: State) {
+    let n = s.ext.panes.len()
+    if n == 0 { return }
+    s.ext.panes[n - 1].query = s.query.clone()
+    s.ext.panes[n - 1].sel = s.sel
+    // The clock does not wait, so a try that was left starts over.
+    s.ext.panes[n - 1].typing = lx1.extensions.TypeRun {}
+}
+
+/// Screens of the same extension with the same id are one screen, so a new version of an earlier one
+/// takes its place and closes what was above it.
+fn take_screen(mut s: State, move screen: lx1.extensions.ExtScreen) {
+    let id = lx1.extensions.ext_id(screen)
+    let at = s.ext.panes.len()
+    if id.len() > 0 { for i in 0..s.ext.panes.len() { if lx1.extensions.ext_id(s.ext.panes[i].screen) == id { at = i } } }
+    if at == s.ext.panes.len() && !s.ext.pushes && at > 0 { at -= 1 }
+    let is_new = at == s.ext.panes.len()
+    let turns = is_new || at + 1 < s.ext.panes.len()
+    let chosen = if !turns && s.sel < s.rows.len() && s.rows[s.sel].target is .Item(i) && lx1.extensions.ext_item(s.ext, i) is .Some(item) { item.id } else { "" }
+    if !turns || is_new { keep_place(mut s) }
+    if turns { lx1.extensions.drop_rows(mut s.ext) }
+    while s.ext.panes.len() > at + 1 { let _ = s.ext.panes.pop() catch { std.NotFound => break } }
+    let values: Vec<str> = []
+    if screen is .Form { fields, .. } { for f in fields { values.push(lx1.extensions.first_value(f)) } }
+    let (marks, beside) = lx1.extensions.list_parts(screen)
+    let signs = lx1.extensions.screen_signs(screen)
+    let more = screen is .List { more: true, busy: false, .. }
+    let pane = lx1.extensions.ExtPane { screen: move screen, values, marks, beside, signs, more }
+    if at == 0 && is_new && !is_slash(s.query) { pane.query = s.query.clone() }
+    lx1.extensions.prepare_rows(mut pane)
+    if is_new { s.ext.panes.push(pane) } else {
+        pane.query = s.ext.panes[at].query.clone()
+        pane.sel = s.ext.panes[at].sel
+        pane.looked = s.ext.panes[at].looked.clone()
+        if id.len() > 0 { pane.scenes = s.ext.panes[at].scenes.clone(); pane.spots = s.ext.panes[at].spots.clone(); pane.area = s.ext.panes[at].area.clone(); for scene in pane.scenes { for d in scene.shapes { if d.to.kind == "icon" { lx1.extensions.want_sign(mut pane.signs, d.to.text) } } } }
+        s.ext.panes[at] = pane
+    }
+    lx1.extensions.fill_scenes(mut s.ext.panes[at], s.ext.clock)
+    s.note = ""
+    show_ext(mut s)
+    if chosen.len() > 0 { for i in 0..s.rows.len() { if s.rows[i].target is .Item(k) && lx1.extensions.ext_item(s.ext, k) is .Some(item) && item.id == chosen { select(mut s, i); break } } }
+    if turns { s.cue = .Some(Cue.Turn) }
+}
+
+fn current_extension(s: State, serial: u64) -> bool { serial == s.ext.serial && holds_ext(s) && !s.done }
+
+fn extension_memory(mut s: State, serial: u64, title: str, stopped: bool) {
+    let why = if stopped { "used more than 1 GB of memory, so $PRODUCT_NAME stopped it." } else { "exceeded 1 GB of memory. $PRODUCT_NAME could not confirm it stopped." }
+    if !current_extension(s, serial) {
+        let c = Chore { id: .Extension(serial), title: title.clone(), icon: Icon.Extensions, state: .Failed, holds: false, said: "It $why", ended: s.background.now }
+        if !s.shown || s.done { tell_ended(mut s, c, false) }
+        s.ext.failures.push(c)
+        return
+    }
+    // Retire the serial before Retry so even a late answer cannot restore an action.
+    s.ext.serial += 1
+    s.ext.asks.retain(|a| match a {
+        .Tell { serial: to, .. } | .Picture { serial: to, .. } | .Stop { serial: to } | .Open { serial: to, .. } => to != serial
+        _ => true
+    })
+    // A progress page may have covered the list since the user pressed Return.
+    if s.query.len() == 0 && ext_pane(s) is .Some(top) && !(top.screen is .List { .. }) {
+        for pane in s.ext.panes { if pane.screen is .List { .. } { s.query = pane.query.clone() } }
+    }
+    for image in lx1.extensions.clear(mut s.ext) { loosen(mut s, image) }
+    s.ext.wish = .None
+    s.ext.wrong_head = "Memory limit exceeded"
+    s.ext.wrong = "${cut(title, 32)} $why"
+    show_ext(mut s)
+    refuse(mut s, "")
+}
+
+fn hear_extension(mut s: State, move news: lx1.extensions.ExtNews) {
+    match move news {
+        .Found(list) => {
+            if s.ext.scans > 0 { s.ext.scans -= 1 }
+            let page = open_ext(s)
+            s.ext.list = move list
+            // A folder that the user took away by hand. An empty list can also be a folder that could not be read.
+            if s.ext.list.len() > 0 { for c in s.ext.chosen.clone() { if lx1.extensions.ext_named(s.ext, c.id) is .None { lx1.extensions.forget_chosen(mut s.ext, c.id) } } }
+            lx1.extensions.rechord_exts(mut s.ext)
+            if page.len() > 0 { show_ext_page(mut s, page) }
+            // What a search found points into the list.
+            if s.settings.query.len() > 0 {
+                s.settings.found = find_settings(s, s.settings.query)
+                s.settings.hit = 0
+                s.settings.hits = new_slide(s.settings.hits)
+            }
+            lx1.extensions.refind_shop(mut s.shop, mut s.store, s.ext, s.taste)
+            if s.view == View.Extensions && s.ext.open is .None || s.view == View.Open && s.query.len() > 0 { relist(mut s) }
+        }
+        .Unknown { serial, hash } => if serial == s.ext.serial && s.ext.open is .Some(_) {
+            s.ext.hash = hash
+            s.ext.waits = false
+            s.cue = .Some(Cue.Turn)
+        }
+        .Memory { serial, title, stopped } => extension_memory(mut s, serial, title, stopped)
+        .Failed { serial, why, said } => if serial == s.ext.serial && s.ext.open is .Some(_) {
+            s.ext.rows.waits = false
+            s.ext.rows.late = false
+            s.ext.waits = false
+            s.ext.stale = 0
+            s.ext.wrong = why.clone()
+            s.ext.said = said
+            refuse(mut s, if s.ext.panes.len() > 0 { why } else { "" })
+        }
+        // A question, as only the user can see whether it did its work.
+        .Unsure { serial, n, .. } => if serial == s.ext.serial && s.ext.open is .Some(_) && s.ext.waits && n == s.ext.want && s.ext.panes.len() > 0 {
+            s.ext.waits = false
+            s.ext.stale = 0
+            s.ext.panes[s.ext.panes.len() - 1].again = .Some(s.ext.press.clone())
+            s.cue = .Some(Cue.No)
+        }
+        .Removal { key, done } => if done {
+            s.ext.removing.retain(|x| x != key)
+            s.ext.chosen_changed = true
+        } else {
+            let id = std.text.split(key, "/")[0].clone()
+            let name = if lx1.extensions.ext_named(s.ext, id) is .Some(i) { s.ext.list[i].title.clone() } else { id.clone() }
+            s.ext.over.push(("The token for ${cut(name, 24)} is still in Keychain. LX1 will retry at startup.", false))
+        }
+        // Not in the Keychain, so nothing may say that it is.
+        .Unkept { id, field } => {
+            let c = lx1.extensions.stored_settings(s.ext, id)
+            c.secrets.retain(|x| x != field)
+            lx1.extensions.store_chosen(mut s.ext, c)
+            refuse(mut s, "the Keychain did not take “${cut(field, 24)}”")
+        }
+        .Over { title, text, good } => s.ext.over.push((if text.len() > 0 { "${cut(title, 20)}: ${cut(text, 60)}" } else { "${cut(title, 40)} is done" }, good))
+        .Picture { serial, art } => if serial == s.ext.serial && s.ext.open is .Some(_) { s.ext.art_waits = false; s.ext.art = .Some(move art) }
+        .Heard { serial, line, n } => {
+            if serial != s.ext.serial || s.ext.open is .None { return }
+            // Shapes come whenever the program has them, so they answer only the press that they name.
+            if line is .Draw(d) { if n == s.ext.want && s.ext.waits { s.ext.waits = false }; take_draw(mut s, d.clone()); return }
+            // Changed rows come whenever the program has them, like shapes.
+            if line is .Show(screen) && lx1.extensions.adds(screen) {
+                if n > 0 && n == s.ext.rows.n { hear_rows(mut s, move line); return }
+                if s.ext.gone.contains(n) { return }
+                if n > 0 && n == s.ext.want && !lx1.extensions.is_busy(line) { s.ext.waits = false }
+                add_rows(mut s, screen)
+                return
+            }
+            if n > 0 && n == s.ext.rows.n { hear_rows(mut s, move line); return }
+            let answers = s.ext.waits && (n == 0 || n == s.ext.want)
+            if s.ext.gone.contains(n) || n == 0 && s.ext.stale > 0 { if s.ext.stale > 0 { s.ext.stale -= 1 }; return }
+            // More about a press that had its answer: the same screen anew, or a word.
+            if n > 0 && n != s.ext.want { if line is .Show(screen) { if s.ext.panes.len() == 0 || lx1.extensions.ext_id(screen).len() == 0 || lx1.extensions.ext_id(screen) != lx1.extensions.ext_id(s.ext.panes[s.ext.panes.len() - 1].screen) { return } } else if !(line is .Wish(.Say { .. })) { return } } else { s.ext.waits = false }
+            s.ext.wrong = ""
+            match move line {
+                .Show(screen) => take_screen(mut s, move screen)
+                .Wish(.Say { text, tone, undo }) => {
+                    let words = cut(text, 60)
+                    tell(mut s, tone != "bad", words, words, Cue.Done)
+                    s.ext.undo = if undo.len() > 0 { .Some(lx1.extensions.ExtUndo { action: undo.clone(), words, about: s.ext.press.clone() }) } else { .None }
+                }
+                .Wish(.Sample) => ask_colour(mut s, answers)
+                .Wish(wish) => s.ext.wish = .Some(move wish)
+                .Refused(why) => { s.ext.wrong = why.clone(); s.ext.said = ""; refuse(mut s, if s.ext.panes.len() > 0 { why } else { "" }) }
+                .Draw(_) | .Noise => {}
+            }
+            s.ext.pushes = false
+        }
+    }
+}
+
+/// `title`: what runs when the line may change something.
+fn tell_extension(mut s: State, move line: str, waits: bool, title: str = "") {
+    let (said, n) = if waits { lx1.extensions.number_line(mut s.ext, line, title) } else { (line, 0u64) }
+    s.ext.asks.push(lx1.extensions.ExtAsk.Tell { serial: s.ext.serial, line: said, n, acts: title.len() > 0 })
+    s.note = ""
+}
+
+/// Ends a program that does not answer. What it did until then stays done.
+fn halt_ext(mut s: State) {
+    if !s.ext.waits { return }
+    s.ext.asks.push(lx1.extensions.ExtAsk.Stop { serial: s.ext.serial })
+    s.ext.waits = false
+    s.ext.stale = 0
+    s.ext.wrong = "you stopped it"
+    if s.ext.panes.len() == 0 { s.ext.said = ""; return }
+    refuse(mut s, if s.ext.press.title.len() > 0 { "stopped, but it may have run" } else { "stopped" })
+}
+
+fn can_halt(s: State) -> bool { holds_ext(s) && s.ext.waits && s.ext.slow && !is_slash(s.query) }
+
+/// A yes to what may have run already.
+fn press_again(mut s: State) {
+    let n = s.ext.panes.len()
+    if n == 0 || s.ext.waits { return }
+    let .Some(p) = s.ext.panes[n - 1].again.clone() else { return }
+    s.ext.panes[n - 1].again = .None
+    tell_extension(mut s, p.line, true, p.title)
+}
+
+/// Does action `i` of the screen, on the selected item of a list.
+fn do_action(mut s: State, i: u64) {
+    let .Some(top) = ext_pane(s) else { return }
+    let pane = top.to_owned()
+    let actions = lx1.extensions.ext_actions(pane.screen)
+    if i >= actions.len() || pane.typing.ends() || !deeds(s).contains(i) { return }
+    let act = actions[i].clone()
+    if s.ext.waits && act.does is .None { if s.ext.press.title.len() > 0 { refuse(mut s, "“${cut(s.ext.press.title, 24)}” still runs") }; return }
+    s.menu = Menu {}
+    let n = s.ext.panes.len() - 1
+    if act.sure.len() > 0 && pane.asks != .Some(i) { s.ext.panes[n].asks = .Some(i); return }
+    s.ext.panes[n].asks = .None
+    let (part, id, item) = ext_subject(s, pane)
+    if act.does is .Some(does) { do_alone(mut s, does, item); return }
+    // An action of the screen is about no row, also while one is selected.
+    send_pick(mut s, act.id, act.title, lx1.extensions.ext_id(pane.screen), if act.always { "" } else { part }, if act.always { "" } else { id }, act.sure.len() > 0)
+}
+
+/// The part, the id and the row that an action is about.
+fn ext_subject(s: State, pane: lx1.extensions.ExtPane) -> (str, str, Option<lx1.extensions.ExtItem>) {
+    if has_layout(s) {
+        if layout_pick(s, pane) is .Some(x) {
+            let items = lx1.extensions.layout_items(pane, x.0)
+            return (x.0.clone(), x.1.clone(), if items.find_index(|i| i.id == x.1) is .Some(k) { .Some(items[k].clone()) } else { .None })
+        }
+    } else if pane.screen is .List { .. } {
+        if s.sel < s.rows.len() && s.rows[s.sel].target is .Item(k) && lx1.extensions.ext_item(s.ext, k) is .Some(x) { return ("", x.id.clone(), .Some(x)) }
+    }
+    ("", if pane.screen is .Page { item, .. } { item.clone() } else { "" }, .None)
+}
+
+fn send_pick(mut s: State, action: str, title: str, screen: str, part: str, id: str, sure: bool) {
+    let about: Vec<(str, str)> = [("on", "pick"), ("screen", screen.clone()), ("id", id.clone()), ("action", action.clone())]
+    if part.len() > 0 { about.push(("part", part.clone())) }
+    if sure { about.push(("sure", "yes")) }
+    if program_finds(s) { about.push(("text", s.query.clone())) }
+    tell_extension(mut s, lx1.extensions.json_line(about), true, title)
+    s.ext.press.screen = screen.clone()
+    s.ext.press.part = part.clone()
+    s.ext.press.id = id.clone()
+}
+
+/// What LX1 does without the program, which can have ended long ago. It can do no more than the program may ask for.
+fn do_alone(mut s: State, does: lx1.extensions.ExtDoes, item: Option<lx1.extensions.ExtItem>) {
+    if does.copy.len() > 0 { s.ext.wish = .Some(lx1.extensions.ExtWish.Copy { text: lx1.extensions.with_values(does.copy, item) }) } else if does.open.len() > 0 { s.ext.wish = .Some(lx1.extensions.ExtWish.Open { link: lx1.extensions.with_values(does.open, item) }) } else if does.reveal.len() > 0 {
+        let path = lx1.extensions.with_values(does.reveal, item)
+        if (path.starts_with("/") || path.starts_with("~/")) && is_one_line(path) { s.job = Job.Reveal(path) } else { refuse(mut s, "a file starts with / or ~/") }
+    } else { refuse(mut s, "this action does nothing") }
+}
+
+fn can_undo(s: State) -> bool { holds_ext(s) && !s.ext.waits && s.ext.undo is .Some(u) && s.note == u.words && u.words.len() > 0 }
+
+/// ⌘Z: does the action that takes the last one back.
+fn undo_ext(mut s: State) {
+    if !can_undo(s) { return }
+    let .Some(u) = s.ext.undo.clone() else { return }
+    s.ext.undo = .None
+    send_pick(mut s, u.action, "undo", u.about.screen, u.about.part, u.about.id, false)
+}
+
+/// ↵ where no list is: says yes, tries again, or does the first action.
+fn enter_ext(mut s: State) {
+    let .Some(ext) = s.ext.open.clone() else { return }
+    if s.ext.hash.len() > 0 {
+        s.ext.allowed.retain(|a| !a.starts_with("${ext.id}="))
+        s.ext.allowed.push("${ext.id}=${s.ext.hash}")
+        s.ext.allowed_changed = true
+        start_extension(mut s)
+    } else if s.ext.panes.len() == 0 { if !s.ext.waits { start_extension(mut s) } } else { do_action(mut s, 0) }
+}
+
+/// esc: goes back one screen at once, whatever the program does.
+fn leave_pane(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let n = s.ext.panes.len()
+    if ext_form(s) is .Some(pane) && pane.changed && !pane.sure {
+        s.ext.panes[n - 1].sure = true
+        s.note = "esc again to drop it"
+        return
+    }
+    if n <= 1 || s.ext.hash.len() > 0 {
+        let ext = if s.ext.open is .Some(ext) { ext.id.clone() } else { "" }
+        go(mut s, if s.ext.from_search { View.Open } else { View.Extensions }, mut cmds)
+        for i in 0..s.rows.len() { if s.rows[i].target is .Extension(k) && s.ext.list[k].id == ext { select(mut s, i) } }
+        return
+    }
+    lx1.extensions.leave_press(mut s.ext)
+    lx1.extensions.drop_rows(mut s.ext)
+    let _ = s.ext.panes.pop() catch { std.NotFound => return }
+    s.note = ""
+    s.cue = .Some(Cue.Turn)
+    show_ext(mut s)
+    tell_extension(mut s, lx1.extensions.json_line([("on", "back"), ("screen", if ext_pane(s) is .Some(pane) { lx1.extensions.ext_id(pane.screen) } else { "" })]), false)
+}
+
+fn move_ext_field(mut s: State, to: u64) {
+    let n = s.ext.panes.len()
+    s.ext.panes[n - 1].field = std.num.min<u64>(to, s.ext.panes[n - 1].values.len() - 1)
+    let l = ext_form_lay(s, s.ext.panes[n - 1].values.len())
+    reveal_row(mut s.ext.panes[n - 1].slide, l, s.ext.panes[n - 1].field)
+    s.ext.panes[n - 1].sure = false
+    let slide = s.ext.panes[n - 1].slide
+    reveal_row(mut slide, ext_form_lay(s, s.ext.panes[n - 1].values.len()), s.ext.panes[n - 1].field)
+    s.ext.panes[n - 1].slide = slide
+    s.note = ""
+}
+
+fn send_ext_form(mut s: State) {
+    let .Some(pane) = ext_form(s) else { return }
+    if pane.sets_up is .Some(runs) { save_set_up(mut s, pane, runs); return }
+    if s.ext.waits { return }
+    let values: Vec<(str, str)> = []
+    if pane.screen is .Form { fields, .. } { for i in 0..fields.len() { values.push((fields[i].id.clone(), pane.values[i].clone())) } }
+    s.ext.panes[s.ext.panes.len() - 1].changed = false
+    tell_extension(mut s, lx1.extensions.send_line(lx1.extensions.ext_id(pane.screen), values), true, if pane.screen is .Form { send, .. } { send.clone() } else { "" })
+}
+
+/// The keys while an extension is open, apart from those of a list. False leaves `msg` to the panel.
+fn in_ext(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.menu.open { return false }
+    let pane = ext_pane(s)
+    if pane is .Some(p) && lx1.extensions.is_asked(p) {
+        let n = s.ext.panes.len() - 1
+        if msg is .Open { if p.again is .Some(_) { press_again(mut s) } else if p.asks is .Some(i) { do_action(mut s, i) } } else if msg is .Escape { s.ext.panes[n].asks = .None; s.ext.panes[n].again = .None } else if msg is .Query(text) { if is_slash(text) { return false } } else if !(msg is .Up || msg is .Down || msg is .Erase || msg is .Select(_) || msg is .OpenNth(_) || msg is .Menu || msg is .Complete || msg is .Force || msg is .Google || msg is .Ext(_)) { return false }
+        focus_view(s, mut cmds)
+        return true
+    }
+    if ext_form(s) is .Some(form) { return in_ext_form(mut s, form, msg, mut cmds) }
+    if ext_type(s) is .Some(_) { return in_ext_type(mut s, msg, mut cmds) }
+    if has_layout(s) { return in_ext_layout(mut s, msg, mut cmds) }
+    if pane is .Some(p) && p.screen is .List { .. } {
+        if msg is .Open { let fit = deeds(s); if fit.len() > 0 { do_action(mut s, fit[0]) }; return true }
+        if msg is .Escape && s.query.len() == 0 { leave_pane(mut s, mut cmds); focus_view(s, mut cmds); return true }
+        return false
+    }
+    match msg {
+        .Open => enter_ext(mut s)
+        .Escape | .Erase => leave_pane(mut s, mut cmds)
+        .Down => turn_page(mut s, prose_line_h(s), ScrollStep.Key)
+        .Up => turn_page(mut s, 0.0 - prose_line_h(s), ScrollStep.Key)
+        // Only a slash means something here.
+        .Query(text) => return !is_slash(text)
+        .Select(_) | .OpenNth(_) | .Force | .Google | .Complete => {}
+        _ => return false
+    }
+    focus_view(s, mut cmds)
+    true
+}
+
+fn in_ext_form(mut s: State, pane: lx1.extensions.ExtPane, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    let n = pane.values.len()
+    let chooses = lx1.extensions.ext_field(pane) is .Some(f) && lx1.extensions.is_choice(f)
+    match msg {
+        .Query(text) => if !chooses { if text.len() <= lx1.extensions.LONGEST_VALUE { lx1.extensions.set_value(mut s.ext, text.clone()) } else { refuse(mut s, "this text is too long") } } else if lx1.extensions.ext_field(pane) is .Some(f) {
+            // A letter picks the option it starts, and space turns a switch.
+            if f.kind == "switch" && text == " " { lx1.extensions.turn_option(mut s.ext, pane, true) }
+            for o in f.options { if text.len() > 0 && plain(o).starts_with(plain(text)) { lx1.extensions.set_value(mut s.ext, o.clone()); break } }
+        }
+        .Down => move_ext_field(mut s, pane.field + 1)
+        .Up => move_ext_field(mut s, pane.field - std.num.min<u64>(pane.field, 1))
+        .Complete => move_ext_field(mut s, (pane.field + 1) % n)
+        .Left => lx1.extensions.turn_option(mut s.ext, pane, false)
+        .Right => lx1.extensions.turn_option(mut s.ext, pane, true)
+        .Open => if pane.field + 1 == n { send_ext_form(mut s) } else { move_ext_field(mut s, pane.field + 1) }
+        .Escape => leave_pane(mut s, mut cmds)
+        .Ext(.Field(i)) => if i == pane.field && chooses { lx1.extensions.turn_option(mut s.ext, pane, true) } else { move_ext_field(mut s, i) }
+        .Ext(.Send) => send_ext_form(mut s)
+        .Erase => drop_secret(mut s)
+        .OpenNth(_) | .Select(_) | .Menu | .Force | .Google => {}
+        _ => return false
+    }
+    focus_view(s, mut cmds)
+    true
+}
+
+/// The shortcut of an extension, from any app.
+fn call_ext(mut s: State, k: u64, mut cmds: ui.Cmds<Msg>) {
+    if k >= s.ext.owned.len() { return }
+    let id = s.ext.owned[k].id.clone()
+    if !s.shown {
+        s.ext.landing = id
+        s.next = View.Open
+        s.wanted = true
+        return
+    }
+    if s.ext.open is .Some(ext) && ext.id == id { s.done = true; return }
+    if lx1.extensions.ext_named(s.ext, id) is .Some(i) { open_extension(mut s, i, mut cmds) }
+}
+
+/// The extension that is open, or whose row is selected: ⌘, goes to its settings.
+fn ext_in_hand(s: State) -> Option<u64> {
+    if s.ext.open is .Some(ext) { return lx1.extensions.ext_named(s.ext, ext.id) }
+    if s.view == View.Extensions && s.sel < s.rows.len() && s.rows[s.sel].target is .Extension(i) { .Some(i) } else { .None }
+}
+
+/// Carries messages to and from the thread, and does what the program asked for. Returns the
+/// milliseconds until it wants another turn.
+fn run_extensions(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: lx1.extensions.ExtWire, now: u64) -> u64 needs { Board, Mac, ui.WindowHost, std.sys.Clock } {
+    if !s.features.contains(Feature.Extensions) { close_extension(mut s); s.ext.list = []; s.ext.chords = [] }
+    if run_type(mut s, now) { r.invalidate(Win.Panel) }
+    seat_type(mut s, mut r)
+    let rows_late = s.ext.rows.late
+    let rows_wait = run_rows(mut s, now)
+    if rows_late != s.ext.rows.late { r.invalidate(Win.Panel) }
+    // Record the pending account before the worker can replace it.
+    lx1.extensions.save_ext_settings(mut s.ext)
+    // A full channel must not drop a write or let Open pass it.
+    while s.ext.asks.len() > 0 {
+        if !(wire.ask.try_send(s.ext.asks[0].clone()) is .Ok(_)) { break }
+        if s.ext.asks[0] is .Look { s.ext.scans += 1 }
+        let _ = s.ext.asks.remove(0) catch { std.NotFound => break }
+    }
+    let heard = false
+    let from = std.sys.Clock.now()
+    for _ in 0..8 {
+        let next = wire.news.try_recv()
+        let .Some(news) = move next.ok() else { break }
+        // Background news can change the chores row, but must not take keyboard focus.
+        if news is .Memory { serial, .. } && !current_extension(s, serial) { r.invalidate(Win.Panel) } else { heard = true }
+        hear_extension(mut s, move news)
+        // The rest waits in the channel, and then the program waits too.
+        if std.sys.Clock.now() - from > lx1.extensions.TAKE_NS { break }
+    }
+    if s.ext.allowed_changed {
+        s.ext.allowed_changed = false
+        write_list("extensions", s.ext.allowed)
+    }
+    lx1.extensions.save_ext_settings(mut s.ext)
+    if s.shown && s.ext.over.len() > 0 {
+        let (words, good) = s.ext.over.pop() catch { std.NotFound => ("", true) }
+        s.ext.over = []
+        tell(mut s, good, words, words, Cue.Done)
+        r.invalidate(Win.Panel)
+    }
+    let wish = s.ext.wish.clone()
+    s.ext.wish = .None
+    match wish {
+        .Some(.Copy { text }) => {
+            let change = write_board(Board.general(Board.class()), std.bytes.of_str(text), false)
+            tell(mut s, change is .Some(_), "copied", "could not copy it", Cue.Done)
+        }
+        .Some(.Open { link }) => if link_refusal(link) is .Some(why) { refuse(mut s, why) } else {
+            s.launch = link.clone()
+            s.done = true
+            s.cue = .Some(Cue.Open)
+        }
+        .Some(.Close { say }) => if say.len() > 0 { tell(mut s, true, cut(say, 60), "", Cue.Done); s.ext.closes = now + lx1.extensions.LAST_LOOK_NS } else { s.done = true }
+        _ => {}
+    }
+    if s.ext.closes > 0 && now >= s.ext.closes { s.ext.closes = 0; s.done = true }
+    if heard {
+        r.invalidate(Win.Panel)
+        let _ = r.send(mut s, Win.Panel, .Boot, on)
+    }
+    if lay_ext_page(mut s) { r.invalidate(Win.Panel) }
+    run_art(mut s, mut r, now)
+    tell_sizes(mut s)
+    let moves = run_scenes(mut s, now)
+    time_extension_work(mut s, now)
+    if moves { r.invalidate(Win.Panel) }
+    if !holds_ext(s) { return if s.shown && s.ext.scans > 0 { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS } }
+    if moves { return 0 }
+    if s.ext.art_waits { return 8 }
+    if !s.ext.waits { return std.num.min<u64>(rows_wait, type_wait(s) ?? (if has_layout(s) { 8 } else { 60 })) }
+    if s.ext.since == 0 { s.ext.since = now }
+    // Says that it waits only when the answer does not come at once.
+    let was = s.ext.late
+    s.ext.late = now - s.ext.since >= lx1.extensions.EXT_SIGN_DELAY
+    let slow = s.ext.slow
+    s.ext.slow = now - s.ext.since > lx1.extensions.SLOW_NS
+    if was != s.ext.late || slow != s.ext.slow { r.invalidate(Win.Panel) }
+    8
+}
+
+fn extension_working(s: State) -> bool {
+    if !holds_ext(s) || !s.shown || s.done || s.rolled || is_slash(s.query) || s.ext.wrong.len() > 0 { return false }
+    if s.ext.waits || s.ext.rows.waits { return true }
+    let .Some(pane) = ext_pane(s) else { return false }
+    if lx1.extensions.is_asked(pane) { return false }
+    match pane.screen { .List { busy, .. } => busy, .Page { busy, kind, .. } => busy || kind == "busy", _ => false }
+}
+
+/// The shared header sign takes its start time here. A busy reply continues the same wait.
+fn extension_running_since(s: State) -> Option<u64> {
+    if s.ext.running_since > 0 && s.ext.clock >= s.ext.running_since + lx1.extensions.EXT_SIGN_DELAY && extension_working(s) { .Some(s.ext.running_since) } else { .None }
+}
+
+fn time_extension_work(mut s: State, now: u64) {
+    if !extension_working(s) { s.ext.running_since = 0 }
+    else if s.ext.running_since == 0 { s.ext.running_since = now }
+}
+
+/// Opens the folder that extensions go in, which it makes first.
+fn show_programs(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    let dir = "${s.home}/.config"
+    for part in ["", "/lx1", "/lx1/extensions"] {
+        dir = "${s.home}/.config$part"
+        std.sys.Fs.create_dir(dir) catch { std.sys.IoError { .. } => {} }
+    }
+    open_app(dir, "", s.home)
+    s.done = true
+}
+
+fn ext_state() -> State {
+    let s = chat_state()
+    open_view(mut s, View.Open)
+    s.ext.list = [lx1.extensions.Extension { id: "pulls", title: "Pull requests", run: ["./run"], dir: "/x/pulls" }, lx1.extensions.Extension { id: "bad", title: "Bad one", dir: "/x/bad", wrong: "it has no lx1.json" }]
+    s
+}
+
+fn hear_lines(mut s: State, lines: Vec<str>) { for text in lines { let (n, line) = lx1.extensions.hear_line(text); hear_extension(mut s, .Heard { serial: s.ext.serial, line, n }) } }
+
+test "an extension runs only after a yes to the files it has now" {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("bad"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert s.view == View.Open && s.note == "it has no lx1.json"
+    on(mut s, .Query("pull"), mut cmds)
+    assert s.rows[0].target == Target.Extension(0)
+    on(mut s, .Open, mut cmds)
+    assert holds_ext(s) && s.ext.asks[s.ext.asks.len() - 1] is .Open { known, .. } && known == ""
+    hear_extension(mut s, .Unknown { serial: s.ext.serial, hash: "ab" })
+    assert s.ext.allowed.len() == 0 && ext_hints(s) == "esc back · ↵ run it"
+    on(mut s, .Open, mut cmds)
+    assert s.ext.allowed == ["pulls=ab"] && s.ext.asks[s.ext.asks.len() - 1] is .Open { known, .. } && known == "ab"
+    on(mut s, .Escape, mut cmds)
+    assert s.view == View.Open && s.ext.open is .None && s.ext.asks[s.ext.asks.len() - 1] is .Leave
+}
+
+test "a pick opens a screen on top, and esc goes back without waiting for the program" {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    assert s.rows.len() == 2 && ext_word(s) == "pulls"
+    on(mut s, .Query("binh"), mut cmds)
+    assert s.rows.len() == 1 && s.rows[0].target == Target.Item(1)
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"pick\",\"screen\":\"all\",\"id\":\"2\",\"action\":\"read\"}"
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == ""
+    hear_lines(mut s, ["{\"show\":\"page\",\"title\":\"Read twice\",\"text\":\"# one\"}"])
+    assert s.ext.panes.len() == 2 && s.rows.len() == 0
+    // A later screen without a pick takes the place of the last one.
+    hear_lines(mut s, ["{\"show\":\"page\",\"title\":\"Read thrice\"}"])
+    assert s.ext.panes.len() == 2 && ext_word(s) == "Read thrice"
+    on(mut s, .Escape, mut cmds)
+    assert s.query == "binh" && s.rows.len() == 1 && lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"back\",\"screen\":\"all\"}"
+    // An answer that comes after esc is for nobody.
+    on(mut s, .Ext(.Do(1)), mut cmds)
+    assert std.text.contains(lx1.extensions.told_ext(mut s.ext), "\"action\":\"say\"")
+    on(mut s, .Escape, mut cmds)
+    assert s.query == ""
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    assert s.ext.panes.len() == 1 && s.query == ""
+}
+
+test "a screen with a known id closes what is above it, and the selection stays on its item" {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    on(mut s, .Down, mut cmds)
+    hear_lines(mut s, ["{\"show\":\"list\",\"id\":\"all\",\"title\":\"pulls\",\"items\":[{\"id\":\"0\",\"title\":\"New\"},{\"id\":\"1\",\"title\":\"Keep\"},{\"id\":\"2\",\"title\":\"Read\"}]}"])
+    assert s.sel == 2 && s.rows.len() == 3
+    s.ext.pushes = true
+    hear_lines(mut s, ["{\"show\":\"form\",\"title\":\"new\",\"fields\":[{\"id\":\"t\",\"label\":\"text\"}]}", lx1.extensions.LIST_LINE])
+    assert s.ext.panes.len() == 1 && s.rows.len() == 2
+}
+
+test "a form sends what its fields hold, and esc asks before it drops them" {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    hear_lines(mut s, ["{\"show\":\"form\",\"title\":\"new\",\"id\":\"f\",\"send\":\"post\",\"fields\":[{\"id\":\"t\",\"label\":\"text\"},{\"id\":\"k\",\"label\":\"kind\",\"options\":[\"bug\",\"idea\"]}]}"])
+    on(mut s, .Query("/x"), mut cmds)
+    assert bar_text(s) == "/x" && s.query == ""
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Right, mut cmds)
+    on(mut s, .Escape, mut cmds)
+    assert s.note == "esc again to drop it" && holds_ext(s)
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"send\",\"screen\":\"f\",\"values\":{\"t\":\"/x\",\"k\":\"idea\"}}"
+}
+
+test "a program that fails keeps its screens and says why" {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    hear_extension(mut s, .Failed { serial: s.ext.serial, why: "it ended without an answer", said: "no such module" })
+    assert holds_ext(s) && s.ext.said == "no such module" && ext_hints(s) == "esc back · ↵ try again"
+    on(mut s, .Open, mut cmds)
+    hear_lines(mut s, [lx1.extensions.LIST_LINE, "{\"do\":\"canvas\"}"])
+    assert s.rows.len() == 2 && s.note.len() > 0
+    hear_extension(mut s, .Failed { serial: s.ext.serial - 1, why: "old", said: "" })
+    assert s.ext.wrong != "old"
+}
+
+test "launch refusal reaches the extension page before the first screen" {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    hear_extension(mut s, .Failed { serial: s.ext.serial, why: "it could not start", said: "" })
+    assert holds_ext(s) && !s.ext.waits && ext_pane(s) is .None
+    assert s.ext.wrong == "it could not start" && ext_hints(s) == "esc back · ↵ try again"
+}
+
+/// The files on the screen on top, those in sight first.
+fn wanted_art(s: State) -> Vec<lx1.extensions.ArtWant> {
+    let out: Vec<lx1.extensions.ArtWant> = []
+    if !s.shown || s.rolled { return out }
+    let .Some(pane) = ext_pane(s) else { return out }
+    match pane.screen {
+        .List { items, .. } => {
+            if s.sel < s.rows.len() && s.rows[s.sel].target is .Item(k) && k < items.len() && items[k].page is .Some(page) { lx1.extensions.want_art(mut out, page.image, lx1.extensions.PAGE_ART, page.fit == "pixels") }
+            if !pane.marks { return out }
+            for i in ext_rows_in_sight(s) { if s.rows[i].target is .Item(k) && k < items.len() { lx1.extensions.want_art(mut out, items[k].image, if ext_grid(s) is .Some(_) { lx1.extensions.CELL_ART } else { lx1.extensions.ROW_ART }, false) } }
+        }
+        .Page { image, fit, parts, .. } => { lx1.extensions.want_art(mut out, image.clone(), lx1.extensions.PAGE_ART, fit == "pixels"); lx1.extensions.want_parts(pane, parts, mut out) }
+        _ => {}
+    }
+    out
+}
+
+fn ext_rows_in_sight(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if ext_grid(s) is .Some(least) {
+        let wide = grid_columns(s, least)
+        let lines = grid_lines(s, wide)
+        for seat in window_at(grid_lay(s, lines, std.f32.floor(inner_w(s) / wide.to_f32())), s.slide.at, 0.0).seats { for i in lines[seat.i] { out.push(i) } }
+        return out
+    }
+    for seat in window_at(list_lay(s), s.slide.at, 0.0).seats { out.push(seat.i) }
+    out
+}
+
+/// Asks for the next picture, hangs the one that came and lets go of those that are out of sight.
+fn run_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { ui.WindowHost } {
+    if s.ext.pics.len() == 0 && s.ext.art is .None && !(ext_pane(s) is .Some(_)) { return }
+    let wanted = wanted_art(s)
+    for p in s.ext.pics { if !wanted.any(|w| w.file == p.file) { loosen(mut s, p.image) } }
+    s.ext.pics.retain(|p| wanted.any(|w| w.file == p.file))
+    let came = s.ext.art.clone()
+    s.ext.art = .None
+    if came is .Some(art) && wanted.any(|w| w.file == art.file && w.sharp == art.sharp) && !s.ext.pics.any(|p| p.file == art.file) {
+        let held: u64 = 0
+        for p in s.ext.pics { held += p.bytes }
+        let fits = art.rgba.len() > 0 && held + art.rgba.len() <= lx1.extensions.MOST_ART_BYTES
+        let image = if fits { upload_sized(mut r, art.rgba, art.px, art.py) } else { ui.ImageId.none() }
+        if fits && image.is_none() { s.picture_retry = now + PICTURE_RETRY } else {
+            // A file has two pixels to a point, as a screenshot has. A code counts its own pixels.
+            let k: f32 = if art.sharp { 1.0 } else { 2.0 }
+            s.ext.pics.push(lx1.extensions.ExtPicture { file: art.file.clone(), w: art.w.to_f32() / k, h: art.h.to_f32() / k, image, bytes: if fits { art.rgba.len() } else { 0 } })
+            r.invalidate(Win.Panel)
+        }
+    }
+    if s.ext.art_waits || now < s.picture_retry { return }
+    for w in wanted {
+        if s.ext.pics.any(|p| p.file == w.file) { continue }
+        s.ext.art_waits = true
+        s.ext.asks.push(lx1.extensions.ExtAsk.Picture { serial: s.ext.serial, want: w.clone() })
+        return
+    }
+}
+
+test "only the pictures in sight are asked for, one at a time, and leaving lets them go" {
+    let line = "{\"show\":\"list\",\"title\":\"a\",\"items\":["
+    for i in 0..200u64 { line.push("${if i > 0 { "," } else { "" }}{\"id\":\"$i\",\"title\":\"t\",\"image\":\"$i.png\"}") }
+    line.push("]}")
+    let s = parts_state([line])
+    assert wanted_art(s).len() == 0
+    s.shown = true
+    let seen = wanted_art(s)
+    assert seen.len() > 4 && seen.len() <= lx1.extensions.MOST_ART && seen[0].file == "0.png"
+    s.ext.pics = [lx1.extensions.ExtPicture { file: "0.png", w: 1.0, h: 1.0, image: ui.ImageId { raw: 7u32 } }]
+    close_extension(mut s)
+    assert s.ext.pics.len() == 0 && s.loose.len() == 1
+}
+
+/// Shows the form with the settings. `runs`: the extension starts once they are there.
+fn show_set_up(mut s: State, move ext: lx1.extensions.Extension, runs: bool) {
+    let c = lx1.extensions.chosen(s.ext, ext.id)
+    let fields: Vec<lx1.extensions.ExtField> = []
+    for f in ext.settings {
+        let x = f.clone()
+        x.value = lx1.extensions.setting_value(c, f)
+        if f.kind == "secret" && c.secrets.contains(f.id) { x.hint = "Kept in the Keychain. ⌫ takes it away" }
+        fields.push(x)
+    }
+    let title = ext.title.clone()
+    s.ext.serial += 1
+    s.ext.open = .Some(move ext)
+    s.ext.hash = ""
+    s.ext.wrong = ""
+    s.ext.waits = false
+    s.ext.panes = []
+    s.ext.pushes = true
+    take_screen(mut s, lx1.extensions.ExtScreen.Form { title: title.clone(), fields, send: "save" })
+    s.ext.pushes = false
+    s.ext.panes[0].sets_up = .Some(runs)
+}
+
+/// ⌫ on a secret that is kept: it goes when the form is saved.
+fn drop_secret(mut s: State) {
+    let .Some(pane) = ext_form(s) else { return }
+    let .Some(ext) = s.ext.open else { return }
+    let .Some(f) = lx1.extensions.ext_field(pane) else { return }
+    if pane.sets_up is .None || f.kind != "secret" || pane.values[pane.field].len() > 0 || !lx1.extensions.chosen(s.ext, ext.id).secrets.contains(f.id) || pane.drops.contains(f.id) { return }
+    let n = s.ext.panes.len()
+    s.ext.panes[n - 1].drops.push(f.id.clone())
+    s.ext.panes[n - 1].changed = true
+    lx1.extensions.set_field(mut s.ext, pane.field, "Goes away when you save", "")
+}
+
+/// Saves the form, when nothing that is needed is missing.
+fn save_set_up(mut s: State, pane: lx1.extensions.ExtPane, runs: bool) {
+    let .Some(ext) = s.ext.open.clone() else { return }
+    let had = lx1.extensions.chosen(s.ext, ext.id)
+    let next = lx1.extensions.ExtChosen { id: ext.id.clone() }
+    for i in 0..ext.settings.len() {
+        let f = ext.settings[i].clone()
+        let value = pane.values[i].clone()
+        let kept = had.secrets.contains(f.id) && !pane.drops.contains(f.id)
+        if f.needed && value.trim().len() == 0 && !(f.kind == "secret" && kept) {
+            lx1.extensions.set_field(mut s.ext, i, if f.hint.len() > 0 { f.hint } else { "Empty" }, "needed")
+            move_ext_field(mut s, i)
+            s.cue = .Some(Cue.No)
+            return
+        }
+        if f.kind == "secret" { if value.len() > 0 || kept { next.secrets.push(f.id.clone()) } } else { next.values.push(lx1.extensions.ExtValue { id: f.id.clone(), value }) }
+    }
+    for i in 0..ext.settings.len() {
+        let f = ext.settings[i].clone()
+        if f.kind == "secret" && pane.values[i].len() > 0 { s.ext.asks.push(lx1.extensions.ExtAsk.Keep { id: ext.id.clone(), field: f.id.clone(), text: pane.values[i].clone() }) }
+    }
+    let gone: Vec<str> = []
+    for id in had.secrets { if !next.secrets.contains(id) { gone.push(id.clone()) } }
+    lx1.extensions.queue_removal(mut s.ext, ext.id, gone)
+    lx1.extensions.store_chosen(mut s.ext, next)
+    s.ext.panes = []
+    if runs { start_extension(mut s); return }
+    close_extension(mut s)
+    show_ext(mut s)
+    for i in 0..s.rows.len() { if s.rows[i].target is .Extension(k) && s.ext.list[k].id == ext.id { select(mut s, i) } }
+    tell(mut s, true, "settings saved", "", Cue.Done)
+}
+
+fn draw_row_mark(s: State, mark: std.json.Value, size: ui.Size, lk: Look, mut v: ui.View<Msg>, row: Option<u64>) -> bool {
+    if mark is .Null { return false }
+    if mark.as_str() is .Some(word) {
+        if !lx1.extensions.good_mark(mark) { return false }
+        let pt = size.w / (if columns(word) > 2 { 2.7 } else { 1.8 })
+        v.row("face", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.text("word", word, v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(pt, FONT) }))
+        }
+        return true
+    }
+    if row is .Some(k) {
+        let .Some(pane) = ext_pane(s) else { return false }
+        if k >= pane.faces.len() || pane.faces[k].part.len() == 0 { return false }
+        lx1.extensions.draw_clock_face(s.shop, s.ext, s.icons, pane.faces[k], size, lk, mut v)
+    } else {
+        let .Some(scene) = lx1.extensions.mark_scene(mark) else { return false }
+        lx1.extensions.draw_clock_face(s.shop, s.ext, s.icons, scene, size, lk, mut v)
+    }
+    true
+}
+
+fn live_view(s: State) -> lx1.extensions.PartView { lx1.extensions.PartView { clock: s.ext.clock, row: list_row_h(s), side: row_side(s), quiet: s.menu.open } }
+
+fn ext_layout(s: State) -> Option<lx1.extensions.ExtPane> { if has_layout(s) && ext_pane(s) is .Some(pane) { .Some(pane.to_owned()) } else { .None } }
+
+fn has_layout(s: State) -> bool { if ext_pane(s) is .Some(pane) { pane.screen is .Page { parts, .. } && parts.len() > 0 } else { false } }
+
+fn layout_space(s: State, pane: lx1.extensions.ExtPane) -> ui.Rect {
+    let w = inner_w(s)
+    if pane.screen is .Page { parts, .. } { w = std.num.max<f32>(w, lx1.extensions.parts_width(zoom(s), parts, false, 0.0)) }
+    ui.Rect { x: 0.0, y: 0.0, w, h: room(s) - (if w > inner_w(s) { 12.0 } else { 0.0 }) }
+}
+
+fn layout_areas(s: State, pane: lx1.extensions.ExtPane) -> Vec<lx1.extensions.ExtArea> { lx1.extensions.areas_in(pane, layout_space(s, pane), zoom(s)) }
+
+/// The part and the id that an action is about, and the actions that fit it.
+fn layout_pick(s: State, pane: lx1.extensions.ExtPane) -> Option<(str, str, Option<Vec<str>>)> {
+    let areas = layout_areas(s, pane)
+    let a = areas[lx1.extensions.area_in_hand(pane, areas)?]
+    let ids = lx1.extensions.area_ids(pane, a)
+    let i = lx1.extensions.picked_in(pane, a.id, ids)
+    let fit: Option<Vec<str>> = .None
+    if a.kind == .List { fit = lx1.extensions.layout_items(pane, a.id)[i].actions.clone() } else if lx1.extensions.scene_at(pane, a.id) is .Some(k) { for d in pane.scenes[k].shapes { if d.to.id == ids[i] { fit = d.to.actions.clone(); break } } }
+    .Some((a.id.clone(), ids[i].clone(), fit))
+}
+
+fn layout_deeds(s: State, pane: lx1.extensions.ExtPane) -> Vec<u64> {
+    let .Page { actions, .. } = pane.screen else { return [] }
+    lx1.extensions.fitting(actions, if layout_pick(s, pane) is .Some(x) { x.2 } else { .None })
+}
+
+fn pick_in(mut s: State, area: lx1.extensions.ExtArea, id: str) {
+    let n = s.ext.panes.len() - 1
+    s.ext.panes[n].area = area.id.clone()
+    let k = lx1.extensions.spot_of(mut s.ext, area.id)
+    s.ext.panes[n].spots[k].pick = id.clone()
+    s.note = ""
+    let w = inner_w(s)
+    let all = layout_space(s, s.ext.panes[n]).w
+    let x = side_limit(w, all, s.ext.panes[n].slide.at)
+    if area.at.x + area.at.w > x + w { x = area.at.x + area.at.w - w }
+    if area.at.x < x { x = area.at.x }
+    s.ext.panes[n].slide.at = side_limit(w, all, x)
+    if area.over is .Some(j) { show_in_scroll(mut s, j, area.at) }
+    if area.kind != .List { return }
+    let items = lx1.extensions.layout_items(s.ext.panes[n], area.id)
+    let slide = s.ext.panes[n].spots[k].slide
+    reveal_row(mut slide, part_lay(s, items, area.at.h), items.find_index(|x| x.id == id) ?? 0)
+    s.ext.panes[n].spots[k].slide = slide
+}
+
+/// Scrolls area `j` no further than it takes to show `at`.
+fn show_in_scroll(mut s: State, j: u64, at: ui.Rect) {
+    let .Some(pane) = ext_layout(s) else { return }
+    let areas = layout_areas(s, pane)
+    let lay = lx1.extensions.scroll_lay(lx1.extensions.area_tall(pane, areas[j], zoom(s)), areas[j].at.h, zoom(s))
+    let k = lx1.extensions.spot_of(mut s.ext, areas[j].id)
+    let n = s.ext.panes.len() - 1
+    let (top, end) = (at.y - areas[j].at.y, at.y + at.h - areas[j].at.y)
+    let slide = s.ext.panes[n].spots[k].slide
+    if end > slide.at + lay.h { slide.at = end - lay.h }
+    if top < slide.at { slide.at = top }
+    slide.at = lay.nearest_stop(slide.at)
+    s.ext.panes[n].spots[k].slide = slide
+}
+
+/// ↑ and ↓ on a page that has nothing to select, or past the last thing in what scrolls. False at its end.
+fn scroll_layout(mut s: State, dy: f32) -> bool {
+    let .Some(pane) = ext_layout(s) else { return false }
+    let areas = layout_areas(s, pane)
+    let hand = lx1.extensions.area_in_hand(pane, areas)
+    let .Some(j) = (if hand is .Some(h) { areas[h].over } else { areas.find_index(|a| a.kind == .Scroll) }) else { return false }
+    let lay = lx1.extensions.scroll_lay(lx1.extensions.area_tall(pane, areas[j], zoom(s)), areas[j].at.h, zoom(s))
+    let k = lx1.extensions.spot_of(mut s.ext, areas[j].id)
+    let n = s.ext.panes.len() - 1
+    let slide = s.ext.panes[n].spots[k].slide
+    let from = slide.at
+    scroll_step(mut slide, lay, dy * lay.row, ScrollStep.Key)
+    s.ext.panes[n].spots[k].slide = slide
+    slide.at != from
+}
+
+fn move_in_layout(mut s: State, dx: f32, dy: f32) {
+    let .Some(pane) = ext_layout(s) else { return }
+    let areas = layout_areas(s, pane)
+    let .Some(at) = lx1.extensions.area_in_hand(pane, areas) else { if dy != 0.0 { let _ = scroll_layout(mut s, dy) }; return }
+    let ids = lx1.extensions.area_ids(pane, areas[at])
+    let i = lx1.extensions.picked_in(pane, areas[at].id, ids)
+    let next: Option<u64> = .None
+    if areas[at].kind == .List {
+        if dy > 0.0 && i + 1 < ids.len() { next = .Some(i + 1) } else if dy < 0.0 && i > 0 { next = .Some(i - 1) }
+    } else if lx1.extensions.scene_at(pane, areas[at].id) is .Some(k) {
+        let boxes: Vec<Option<ui.Rect>> = []
+        for z in lx1.extensions.scene_items(pane.scenes[k]) { boxes.push(.Some(lx1.extensions.shape_box(pane.scenes[k].shapes[z].to))) }
+        next = near_box(boxes, i, dx, dy)
+    }
+    if next is .Some(z) { pick_in(mut s, areas[at], ids[z]); return }
+    // Past the edge of one area is the next one.
+    let seats: Vec<Option<ui.Rect>> = []
+    for a in areas { seats.push(if lx1.extensions.area_holds(pane, a) { .Some(a.at) } else { .None }) }
+    if near_box(seats, at, dx, dy) is .Some(z) { let to = lx1.extensions.area_ids(pane, areas[z]); pick_in(mut s, areas[z], to[if areas[z].kind == .List && dy < 0.0 { to.len() - 1 } else { lx1.extensions.picked_in(pane, areas[z].id, to) }]) } else if dy != 0.0 { let _ = scroll_layout(mut s, dy) }
+}
+
+fn next_area(mut s: State) {
+    let .Some(pane) = ext_layout(s) else { return }
+    let areas = layout_areas(s, pane)
+    let .Some(at) = lx1.extensions.area_in_hand(pane, areas) else { return }
+    for k in 1..areas.len() { let z = (at + k) % areas.len(); let ids = lx1.extensions.area_ids(pane, areas[z]); if ids.len() > 0 { pick_in(mut s, areas[z], ids[lx1.extensions.picked_in(pane, areas[z].id, ids)]); return } }
+}
+
+/// A click on shape or row `k` of an area: it is selected, and its action is done.
+fn tap_layout(mut s: State, area: u64, k: u64) {
+    let .Some(pane) = ext_layout(s) else { return }
+    let areas = layout_areas(s, pane)
+    if area >= areas.len() { return }
+    let (id, click) = ("", "")
+    if areas[area].kind == .Scroll { return }
+    if areas[area].kind == .List { let items = lx1.extensions.layout_items(pane, areas[area].id); if k >= items.len() { return }; id = items[k].id.clone() } else {
+        let .Some(z) = lx1.extensions.scene_at(pane, areas[area].id) else { return }
+        if k >= pane.scenes[z].shapes.len() { return }
+        let hit = pane.scenes[z].shapes[k].to
+        click = hit.click.clone()
+        id = if hit.name.len() > 0 { hit.id.clone() } else { hit.inside.clone() }
+    }
+    pick_in(mut s, areas[area], id)
+    let fit = deeds(s)
+    let .Page { actions, .. } = pane.screen else { return }
+    let wanted: Option<u64> = if click.len() > 0 { actions.find_index(|a| a.id == click) } else if fit.len() > 0 { .Some(fit[0]) } else { .None }
+    if wanted is .Some(i) { do_action(mut s, i) }
+}
+
+/// The action with a plain key, which is a letter or the space: the search bar takes no text here.
+fn plain_deed(s: State, text: str) -> Option<u64> {
+    let .Some(pane) = ext_pane(s) else { return .None }
+    if !has_layout(s) { return .None }
+    let all = lx1.extensions.ext_actions(pane.screen)
+    for i in deeds(s) { if all[i].key == (if text == " " { "space" } else { text }) { return .Some(i) } }
+    .None
+}
+
+fn in_ext_layout(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        .Open => { let fit = deeds(s); if fit.len() > 0 { do_action(mut s, fit[0]) } }
+        .Escape | .Erase => if esc_action(s) is .Some(i) && !s.ext.waits { do_action(mut s, i) } else { leave_pane(mut s, mut cmds) }
+        .Up => move_in_layout(mut s, 0.0, -1.0)
+        .Down => move_in_layout(mut s, 0.0, 1.0)
+        .Left => move_in_layout(mut s, -1.0, 0.0)
+        .Right => move_in_layout(mut s, 1.0, 0.0)
+        .Complete => next_area(mut s)
+        .Query(text) => { if is_slash(text) { return false }; if plain_deed(s, text) is .Some(i) { do_action(mut s, i) } }
+        .Ext(.Pan(by)) => {
+            let n = s.ext.panes.len() - 1
+            let all = layout_space(s, s.ext.panes[n]).w
+            let at = side_limit(inner_w(s), all, s.ext.panes[n].slide.at)
+            s.ext.panes[n].slide.at = side_limit(inner_w(s), all, at + by)
+            return true
+        }
+        .Ext(.Tap(area, k)) => tap_layout(mut s, area, k)
+        .Select(_) | .OpenNth(_) | .Force | .Google => {}
+        _ => return false
+    }
+    focus_view(s, mut cmds)
+    true
+}
+
+fn esc_action(s: State) -> Option<u64> { let pane = ext_pane(s)?; if pane.screen is .Page { actions, esc, .. } && esc.len() > 0 { actions.find_index(|a| a.id == esc) } else { .None } }
+
+/// Scrolls the list or the scrolling part that the pointer is over, by its column.
+fn wheel_layout(mut s: State, x: f32, by: f32, step: ScrollStep, grip: Option<u64> = .None) {
+    let .Some(pane) = ext_layout(s) else { return }
+    let areas = layout_areas(s, pane)
+    let px = x + on_pixel(side_limit(inner_w(s), layout_space(s, pane).w, pane.slide.at))
+    let .Some(z) = (if grip.is_some() { grip } else { areas.find_index(|a| a.kind != .Canvas && px >= PAD + a.at.x && px <= PAD + a.at.x + a.at.w) }) else { return }
+    if z >= areas.len() || areas[z].kind == .Canvas { return }
+    let k = lx1.extensions.spot_of(mut s.ext, areas[z].id)
+    let n = s.ext.panes.len() - 1
+    let slide = s.ext.panes[n].spots[k].slide
+    if areas[z].kind == .Scroll {
+        scroll_step(mut slide, lx1.extensions.scroll_lay(lx1.extensions.area_tall(pane, areas[z], zoom(s)), areas[z].at.h, zoom(s)), by, step)
+        s.ext.panes[n].spots[k].slide = slide
+        return
+    }
+    let items = lx1.extensions.layout_items(pane, areas[z].id)
+    if items.len() == 0 { return }
+    let lay = part_lay(s, items, areas[z].at.h)
+    scroll_step(mut slide, lay, by, step)
+    s.ext.panes[n].spots[k].slide = slide
+    let ids: Vec<str> = []
+    for i in items { ids.push(i.id.clone()) }
+    s.ext.panes[n].spots[k].pick = ids[row_in_sight(slide, lay, lx1.extensions.picked_in(pane, areas[z].id, ids))].clone()
+}
+
+// --- what goes to the program, and the clock ---
+
+/// Takes a line of changes, and keeps it when its canvas is still to come.
+fn take_draw(mut s: State, move d: lx1.extensions.ExtDraw) {
+    let n = s.ext.panes.len()
+    if n == 0 { return }
+    let id = d.draw.clone()
+    let k = if lx1.extensions.scene_at(s.ext.panes[n - 1], id) is .Some(k) { k } else {
+        if s.ext.panes[n - 1].scenes.len() >= lx1.extensions.MOST_CANVASES { refuse(mut s, "${lx1.extensions.MOST_CANVASES} canvases is the most"); return }
+        s.ext.panes[n - 1].scenes.push(lx1.extensions.ExtScene { part: id })
+        s.ext.panes[n - 1].scenes.len() - 1
+    }
+    for x in d.shapes { if x.kind == "icon" { lx1.extensions.want_sign(mut s.ext.panes[n - 1].signs, x.text) } }
+    let beside: u64 = 0
+    for i in 0..s.ext.panes[n - 1].scenes.len() { if i != k { beside += s.ext.panes[n - 1].scenes[i].shapes.len() } }
+    if lx1.extensions.merge_draw(mut s.ext.panes[n - 1].scenes[k], move d, s.ext.clock, s.reduced, beside) is .Some(why) { s.ext.wrong = why.clone(); s.ext.said = ""; refuse(mut s, why) }
+}
+
+/// Tells the program how large each canvas is, when it is new or changed.
+fn tell_sizes(mut s: State) {
+    if !has_layout(s) { return }
+    let n = s.ext.panes.len() - 1
+    let screen = lx1.extensions.ext_id(s.ext.panes[n].screen)
+    for a in layout_areas(s, s.ext.panes[n]) {
+        if a.kind != .Canvas || a.at.w < 1.0 || a.at.h < 1.0 { continue }
+        let line = "{\"on\":\"size\",\"screen\":${lx1.extensions.json_quote(screen)},\"part\":${lx1.extensions.json_quote(a.id)},\"w\":${a.at.w.to_u64()},\"h\":${a.at.h.to_u64()},\"zoom\":${(zoom(s) * 100.0).to_u64()}}\n"
+        let k = lx1.extensions.spot_of(mut s.ext, a.id)
+        if s.ext.panes[n].spots[k].told == line { continue }
+        s.ext.panes[n].spots[k].told = line.clone()
+        tell_extension(mut s, line, false)
+    }
+}
+
+/// Moves the shapes of the screen on top. True while it has to be drawn.
+fn run_scenes(mut s: State, now: u64) -> bool {
+    s.ext.clock = now
+    if !has_layout(s) { return false }
+    let n = s.ext.panes.len() - 1
+    let moves = false
+    for k in 0..s.ext.panes[n].scenes.len() { if lx1.extensions.run_scene(mut s.ext.panes[n].scenes[k], now) { moves = true } }
+    moves && s.shown
+}
+
+// --- drawing ---
+
+fn part_lay(s: State, items: Vec<lx1.extensions.ExtItem>, h: f32) -> Lay { lx1.extensions.items_lay(items, h, list_row_h(s), zoom(s)) }
+
+fn draw_layout(s: State, pane: lx1.extensions.ExtPane, lk: Look, mut v: ui.View<Msg>) {
+    let space = layout_space(s, pane)
+    if space.w <= inner_w(s) { draw_parts_in(s, pane, space, live_view(s), lk, mut v); return }
+    side_view("wide", inner_w(s), room(s), space.w, pane.slide.at, lk, mut v) { mut v =>
+        draw_parts_in(s, pane, space, live_view(s), lk, mut v)
+    }
+    if !s.menu.open { v.on_input { move ev => match ev.kind {
+        .Wheel { dx, dy, precise } => {
+            let by = side_by(dx, dy, precise, ev.mods.shift)
+            if by == 0.0 { .Pass } else { .Send(Msg.Ext(.Pan(by))) }
+        }
+        _ => .Pass
+    } } }
+}
+
+/// The parts of a page in `space`.
+fn draw_parts_in(s: State, pane: lx1.extensions.ExtPane, space: ui.Rect, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    let .Page { parts, ground, .. } = pane.screen else { return }
+    let areas = lx1.extensions.areas_in(pane, space, lk.k)
+    let hand = lx1.extensions.area_in_hand(pane, areas)
+    let shown = pv.clone()
+    shown.tile = lx1.extensions.selected_tile(pane, areas, hand)
+    v.stack("layout", ui.Box { w: .Fixed(space.w), h: .Fixed(space.h) }) { mut v =>
+        if lx1.extensions.scene_ink(ground, lk) is .Some(rgb) { block("under", space, c(rgb), 10.0, mut v) }
+        draw_parts(s, pane, parts, space, false, 0.0, areas, hand, shown, lk, mut v)
+    }
+}
+
+fn draw_parts(s: State, pane: lx1.extensions.ExtPane, parts: Vec<lx1.extensions.ExtPart>, at: ui.Rect, in_row: bool, gap: f32, areas: Vec<lx1.extensions.ExtArea>, hand: Option<u64>, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    let boxes = lx1.extensions.place_parts(lk.k, parts, at, in_row, gap)
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let r = boxes[i]
+        if r.w < 1.0 || r.h < 1.0 { continue }
+        if p.kind == "scroll" { draw_scroll(s, pane, i, p, r, areas, hand, pv, lk, mut v); continue }
+        if p.parts.len() > 0 { v.stack("g$i", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            lx1.extensions.part_ground(p, r, lk, mut v)
+            draw_parts(s, pane, p.parts, lx1.extensions.padded(r, p.pad * lk.k), p.kind == "row", p.gap, areas, hand, pv, lk, mut v)
+        }; continue }
+        if p.kind != "bar" && p.fill.len() > 0 { v.stack("f$i", ui.Box { w: .Fill, h: .Fill }) { mut v => lx1.extensions.part_ground(p, r, lk, mut v) } }
+        v.col("p$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x, top: r.y } }) { mut v => draw_one_part(s, pane, p, r, areas, hand, pv, lk, mut v) }
+    }
+}
+
+fn draw_one_part(s: State, pane: lx1.extensions.ExtPane, p: lx1.extensions.ExtPart, r: ui.Rect, areas: Vec<lx1.extensions.ExtArea>, hand: Option<u64>, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    match p.kind {
+        "text" => {
+            let font = ui.Font.sized(lx1.extensions.part_pt(p) * lk.k, if p.bold { HEADING_FACE } else { FONT })
+            let wide = v.measure_text(p.text, font)
+            let text = if wide <= r.w + 0.5 { p.text.clone() } else { cut_to(p.text, std.num.max<f32>(1.0, r.w / wide * drawn_span(p.text, lk, mut v).to_f32()).to_u64(), lk, mut v) }
+            let ink = if pv.still && lx1.extensions.ext_role(p.tone) { lx1.extensions.role_text(p.tone, lk) } else { lx1.extensions.scene_ink(p.tone, lk) ?? lk.p.ink }
+            v.row("t", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), align: .Center, justify: match p.align { "right" => .End, "center" => .Center, _ => .Start } }) { mut v => v.text("w", text, v.style(ui.Style { color: .Some(c(ink)), font })) }
+        }
+        "icon" => if lx1.extensions.scene_icon(p.icon) is .Some(icon) {
+            let side = std.num.min<f32>(lx1.extensions.part_pt(p) * lk.k, std.num.min<f32>(r.w, r.h))
+            v.row("sign", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), align: .Center }) { mut v =>
+                lx1.extensions.sized_icon(s.shop, s.icons, icon, ui.Size { w: side, h: side }, 1.0, lk, mut v)
+            }
+        }
+        "facts" => v.col("facts", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: v.style(ui.Style { clip_children: true }) }) { mut v => wide_facts(s, lx1.extensions.told_facts(p.facts), r.w, lk, mut v, false, false, p.facts.len(), false) }
+        "bar" => v.col("b", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), justify: .Center }) { mut v => meter("m", p.hold, r.w, lx1.extensions.scene_ink(p.fill, lk) ?? lk.p.accent, lk, mut v) }
+        "canvas" => if lx1.extensions.scene_at(pane, p.id) is .Some(k) && areas.find_index(|a| a.id == p.id) is .Some(z) {
+            let pick = if hand == .Some(z) { pv.tile.clone() } else { "" }
+            lx1.extensions.draw_scene(s.shop, s.ext, s.icons, pane.scenes[k], z, ui.Size { w: r.w, h: r.h }, pick, pv, lk, mut v)
+        }
+        "list" => if areas.find_index(|a| a.id == p.id) is .Some(z) { draw_part_list(s, pane, p, z, r, hand == .Some(z), pv, lk, mut v) }
+        _ => {}
+    }
+}
+
+/// A column that is longer than its place.
+fn draw_scroll(s: State, pane: lx1.extensions.ExtPane, i: u64, p: lx1.extensions.ExtPart, r: ui.Rect, areas: Vec<lx1.extensions.ExtArea>, hand: Option<u64>, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    let tall = std.num.max<f32>(r.h, lx1.extensions.parts_take(lk.k, p))
+    let .Some(z) = areas.find_index(|a| a.kind == .Scroll && a.at.x == r.x && a.at.y == r.y) else { return }
+    let slide = if lx1.extensions.part_spot(pane, areas[z].id) is .Some(k) { pane.spots[k].slide } else { Slide {} }
+    v.stack("f$i", ui.Box { w: .Fill, h: .Fill }) { mut v => lx1.extensions.part_ground(p, r, lk, mut v) }
+    v.col("p$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x, top: r.y } }) { mut v => v.stack("s", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
+        let lay = lx1.extensions.scroll_lay(tall, r.h, lk.k)
+        let shown = window("scroll$z", lay, slide, mut v)
+        let at = std.num.min<f32>(shown.base + shown.shift, std.num.max<f32>(0.0, tall - r.h))
+        let width = std.num.max<f32>(0.0, r.w - GRIP_W)
+        v.list("over", ui.Box { w: .Fixed(width), h: .Fixed(r.h) }, ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - at, sticky: .None, count: 1 }) { mut v =>
+            v.stack("in", strip(tall)) { mut v => draw_parts(s, pane, p.parts, lx1.extensions.padded(ui.Rect { x: 0.0, y: 0.0, w: width, h: tall }, p.pad * lk.k), false, p.gap, areas, hand, pv, lk, mut v) }
+        }
+        soft_edges(shown, r.h, lk, mut v)
+        if !pv.still && r.w >= GRIP_W { scroll_bar(r.w, r.h, tall, at, .Part(z), lk, mut v) }
+    } }
+}
+
+fn draw_part_list(s: State, pane: lx1.extensions.ExtPane, p: lx1.extensions.ExtPart, area: u64, r: ui.Rect, held: bool, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    if p.items.len() == 0 { if p.empty.len() > 0 { v.text("none", cut_to(p.empty, (r.w / lk.em).to_u64(), lk, mut v, false), lk.muted) }; return }
+    let ids: Vec<str> = []
+    for x in p.items { ids.push(x.id.clone()) }
+    let sel: Option<u64> = if held { .Some(lx1.extensions.picked_in(pane, p.id, ids)) } else if pv.tile.len() > 0 { ids.find_index(|id| id == pv.tile) } else { .None }
+    let slide = if lx1.extensions.part_spot(pane, p.id) is .Some(k) { pane.spots[k].slide } else { Slide {} }
+    draw_items(s, p.items, area, ui.Size { w: r.w, h: r.h }, sel, slide, pv, lk, mut v)
+}
+
+fn draw_items(s: State, items: Vec<lx1.extensions.ExtItem>, area: u64, size: ui.Size, sel: Option<u64>, slide: Slide, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    let lay = lx1.extensions.items_lay(items, size.h, pv.row, lk.k)
+    // Names start on one line, so a row without a tick or a face keeps the place of it.
+    let ticks = items.any(|x| x.tick.len() > 0)
+    let faces = items.any(|x| lx1.extensions.has_face(x))
+    v.stack("list", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: v.style(ui.Style { clip_children: pv.still }) }) { mut v =>
+        let shown = if pv.still { window_at(lay, 0.0, 0.0) } else { window("part$area", lay, slide, mut v) }
+        let width = if pv.still { size.w } else { std.num.max<f32>(0.0, size.w - GRIP_W) }
+        v.list("over", ui.Box { w: .Fixed(width), h: .Fixed(size.h) }, slid(shown)) { mut v =>
+            v.stack("in", strip(size.h + shown.shift)) { mut v =>
+                let tall = lk
+                tall.row = lay.row
+                if sel is .Some(k) {
+                    selection("sel_part", shown, k, ui.Size { w: width, h: lay.h }, pv.quiet, tall, mut v)
+                }
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        if seat.head.len() > 0 { section("s${seat.i}", cut_to(seat.head, ((size.w - 2.0 * ROW_LEFT) / lk.em).to_u64(), lk, mut v), lk, mut v) }
+                        part_row(s, items[seat.i], area, seat.i, width, lay.row, sel == .Some(seat.i), pv, lk.on_row(sel == .Some(seat.i)), cut_row(shown, seat, size.h, tall, mut v), mut v, seat.i - shown.seats[0].i < lx1.extensions.ROW_DRAWINGS, ticks, faces)
+                    }
+                }
+            }
+        }
+        if pv.still || size.w < GRIP_W { soft_edges(shown, size.h, lk, mut v) }
+        else { list_edges(shown, width, size.h, lk, mut v, .Part(area)) }
+    }
+}
+
+fn part_row(s: State, x: lx1.extensions.ExtItem, area: u64, i: u64, w: f32, h: f32, on: bool, pv: lx1.extensions.PartView, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>, mark_allowed: bool, ticks: bool, faces: bool) {
+    let side = pv.side
+    let gap = SIGN_GAP
+    let used = ROW_LEFT + 10.0 + (if ticks { MARK + gap } else { 0.0 }) + (if faces { side + gap } else { 0.0 }) + (if x.progress is .Some(_) { lx1.extensions.ROW_BAR * lk.k + gap } else { 0.0 })
+    let all = std.num.max<f32>(4.0, (w - used) / lk.em).to_u64()
+    let edge = row_edge(x.tag, x.title, all, lk, mut v)
+    let left = if edge.len() > 0 { all - drawn_span(edge, lk, mut v, false) - 2 } else { all }
+    let shown = cut_to(x.title, left, lk, mut v)
+    let rest = left - std.num.min<u64>(left, drawn_span(shown, lk, mut v, lk.name == lk.heading))
+    v.row("x$i", ui.Box { style: row_st, w: .Fixed(w), h: .Fixed(h), align: .Center }) { mut v =>
+        if !pv.still { v.on_click(.Ext(.Tap(area, i))) }
+        v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, lx1.extensions.spoken_row(x))
+        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        if ticks {
+            if x.tick.len() > 0 { tick_mark("tick", x.tick == "yes", x.tick == "part", false, lk, mut v) } else { v.spacer("tick", .Fixed(MARK), .Fixed(1.0)) }
+            v.spacer("g1", .Fixed(gap), .Fixed(1.0))
+        }
+        if faces {
+            item_face(s, x, ui.Size { w: side, h: side }, 5.0 * lk.k, pv.still, lk, mut v, .None, mark_allowed)
+            v.spacer("g2", .Fixed(gap), .Fixed(1.0))
+        }
+        if !lx1.extensions.draw_title_runs(x, shown, [], lk, mut v) { v.text("name", shown, lk.name) }
+        if x.note.len() > 0 && rest > 8 { v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0)); v.text("about", cut_to(x.note, rest - 2, lk, mut v, false), lk.about) }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if x.progress is .Some(part) { meter("bar", part.to_f32(), lx1.extensions.ROW_BAR * lk.k, lk.p.accent, lk, mut v); v.spacer("g3", .Fixed(gap), .Fixed(1.0)) }
+        if edge.len() > 0 { v.text("tag", edge, if lx1.extensions.tone_state(x.tone) is .Some(t) { v.style(ui.Style { color: .Some(c(state_ink(.Some(t), lk, on))), font: ui.Font.sized(13.0 * lk.k, FONT) }) } else { lk.muted }) }
+        v.spacer("end", .Fixed(10.0), .Fixed(1.0))
+    }
+}
+
+fn named_columns(s: State, icon: bool, lk: Look) -> u64 {
+    std.num.max<f32>(4.0, (rows_w(s) - ROW_LEFT - 10.0 - (if icon { mark_w(s) } else { 0.0 })) / lk.em).to_u64()
+}
+
+/// A low window, a page with a picture and one with facts alone keep their room for that.
+fn ext_face_h(s: State, pane: lx1.extensions.ExtPane) -> f32 {
+    if s.ext.open is .None || pane.lines.len() == 0 || page_picture_h(s, pane) > 0.0 || room(s) < FACE_ROOM * zoom(s) { 0.0 } else { lx1.extensions.FACE_H }
+}
+
+/// The height of the words on their sheet, which is no higher than they are.
+fn ext_page_h(s: State, pane: lx1.extensions.ExtPane, all: f32) -> f32 {
+    let facts = if pane.screen is .Page { facts, .. } { facts.len() } else { 0 }
+    let free = room(s) - 6.0 - ext_face_h(s, pane) - page_picture_h(s, pane) - 2.0 * lx1.extensions.SHEET_PAD - (if facts > 0 { (SECTION_H + std.num.min<u64>(facts, fact_room(s)).to_f32() * FACT_H) * zoom(s) + 14.0 } else { 0.0 })
+    std.num.min<f32>(free, all)
+}
+
+fn ext_page_lay(s: State, pane: lx1.extensions.ExtPane) -> Lay {
+    if pane.screen is .Page { text, facts, .. } && text.len() == 0 {
+        let pic = page_picture_h(s, pane)
+        if pic > 0.0 {
+            // The picture and the Information heading scroll with the facts.
+            let first = pic + (if facts.len() > 0 { SECTION_H * zoom(s) } else { 0.0 })
+            return lay_rows(Vec.filled<str>(facts.len() + 1, ""), FACT_H * zoom(s), 0.0, 0.0, room(s), [(0u64, first)])
+        }
+    }
+    let heads: Vec<str> = []
+    for line in pane.lines { heads.push(if line.apart { "." } else { "" }) }
+    let lay = lay_out(heads, prose_line_h(s), APART * zoom(s), 0.0, 0.0)
+    lay.h = ext_page_h(s, pane, lay.len_all())
+    lay
+}
+
+/// Lays the page on top out again when it or the panel's look changed.
+fn lay_ext_page(mut s: State) -> bool {
+    let .Some(pane) = ext_pane(s) else { return false }
+    let .Page { text, codeMarks, .. } = pane.screen else { return false }
+    let cols = prose_cols(s)
+    if pane.cols == cols { return false }
+    let n = s.ext.panes.len()
+    s.ext.panes[n - 1].lines = lx1.extensions.marked_markdown(text, cols, codeMarks)
+    s.ext.panes[n - 1].line_bytes = lx1.extensions.lines_bytes(s.ext.panes[n - 1].lines)
+    s.ext.panes[n - 1].cols = cols
+    true
+}
+
+fn turn_page(mut s: State, by: f32, step: ScrollStep) {
+    let .Some(pane) = ext_pane(s) else { return }
+    let lay = match pane.screen {
+        .Page { .. } => ext_page_lay(s, pane)
+        .Form { fields, .. } => ext_form_lay(s, fields.len())
+        _ => return
+    }
+    let slide = pane.slide
+    scroll_step(mut slide, lay, by, step)
+    s.ext.panes[s.ext.panes.len() - 1].slide = slide
+}
+
+/// What the header calls the screen, before the ›.
+fn ext_word(s: State) -> str {
+    if ext_form(s) is .Some(pane) && lx1.extensions.ext_field(pane) is .Some(f) { return f.label.clone() }
+    if ext_pane(s) is .Some(pane) { return lx1.extensions.ext_title(pane.screen) }
+    if s.ext.open is .Some(ext) && !is_slash(s.query) { ext.title.clone() } else { view_word(View.Extensions) }
+}
+
+fn ext_hint(s: State) -> str {
+    if !holds_ext(s) { return "find an extension" }
+    let .Some(pane) = ext_pane(s) else { return "" }
+    if lx1.extensions.is_asked(pane) { return "" }
+    match pane.screen {
+        .List { .. } => if lx1.extensions.is_searched(pane) { "search ${lx1.extensions.ext_title(pane.screen)}" } else { "find in this list" }
+        .Page { .. } => ""
+        .Form { .. } => if lx1.extensions.ext_field(pane) is .Some(f) && lx1.extensions.is_choice(f) { if f.kind == "switch" { "space to turn it on or off" } else { "← or → to choose" } } else { "" }
+        .Type { seconds, .. } => lx1.extensions.type_hint(pane.typing, seconds)
+    }
+}
+
+fn ext_label(s: State) -> str {
+    let n = counted(s)
+    if !holds_ext(s) { return if n == 1 { " extension" } else { " extensions" } }
+    if s.ext.waits && s.ext.slow { return " no answer yet" }
+    if lx1.extensions.rows_word(s.ext) is .Some(word) { return word }
+    if s.ext.waits && s.ext.late { return if s.ext.press.title.len() > 1 && s.ext.press.title != "It" { " “${cut(s.ext.press.title, 24)}” runs" } else { " waiting for an answer" } }
+    let title = if s.ext.open is .Some(ext) { cut(ext.title, 24) } else { "" }
+    if counts_ext(s) { " $title" } else { title }
+}
+
+/// A list has a number in the footer; a page and a form have not.
+fn counts_ext(s: State) -> bool { !holds_ext(s) || ext_pane(s) is .Some(pane) && pane.screen is .List { .. } }
+
+fn ext_hints(s: State) -> str {
+    if !holds_ext(s) { return if s.rows.len() == 0 { "esc back · ↵ open the folder" } else { "${hint(s, ACTIONS, "actions")}↵ open · esc back" } }
+    if s.ext.hash.len() > 0 { return "esc back · ↵ run it" }
+    let .Some(pane) = ext_pane(s) else { return if s.ext.waits { "esc back" } else { "esc back · ↵ try again" } }
+    if pane.again is .Some(_) { return "esc leave it · ↵ run it again" }
+    if can_undo(s) { return "⌘Z undo · esc back" }
+    if can_halt(s) { return "${hint(s, STOP_FUNCTION, "stop")}esc back" }
+    if pane.screen is .Form { send, .. } {
+        let what = cut(send.clone(), 16)
+        return if pane.field + 1 == pane.values.len() { "esc back · ↵ $what" } else { "esc back · ↵ next · ⌘↵ $what" }
+    }
+    let actions = lx1.extensions.ext_actions(pane.screen)
+    if pane.asks is .Some(i) && i < actions.len() { return "esc back · ↵ ${cut(actions[i].title, 24)}" }
+    if lx1.extensions.pane_says(pane) is .Some(_) { return if actions.len() == 0 { "esc back" } else { "${if actions.len() > 1 { hint(s, ACTIONS, "actions") } else { "" }}esc back · ↵ ${cut(actions[0].title, 24)}" } }
+    if pane.screen is .Type { .. } { return type_hints(s, actions) }
+    let fit = deeds(s)
+    if fit.len() == 0 { return "esc back" }
+    let space = if plain_deed(s, " ") is .Some(i) { "space ${cut(actions[i].title, 16)} · " } else { "" }
+    "${if fit.len() > 1 { hint(s, ACTIONS, "actions") } else { "" }}$space↵ ${cut(actions[fit[0]].title, 24)} · esc back"
+}
+
+/// The rows of a list are drawn as every list; the rest has a page of its own.
+fn has_ext_page(s: State) -> bool { holds_ext(s) && !is_slash(s.query) && !(ext_pane(s) is .Some(pane) && pane.screen is .List { .. } && !lx1.extensions.is_asked(pane)) }
+
+/// Before its first run, while it starts, and after it stopped.
+fn ext_says(s: State) -> Option<Says> {
+    let .Some(ext) = s.ext.open else { return .None }
+    if s.ext.hash.len() > 0 {
+        let command = std.text.join(ext.run, " ")
+        let lines: Vec<str> = [if ext.about.len() > 0 { ext.about.clone() } else { "It does not say what it does." }]
+        lines.push("It runs ${cut(command, 120)} in ${short_path(ext.dir, s.home)}")
+        lines.push("It can read your files and go online, as any program. It gets none of LX1's permissions or tokens.")
+        return .Some(Says { head: if lx1.extensions.known_hash(s.ext, ext.id).len() > 0 { "${ext.title} changed. Run it?" } else { "Run ${ext.title}?" }, lines })
+    }
+    if ext_pane(s) is .Some(pane) { return lx1.extensions.pane_says(pane) }
+    if s.ext.wrong.len() > 0 {
+        let lines: Vec<str> = [s.ext.wrong.clone()]
+        if s.ext.said.len() > 0 { lines.push(cut(on_one_line(s.ext.said), 240)) }
+        return .Some(Says { head: if s.ext.wrong_head.len() > 0 { s.ext.wrong_head.clone() } else { "${ext.title} stopped" }, lines })
+    }
+    if s.ext.waits && s.ext.slow { return .Some(Says { head: "${title_cut(s, ext.title, "has not answered yet")} has not answered yet", lines: ["Wait for it, or go back, which ends it."], waits: .Some(.Words) }) }
+    if s.ext.late { .Some(Says { head: "Starting ${title_cut(s, ext.title, "Starting")}", lines: ["It shows its page as soon as it answers."], waits: .Some(.Words) }) } else { .None }
+}
+
+/// Where an extension shows that it waits or works. Its words may come later than the wait.
+fn ext_seat(s: State) -> Option<WaitSeat> {
+    if s.ext.hash.len() > 0 { return .None }
+    let .Some(pane) = ext_pane(s) else { return if s.ext.waits && s.ext.wrong.len() == 0 { .Some(.Words) } else { .None } }
+    if lx1.extensions.pane_says(pane) is .Some(_) { return .None }
+    if program_finds(s) && s.ext.rows.waits { return .Some(if s.rows.len() == 0 { .Words } else { .Bar }) }
+    if s.ext.waits || ext_bar(s) is .Some(_) { .Some(.Bar) } else { .None }
+}
+
+fn draw_ext(s: State, lk: Look, mut v: ui.View<Msg>) {
+    if page_says(s) is .Some(_) { draw_says(s, lk, mut v); return }
+    let .Some(pane) = ext_pane(s) else { return }
+    if has_layout(s) { draw_layout(s, pane, lk, mut v); return }
+    match pane.screen {
+        .Page { facts, .. } => draw_ext_page(s, pane, facts, lk, mut v)
+        .Form { fields, .. } => draw_ext_form(s, pane, fields, lk, mut v)
+        .Type { .. } => draw_ext_type(s, pane, lk, mut v)
+        .List { .. } => {}
+    }
+}
+
+fn draw_ext_page(s: State, pane: lx1.extensions.ExtPane, told: Vec<lx1.extensions.ExtFact>, lk: Look, mut v: ui.View<Msg>) {
+    let text = if pane.screen is .Page { text, .. } { text } else { "" }
+    let lay = ext_page_lay(s, pane)
+    let slide = pane.slide
+    slide.at = lay.nearest_stop(slide.at)
+    let shown = window("page", lay, slide, mut v)
+    let h = lay.h
+    let pic = page_picture_h(s, pane)
+    let alone = text.len() == 0
+    if alone && pic > 0.0 && pane.screen is .Page { image, fit, .. } {
+        let first = shown.seats[0].i
+        let from = std.num.max<u64>(first, 1) - 1
+        let end = shown.seats[shown.seats.len() - 1].i
+        v.stack("extpage", strip(h)) { mut v =>
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.col("in", strip(h + shown.shift)) { mut v =>
+                    if first == 0 { lx1.extensions.page_picture(s.ext, image, inner_w(s) - 2.0 * ANSWER_X, pic, fit, mut v) }
+                    if told.len() > 0 {
+                        wide_facts(s, lx1.extensions.told_facts(told[from..end].to_vec()), inner_w(s), lk, mut v, false, false, end - from, first == 0)
+                    }
+                }
+            }
+            if scroll_thumb(h, lay.len_all(), shown.base + shown.shift, inner_w(s) - 6.0) is .Some(rect) { draw_thumb(rect, lk, mut v) }
+        }
+        return
+    }
+    v.col("extpage", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        if ext_face_h(s, pane) > 0.0 && s.ext.open is .Some(ext) {
+            v.stack("over", held(ui.Size { w: inner_w(s), h: lx1.extensions.FACE_H })) { mut v => v.col("rests", resting(ui.Size { w: inner_w(s), h: lx1.extensions.FACE_H }, s.settle.part, mut v)) { mut v =>
+                v.row("face", ui.Box { w: .Fill, h: .Fixed(lx1.extensions.FACE_H), align: .Center, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                draw_pic(s, installed_pic(s, ext), true, false, lk, mut v, lx1.extensions.FACE_SIDE / lk.k)
+                v.text("name", cut_to(ext.title, std.num.max<f32>(4.0, (inner_w(s) - 84.0) / (lk.em * GREAT_PT / 13.0)).to_u64(), lk, mut v), v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(std.f32.round(GREAT_PT * lk.k), HEADING_FACE) }))
+            } } }
+        }
+        if pic > 0.0 && pane.screen is .Page { image, fit, .. } { lx1.extensions.page_picture(s.ext, image, inner_w(s) - 2.0 * ANSWER_X, pic, fit, mut v) }
+        if !alone { v.col("sheet", ui.Box { style: v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.045)), radius: CARD_CORNER }), w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, lx1.extensions.SHEET_PAD) }) { mut v => v.stack("list", strip(h)) { mut v =>
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    draw_code_boxes(pane.lines, shown, ROW_LEFT, prose_line_h(s), inner_w(s) - 2.0 * ROW_LEFT, lk, mut v)
+                    lx1.extensions.draw_code_rails(pane.lines, shown, lay, lk, mut v)
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        for seat in shown.seats {
+                            if seat.head.len() > 0 { v.spacer("g${seat.i}", .Fill, .Fixed(lay.caption)) }
+                            let line = pane.lines[seat.i]
+                            let ink = if line.kind == LineKind.Title { v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(if drawn_span(lx1.extensions.line_text(line, text), lk, mut v).to_f32() * PAGE_PT * lk.k * 0.61 <= inner_w(s) - 2.0 * lx1.extensions.SHEET_PAD { std.f32.round(PAGE_PT * lk.k) } else { text_pt(s) }, HEADING_FACE) }) } else { lk.text }
+                            let all = 0xffff_ffffu64
+                            draw_line(seat.i, line, text, ROW_LEFT, prose_line_h(s), [Cut { to: all, ink }], [Cut { to: all, ink: lk.muted }], lk, mut v)
+                        }
+                    }
+                }
+            }
+            soft_edges(shown, h, lk, mut v)
+            if scroll_thumb(h, lay.len_all(), shown.base + shown.shift, inner_w(s) - 6.0) is .Some(rect) { draw_thumb(rect, lk, mut v) }
+        } } }
+        if told.len() > 0 {
+            if !alone { v.spacer("s1", .Fill, .Fixed(7.0)) }
+            // Without a text the facts have the whole page.
+            wide_facts(s, lx1.extensions.told_facts(told), inner_w(s), lk, mut v, false, false, if alone { ((room(s) - SECTION_H * zoom(s)) / (FACT_H * zoom(s))).to_u64() } else { 0 })
+        }
+    }
+}
+
+fn secret_notice(s: State, pane: lx1.extensions.ExtPane) -> Vec<str> {
+    let .Some(ext) = s.ext.open else { return [] }
+    let name = cut(ext.title, 24)
+    let words = if pane.sets_up is .Some(_) { "Saved in macOS Keychain on this Mac. Only $name gets it and can send it to its service." } else { "Sent to $name, which can send it to its service. LX1 does not save it." }
+    wrapped(words, std.num.max<f32>(8.0, (inner_w(s) - 44.0) / lx1.extensions.page_em(s.taste)).to_u64(), 16)
+}
+
+/// What is wrong with a field, as lines under it. None when it stands whole at the end of the row and the value keeps a third.
+fn error_lines(s: State, field: lx1.extensions.ExtField) -> Vec<str> {
+    if field.wrong.len() == 0 { return [] }
+    let w = inner_w(s)
+    let em = lx1.extensions.page_em(s.taste)
+    let all = std.num.max<f32>(4.0, (w - ROW_LEFT - 12.0 - form_names_w(w, zoom(s))) / em).to_u64()
+    let choices: u64 = 0
+    for o in field.options { choices += columns(o) + 2 }
+    let value = if field.kind == "switch" { std.f32.ceil(SWITCH_W / em).to_u64() } else if choices > 0 && choices <= all { choices } else { name_least(all) }
+    if value + 2 + columns(field.wrong) <= all && !field.wrong.contains("\n") { [] } else { wrapped(field.wrong, all, 40) }
+}
+
+/// The space under the last of those lines, as high as the one over the name.
+fn error_foot(s: State) -> f32 { std.f32.round((row_h(s) - line_h(s)) / 2.0) }
+
+fn ext_form_lay(s: State, fields: u64) -> Lay {
+    let taller: Vec<(u64, f32)> = []
+    if ext_pane(s) is .Some(pane) && pane.screen is .Form { fields: items, .. } {
+        for i in 0..items.len() {
+            let wrong = error_lines(s, items[i]).len()
+            let under = wrong + if items[i].kind == "secret" { secret_notice(s, pane).len() } else { 0 }
+            if under > 0 { taller.push((i, row_h(s) + line_h(s) * under.to_f32() + if wrong > 0 { error_foot(s) } else { 0.0 })) }
+        }
+    }
+    lay_rows(Vec.filled<str>(fields, ""), row_h(s), 0.0, 0.0, room(s), taller)
+}
+
+fn draw_ext_form(s: State, pane: lx1.extensions.ExtPane, fields: Vec<lx1.extensions.ExtField>, lk: Look, mut v: ui.View<Msg>) {
+    let w = inner_w(s)
+    let label_w = form_names_w(w, lk.k)
+    let chars = std.num.max<f32>(4.0, (w - ROW_LEFT - 12.0 - label_w) / lk.em).to_u64()
+    let lay = ext_form_lay(s, fields.len())
+    let slide = pane.slide
+    slide.at = lay.nearest_stop(slide.at)
+    let shown = window("form", lay, slide, mut v)
+    v.stack("list", strip(lay.h)) { mut v =>
+        v.list("over", strip(lay.h), slid(shown)) { mut v =>
+            v.stack("in", strip(lay.h + shown.shift)) { mut v =>
+                selection("sel_ext", shown, pane.field, ui.Size { w, h: lay.h }, false, lk, mut v)
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { ext_form_row(s, pane, fields[seat.i], seat.i, label_w, chars, lk, cut_row(shown, seat, lay.h, lk, mut v), mut v) } }
+            }
+        }
+        soft_edges(shown, lay.h, lk, mut v)
+        if scroll_thumb(lay.h, lay.len_all(), shown.base + shown.shift, w + GRIP_W - 6.0) is .Some(rect) { draw_thumb(rect, lk, mut v) }
+    }
+}
+
+fn ext_form_row(s: State, pane: lx1.extensions.ExtPane, field: lx1.extensions.ExtField, i: u64, label_w: f32, chars: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let hint = lk.faint
+    if i == pane.field && pane.values[i].len() == 0 && lk.glass > 0.0 {
+        let p = lk.p
+        let row = if lk.lens { over_grey(p.row_rgb, p.row_alpha, if p.light { ROW_LIGHT[0] } else { ROW_DARK[2] }) } else { flat_row(p, lk.low, lk.glass, false) }
+        let ink = readable_ink(p.muted, lk.low, row, p.ink)
+        hint = v.style(ui.Style { color: .Some(c(ink)), font: ui.Font.sized(lk.pt, FONT) })
+    }
+    let lk = lk.on_row(i == pane.field)
+    let under = error_lines(s, field)
+    let beside = field.wrong.len() > 0 && under.len() == 0
+    let cols = chars - if beside { std.num.min<u64>(chars, drawn_span(field.wrong, lk, mut v, false) + 2) } else { 0 }
+    let failed = if field.wrong.len() > 0 { state_style(ChoreState.Failed, lk, mut v, i == pane.field) } else { lk.text }
+    v.row("f$i", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(.Ext(.Field(i)))
+        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        v.text_box("l", cut_to(field.label, (label_w / lk.em - 1.0).to_u64(), lk, mut v), .Fixed(label_w), .Hug, lk.muted)
+        if field.kind == "switch" { switch("v", pane.values[i] == "yes", lk, mut v) } else if field.options.len() > 0 { draw_options(field.options, pane.values[i], cols, lk, mut v) } else if pane.values[i].len() > 0 { v.text("v", cut_to(if field.kind == "secret" { hidden_text(pane.values[i]) } else { on_one_line(pane.values[i]) }, cols, lk, mut v, false), lk.text) } else { v.text("v", if field.hint.len() > 0 { cut_to(field.hint, cols, lk, mut v) } else { "Empty" }, hint) }
+        if beside { v.spacer("fill", .Fill, .Fixed(1.0)); v.text("w", field.wrong, failed); v.spacer("end", .Fixed(10.0), .Fixed(1.0)) }
+    }
+    for k in 0..under.len() {
+        v.row("wrong$i-$k", ui.Box { style: row_st, w: .Fill, h: .Fixed(line_h(s)), align: .Center }) { mut v =>
+            v.spacer("gut", .Fixed(ROW_LEFT + label_w), .Fixed(1.0))
+            v.text_box("words", under[k], .Fill, .Hug, failed)
+        }
+    }
+    if under.len() > 0 { v.spacer("after$i", .Fill, .Fixed(error_foot(s))) }
+    if field.kind == "secret" {
+        let lines = secret_notice(s, pane)
+        for k in 0..lines.len() {
+            v.row("notice$i-$k", ui.Box { style: row_st, w: .Fill, h: .Fixed(line_h(s)), align: .Center }) { mut v =>
+                v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+                v.text_box("words", lines[k], .Fill, .Hug, lk.muted)
+            }
+        }
+    }
+}
+
+/// The columns that a name keeps when the rest of its row needs room: a third, and enough to know it by.
+fn name_least(all: u64) -> u64 { std.num.max<u64>(6, all / 3) }
+
+/// The words at the right edge of a row of `all` columns. They stay whole: the name gives way first, down to `name_least`.
+fn row_edge(tag: str, name: str, all: u64, lk: Look, mut v: ui.View<Msg>) -> str {
+    if tag.len() == 0 { return "" }
+    let keep = std.num.min<u64>(drawn_span(name, lk, mut v), name_least(all)) + 2
+    let edge = if all > keep { cut_to(tag, all - keep, lk, mut v, false) } else { "" }
+    // Two letters and dots say nothing.
+    if edge != tag && columns(edge) < 6 { "" } else { edge }
+}
+
+/// A row with a name, more about it, and one word at the right edge. `waits`: the row works, and whether its sign shows.
+/// `beside`: rows of this list have an icon, so without one the name still starts where theirs do.
+fn named_row(s: State, i: u64, icon: Option<Icon>, name: str, about: str, tag: str, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>, pic: Option<lx1.extensions.Extension> = .None, keys: str = "", sign: Option<WorkSign> = .None, control: bool = false, fitted_value: str = "", waits: Option<bool> = .None, beside: bool = false) {
+    let all = named_columns(s, icon.is_some() || beside, lk)
+    let edge = row_edge(tag, name, all, lk, mut v)
+    let left = if edge.len() > 0 { all - drawn_span(edge, lk, mut v, false) - 2 } else { all }
+    let caps = std.f32.ceil(caps_w(keys, lk) / lk.em).to_u64() + 2
+    let shows_keys = keys.len() > 0 && left > caps + 6
+    if shows_keys { left -= caps }
+    if waits is .Some(_) { left -= std.num.min<u64>(left, std.f32.ceil((WAIT_SIDE + WAIT_ROW_GAP) / lk.em).to_u64()) }
+    // What a device or a network is, such as “Secured”, stays whole as well.
+    let state = if control && about.len() > 0 { drawn_span(about, lk, mut v, false) + 2 } else { 0 }
+    let shown = cut_to(name, left - std.num.min<u64>(state, left - std.num.min<u64>(left, name_least(all))), lk, mut v)
+    let rest = left - std.num.min<u64>(left, drawn_span(shown, lk, mut v, lk.name == lk.heading))
+    v.row("x$i", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(if control { Msg.ControlPick(s.controls.round, i) } else { Msg.OpenNth(i) })
+        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        if icon is .Some(picture) { v.row("mark", mark_box(s)) { mut v => if sign is .Some(x) { draw_sign_icon("sign", picture, s.icons.large, x, 0.0, lk.p, mut v) } else if pic is .Some(ext) { draw_ext_pic(s, ext, true, false, lk, mut v) } else { draw_icon(s, picture, true, false, lk, mut v) } } } else if beside { v.spacer("mark", .Fixed(mark_w(s)), .Fixed(1.0)) }
+        name_stamps(shown, if !control && shown == name { s.rows[i].hits.clone() } else { [] }, lk, mut v)
+        if keys.len() == 0 && about.len() > 0 && (rest > 8 || state > 0 && rest >= state) {
+            v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
+            v.text("about", cut_to(about, rest - 2, lk, mut v, false), lk.about)
+        }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if waits == .Some(true) {
+            draw_wait(WAIT_SIDE, s, lk, mut v, true)
+            if edge.len() > 0 { v.spacer("after", .Fixed(WAIT_ROW_GAP), .Fixed(1.0)) }
+        }
+        if fitted_value.len() > 0 { v.text("tag", fitted_value, lk.muted) }
+        else if edge.len() > 0 { v.text("tag", edge, lk.muted) }
+        if shows_keys {
+            v.spacer("near", .Fixed(lk.em), .Fixed(1.0))
+            key_caps("keys", keys, NO_KEYS, false, lk, mut v)
+        }
+        v.spacer("end", .Fixed(10.0), .Fixed(1.0))
+    }
+}
+
+fn extension_row(s: State, i: u64, k: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let ext = s.ext.list[k]
+    let about = if ext.wrong.len() > 0 { cased(ext.wrong) } else if s.view == View.Extensions { ext.about.clone() } else { "Extension" }
+    named_row(s, i, .Some(Icon.Extensions), ext.title, about, if lx1.extensions.next_version(s.store, s.ext, ext.id) is .Some(_) && s.view == View.Extensions { "Update" } else { "" }, lk, row_st, mut v, .Some(ext.clone()), if ext.wrong.len() > 0 { "" } else { keys_to_open(s, s.rows[i].target) })
+}
+
+fn ext_item_row(s: State, i: u64, k: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>, mark_allowed: bool = true) {
+    let .Some(pane) = ext_pane(s) else { return }
+    let .List { items, .. } = pane.screen else { return }
+    if k >= items.len() { return }
+    let item = items[k]
+    if !(item.titleRuns is .Null) || has_marks(s) || item.tone.len() > 0 { marked_row(s, i, k, item, mark_allowed, lk, row_st, mut v); return }
+    named_row(s, i, .None, item.title, item.note, item.tag, lk, row_st, mut v)
+}
+
+/// Puts the rows of a section together, where its first row stands, and its title over them.
+fn in_sections(s: State, mut rows: Vec<Row>) {
+    let .Some(pane) = ext_pane(s) else { return }
+    let .List { items, .. } = pane.screen else { return }
+    let places = Map.new<str, u64>()
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..items.len() {
+        let at = places.get(items[i].section) ?? groups.len()
+        if at < groups.len() { groups[at].push(i) } else { places.insert(items[i].section.clone(), groups.len()); groups.push([i]) }
+    }
+    if groups.len() == 1 && items[0].section.len() == 0 { return }
+    let out: Vec<Row> = []
+    for group in groups {
+        for k in 0..group.len() { out.push(Row { target: Target.Item(group[k]), hits: [], head: if k == 0 { items[group[k]].section.clone() } else { "" } }) }
+    }
+    rows = move out
+}
+
+fn has_marks(s: State) -> bool { holds_ext(s) && s.ext.panes.len() > 0 && s.ext.panes[s.ext.panes.len() - 1].marks }
+
+/// The page of the selected item stands beside the list, when both have room.
+fn has_aside(s: State) -> bool { s.view == View.Extensions && s.ext.open is .Some(_) && !is_slash(s.query) && s.rows.len() > 0 && is_split(s) && s.ext.panes.len() > 0 && s.ext.panes[s.ext.panes.len() - 1].beside }
+
+fn ext_grid(s: State) -> Option<f32> {
+    if !holds_ext(s) || is_slash(s.query) || s.ext.panes.len() == 0 { return .None }
+    if s.ext.panes[s.ext.panes.len() - 1].screen is .List { grid, .. } { lx1.extensions.grid_least(grid) } else { .None }
+}
+
+fn has_ext_parts(s: State) -> bool { has_aside(s) || ext_grid(s) is .Some(_) && s.rows.len() > 0 }
+
+fn ext_empty(s: State) -> Option<lx1.extensions.ExtEmpty> {
+    if !holds_ext(s) || s.query.len() > 0 && !program_finds(s) || s.ext.panes.len() == 0 { return .None }
+    if s.ext.panes[s.ext.panes.len() - 1].screen is .List { empty: .Some(e), .. } { .Some(e.clone()) } else { .None }
+}
+
+/// How far the work is, below 0 when nobody knows.
+fn ext_bar(s: State) -> Option<f32> {
+    if !holds_ext(s) || is_slash(s.query) || s.ext.panes.len() == 0 { return .None }
+    let (busy, progress) = match s.ext.panes[s.ext.panes.len() - 1].screen { .List { busy, progress, .. } | .Page { busy, progress, .. } => (busy, progress), _ => return .None }
+    if progress is .Some(p) { .Some(std.num.clamp<f32>(p.to_f32(), 0.0, 1.0)) } else if busy { .Some(-1.0) } else { .None }
+}
+
+/// On the line under the search, in the place of the space there. Work of unknown length has only the sign over it.
+fn draw_ext_bar(s: State, part: f32, lk: Look, mut v: ui.View<Msg>) {
+    let w = inner_w(s)
+    v.row("s1", ui.Box { w: .Fill, h: .Fixed(8.0) }) { mut v =>
+        v.decorative()
+        if part >= 0.0 { v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.accent)), radius: 1.0 }), w: .Fixed(w * part), h: .Fixed(2.0) }) }
+    }
+}
+
+/// The shortcut of action `i`: the one it asks for, when that is free, or else the one of its place.
+fn ext_chord(s: State, i: u64) -> Option<Chord> {
+    if s.ext.panes.len() == 0 { return .None }
+    let actions = lx1.extensions.ext_actions(s.ext.panes[s.ext.panes.len() - 1].screen)
+    let fit = deeds(s)
+    for p in 1..fit.len() { if fit[p] == i && i < actions.len() { return if wished_chord(s, actions[i].key) is .Some(k) { .Some(k) } else { lx1.extensions.deed_chord(p) } } }
+    .None
+}
+
+/// An action in the ⌘K menu: its icon, when any of them has one, and its name, in red when it is dangerous. `caps`: the width of its keys.
+fn ext_deed_name(s: State, i: u64, hits: Vec<u64>, caps: f32, lk: Look, mut v: ui.View<Msg>) {
+    let .Some(pane) = ext_pane(s) else { return }
+    let actions = lx1.extensions.ext_actions(pane.screen)
+    if i >= actions.len() { return }
+    if actions.any(|a| a.icon.len() > 0) {
+        let side = std.f32.round(18.0 * lk.k)
+        v.row("sign", ui.Box { w: .Fixed(side + 8.0), h: .Fixed(side), align: .Center }) { mut v => if lx1.extensions.scene_icon(actions[i].icon) is .Some(icon) { lx1.extensions.sized_icon(s.shop, s.icons, icon, ui.Size { w: side, h: side }, 1.0, lk, mut v) } }
+    }
+    let signs = if actions.any(|a| a.icon.len() > 0) { std.f32.round(18.0 * lk.k) + 8.0 } else { 0.0 }
+    let whole = cased(action_text(s, Action.Deed(i), false))
+    let name = cut_to(whole, std.num.max<f32>(4.0, (std.num.min<f32>(MENU_W * lk.k, inner_w(s)) - 12.0 - ROW_LEFT - ROW_END - 2.0 * lk.em - signs - caps) / lk.em).to_u64(), lk, mut v)
+    if actions[i].style == "danger" { v.text("l", name, state_style(ChoreState.Failed, lk, mut v)) } else { name_stamps(name, if name == whole { hits.clone() } else { [] }, lk, mut v) }
+}
+
+/// ⇧⌘ or ⌥⌘ with a letter, or ⌘⌫. With ⌘ alone the letters belong to macOS and LX1. What works only
+/// in a view of LX1 or on a row of its own lists is free here.
+fn wished_chord(s: State, key: str) -> Option<Chord> {
+    let k = lx1.extensions.read_ext_chord(key)?
+    if !(k.mods.cmd && !k.mods.ctrl && (k.mods.shift || k.mods.opt || k.key is .Backspace)) { return .None }
+    for i in 0..s.keys.len() { if s.keys[i] == .Some(k) && !is_local(i) && !is_row_key(i) { return .None } }
+    .Some(k)
+}
+
+/// The picture or the colour of an item in a box of `size`. A picture keeps its shape.
+fn item_face(s: State, item: lx1.extensions.ExtItem, size: ui.Size, radius: f32, still: bool, lk: Look, mut v: ui.View<Msg>, row: Option<u64> = .None, allowed: bool = true) {
+    if size.w == size.h && (allowed || item.mark.as_str().is_some()) && draw_row_mark(s, item.mark, size, lk, mut v, row) { return }
+    if lx1.extensions.scene_ink(item.color, lk) is .Some(rgb) { plate("face", rgb, size, radius, lk, mut v); return }
+    let found: Option<lx1.extensions.ExtPicture> = if still { .None } else { lx1.extensions.ext_picture(s.ext, item.image) }
+    if found.is_none() && lx1.extensions.scene_icon(item.icon) is .Some(icon) {
+        // In a grid the icon stands in the middle of its cell.
+        let side = std.num.min<f32>(std.num.min<f32>(size.w, size.h), 48.0 * lk.k)
+        v.row("face", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center }) { mut v => lx1.extensions.sized_icon(s.shop, s.icons, icon, ui.Size { w: side, h: side }, 1.0, lk, mut v) }
+        return
+    }
+    if item.image.len() == 0 { v.spacer("face", .Fixed(size.w), .Fixed(size.h)); return }
+    let .Some(p) = found else { v.rect("face", ui.Box { style: v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.08)), radius }), w: .Fixed(size.w), h: .Fixed(size.h) }); return }
+    let k = std.num.min<f32>(size.w / p.w, size.h / p.h)
+    let fits = ui.Size { w: std.f32.round(p.w * k), h: std.f32.round(p.h * k) }
+    v.row("face", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center }) { mut v => rounded("p", fits, p.image, radius, mut v) }
+}
+
+fn marked_row(s: State, i: u64, k: u64, item: lx1.extensions.ExtItem, allowed: bool, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let bar = if item.progress is .Some(_) { lx1.extensions.ROW_BAR * lk.k + 9.0 } else { 0.0 }
+    let mark = if has_marks(s) { mark_w(s) } else { 0.0 }
+    let all = std.num.max<f32>(4.0, (rows_w(s) - ROW_LEFT - 10.0 - mark - bar) / lk.em).to_u64()
+    let edge = row_edge(item.tag, item.title, all, lk, mut v)
+    let left = if edge.len() > 0 { all - drawn_span(edge, lk, mut v, false) - 2 } else { all }
+    let shown = cut_to(item.title, left, lk, mut v)
+    let rest = left - std.num.min<u64>(left, drawn_span(shown, lk, mut v, lk.name == lk.heading))
+    v.row("x$i", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center }) { mut v =>
+        v.on_click(.OpenNth(i))
+        v.describe(if i == s.sel { ui.SELECTED } else { ui.SELECTABLE }, lx1.extensions.spoken_row(item))
+        v.spacer("gut", .Fixed(ROW_LEFT), .Fixed(1.0))
+        if mark > 0.0 {
+            let side = if item.mark is .Null { row_side(s) } else { app_side(s) }
+            v.row("mark", mark_box(s)) { mut v => item_face(s, item, ui.Size { w: side, h: side }, 5.0 * lk.k, false, lk, mut v, .Some(k), allowed) }
+        }
+        if !lx1.extensions.draw_title_runs(item, shown, s.rows[i].hits, lk, mut v) {
+            name_stamps(shown, if shown == item.title { s.rows[i].hits.clone() } else { [] }, lk, mut v)
+        }
+        if item.note.len() > 0 && rest > 8 {
+            v.spacer("far", .Fixed(2.0 * lk.em), .Fixed(1.0))
+            v.text("about", cut_to(item.note, rest - 2, lk, mut v, false), lk.about)
+        }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if item.progress is .Some(part) { meter("bar", part.to_f32(), lx1.extensions.ROW_BAR * lk.k, lk.p.accent, lk, mut v); v.spacer("g", .Fixed(9.0), .Fixed(1.0)) }
+        if edge.len() > 0 { v.text("tag", edge, if lx1.extensions.tone_state(item.tone) is .Some(x) { state_style(x, lk, mut v, i == s.sel) } else { lk.muted }) }
+        v.spacer("end", .Fixed(10.0), .Fixed(1.0))
+    }
+}
+
+fn draw_ext_list(s: State, lk: Look, mut v: ui.View<Msg>) {
+    if ext_grid(s) is .Some(least) { draw_ext_grid(s, least, lk, mut v); return }
+    v.row("split", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        v.col("left", ui.Box { w: .Fixed(list_w(s)), h: .Fill }) { mut v => list(s, lk, mut v) }
+        split_gap(mut v)
+        if s.sel < s.rows.len() && s.rows[s.sel].target is .Item(k) && ext_pane(s) is .Some(pane) && pane.screen is .List { items, .. } && k < items.len() && items[k].page is .Some(page) {
+            draw_aside(s, page, ui.Size { w: detail_w(s), h: room(s) }, false, lk, mut v, k)
+        }
+    }
+}
+
+fn draw_aside(s: State, page: lx1.extensions.ExtAside, size: ui.Size, still: bool, lk: Look, mut v: ui.View<Msg>, row: u64 = 0) {
+    let w = size.w
+    let line_h = 22.0 * lk.k
+    let most = std.num.min<u64>(page.facts.len(), if size.h < 330.0 * lk.k { 3 } else { 5 })
+    let facts_h = if most > 0 { (SECTION_H + most.to_f32() * FACT_H) * lk.k + 14.0 } else { 0.0 }
+    let left = size.h - facts_h
+    v.col("aside", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        if left > 0.0 && !still && ext_pane(s) is .Some(pane) && row < pane.details.len() && pane.details[row].parts.len() > 0 {
+            draw_detail_parts(s, page.text, pane.details[row], ui.Size { w, h: left }, lk, mut v)
+        } else if left > 0.0 && still && lx1.extensions.passive_part(page.parts, false) is .Some(body) {
+            draw_detail_parts(s, page.text, body, ui.Size { w, h: left }, lk, mut v)
+        } else {
+            lx1.extensions.plain_aside(s.ext, page, w, left, line_h, still, lk, mut v)
+        }
+        if page.facts.len() > 0 { wide_facts(s, lx1.extensions.told_facts(page.facts), w, lk, mut v, false, false, most) }
+    }
+}
+
+fn draw_detail_parts(s: State, text: str, body: lx1.extensions.ExtPart, size: ui.Size, lk: Look, mut v: ui.View<Msg>) {
+    v.col("preview", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), pad: ui.Insets.xy(ROW_LEFT, 0.0), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        if text.len() > 0 { v.describe(0u8, text) }
+        draw_still(s, lx1.extensions.ExtScreen.Page { title: "", parts: body.parts.clone() }, ui.Size { w: size.w - 2.0 * ROW_LEFT, h: size.h }, lk, mut v)
+    }
+}
+
+fn page_picture_h(s: State, pane: lx1.extensions.ExtPane) -> f32 {
+    let .Page { image, fit, text, facts, .. } = pane.screen else { return 0.0 }
+    let .Some(p) = lx1.extensions.ext_picture(s.ext, image) else { return 0.0 }
+    let facts_h = if facts.len() > 0 { (SECTION_H + std.num.min<u64>(facts.len(), fact_room(s)).to_f32() * FACT_H) * zoom(s) + 20.0 } else { 0.0 }
+    // Let a long list scroll rather than shrinking the code to a few pixels.
+    let most = if text.len() == 0 { std.num.min<f32>(inner_w(s) - 2.0 * ANSWER_X, std.num.max<f32>(144.0, room(s) - 12.0 - facts_h)) } else { room(s) * lx1.extensions.PAGE_PICTURE }
+    if fit == "pixels" { return lx1.extensions.square_side(p.w, most) * (p.w + 2.0 * lx1.extensions.QUIET) + 10.0 }
+    std.f32.round(std.num.min<f32>(most, p.h * std.num.min<f32>(1.0, (inner_w(s) - 2.0 * ANSWER_X) / p.w))) + 10.0
+}
+
+fn grid_columns(s: State, least: f32) -> u64 { std.num.max<u64>(2, (inner_w(s) / (least * zoom(s))).to_u64()) }
+
+/// The rows of the list as lines of a grid. A section starts a new line.
+fn grid_lines(s: State, wide: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..s.rows.len() {
+        if out.len() == 0 || s.rows[i].head.len() > 0 || out[out.len() - 1].len() == wide { out.push([]) }
+        out[out.len() - 1].push(i)
+    }
+    out
+}
+
+fn grid_lay(s: State, lines: Vec<Vec<u64>>, cell: f32) -> Lay {
+    let heads: Vec<str> = []
+    for l in lines { heads.push(s.rows[l[0]].head.clone()) }
+    lay_out(heads, std.f32.round(cell * 0.68 + line_h(s) + 14.0), SECTION_H * zoom(s), 0.0, room(s))
+}
+
+fn draw_ext_grid(s: State, least: f32, lk: Look, mut v: ui.View<Msg>) {
+    let wide = grid_columns(s, least)
+    let cell = std.f32.floor(inner_w(s) / wide.to_f32())
+    let lines = grid_lines(s, wide)
+    let lay = grid_lay(s, lines, cell)
+    let shown = window("grid", lay, s.slide, mut v)
+    let h = room(s)
+    let tall = lk
+    tall.row = lay.row
+    v.list("grid", strip(h), slid(shown)) { mut v =>
+        v.col("lines", strip(h + shown.shift)) { mut v =>
+            for seat in shown.seats {
+                if seat.head.len() > 0 { section("s${seat.i}", cut_to(seat.head, ((inner_w(s) - 2.0 * ROW_LEFT) / lk.em).to_u64(), lk, mut v), lk, mut v) }
+                v.row("l${seat.i}", ui.Box { style: cut_row(shown, seat, h, tall, mut v), w: .Fill, h: .Fixed(lay.row) }) { mut v => for i in lines[seat.i] { grid_cell(s, i, ui.Size { w: cell, h: lay.row }, lk, mut v) } }
+            }
+        }
+    }
+}
+
+fn grid_cell(s: State, i: u64, size: ui.Size, lk: Look, mut v: ui.View<Msg>) {
+    let .Item(k) = s.rows[i].target else { return }
+    if lx1.extensions.ext_item(s.ext, k) is .Some(item) { draw_cell(s, item, i, size, i == s.sel, live_view(s), lk, mut v) }
+}
+
+fn draw_cell(s: State, item: lx1.extensions.ExtItem, i: u64, size: ui.Size, picked: bool, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    let on = picked && !pv.quiet
+    v.stack("c$i", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        if !pv.still { v.on_click(.OpenNth(i)) }
+        v.describe(if picked { ui.SELECTED } else { ui.SELECTABLE }, lx1.extensions.spoken_row(item))
+        if picked { row_ground("ground", .Fixed(size.w - 4.0), .Fixed(size.h - 4.0), 10.0, pv.quiet, lk, mut v) }
+        v.col("in", ui.Box { w: .Fixed(size.w - 4.0), h: .Fixed(size.h - 4.0), align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
+            item_face(s, item, ui.Size { w: size.w - 16.0, h: size.w * 0.68 - 6.0 }, 7.0, pv.still, lk, mut v)
+            v.row("name", ui.Box { w: .Hug, h: .Fixed(21.0 * lk.k), align: .Center }) { mut v =>
+                let shown = cut_to(item.title, std.num.max<f32>(3.0, (size.w - 14.0) / lk.em).to_u64(), lk, mut v)
+                if !lx1.extensions.draw_title_runs(item, shown, [], lk.on_row(on), mut v) { v.text("t", shown, lk.on_row(on).name) }
+            }
+        }
+    }
+}
+
+/// Opens the extension of a test with the screens in `lines`.
+fn parts_state(lines: Vec<str>) -> State {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    hear_lines(mut s, lines)
+    s
+}
+
+test "the parts of a list are read, and its sections stand together until someone searches" {
+    let s = parts_state(["{\"show\":\"list\",\"title\":\"reviews\",\"busy\":true,\"empty\":{\"head\":\"all done\"},\"items\":[{\"id\":\"1\",\"title\":\"Lamp\",\"section\":\"waiting\",\"color\":\"#336699\",\"tone\":\"bad\",\"tag\":\"broken\"},{\"id\":\"2\",\"title\":\"Cup\",\"section\":\"ready\",\"page\":{\"text\":\"# Cup\",\"facts\":[{\"name\":\"full\",\"value\":\"40%\",\"progress\":0.4}]}},{\"id\":\"3\",\"title\":\"Lid\",\"section\":\"waiting\",\"words\":\"cover\"}]}"])
+    assert s.rows.len() == 3 && s.rows[0].head == "waiting" && s.rows[1].head == "" && s.rows[2].head == "ready"
+    assert s.rows[1].target == Target.Item(2) && has_marks(s) && s.ext.panes[0].beside && ext_bar(s) == .Some(-1.0)
+    on(mut s, .Query("cover"), mut ui.Cmds.new<Msg>())
+    assert s.rows.len() == 1 && s.rows[0].target == Target.Item(2) && s.rows[0].head == ""
+}
+
+test "a row has only the actions that fit it, and its first one is ↵" {
+    let s = parts_state(["{\"show\":\"list\",\"title\":\"colours\",\"items\":[{\"id\":\"pick\",\"title\":\"Pick\",\"actions\":[\"pick\"]},{\"id\":\"blue\",\"title\":\"Blue\",\"actions\":[\"rgb\",\"hex\",\"rgb\",\"gone\"]},{\"id\":\"none\",\"title\":\"None\",\"actions\":[]},{\"id\":\"all\",\"title\":\"All\"}],\"actions\":[{\"id\":\"hex\",\"title\":\"copy HEX\"},{\"id\":\"rgb\",\"title\":\"copy RGB\"},{\"id\":\"pick\",\"title\":\"pick\"}]}"])
+    assert deeds(s) == [2u64] && ext_hints(s).contains("↵ pick") && !ext_hints(s).contains("actions")
+    do_action(mut s, 0)
+    assert !s.ext.waits
+    select(mut s, 1)
+    assert deeds(s) == [1u64, 0u64] && ext_chord(s, 0) == lx1.extensions.deed_chord(1) && ext_chord(s, 1) is .None && ext_chord(s, 2) is .None
+    select(mut s, 2)
+    assert deeds(s).len() == 0 && ext_hints(s) == "esc back" && selected_actions(s).len() == 0
+    on(mut s, .Open, mut ui.Cmds.new<Msg>())
+    assert !s.ext.waits
+    select(mut s, 3)
+    assert deeds(s).len() == 3
+    select(mut s, 1)
+    on(mut s, .Open, mut ui.Cmds.new<Msg>())
+    assert s.ext.waits && lx1.extensions.told_ext(mut s.ext).contains("\"id\":\"blue\",\"action\":\"rgb\"")
+}
+
+test "an action with a question waits for a yes, and esc takes it back" {
+    let s = parts_state(["{\"show\":\"list\",\"title\":\"a\",\"items\":[{\"id\":\"1\",\"title\":\"One\"}],\"actions\":[{\"id\":\"stop\",\"title\":\"stop\",\"sure\":\"Stop One?\"}]}"])
+    let cmds = ui.Cmds.new<Msg>()
+    let _ = lx1.extensions.told_ext(mut s.ext)
+    on(mut s, .Open, mut cmds)
+    assert s.ext.asks.len() == 0 && ext_says(s) is .Some(x) && x.head == "Stop One?" && ext_hints(s) == "esc back · ↵ stop"
+    on(mut s, .Escape, mut cmds)
+    assert ext_says(s) is .None && holds_ext(s)
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext).contains("\"action\":\"stop\"")
+}
+
+test "a shortcut that an action asks for is taken only when it is free" {
+    let s = parts_state(["{\"show\":\"page\",\"title\":\"a\",\"actions\":[{\"id\":\"a\",\"title\":\"a\"},{\"id\":\"b\",\"title\":\"b\",\"key\":\"shift+cmd+r\"},{\"id\":\"c\",\"title\":\"c\",\"key\":\"cmd+k\"},{\"id\":\"d\",\"title\":\"d\"}]}"])
+    assert ext_chord(s, 0) is .None && ext_chord(s, 1) == read_chord("shift+cmd+r")
+    assert ext_chord(s, 2) == lx1.extensions.deed_chord(2) && ext_chord(s, 3) == lx1.extensions.deed_chord(3) && ext_chord(s, 99) is .None
+}
+
+test "extension shortcuts use the Mac order in the menu and work on the panel" {
+    assert read_chord("cmd+shift+r") is .None
+    for key in ["cmd+shift+r", "cmd+shift+h", "cmd+shift+o", "cmd+shift+c", "cmd+shift+f", "cmd+backspace"] {
+        let s = parts_state(["{\"show\":\"page\",\"title\":\"Example\",\"actions\":[{\"id\":\"open\",\"title\":\"Open\"},{\"id\":\"copy\",\"title\":\"Copy\"},{\"id\":\"test\",\"title\":\"Test\",\"key\":\"$key\"}]}"])
+        let .Some(k) = chord_of(s, .Deed(2)) else { assert false; return }
+        assert lx1.extensions.read_ext_chord(key) == .Some(k)
+        let caps = key_signs(chord_text(k, s.leader))
+        if key == "cmd+backspace" { assert caps == ["⌘", "⌫"] }
+        else { assert caps.len() == 3 && caps[0] == "⇧" && caps[1] == "⌘" }
+        s.shown = true
+        s.ext.asks = []
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: bar_id(s) }, draw_panel, sent_on)
+        w.input_with(mut s, .Key { key: k.key, mods: k.mods }, draw_panel, sent_on)
+        assert lx1.extensions.told_ext(mut s.ext).contains("\"action\":\"test\"")
+    }
+}
+
+test "extension modifiers appear once in any order and shipped shortcuts are free" {
+    for key in ["cmd+shift+opt+f", "shift+cmd+opt+f", "cmd+opt+shift+f", "opt+cmd+shift+f", "shift+opt+cmd+f", "opt+shift+cmd+f"] {
+        assert lx1.extensions.read_ext_chord(key) == read_chord("opt+shift+cmd+f")
+    }
+    assert lx1.extensions.read_ext_chord("cmd+ctrl+shift+opt+r") == read_chord("ctrl+opt+shift+cmd+r")
+    for bad in ["nonsense", "cmd+cmd+r", "shift+cmd+shift+r", "cmd+meta+r", "ctrl+ctrl+cmd+r", "opt+cmd+opt+r", "cmd++r", "cmd+shift+", "cmd+r+shift"] {
+        assert lx1.extensions.read_ext_chord(bad) is .None
+    }
+    let s = ext_state()
+    for letter in ["r", "h", "o", "c", "f"] {
+        assert wished_chord(s, "cmd+shift+$letter") == read_chord("shift+cmd+$letter")
+    }
+    assert wished_chord(s, "cmd+backspace") == read_chord("cmd+backspace")
+    s.keys[ACTIONS] = read_chord("shift+cmd+r")
+    assert wished_chord(s, "cmd+shift+r") is .None
+}
+
+test "numbers, colours and kinds from a stranger draw nothing wrong" {
+    assert lx1.extensions.ext_colour("#369") == .Some(0x336699u32) && lx1.extensions.ext_colour("#33669") is .None && lx1.extensions.ext_colour("red") is .None && lx1.extensions.ext_colour("#ểệ") is .None
+    let s = parts_state(["{\"show\":\"list\",\"title\":\"a\",\"grid\":\"enormous\",\"progress\":1e300,\"items\":[{\"id\":\"1\",\"title\":\"\",\"color\":\"#zzzzzz\",\"image\":\"../../secret.png\",\"tone\":\"purple\",\"page\":{\"facts\":[{\"name\":\"\",\"value\":\"\",\"progress\":-4e99}]}}]}"])
+    assert ext_grid(s) is .None && ext_bar(s) == .Some(1.0)
+    for line in ["{\"show\":\"list\",\"title\":\"a\",\"items\":[{\"id\":\"1\",\"title\":\"b\",\"page\":7}]}", "{\"show\":\"page\",\"title\":\"a\",\"progress\":\"half\"}", "{\"show\":\"list\",\"title\":\"a\",\"empty\":[]}"] { assert lx1.extensions.read_ext_line(line) is .Refused(_) }
+    s = parts_state(["{\"show\":\"page\",\"title\":\"a\",\"kind\":\"canvas\",\"text\":\"b\"}"])
+    assert ext_says(s) is .None
+}
+
+test "extension list parts performance" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let line = "{\"show\":\"list\",\"title\":\"a\",\"items\":["
+        for i in 0..1000u64 { line.push("${if i > 0 { "," } else { "" }}{\"id\":\"$i\",\"title\":\"Row number $i\",\"note\":\"a note that says more about it\",\"section\":\"part ${i / 50}\",\"color\":\"#336699\",\"tone\":\"good\",\"tag\":\"ready\",\"page\":{\"text\":\"# Row $i\\n\\nA few **words** about it, as an author would send them.\",\"facts\":[{\"name\":\"size\",\"value\":\"4 MB\",\"progress\":0.4}]}}") }
+        line.push("]}")
+        let from = std.sys.Clock.now()
+        for _ in 0..10 { let _ = lx1.extensions.read_ext_line(line) }
+        let read = (std.sys.Clock.now() - from) / 10_000
+        let s = parts_state([line.clone()])
+        from = std.sys.Clock.now()
+        for _ in 0..10 { s.ext.pushes = false; hear_lines(mut s, [line.clone()]) }
+        let take = (std.sys.Clock.now() - from) / 10_000
+        assert s.rows.len() == 1000
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        from = std.sys.Clock.now()
+        for i in 0..20u64 { select(mut s, i); w.invalidate(); let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) }
+        std.sys.Stdio.eprintln("ext parts: ${line.len()} bytes, read $read us, read and take $take us, draw ${(std.sys.Clock.now() - from) / 20_000} us")
+    }
+}
+
+/// Whether the launcher can be seen.
+fn on_screen(s: State) -> bool { s.shown && !lx1.extensions.picks_colour(s.ext) }
+
+/// Only the first answer to a key of the user gets here with a title. The colour itself is no key.
+fn ask_colour(mut s: State, answers: bool) {
+    if lx1.extensions.picks_colour(s.ext) { return }
+    if !answers || s.ext.press.title.len() == 0 || s.ext.press.sampled || !s.shown || s.done { refuse(mut s, "a colour needs a key press of yours first"); return }
+    s.ext.pick = lx1.extensions.ColourPick { step: lx1.extensions.PickStep.Asked, serial: s.ext.serial, title: s.ext.press.title.clone() }
+}
+
+/// Brings the launcher back. After a cancel the program hears of it, and nobody waits for an answer.
+fn land_colour(mut s: State, hex: str) {
+    let pick = s.ext.pick.clone()
+    s.ext.pick = lx1.extensions.ColourPick {}
+    // The panel gets the keys anew, so what it heard about them before is over.
+    s.had_focus = false
+    if pick.step == lx1.extensions.PickStep.None || pick.serial != s.ext.serial || s.ext.open is .None { return }
+    tell_extension(mut s, lx1.extensions.json_line([("on", "sampled"), ("hex", hex.clone())]), hex.len() > 0, if hex.len() > 0 { pick.title } else { "" })
+    s.ext.press.sampled = hex.len() > 0
+}
+
+/// Once each turn. Returns the milliseconds until the next one.
+fn run_pick(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Sampler, Mac } {
+    match s.ext.pick.step {
+        .None => return ui.app.DEFAULT_IDLE_WAIT_MS
+        .Asked => {
+            // The turn that draws comes first, so the launcher is gone when the picker shows.
+            r.invalidate(Win.Panel)
+            if !s.ext.pick.hides { s.ext.pick.hides = true; return 0 }
+            if start_sampler() { s.ext.pick.step = lx1.extensions.PickStep.Open } else { land_colour(mut s, ""); refuse(mut s, "could not pick a colour") }
+        }
+        .Open => if take_sample() is .Some(hex) { land_colour(mut s, hex) }
+    }
+    r.invalidate(Win.Panel)
+    30
+}
+
+/// The list on top finds its rows by itself, so LX1 neither sorts nor leaves out any.
+fn program_finds(s: State) -> bool { holds_ext(s) && !is_slash(s.query) && ext_pane(s) is .Some(pane) && lx1.extensions.is_searched(pane) }
+
+fn ask_rows(mut s: State, kind: lx1.extensions.RowsFor, more: Vec<(str, str)>, now: u64) {
+    let words = s.ext.rows.words.clone()
+    lx1.extensions.drop_rows(mut s.ext)
+    s.ext.n += 1
+    let on = if kind == lx1.extensions.RowsFor.Search { "search" } else { "more" }
+    let pairs: Vec<(str, str)> = [("on", on.clone()), ("screen", if ext_pane(s) is .Some(pane) { lx1.extensions.ext_id(pane.screen) } else { "" })]
+    for p in more { pairs.push(p.clone()) }
+    let line = lx1.extensions.json_line(pairs)
+    s.ext.asks.push(lx1.extensions.ExtAsk.Tell { serial: s.ext.serial, line: "${line[0..line.len() - 2]},\"n\":${s.ext.n}}\n", n: s.ext.n })
+    s.ext.rows = lx1.extensions.RowAsk { kind, n: s.ext.n, words, waits: true, since: now }
+}
+
+/// Once each turn. Returns the milliseconds until it wants another.
+fn run_rows(mut s: State, now: u64) -> u64 {
+    let idle = ui.app.DEFAULT_IDLE_WAIT_MS
+    if !holds_ext(s) || is_slash(s.query) { return idle }
+    let .Some(top) = ext_pane(s) else { return idle }
+    let .List { items, filter, .. } = top.screen else { return idle }
+    let finds = filter == "program"
+    let looked = top.looked.clone()
+    let more = top.more
+    let after = if items.len() > 0 { items[items.len() - 1].id.clone() } else { "" }
+    let at = s.ext.panes.len() - 1
+    if finds && s.query != looked {
+        if s.ext.rows.due == 0 || s.ext.rows.words != s.query { s.ext.rows.words = s.query.clone(); s.ext.rows.due = now + lx1.extensions.TYPE_WAIT_NS }
+        if now < s.ext.rows.due { return (s.ext.rows.due - now) / 1_000_000 + 1 }
+        s.ext.panes[at].looked = s.query.clone()
+        ask_rows(mut s, lx1.extensions.RowsFor.Search, [("text", s.query.clone())], now)
+    } else if more && !s.ext.rows.waits && (finds || s.query.len() == 0) && s.sel + lx1.extensions.NEAR_END >= s.rows.len() {
+        // One that gives no answer is not asked again. Its next rows say whether there are more.
+        s.ext.panes[at].more = false
+        let about: Vec<(str, str)> = [("after", after)]
+        if finds { about.push(("text", s.query.clone())) }
+        ask_rows(mut s, lx1.extensions.RowsFor.More, about, now)
+    }
+    if !s.ext.rows.waits { return idle }
+    s.ext.rows.late = now - s.ext.rows.since >= lx1.extensions.EXT_SIGN_DELAY
+    8
+}
+
+/// An answer to the last search, or to the last wish for more. It can only bring rows or words.
+fn hear_rows(mut s: State, move line: lx1.extensions.ExtLine) {
+    if !lx1.extensions.is_busy(line) { s.ext.rows.waits = false; s.ext.rows.late = false }
+    match move line {
+        .Show(screen) => if lx1.extensions.adds(screen) { add_rows(mut s, screen) } else if screen is .List { .. } {
+            let pushes = s.ext.pushes
+            s.ext.pushes = false
+            // The best row of a new search is the first, until the user picks one.
+            let first = s.ext.rows.kind == lx1.extensions.RowsFor.Search && s.sel == 0
+            take_screen(mut s, move screen)
+            if first { select(mut s, 0) }
+            s.ext.pushes = pushes
+        } else { refuse(mut s, "only a list can answer a search") }
+        .Wish(.Say { text, tone, .. }) => { let words = cut(text, 60); tell(mut s, tone != "bad", words, words, Cue.Done) }
+        .Refused(why) => refuse(mut s, why)
+        _ => {}
+    }
+}
+
+/// Changes the rows that a list has: the same `id` is the same row, a new one joins at the end, and one that is gone
+/// leaves. The user stays on the row they are on.
+fn add_rows(mut s: State, news: lx1.extensions.ExtScreen) {
+    let .List { id, items: new, more, busy, progress, .. } = news else { return }
+    let top = s.ext.panes.len()
+    if top == 0 { return }
+    let at = top - 1
+    if id.len() > 0 { at = top; for i in 0..top { if lx1.extensions.ext_id(s.ext.panes[i].screen) == id { at = i } } }
+    // The user left it.
+    if at == top { return }
+    let .List { title, items, actions, grid, empty, filter, .. } = s.ext.panes[at].screen else { refuse(mut s, "it added rows to a screen without a list"); return }
+    let all = items.clone()
+    let places = Map.new<str, u64>()
+    for i in 0..all.len() { places.insert(all[i].id.clone(), i) }
+    for x in new {
+        let place = places.get(x.id) ?? all.len()
+        if place < all.len() { all[place] = x.clone() } else if !x.gone { places.insert(x.id.clone(), all.len()); all.push(x.clone()) }
+    }
+    all.retain(|x| !x.gone)
+    if all.len() > lx1.extensions.MOST_ITEMS { refuse(mut s, "more than ${lx1.extensions.MOST_ITEMS} rows, which is the most"); return }
+    if all.any(|x| lx1.extensions.has_decoration(x)) { let _ = lx1.extensions.check_decorations(mut all) }
+    let screen = lx1.extensions.ExtScreen.List { title: title.clone(), id: lx1.extensions.ext_id(s.ext.panes[at].screen), items: all, actions: actions.clone(), grid: grid.clone(), empty: empty.clone(), busy, progress, filter: filter.clone(), more }
+    let chosen = if at + 1 == top && s.sel < s.rows.len() && s.rows[s.sel].target is .Item(k) && lx1.extensions.ext_item(s.ext, k) is .Some(item) { item.id } else { "" }
+    let (marks, beside) = lx1.extensions.list_parts(screen)
+    lx1.extensions.item_signs(new, mut s.ext.panes[at].signs)
+    for x in new { lx1.extensions.again_art(mut s.ext, x.image) }
+    s.ext.panes[at].marks = marks
+    s.ext.panes[at].beside = beside
+    if !busy { s.ext.panes[at].more = more }
+    s.ext.panes[at].screen = screen
+    lx1.extensions.prepare_rows(mut s.ext.panes[at])
+    if at + 1 < top { return }
+    s.rows = list_rows(s)
+    count_to(mut s, counted(s), true)
+    for i in 0..s.rows.len() { if s.rows[i].target is .Item(k) && lx1.extensions.ext_item(s.ext, k) is .Some(item) && item.id == chosen { if i != s.sel { select(mut s, i) }; return } }
+    // The row is gone, and the actions in the menu were about it.
+    s.menu = Menu {}
+    if s.rows.len() == 0 { s.sel = 0 } else { select(mut s, s.sel) }
+}
+
+fn change_ext_item(mut s: State, item: Item, mut cmds: ui.Cmds<Msg>) {
+    if item is .StoreOpen { go(mut s, View.Store, mut cmds); return }
+    if item is .StoreLook { s.store.wants = true; return }
+    let .Some(page) = open_page(s) else { return }
+    let .Some(ext) = lx1.extensions.page_ext(s.ext, page) else { return }
+    match item {
+        .ExtKey => {
+            s.settings.recording = true
+            if read_chord(lx1.extensions.owned(s.ext, ext.id).chord) is .Some(chord) { s.settings.held = chord.mods }
+            focus_view(s, mut cmds)
+        }
+        .ExtSettings => { s.ext.landing = ext.id.clone(); leave_for(mut s, View.Extensions, .Some(Item.ExtSettings)) }
+        .ExtVersion => press_version(mut s, ext.id)
+        .ExtAuto => {
+            let o = lx1.extensions.owned(s.ext, ext.id)
+            o.auto = !o.auto
+            lx1.extensions.own(mut s.ext, move o)
+        }
+        .ExtFolder => { s.launch = ext.dir.clone(); s.done = true }
+        .ExtRemove => remove_ext(mut s, ext.id)
+        _ => {}
+    }
+}
+
+/// The form with the settings of the extension that the settings window left for.
+fn land_ext_settings(mut s: State) {
+    let id = s.ext.landing.clone()
+    s.ext.landing = ""
+    if lx1.extensions.ext_named(s.ext, id) is .Some(k) { show_set_up(mut s, s.ext.list[k].clone(), false) }
+}
+
+fn record_ext(mut s: State, chord: Chord) {
+    let .Some(page) = open_page(s) else { return }
+    let .Some(ext) = lx1.extensions.page_ext(s.ext, page) else { return }
+    let is_kept = chord == (Chord { key: ui.KeyIn.Escape, mods: ui.Mods {} }) || write_chord(chord) == lx1.extensions.owned(s.ext, ext.id).chord
+    if !is_kept {
+        if link_chord_refusal(s, chord, 0) is .Some(why) { refuse(mut s, why); return }
+        chord_ext(mut s, ext.id, write_chord(chord))
+    }
+    s.note = ""
+    s.settings.recording = false
+}
+
+fn ext_item_control(s: State, i: u64, item: Item, lk: Look, mut v: ui.View<Msg>) {
+    if item is .StoreOpen { button("btn", "open", Cap.Main, lk, mut v); return }
+    if item is .StoreLook { if s.store.looks { busy_button("btn", "…", "check", 0.0, lk, mut v) } else { button("btn", "check", Cap.Main, lk, mut v) }; return }
+    let .Some(page) = open_page(s) else { return }
+    let .Some(ext) = lx1.extensions.page_ext(s.ext, page) else { return }
+    let o = lx1.extensions.owned(s.ext, ext.id)
+    match item {
+        .ExtKey => if read_chord(o.chord) is .Some(chord) { key_caps("caps", chord_text(chord, s.leader), NO_KEYS, false, lk, mut v) } else { v.text("none", "None", lk.muted) }
+        .ExtVersion => v.row("version", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 12.0 }) { mut v =>
+            v.text("now", o.version, lk.muted)
+            if s.store.busy == ext.id { busy_button("btn", "${(s.store.part * 100.0).to_u64()} %", "update", s.store.part, lk, mut v) } else if s.store.looks && lx1.extensions.next_version(s.store, s.ext, ext.id) is .None { busy_button("btn", "…", "check", 0.0, lk, mut v) } else {
+                v.row("target", click_box()) { mut v =>
+                    v.on_click(.PickItem(i, .Activate))
+                    button("btn", if s.store.sure == ext.id { "replace" } else if lx1.extensions.next_version(s.store, s.ext, ext.id) is .Some(_) { "update" } else { "check" }, Cap.Main, lk, mut v)
+                }
+            }
+        }
+        .ExtAuto => switch("auto", o.auto, lk, mut v)
+        .ExtSettings => button("btn", "change", Cap.Main, lk, mut v)
+        .ExtFolder => button("btn", "open", Cap.Main, lk, mut v)
+        .ExtRemove => button("btn", if s.store.sure == "-${ext.id}" { "again" } else { "move" }, Cap.Main, lk, mut v)
+        _ => {}
+    }
+}
+
+test "an extension's page changes with who made it and whether it is on" {
+    let s = store_state()
+    assert lx1.extensions.ext_groups(s.ext, 0).len() == 3 && lx1.extensions.ext_groups(s.ext, 1).len() == 2 && lx1.extensions.ext_groups(s.ext, 9).len() == 0
+    flip_ext(mut s, "pulls")
+    assert lx1.extensions.ext_groups(s.ext, 0).len() == 2 && lx1.extensions.version_about(s.store, s.ext, s.update.version, s.ext.list[0]) == "1.1 is here"
+    s.store.list[1].uses = ["network"]
+    assert lx1.extensions.version_about(s.store, s.ext, s.update.version, s.ext.list[0]) == "1.1 uses more: network"
+}
+
+test "⌘, on an extension opens its page, where a shortcut is recorded and removed" {
+    let s = store_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_view(mut s, View.Extensions)
+    on(mut s, .Go(View.Settings), mut cmds)
+    assert in_settings(s) && open_page(s) == .Some(Page.Ext(0)) && open_item(s) == .Some(Item.ExtKey)
+    on(mut s, .Open, mut cmds)
+    let .Some(taken) = s.keys[CLIPS] else { assert false; return }
+    on(mut s, .Record(taken), mut cmds)
+    assert s.settings.recording && s.note.starts_with("used by")
+    let .Some(chord) = read_chord("opt+cmd+p") else { assert false; return }
+    on(mut s, .Record(chord), mut cmds)
+    assert !s.settings.recording && lx1.extensions.owned(s.ext, "pulls").chord == "opt+cmd+p" && link_with(s, chord, 0) == .Some("Pull requests")
+    on(mut s, .Erase, mut cmds)
+    assert lx1.extensions.owned(s.ext, "pulls").chord == ""
+}
+
+test "the page stays on its extension when the list changes under it, and goes to the store when it is gone" {
+    let s = store_state()
+    let cmds = ui.Cmds.new<Msg>()
+    go(mut s, View.Settings, mut cmds)
+    show_ext_page(mut s, "pulls")
+    let list: Vec<lx1.extensions.Extension> = [lx1.extensions.Extension { id: "a", title: "A", dir: "/x/a" }]
+    list.push(s.ext.list[0].clone())
+    hear_extension(mut s, .Found(list))
+    assert open_page(s) == .Some(Page.Ext(1))
+    hear_extension(mut s, .Found([]))
+    assert open_page(s) == .Some(Page.Store) && !s.settings.pane
+}
+
+test "checking an extension that is the newest says that it looks, then what it found" {
+    let s = store_state()
+    s.store.list[1].version = "1.0"
+    s.store.looked = 900_000
+    let ext = s.ext.list[0].clone()
+    assert lx1.extensions.version_about(s.store, s.ext, s.update.version, ext) == "looks for a new version once a day"
+    press_version(mut s, "pulls")
+    assert store_due(mut s, 900_010) && s.store.looks
+    assert lx1.extensions.version_about(s.store, s.ext, s.update.version, ext) == "looking for a new version" && lx1.extensions.store_about(s.store, s.ext) == "looking for new versions"
+    // A second press while it looks changes nothing.
+    press_version(mut s, "pulls")
+    assert !store_due(mut s, 900_011) && s.store.looks
+    hear_store(mut s, .Listed { list: lx1.extensions.Catalogue { lx1: 1, serial: 2, list: s.store.list.clone() }, fresh: true }, 900_012)
+    assert lx1.extensions.version_about(s.store, s.ext, s.update.version, ext) == "the newest version" && lx1.extensions.store_about(s.store, s.ext) == "no newer versions"
+    press_version(mut s, "pulls")
+    assert store_due(mut s, 900_020)
+    hear_store(mut s, .NoAnswer("GitHub gave no answer"), 900_021)
+    assert lx1.extensions.version_about(s.store, s.ext, s.update.version, ext) == "GitHub gave no answer"
+}
+
+test "the daily look at the store tells nobody, unless a press joins it" {
+    let s = store_state()
+    s.store.list[1].version = "1.0"
+    let ext = s.ext.list[0].clone()
+    assert store_due(mut s, 900_000)
+    hear_store(mut s, .NoAnswer("GitHub gave no answer"), 900_001)
+    assert lx1.extensions.version_about(s.store, s.ext, s.update.version, ext) == "looks for a new version once a day"
+    s.store.looked = 0
+    assert store_due(mut s, 900_000)
+    press_version(mut s, "pulls")
+    assert !store_due(mut s, 900_001)
+    hear_store(mut s, .NoAnswer("GitHub gave no answer"), 900_002)
+    assert lx1.extensions.version_about(s.store, s.ext, s.update.version, ext) == "GitHub gave no answer"
+}
+
+/// The body of `screen` at any size, in the text size of `lk`, with its first item selected and every shape where it goes. Of `s`
+/// it takes the icons, and nothing of the extension that is open.
+fn draw_still(s: State, screen: lx1.extensions.ExtScreen, size: ui.Size, lk: Look, mut v: ui.View<Msg>) {
+    let side = std.f32.round(28.0 * lk.k)
+    let pv = lx1.extensions.PartView { clock: 0, row: side + std.f32.round(12.0 * lk.k), side, quiet: false, still: true }
+    if screen is .List { items, grid, .. } {
+        if lx1.extensions.grid_least(grid) is .Some(least) { still_grid(s, items, least, size, pv, lk, mut v); return }
+        if items.len() == 0 { return }
+        let .Some(page) = items[0].page else { draw_items(s, items, 0, size, .Some(0), Slide {}, pv, lk, mut v); return }
+        let left = std.f32.round(size.w * 0.41)
+        let gap = std.f32.round(20.0 * lk.k)
+        v.row("split", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), gap }) { mut v =>
+            draw_items(s, items, 0, ui.Size { w: left, h: size.h }, .Some(0), Slide {}, pv, lk, mut v)
+            draw_aside(s, page, ui.Size { w: size.w - left - gap, h: size.h }, true, lk, mut v)
+        }
+        return
+    }
+    let pane = lx1.extensions.ExtPane { screen: screen.clone() }
+    lx1.extensions.fill_scenes(mut pane, 0)
+    draw_parts_in(s, pane, ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }, pv, lk, mut v)
+}
+
+fn still_grid(s: State, items: Vec<lx1.extensions.ExtItem>, least: f32, size: ui.Size, pv: lx1.extensions.PartView, lk: Look, mut v: ui.View<Msg>) {
+    let wide = std.num.max<u64>(2, (size.w / (least * lk.k)).to_u64())
+    let cell = ui.Size { w: std.f32.floor(size.w / wide.to_f32()), h: std.f32.round(size.w / wide.to_f32() * 0.68 + 31.0 * lk.k) }
+    v.col("grid", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for y in 0..std.num.min<u64>((items.len() + wide - 1) / wide, (size.h / cell.h).to_u64() + 1) {
+            v.row("l$y", ui.Box { w: .Fill, h: .Fixed(cell.h) }) { mut v => for i in y * wide..std.num.min<u64>(items.len(), y * wide + wide) { draw_cell(s, items[i], i, cell, i == 0, pv, lk, mut v) } }
+        }
+    }
+}
+
+fn ext_type(s: State) -> Option<lx1.extensions.ExtPane> { if ext_pane(s) is .Some(pane) && pane.screen is .Type { .. } { .Some(pane.to_owned()) } else { .None } }
+
+/// Whether the typing screen can have the keyboard: only once it was drawn. Until then the search field
+/// keeps it and hands on what it gets, so no key falls in between.
+fn takes_keys(s: State) -> bool { ext_type(s) is .Some(_) && s.ext.unseated < lx1.extensions.SEAT_TURNS }
+
+/// Gives a new typing screen the keyboard. Called after each drawing.
+fn seat_type(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
+    if ext_type(s) is .None { s.ext.unseated = lx1.extensions.SEAT_TURNS; return }
+    if s.ext.unseated == 0 { return }
+    s.ext.unseated -= 1
+    let _ = r.send(mut s, Win.Panel, .Boot, on)
+    r.invalidate(Win.Panel)
+}
+
+/// Send the result on the turn that ends the run.
+fn run_type(mut s: State, now: u64) -> bool {
+    let .Some(pane) = ext_type(s) else { return false }
+    let .Type { text, seconds, .. } = pane.screen else { return false }
+    let run = pane.typing.clone()
+    let changed = run.turn_to(text, seconds, now, s.reduced)
+    let tells = run.ends()
+    if tells {
+        s.menu = Menu {}
+        s.cue = .Some(Cue.Done)
+        run.told = true
+        tell_extension(mut s, lx1.extensions.typed_line(lx1.extensions.ext_id(pane.screen), run, text), true, "It")
+        // Nobody picked anything, so the answer takes the place of this screen.
+        s.ext.pushes = false
+    }
+    s.ext.panes[s.ext.panes.len() - 1].typing = run
+    changed || tells
+}
+
+/// The milliseconds until the clock wants another turn; none when it stands.
+fn type_wait(s: State) -> Option<u64> {
+    let .Some(pane) = ext_type(s) else { return .None }
+    let .Type { seconds, .. } = pane.screen else { return .None }
+    let run = pane.typing
+    if s.ext.unseated > 0 { return .Some(4) }
+    if run.keys == 0 || run.told { return .None }
+    .Some(if seconds > 0 { std.num.min<u64>(lx1.extensions.TYPE_TURN_MS, seconds * 1000 - run.ms) } else { lx1.extensions.TYPE_TURN_MS })
+}
+
+fn type_letters(mut s: State, typed: str) {
+    let .Some(pane) = ext_type(s) else { return }
+    let .Type { text, .. } = pane.screen else { return }
+    if s.ext.waits { return }
+    s.note = ""
+    s.ext.panes[s.ext.panes.len() - 1].typing.write(text, typed)
+}
+
+fn rub_letters(mut s: State, word: bool) {
+    let .Some(pane) = ext_type(s) else { return }
+    if pane.screen is .Type { text, .. } { s.ext.panes[s.ext.panes.len() - 1].typing.rub(text, word) }
+}
+
+fn in_ext_type(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    match msg {
+        .Ext(.Write(text)) => type_letters(mut s, text)
+        // A key that reached the search field before the screen had the keyboard.
+        .Query(text) => type_letters(mut s, text)
+        .Ext(.Rub(word)) => rub_letters(mut s, word)
+        .Erase => rub_letters(mut s, false)
+        .Complete => do_action(mut s, 0)
+        .Open => if ext_type(s) is .Some(pane) && pane.typing.over { do_action(mut s, 0) }
+        .Escape => leave_pane(mut s, mut cmds)
+        .Down | .Up | .Select(_) | .OpenNth(_) | .Force | .Google => {}
+        _ => return false
+    }
+    focus_view(s, mut cmds)
+    true
+}
+
+fn type_hints(s: State, actions: Vec<lx1.extensions.ExtAction>) -> str { "${if actions.len() > 1 { hint(s, ACTIONS, "actions") } else { "" }}${if actions.len() > 0 { hint(s, COMPLETE, cut(actions[0].title, 24)) } else { "" }}esc back" }
+
+fn draw_ext_type(s: State, pane: lx1.extensions.ExtPane, lk: Look, mut v: ui.View<Msg>) {
+    let .Type { text, seconds, .. } = pane.screen else { return }
+    let run = pane.typing
+    let pt = text_pt(s)
+    let f = ui.Font.sized(pt, FONT)
+    let em = v.measure_text("0", f)
+    let line = std.f32.round(pt * 2.1)
+    let rows = lx1.extensions.type_rows(text, std.num.max<f32>(8.0, (inner_w(s) - 2.0 * lx1.extensions.TYPE_X) / em).to_u64())
+    let fits = std.num.max<f32>(1.0, (room(s) - lx1.extensions.LEVEL_H) / line).to_u64()
+    let row = lx1.extensions.type_row(rows, run.at)
+    let h = fits.to_f32() * line
+    let heads: Vec<str> = []
+    for _ in rows { heads.push("") }
+    let shown = window("type", lay_out(heads, line, 0.0, 0.0, h), Slide { at: lx1.extensions.type_top(row, rows.len(), fits).to_f32() * line, run: s.slide.run }, mut v)
+    v.stack("typing", strip(room(s))) { mut v =>
+        lx1.extensions.draw_level(run.left(text, seconds), inner_w(s), s.reduced, lk, mut v)
+        v.col("words", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: lx1.extensions.LEVEL_H } }) { mut v =>
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { lx1.extensions.draw_type_row(seat.i, text, rows[seat.i], run, line, f, lk, mut v) } }
+                    if !run.over {
+                        let x = lx1.extensions.TYPE_X + v.measure_text(text[rows[row].0..run.at], f)
+                        let y = row.to_f32() * line - shown.base + (line + pt) / 2.0 + 2.0
+                        v.col("caret", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: std.num.max<f32>(0.0, y) } }) { mut v =>
+                            v.decorative()
+                            v.canvas_static("c", ui.Size { w: em, h: 2.0 }) { mut cx =>
+                                cx.line(ui.canvas.Pt.new(0.0, 1.0), ui.canvas.Pt.new(em, 1.0), ui.canvas.StrokeStyle { width: 2.0, ink: c(lk.p.accent) })
+                            }
+                        }
+                    }
+                }
+            }
+            soft_edges(shown, h, lk, mut v)
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Text { text } => .Send(Msg.Ext(.Write(text)))
+            .Key { key, repeat } => {
+                let m = ev.mods
+                let bare = !m.cmd && !m.ctrl
+                if repeat && needs_press(s, key, m) { .Take } else if bare && !m.opt && key is .Space { .Send(Msg.Ext(.Write(" "))) } else if bare && key is .Backspace { .Send(Msg.Ext(.Rub(m.opt))) } else { .Pass }
+            }
+            .Composing { .. } => .Take
+            _ => .Pass
+        }
+    }
+}
+
+fn typing_state(line: str) -> State {
+    let s = ext_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    hear_lines(mut s, [line.clone()])
+    s.ext.asks = []
+    s.ext.unseated = 0
+    s
+}
+
+fn type_keys(mut s: State, keys: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    for at in 0..keys.len() { on(mut s, .Ext(.Write(keys[at..at + 1].clone())), mut cmds) }
+}
+
+test "the clock starts at the first key and ends on time" {
+    let s = typing_state(lx1.extensions.TYPE_LINE)
+    assert !run_type(mut s, 5 * lx1.extensions.SECOND_NS) && lx1.extensions.typed_on(s.ext).began == 0 && type_wait(s) is .None && ext_hint(s) == "start typing"
+    type_keys(mut s, "ab")
+    let _ = run_type(mut s, 9 * lx1.extensions.SECOND_NS)
+    assert lx1.extensions.typed_on(s.ext).began == 9 * lx1.extensions.SECOND_NS && ext_hint(s) == "30 s"
+    let _ = run_type(mut s, 12 * lx1.extensions.SECOND_NS)
+    assert ext_hint(s) == "27 s · 8 words a minute"
+    let _ = run_type(mut s, 39 * lx1.extensions.SECOND_NS - 1_000_000)
+    assert !lx1.extensions.typed_on(s.ext).over && type_wait(s) == .Some(1)
+    // A late turn of the loop does not make the time longer.
+    let _ = run_type(mut s, 39 * lx1.extensions.SECOND_NS + 40_000_000)
+    assert lx1.extensions.typed_on(s.ext).over && lx1.extensions.typed_on(s.ext).ms == 30_000 && ext_hint(s) == "time is up"
+    type_keys(mut s, " c")
+    assert lx1.extensions.typed_on(s.ext).keys == 2
+}
+
+test "the program hears the result once on timeout and its page replaces the text" {
+    let s = typing_state(lx1.extensions.TYPE_LINE)
+    let cmds = ui.Cmds.new<Msg>()
+    type_keys(mut s, "ab_")
+    let _ = run_type(mut s, lx1.extensions.SECOND_NS)
+    assert run_type(mut s, 31 * lx1.extensions.SECOND_NS)
+    assert lx1.extensions.typed_on(s.ext).told && type_wait(s) is .None && s.ext.waits && s.ext.asks.len() == 1
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"typed\",\"screen\":\"test\",\"ms\":30000,\"right\":2,\"wrong\":1,\"keys\":3,\"done\":false}"
+    on(mut s, .Complete, mut cmds)
+    for i in 32..40u64 { assert !run_type(mut s, i * lx1.extensions.SECOND_NS) }
+    assert lx1.extensions.told_ext(mut s.ext) == "" && s.ext.waits
+    hear_lines(mut s, ["{\"show\":\"page\",\"id\":\"result\",\"title\":\"result\",\"actions\":[{\"id\":\"again\",\"title\":\"again\"}]}"])
+    assert s.ext.panes.len() == 1 && ext_word(s) == "result"
+    // The next try goes on top of the result, and its own result replaces both.
+    on(mut s, .Open, mut cmds)
+    hear_lines(mut s, [lx1.extensions.TYPE_LINE])
+    assert s.ext.panes.len() == 2 && lx1.extensions.typed_on(s.ext).keys == 0
+}
+
+test "with reduced motion an untimed text sends its result once at the last letter" {
+    let s = typing_state("{\"show\":\"type\",\"title\":\"a\",\"text\":\"ab\"}")
+    s.reduced = true
+    type_keys(mut s, "a")
+    let _ = run_type(mut s, lx1.extensions.SECOND_NS)
+    type_keys(mut s, "b")
+    // The last letter ends it, so nothing takes it back.
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Ext(.Rub(false)), mut cmds)
+    let _ = run_type(mut s, 2 * lx1.extensions.SECOND_NS)
+    assert lx1.extensions.typed_on(s.ext).told && type_wait(s) is .None && ext_hint(s) == "done"
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"typed\",\"screen\":\"\",\"ms\":1000,\"right\":2,\"wrong\":0,\"keys\":2,\"done\":true}"
+    assert !run_type(mut s, 3 * lx1.extensions.SECOND_NS) && lx1.extensions.told_ext(mut s.ext) == ""
+}
+
+test "on a typing screen letters search nothing, tab does the first action and esc leaves" {
+    let s = typing_state(lx1.extensions.TYPE_LINE)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("/"), mut cmds)
+    assert s.query == "" && lx1.extensions.typed_on(s.ext).keys == 1 && ext_hints(s) == "⌘K actions · Tab new words · esc back"
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == ""
+    on(mut s, .Complete, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"pick\",\"screen\":\"test\",\"id\":\"\",\"action\":\"again\"}"
+    hear_lines(mut s, [lx1.extensions.TYPE_LINE])
+    assert s.ext.panes.len() == 1 && lx1.extensions.typed_on(s.ext).keys == 0
+    // A list on top stops the try under it.
+    type_keys(mut s, "a")
+    on(mut s, .Ext(.Do(1)), mut cmds)
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    on(mut s, .Escape, mut cmds)
+    assert ext_type(s) is .Some(_) && lx1.extensions.typed_on(s.ext).keys == 0
+    on(mut s, .Escape, mut cmds)
+    assert s.ext.open is .None && s.view == View.Open
+}
+
+test "until the typing screen was drawn, the search field keeps the keyboard and hands on its keys" {
+    let s = typing_state(lx1.extensions.TYPE_LINE)
+    assert takes_keys(s)
+    s.ext.unseated = lx1.extensions.SEAT_TURNS
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("a"), mut cmds)
+    on(mut s, .Query("b"), mut cmds)
+    assert !takes_keys(s) && bar_text(s) == "" && lx1.extensions.typed_on(s.ext).right() == 2
+}

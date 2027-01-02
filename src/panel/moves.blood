@@ -1,5 +1,5 @@
 /// What each message does to the state. Nothing here calls macOS: it sets a flag, and the loop acts on it.
-namespace muoi
+namespace lx1
 
 fn uninstall_filter(s: State) -> Option<str> {
     if s.view != View.Open || s.query.len() < 9 { return .None }
@@ -24,7 +24,7 @@ fn list_rows(s: State) -> Vec<Row> {
     }
     if s.view == View.Import { return import_rows(s.bring.batch) }
     if s.view == View.System && !is_slash(s.query) { return system_list_rows(s) }
-    if is_slash(s.query) { place_rows(s.features, s.query) } else if s.view == View.Monitor { monitor_rows(s) } else if s.view == View.Clipboard { clip_rows(s) } else if s.view == View.Emoji { [] } else if s.view == View.Translate || s.view == View.Improve || s.view == View.Ask || s.view == View.Storage { [] } else if s.view == View.Notes { note_list(s) } else if s.view == View.Snippets { snippet_rows(s) } else if s.view == View.Links { link_rows(s) } else if s.view == View.Functions { fn_rows(s) } else if s.view == View.Extensions { ext_rows(s) } else if s.view == View.Store { store_rows(s) } else if s.view == View.News { news_rows(s) } else if s.view == View.Files { if s.sift.asking { where_rows() } else { all_file_rows(s) } } else {
+    if is_slash(s.query) { place_rows(s.features, s.query) } else if s.view == View.Monitor { lx1.monitor.rows(s.monitor, list_context(s)) } else if s.view == View.Clipboard { clip_rows(s) } else if s.view == View.Emoji { [] } else if s.view == View.Translate || s.view == View.Improve || s.view == View.Ask || s.view == View.Storage { [] } else if s.view == View.Notes { note_list(s) } else if s.view == View.Snippets { snippet_rows(s) } else if s.view == View.Links { link_rows(s) } else if s.view == View.Functions { fn_rows(s) } else if s.view == View.Extensions { ext_rows(s) } else if s.view == View.Store { [] } else if s.view == View.News { news_rows(s) } else if s.view == View.Files { if s.files.sift.asking { lx1.files.where_rows() } else { all_file_rows(s) } } else {
         let rows = filter(s, s.query)
         if s.query.len() > 0 { join_files(s, mut rows) } else { rows = lead_with_news(s, lead_with_waiting(s, move rows)) }
         for r in links_under(s, rows) { rows.push(r.clone()) }
@@ -40,17 +40,17 @@ fn counted(s: State) -> u64 {
         for r in s.rows { if app_of(r) is .Some(_) { n += 1 } }
         return n
     }
-    if shows_improve(s) { s.improve.marks.len() } else if shows_links(s) { count_links(s) } else if shows_files(s) { s.sift.counts.left } else if shows_disk(s) { disk_count(s) ?? 0 } else { s.rows.count(|r| !r.under && r.target != Target.Sum) }
+    if shows_improve(s) { s.improve.marks.len() } else if shows_links(s) { count_links(s) } else if shows_files(s) { s.files.sift.counts.left } else if shows_disk(s) { disk_count(s) ?? 0 } else { s.rows.count(|r| !r.under && r.target != Target.Sum) }
 }
 
 fn answer_only(s: State, names: u64) -> bool {
     names == 0 && s.view == View.Open && s.rows.any(|r| r.target == Target.Sum)
 }
 
-/// Rolls the counter to `n`. It gets a fourth wheel only when it needs one.
+/// Keep the first three wheels for the carry animation. Larger values need one wheel per digit.
 fn count_to(mut s: State, names: u64, at_once: bool) {
     let n = if answer_only(s, names) { 1 } else { names }
-    let wheels: u64 = if n > 999 { 4 } else { 3 }
+    let wheels = std.num.max<u64>(3, "$n".len())
     if s.wheels != wheels {
         s.wheels = wheels
         s.odo = ui.kit.Odometer.new(n, wheels, 0.45)
@@ -58,9 +58,9 @@ fn count_to(mut s: State, names: u64, at_once: bool) {
 }
 
 fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
-    if is_tick(s, q) { tick(mut s, s.sift.sel); return }
+    if is_tick(s, q) { tick(mut s, s.files.sift.sel); return }
     if control_list(s) && q != s.query && (control_pending(s) || s.controls.busy || s.controls.values.len() > 0) { dismiss_control(mut s) }
-    s.sift.stepped = false
+    s.files.sift.stepped = false
     // In the box there is nothing to go to, only a wish to type.
     if is_box(s) && is_slash(q) { q = "" }
     s.query = move q
@@ -68,7 +68,7 @@ fn set_query(mut s: State, move q: str, mut cmds: ui.Cmds<Msg>) {
     // There is nothing to look for in the news, so typing is a search of everything.
     if s.view == View.News && s.query.len() > 0 && !is_slash(s.query) { s.view = View.Open }
     // The page of all files is about what is typed, and the question about files about nothing typed.
-    if s.view == View.Files && s.sift.asking == (s.query.len() > 0) { s.view = View.Open; s.sift = Sift {}; seek_again(mut s) }
+    if s.view == View.Files && s.files.sift.asking == (s.query.len() > 0) { s.view = View.Open; lx1.files.leave(mut s.files, true) }
     s.menu = Menu {}
     s.links.armed = .None
     s.note = ""
@@ -95,47 +95,50 @@ fn time_early(mut early: Option<u64>, now: u64) -> u64 {
 /// Shows `view` with nothing typed.
 fn open_view(mut s: State, view: View) {
     if view == View.Settings { open_settings(mut s); return }
+    if view == View.Store { open_store(mut s); return }
     leave_view(mut s, view)
-    if s.view == View.Translate || view == View.Translate { s.translate = Translation { finish_previous: s.translator.is_some() } }
+    s.stage.scroll = new_slide(s.stage.scroll)
+    s.stage.long = .None
+    if s.view == View.Translate || view == View.Translate { s.translate = lx1.translate.Translation { finish_previous: s.translator.is_some() } }
     if view == View.Translate {
         s.translate.fresh = true
         s.translate.source = s.translate_prefs.source.clone()
         s.translate.target = s.translate_prefs.target.clone()
     }
     if s.view == View.Import && view != View.Import && !s.bring.ask && !s.bring.busy { s.bring = ImportPage {} }
-    keep_draft(mut s)
+    lx1.snippets.leave(mut s.snips)
     if view == View.Snippets && s.snips.draft is .Some(_) { s.snips.form = s.snips.draft.clone(); s.snips.draft = .None }
-    if s.links.form is .Some(form) && form.changed { s.links.draft = s.links.form.clone() }
-    s.links.form = .None
     s.links.armed = .None
-    s.snips.question = false
-    s.snips.sure = ""
-    if view == View.Links && s.links.draft is .Some(_) { s.links.form = s.links.draft.clone(); s.links.draft = .None }
+    if view == View.Links { lx1.links.resume(mut s.links) }
     close_page(mut s)
     close_extension(mut s)
     close_function(mut s)
     s.view = view
     if view == View.News && s.update.unread { s.update.unread = false; s.update.changed = true }
     s.query = ""
-    s.note = ""
+    s.note = if s.halted is .Some((ended, fault)) && ended == view { s.halted = .None; fault_words(view, fault) } else { "" }
     if view == View.Notes { s.notes.looked = 0 }
-    if view == View.Store { s.store.wants = true }
     if view == View.Emoji { s.emoji.group = 0; reset_emoji(mut s) }
     if view == View.Storage { enter_disk(mut s) }
     s.store.sure = ""
-    s.sift = Sift {}
+    s.files.sift = lx1.files.Sift {}
     s.menu = Menu {}
     s.unrolled = false
     s.rolled = !wants_list(s)
     s.rows = list_rows(s)
     let_go_unseen_pics(mut s)
-    s.sel = if view == View.Import && s.bring.batch.items.len() == 0 { s.bring.row } else { first_sel(s) }
-    s.slide = new_slide(s.slide)
+    start_list(mut s)
     count_to(mut s, counted(s), true)
 }
 
+fn start_list(mut s: State) {
+    s.slide = new_slide(s.slide)
+    s.sel = if s.view == View.Import && s.bring.batch.items.len() == 0 { s.bring.row } else { first_sel(s) }
+    if s.sel > 0 { reveal_row(mut s.slide, list_lay(s), s.sel) }
+}
+
 fn go(mut s: State, view: View, mut cmds: ui.Cmds<Msg>) {
-    if in_settings(s) && view != View.Settings { leave_for(mut s, view, .None); return }
+    if in_settings(s) && view != View.Settings && view != View.Store { leave_for(mut s, view, .None); return }
     if view == View.Improve {
         // Only the app behind the panel knows what is selected, so the panel leaves and comes back.
         s.done = true
@@ -167,7 +170,7 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
     }
     // A few milliseconds until the files are in, so that ↵ acts on the list the user will see. They
     // never move an app or a link, so those open at once.
-    if (s.view == View.Open || shows_files(s)) && s.query.len() > 0 && s.files.since.is_some() && !stands_still(s.rows[i]) {
+    if (s.view == View.Open || shows_files(s)) && s.query.len() > 0 && s.files.since.is_some() && !lx1.files.stands_still(s.rows[i]) {
         s.files.open = true
         select(mut s, i)
         return
@@ -181,7 +184,8 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
         .Place(p) => go(mut s, p.view, mut cmds)
         .Clip(clip) => use_clip(mut s, clip)
         .File(f) => {
-            s.launch = s.files.list[f].path.clone()
+            let .Some(file) = s.files.list.get_view(f) else { return }
+            s.launch = file.path.clone()
             s.done = true
         }
         .Knob(k) => open_knob(mut s, k, mut cmds)
@@ -194,15 +198,11 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
             open_note(mut s, id, false)
             focus_view(s, mut cmds)
         }
+        .Template(id) => { start_from(mut s, id); focus_view(s, mut cmds) }
         .Function(k) => { open_function(mut s, k); focus_view(s, mut cmds) }
         .Extension(k) => open_extension(mut s, k, mut cmds)
-        .Offer(k) => {
-            select(mut s, i)
-            press_offer(mut s, k, mut cmds)
-            focus_view(s, mut cmds)
-        }
         .New(k) => {
-            let things = new_things()
+            let things = lx1.update.new_things()
             if k < things.len() {
                 if !news_available(s, things[k]) { return }
                 go(mut s, things[k].view, mut cmds)
@@ -233,6 +233,20 @@ fn open_nth(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Grip(route, start, x, at, travel) {
+        // Drag events report the full distance since mouse-down, not the last delta.
+        if start { s.grip_start = at; return }
+        let by = on_pixel(s.grip_start + travel) - at
+        if by == 0.0 { return }
+        match route {
+            // Route a margin drag through the column just inside the list.
+            .Wheel => msg = Msg.Wheel(x - GRIP_W, by, false)
+            .Part(area) => { wheel_layout(mut s, x, by, .Trackpad, .Some(area)); return }
+            .Translation(right) => { turn_translation(mut s, right, by, false); return }
+            .Offers(float) => msg = Msg.Note(.Turn(float, by))
+            .Snippet => msg = Msg.Snip(.Turn(by))
+        }
+    }
     if s.uninstall.open && act_uninstall(mut s, msg, mut cmds) {
         if !s.uninstall.open { roll(mut s); focus_view(s, mut cmds) }
         return
@@ -261,12 +275,13 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.dimensions.open && edit_size(mut s, msg, mut cmds) { return }
     let (had_menu, had_page) = (s.menu.open, s.controls.page.owner.is_some())
     let was = picked(s)
-    let turned = msg is .Wheel(_, _, _) || msg is .Settle(_)
+    let turned = msg is .Wheel(_, _, _) || msg is .Settle(_) || msg is .Shop(.Swipe(_, _, _)) || msg is .Ext(.Pan(_))
     let stepped = msg is .Up || msg is .Down
     let typed = msg is .Query(_) || msg is .Find(_)
     let stands = stand_of(s)
-    if tab_of(s, msg) is .Some(f) { learn_tab(mut s, f) }
+    let caller = if s.ext.open is .Some(_) && (msg is .Escape || msg is .Erase) { s.way.called } else { Option<Desk>.None }
     act(mut s, move msg, mut cmds)
+    if caller is .Some(desk) && s.ext.open is .None { return_to_desk(mut s, desk) }
     if !turned { follow(mut s, was) }
     if s.cue is .None && !turned && !typed { s.cue = cue_of(s, stands, stepped) }
     if s.menu.open != had_menu || s.uninstall.open || s.controls.page.owner.is_some() != had_page { focus_view(s, mut cmds) }
@@ -275,9 +290,13 @@ fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if in_float_menu(mut s, msg, mut cmds) { return }
     if msg is .Settings(m) { on_settings(mut s, m, mut cmds); return }
+    if msg is .Shop(m) { on_shop(mut s, m, mut cmds); return }
     if in_settings(s) && act_settings(mut s, msg, mut cmds) { return }
+    if lx1.extensions.in_shop(s.shop) && act_shop(mut s, msg, mut cmds) { return }
     if in_start(mut s, msg) { return }
+    if in_long_says(mut s, msg) { return }
     if act_control(mut s, msg) { return }
     if act_trash(mut s, msg, mut cmds) { return }
     if on_access(mut s, msg) {
@@ -301,7 +320,8 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if s.background.open && in_chores(mut s, msg, mut cmds) { return }
     if shows_disk(s) && in_disk(mut s, msg, mut cmds) { return }
-    if holds_note(s) && in_note(mut s, msg, mut cmds) { return }
+    if msg is .CodePick(pick) { queue_code_copy(mut s, pick); return }
+    if holds_note(s) && !s.menu.open && in_note(mut s, msg, mut cmds) { return }
     if holds_ext(s) && !is_slash(s.query) && in_ext(mut s, msg, mut cmds) { return }
     if holds_fn(s) && !is_slash(s.query) && in_fn(mut s, msg, mut cmds) { return }
     match move msg {
@@ -320,10 +340,11 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Update => press_update(mut s)
         .Chore(m) => on_chores(mut s, m, mut cmds)
         .Start(_) => {}
+        .Grip(_, _, _, _, _) => {}
         .Wheel(x, by, notched) => wheel(mut s, x, by, notched, mut cmds)
         .Settle(turns) => settle(mut s, turns)
         // A second shortcut can arrive before the loop has applied the dismissal.
-        .Toggle => if s.shown && !s.done { s.done = true } else { want_plain_panel(mut s) }
+        .Toggle => if lx1.extensions.picks_colour(s.ext) { land_colour(mut s, "") } else if s.shown && !s.done { s.done = true } else { want_plain_panel(mut s) }
         .Go(view) => if view == View.Settings && ext_in_hand(s) is .Some(k) && !is_slash(s.query) { set_up_ext(mut s, k, mut cmds) } else if view == View.Settings && fn_in_hand(s) is .Some(k) && !is_slash(s.query) { set_up_fn(mut s, k, mut cmds) } else if view == View.Settings && s.menu.open && row_page(s) is .Some(page) { open_row_page(mut s, page, mut cmds) } else { go(mut s, if s.view == view && !is_slash(s.query) { View.Open } else { view }, mut cmds) }
         .Summon(view) => if view == View.Notes && opens_floating(s) && !s.shown { toggle_float(mut s) } else if s.shown && !s.done && s.view == view { s.done = true } else if s.shown && !s.done { go(mut s, view, mut cmds) } else {
             if s.access.step == AccessStep.Idle { s.access.translation = if view == View.Translate && s.translate_prefs.selected { TranslationOrigin.Shortcut } else { TranslationOrigin.None } }
@@ -336,19 +357,19 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Hold(mods) => hold(mut s, mods)
         .Left => if shows_emoji(s) && !s.menu.open { move_emoji(mut s, -1, 0) }
         .Right => if shows_emoji(s) && !s.menu.open { move_emoji(mut s, 1, 0) }
-        .Settings(_) | .Wear(_, _) | .PickFont(_) | .PickPage(_) | .Flip(_) | .PickItem(_, _) => {}
+        .Settings(_) | .Shop(_) | .Wear(_, _) | .PickFont(_) | .PickPage(_) | .Flip(_) | .PickItem(_, _) => {}
         .Erase => if is_box(s) || shows_chat(s) && s.chat.turns.len() > 0 { () } else { go(mut s, View.Open, mut cmds) }
-        .Down => if s.menu.open { move_menu(mut s, true) } else if shows_emoji(s) { move_emoji(mut s, 0, 1) } else if shows_improve(s) { scroll_improve(mut s, true) } else if shows_chat(s) { turn_chat(mut s, prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.sift.side { move_tick(mut s, true) } else { select(mut s, s.sel + 1) }
-        .Up => if s.menu.open { move_menu(mut s, false) } else if shows_emoji(s) { move_emoji(mut s, 0, -1) } else if shows_improve(s) { scroll_improve(mut s, false) } else if shows_chat(s) { turn_chat(mut s, 0.0 - prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.sift.side { move_tick(mut s, false) } else if s.sel > 0 { select(mut s, s.sel - 1) }
+        .Down => if s.menu.open { move_menu(mut s, true) } else if shows_emoji(s) { move_emoji(mut s, 0, 1) } else if shows_improve(s) { scroll_improve(mut s, true) } else if shows_chat(s) { turn_chat(mut s, prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.files.sift.side { move_tick(mut s, true) } else { select(mut s, s.sel + 1) }
+        .Up => if s.menu.open { move_menu(mut s, false) } else if shows_emoji(s) { move_emoji(mut s, 0, -1) } else if shows_improve(s) { scroll_improve(mut s, false) } else if shows_chat(s) { turn_chat(mut s, 0.0 - prose_line_h(s), ScrollStep.Key) } else if shows_files(s) && s.files.sift.side { move_tick(mut s, false) } else if s.sel > 0 { select(mut s, s.sel - 1) }
         .Select(i) => {
             s.menu = Menu {}
             select(mut s, i)
             cmds.focus(field_id())
         }
-        .Open => if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if s.view == View.System && s.rows.len() == 0 && s.query.len() == 0 { open_row_page(mut s, Page.Of(Feature.System), mut cmds) } else if translating(s) { translation_action(mut s.translate, 0) } else if shows_emoji(s) { ask_emoji_output(mut s, true) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_snippets(s) && s.rows.len() == 0 { open_snippet_form(mut s, Snippet {}); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else if shows_files(s) && s.sift.side { tick(mut s, s.sift.sel) } else { open_nth(mut s, s.sel, mut cmds) }
+        .Open => if s.menu.open { pick_menu(mut s, s.menu.sel, mut cmds) } else if s.view == View.System && s.rows.len() == 0 && s.query.len() == 0 { open_row_page(mut s, Page.Of(Feature.System), mut cmds) } else if translating(s) { lx1.translate.translation_action(mut s.translate, 0) } else if shows_emoji(s) { ask_emoji_output(mut s, true) } else if shows_improve(s) { enter_improve(mut s) } else if shows_chat(s) { enter_chat(mut s); focus_view(s, mut cmds) } else if shows_clips(s) && !s.clip.keeps { s.clip.ask = lx1.clipboard.ClipAsk.Keep } else if s.view == View.Extensions && s.rows.len() == 0 && s.query.len() == 0 { s.ext.shows_folder = true } else if s.view == View.Functions && s.rows.len() == 0 && s.query.len() == 0 { new_function(mut s); focus_view(s, mut cmds) } else if shows_snippets(s) && s.rows.len() == 0 { open_snippet_form(mut s, lx1.snippets.Snippet {}); focus_view(s, mut cmds) } else if shows_notes(s) && s.rows.len() == 0 { start_note(mut s); focus_view(s, mut cmds) } else if shows_files(s) && s.files.sift.side { tick(mut s, s.files.sift.sel) } else { open_nth(mut s, s.sel, mut cmds) }
         .OpenNth(n) => if s.menu.open { s.menu = Menu {} } else { open_nth(mut s, n, mut cmds) }
         .Menu => if s.menu.apps.len() > 0 { s.menu = Menu {} } else if !is_box(s) { toggle_menu(mut s) }
-        .Access(_) => {}
+        .Access(_) | .CodePick(_) => {}
         .Force => force_key(mut s, mut cmds)
         .Find(text) => find_action(mut s, move text)
         .Act(action) => press_action(mut s, action, mut cmds)
@@ -365,7 +386,7 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Clip(m) => {
             // In a text field ⌘⌫ clears the words; ⌘K still deletes the item they found.
-            if m == ClipMsg.Forget && s.query.len() > 0 { set_query(mut s, "", mut cmds) } else { on_clips(mut s, m) }
+            if m == lx1.clipboard.ClipMsg.Forget && s.query.len() > 0 { set_query(mut s, "", mut cmds) } else { on_clips(mut s, m) }
             cmds.focus(field_id())
         }
         .Translate(m) => if translating(s) { edit_translation(mut s, m); focus_view(s, mut cmds) }
@@ -385,19 +406,19 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             .Do(i) => { do_action(mut s, i); focus_view(s, mut cmds) }
             .Call(k) => call_ext(mut s, k, mut cmds)
             .SetUp(k) => set_up_ext(mut s, k, mut cmds)
-            .Flip(_) | .Field(_) | .Send | .Write(_) | .Rub(_) => {}
+            .Flip(_) | .Field(_) | .Send | .Write(_) | .Rub(_) | .Tap(_, _) | .Pan(_) => {}
         }
         .Files(m) => { on_all_files(mut s, m); cmds.focus(field_id()) }
         .Disk(_) => {}
         .Emoji(m) => { on_emoji(mut s, m); focus_view(s, mut cmds) }
         .Filter => {
-            s.monitor.filter = (s.monitor.filter + 1) % FILTERS.len()
-            resort(mut s)
+            let wish = monitor_event(mut s, .Filter)
+            apply_list_wish(mut s, wish)
             cmds.focus(field_id())
         }
         .Sort => {
-            s.monitor.sort = (s.monitor.sort + 1) % SORTS.len()
-            resort(mut s)
+            let wish = monitor_event(mut s, .Sort)
+            apply_list_wish(mut s, wish)
         }
         .MenuPick(i) => {
             pick_menu(mut s, i, mut cmds)
@@ -408,17 +429,17 @@ fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if rest.len() > 0 { set_query(mut s, "${s.query}$rest", mut cmds) }
         }
         .Escape => if s.menu.open { leave_menu(mut s) } else if shows_chat(s) && escape_chat(mut s) { focus_view(s, mut cmds) } else if shows_files(s) { leave_all_files(mut s) } else if s.query.len() > 0 { set_query(mut s, "", mut cmds) } else if s.unrolled { s.unrolled = false } else if is_box(s) {
-            if s.improve.step == Step.Asking { cancel(mut s.improve.ai) }
+            if s.improve.step == lx1.ai.Step.Asking { lx1.ai.cancel(mut s.ai) }
             s.done = true
-        } else if s.view == View.Store { go(mut s, View.Extensions, mut cmds) } else if s.view != View.Open && s.view != View.Ask { go(mut s, View.Open, mut cmds) } else { s.done = true }
+        } else if shows_templates(s) { close_templates(mut s) } else if s.view != View.Open && s.view != View.Ask { go(mut s, View.Open, mut cmds) } else { s.done = true }
         .Tick => if s.odo.advance(0.016) { cmds.after(std.time.millis(16), .Tick) }
         .Boot => {
             s.tabs.held = NO_KEYS
             focus_view(s, mut cmds)
         }
         // Clicking anywhere else closes the panel. A resize also reports the focus, even while the panel is hidden.
-        .Focus(f) => if !s.shown { s.had_focus = false } else if f { s.had_focus = true } else if s.had_focus && !s.dragging {
-            if translating(s) && s.translate.work == TranslationWork.Preparing && s.translate.due != 0 {
+        .Focus(f) => if !on_screen(s) { s.had_focus = false } else if f { s.had_focus = true } else if s.had_focus && !s.dragging {
+            if translating(s) && s.translate.work == lx1.translate.TranslationWork.Preparing && s.translate.due != 0 {
                 s.translate.check_focus = true
             } else { s.done = true }
         }
@@ -436,7 +457,7 @@ fn shows_monitor(s: State) -> bool { s.view == View.Monitor && !is_slash(s.query
 /// Drawn on every screen, so it can have the keys while what gets them next is not drawn yet.
 fn keys_id() -> ui.Id { ui.key("root").child("keys") }
 
-fn focus_view(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if s.refocus { keys_id() } else if in_settings(s) { if s.settings.recording { settings_id() } else if s.menu.open { find_id() } else if s.settings.finding || s.fonts.picking { find_setting_id() } else { settings_id() } } else if s.uninstall.open { uninstall_id() } else if starts(s) { start_id() } else if s.trash.count.is_some() { trash_question_id() } else if s.menu.open { find_id() } else if s.controls.page.owner.is_some() { if asks_secret(s) { control_secret_id() } else { control_page_id() } } else if translating(s) { translate_id() } else if holds_note(s) { pad_id(false) } else if shows_chat(s) && s.chat.connecting { key_field_id() } else if takes_keys(s) { type_id() } else { bar_id(s) }) }
+fn focus_view(s: State, mut cmds: ui.Cmds<Msg>) { cmds.focus(if s.refocus { keys_id() } else if lx1.extensions.in_shop(s.shop) { if s.menu.open { find_id() } else { lx1.extensions.find_offer_id() } } else if in_settings(s) { if s.themes.editor is .Some(d) && !d.asking && !s.themes.saving { theme_field_id(d.at) } else if s.settings.recording { settings_id() } else if s.menu.open { find_id() } else if s.settings.finding || s.fonts.picking { find_setting_id() } else { settings_id() } } else if s.uninstall.open { uninstall_id() } else if starts(s) { start_id() } else if s.trash.count.is_some() { trash_question_id() } else if s.menu.open { find_id() } else if s.controls.page.owner.is_some() { if asks_secret(s) { control_secret_id() } else { control_page_id() } } else if translating(s) { lx1.translate.translate_id() } else if holds_note(s) { lx1.notes.pad_id(false) } else if shows_chat(s) && s.chat.connecting { key_field_id() } else if takes_keys(s) { lx1.extensions.type_id() } else { bar_id(s) }) }
 
 /// What has the keys goes away in this turn of the main loop. Without them pkg/ui does not tell a held key from a new one.
 fn hold_keys(mut s: State, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {

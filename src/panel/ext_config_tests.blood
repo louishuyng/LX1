@@ -1,0 +1,240 @@
+/// The settings of an extension: asked for before it starts, kept, sent with every line, and a secret never shown.
+namespace lx1
+
+const TOKEN: str = "invented-token-1"
+
+fn set_up_state() -> State {
+    let s = ext_state()
+    s.shown = true
+    s.ext.allowed = ["pulls=aa"]
+    s.ext.list[0].settings = [
+        lx1.extensions.ExtField { id: "place", label: "Place", needed: true }
+        lx1.extensions.ExtField { id: "sort", label: "Sort", options: ["new", "old"], value: "old" }
+        lx1.extensions.ExtField { id: "drafts", label: "Drafts", kind: "switch", value: "yes" }
+        lx1.extensions.ExtField { id: "token", label: "Token", kind: "secret", needed: true }
+    ]
+    s
+}
+
+fn type_field(mut s: State, i: u64, text: str) { let cmds = ui.Cmds.new<Msg>(); on(mut s, .Ext(.Field(i)), mut cmds); on(mut s, .Query(text.clone()), mut cmds) }
+
+test "an extension that needs a setting asks for it before anything runs, and then has all of them" {
+    let s = set_up_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    assert ext_form(s) is .Some(pane) && pane.sets_up == .Some(true) && pane.values == ["", "old", "yes", ""] && s.ext.asks.len() == 0
+    // What is missing is named on its field, and nothing is saved.
+    on(mut s, .Ext(.Send), mut cmds)
+    assert ext_form(s) is .Some(pane) && pane.field == 0 && lx1.extensions.ext_field(pane) is .Some(f) && f.wrong == "needed" && s.ext.chosen.len() == 0
+    type_field(mut s, 0, "Huế")
+    type_field(mut s, 3, TOKEN)
+    assert types_password(s) && bar_text(s) == TOKEN
+    on(mut s, .Ext(.Send), mut cmds)
+    assert s.ext.asks.len() == 2 && s.ext.asks[0] is .Keep { id, field, text } && id == "pulls" && field == "token" && text == TOKEN
+    assert s.ext.asks[1] is .Open { settings, secrets, .. } && settings == [("place", "Huế"), ("sort", "old"), ("drafts", "yes")] && secrets == ["token"]
+    assert !lx1.extensions.lacks_setting(s.ext, s.ext.list[0]) && s.ext.panes.len() == 0
+    // The secret is in no setting that is saved, and not in what stays in memory.
+    let saved = lx1.extensions.chosen_lines(s.ext.chosen)
+    assert saved.len() == 1 && !saved[0].contains(TOKEN) && saved[0].contains("token") && lx1.extensions.chosen_from(saved) == s.ext.chosen
+    s.ext.asks = []
+    open_extension(mut s, 0, mut cmds)
+    assert s.ext.asks.any(|a| a is .Open { .. }) && s.ext.panes.len() == 0
+}
+
+test "a kept secret is never shown again, can be taken away, and says so when the Keychain refuses" {
+    let s = set_up_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.ext.chosen = [lx1.extensions.ExtChosen { id: "pulls", values: [lx1.extensions.ExtValue { id: "place", value: "Huế" }, lx1.extensions.ExtValue { id: "sort", value: "gone" }], secrets: ["token"] }]
+    s.ext.list[0].settings[3].needed = false
+    open_view(mut s, View.Extensions)
+    show_set_up(mut s, s.ext.list[0].clone(), false)
+    // A choice that the extension no longer has goes back to one that it has.
+    assert ext_form(s) is .Some(pane) && pane.values == ["Huế", "new", "yes", ""]
+    on(mut s, .Ext(.Field(3)), mut cmds)
+    assert ext_form(s) is .Some(pane) && lx1.extensions.ext_field(pane) is .Some(f) && f.hint.contains("⌫") && f.value == ""
+    on(mut s, .Erase, mut cmds)
+    on(mut s, .Ext(.Send), mut cmds)
+    assert s.ext.asks.any(|a| a is .Forget { id, fields } && id == "pulls" && fields == ["token"]) && lx1.extensions.chosen(s.ext, "pulls").secrets.len() == 0
+    assert s.ext.open is .None && s.note == "settings saved"
+    lx1.extensions.store_chosen(mut s.ext, lx1.extensions.ExtChosen { id: "pulls", secrets: ["token"] })
+    hear_extension(mut s, .Unkept { id: "pulls", field: "token" })
+    assert lx1.extensions.chosen(s.ext, "pulls").secrets.len() == 0 && s.note.contains("Keychain")
+    // Removing the extension forgets all of it.
+    lx1.extensions.store_chosen(mut s.ext, lx1.extensions.ExtChosen { id: "pulls", secrets: ["token"] })
+    s.ext.asks = []
+    disown(mut s, "pulls")
+    assert s.ext.chosen.len() == 0 && s.ext.asks.any(|a| a is .Forget { .. })
+    // So does taking its folder away by hand, and a folder that cannot be read does not.
+    lx1.extensions.store_chosen(mut s.ext, lx1.extensions.ExtChosen { id: "pulls", secrets: ["token"] })
+    hear_extension(mut s, .Found([]))
+    assert s.ext.chosen.len() == 1
+    s.ext.asks = []
+    hear_extension(mut s, .Found([lx1.extensions.Extension { id: "a", title: "A", dir: "/x/a" }]))
+    assert s.ext.chosen.len() == 0 && s.ext.asks.any(|a| a is .Forget { id, .. } && id == "pulls")
+}
+
+test "what a program complains about shows no secret" {
+    let said = std.bytes.of_str("401: token invented-token-1 was refused\n")
+    assert lx1.extensions.last_said(said, [TOKEN]) == "" && lx1.extensions.last_said(said, []) == "401: token invented-token-1 was refused"
+    assert lx1.extensions.last_said(said, ["inv", TOKEN]) == "" && lx1.extensions.last_said(said, [TOKEN, "inv"]) == ""
+    assert lx1.extensions.last_said(said, ["$TOKEN "]) == ""
+    let (_, list) = lx1.extensions.hear_line("{\"show\":\"list\",\"title\":\"Results\",\"items\":[]}", ["list"])
+    assert list is .Show(.List { .. })
+    for reply in [
+        "{\"do\":\"say\",\"text\":\"failed: $TOKEN\",\"tone\":\"bad\"}",
+        "{\"show\":\"page\",\"kind\":\"failed\",\"title\":\"error\",\"head\":\"$TOKEN\"}",
+        "{\"do\":\"copy\",\"text\":\"$TOKEN\"}",
+        "{\"show\":\"list\",\"title\":\"data\",\"items\":[{\"id\":\"a\",\"title\":\"invented-token-\\u0031\"}]}"
+    ] {
+        let (_, heard) = lx1.extensions.hear_line(reply, [TOKEN])
+        assert heard is .Refused(why) && !why.contains(TOKEN)
+    }
+    let (n, ok) = lx1.extensions.hear_line("{\"n\":2,\"do\":\"say\",\"text\":\"Saved\"}", [TOKEN])
+    assert n == 2 && ok is .Wish(.Say { text, .. }) && text == "Saved"
+}
+
+test "a secret setting warns before typing and pauses clipboard history until the user leaves it" {
+    let s = set_up_state()
+    s.features = all_features()
+    s.clip.keeps = true
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    assert keeps_clip_history(s)
+    on(mut s, .Ext(.Field(3)), mut cmds)
+    assert !keeps_clip_history(s)
+    let .Some(pane) = ext_form(s) else { assert false; return }
+    let lines = secret_notice(s, pane)
+    let notice = ""
+    for line in lines { notice.push(line); notice.push(" ") }
+    assert notice.contains("Keychain") && notice.contains(s.ext.list[0].title) && notice.contains("send")
+    let lay = ext_form_lay(s, pane.values.len())
+    assert lay.seats[3].h == row_h(s) + line_h(s) * lines.len().to_f32()
+    on(mut s, .Query(TOKEN), mut cmds)
+    assert !keeps_clip_history(s) && s.clip.clips.list.len() == 0 && s.ext.asks.len() == 0
+    assert lx1.extensions.chosen_lines(s.ext.chosen).len() == 0
+    on(mut s, .Up, mut cmds)
+    assert keeps_clip_history(s) && !types_password(s)
+}
+
+test "an open queued before a failed write cannot read the previous token" {
+    let failed: Vec<str> = []
+    lx1.extensions.remember_write(mut failed, "pulls/token", false)
+    assert lx1.extensions.blocked_secret("pulls", ["token"], [], failed)
+    assert !lx1.extensions.blocked_secret("files", ["token"], [], failed) && !lx1.extensions.blocked_secret("pulls", ["server"], [], failed)
+    lx1.extensions.remember_write(mut failed, "pulls/token", true)
+    assert !lx1.extensions.blocked_secret("pulls", ["token"], [], failed)
+    assert lx1.extensions.blocked_secret("pulls", ["token"], ["pulls/token"], failed)
+}
+
+test "an update that drops a secret no longer receives it" {
+    let s = set_up_state()
+    s.ext.chosen = [lx1.extensions.ExtChosen { id: "pulls", secrets: ["token"] }]
+    s.ext.list[0].settings = []
+    let cmds = ui.Cmds.new<Msg>()
+    open_extension(mut s, 0, mut cmds)
+    assert s.ext.asks.len() == 1 && s.ext.asks[0] is .Open { secrets, settings, .. } && secrets.len() == 0 && settings.len() == 0
+}
+
+test "failed token removal retries without giving a reinstall the old value or deleting a replacement" {
+    let s = set_up_state()
+    let key = "pulls/token"
+    lx1.extensions.store_chosen(mut s.ext, lx1.extensions.ExtChosen { id: "pulls", secrets: ["token"] })
+    disown(mut s, "pulls")
+    assert s.ext.removing == [key.clone()] && !s.ext.removing[0].contains(TOKEN)
+    let queue = s.ext.removing.clone()
+    let news = lx1.extensions.try_removal(mut queue, key) { _ => false }
+    let .Some(failed) = news else { assert false; return }
+    hear_extension(mut s, move failed)
+    assert queue == [key.clone()] && s.ext.removing == [key.clone()] && s.ext.over.len() == 1 && s.ext.over[0].0.contains("Keychain")
+    let next = set_up_state()
+    next.ext.chosen = [lx1.extensions.ExtChosen { id: "pulls", secrets: ["token"] }]
+    lx1.extensions.retry_secrets(mut next.ext, s.ext.removing)
+    assert next.ext.asks[0] is .Retry(keys) && keys == [key.clone()]
+    assert lx1.extensions.chosen(next.ext, "pulls").secrets.len() == 0 && lx1.extensions.lacks_setting(next.ext, next.ext.list[0])
+    open_view(mut next, View.Extensions)
+    show_set_up(mut next, next.ext.list[0].clone(), false)
+    assert ext_form(next) is .Some(pane) && pane.screen is .Form { fields, .. } && fields[3].hint == "" && pane.values[3] == ""
+    type_field(mut next, 0, "Huế")
+    type_field(mut next, 3, TOKEN)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut next, .Ext(.Send), mut cmds)
+    assert next.ext.asks.any(|a| a is .Keep { field, .. } && field == "token")
+    hear_extension(mut next, .Unkept { id: "pulls", field: "token" })
+    assert next.ext.removing == [key.clone()] && lx1.extensions.chosen(next.ext, "pulls").secrets.len() == 0 && next.note.contains("Keychain")
+    // The write succeeds on the next try. A late retry must not even call the deleter.
+    lx1.extensions.store_chosen(mut next.ext, lx1.extensions.ExtChosen { id: "pulls", secrets: ["token"] })
+    assert lx1.extensions.chosen(next.ext, "pulls").secrets.len() == 0
+    hear_extension(mut next, lx1.extensions.removal_result(mut queue, key, true))
+    assert next.ext.removing.len() == 0 && lx1.extensions.chosen(next.ext, "pulls").secrets == ["token"]
+    let skipped = lx1.extensions.try_removal(mut queue, key) { _ => assert false; false }
+    assert skipped is .None
+    let retry: Vec<str> = [key.clone()]
+    let done = lx1.extensions.try_removal(mut retry, key) { _ => deleted_status(KC_NOT_FOUND) is .Ok(_) }
+    assert done is .Some(.Removal { done: true, .. }) && retry.len() == 0
+    assert deleted_status(-1i32) is .Err(_)
+}
+
+test "an interrupted replacement asks again instead of restoring either token" {
+    let before = set_up_state()
+    let key = "pulls/token"
+    let cmds = ui.Cmds.new<Msg>()
+    // A failed deletion of the previous token is still pending when the user saves a replacement.
+    lx1.extensions.queue_removal(mut before.ext, "pulls", ["token"])
+    before.ext.asks = []
+    open_extension(mut before, 0, mut cmds)
+    type_field(mut before, 0, "Huế")
+    type_field(mut before, 3, TOKEN)
+    on(mut before, .Ext(.Send), mut cmds)
+    assert before.ext.asks[0] is .Keep { text, .. } && text == TOKEN
+    let saved = lx1.extensions.chosen_lines(before.ext.chosen)
+    let pending = before.ext.removing.clone()
+    assert saved.len() == 1 && !saved[0].contains(TOKEN) && pending == [key.clone()]
+    // The worker has overwritten the item, but the panel never received the acknowledgement.
+    let worker = pending.clone()
+    let _ = lx1.extensions.removal_result(mut worker, key, true)
+    assert worker.len() == 0
+    let after = set_up_state()
+    after.ext.chosen = lx1.extensions.chosen_from(saved)
+    lx1.extensions.retry_secrets(mut after.ext, pending)
+    assert after.ext.asks.len() == 1 && after.ext.asks[0] is .Retry(keys) && keys == [key.clone()]
+    assert after.ext.over.len() == 1 && after.ext.over[0].0.contains("Enter the token") && after.ext.over[0].0.contains("pulls")
+    let retry = after.ext.removing.clone()
+    let result = lx1.extensions.try_removal(mut retry, key) { account => account == "pulls/token" }
+    let .Some(removed) = result else { assert false; return }
+    hear_extension(mut after, move removed)
+    assert after.ext.removing.len() == 0 && lx1.extensions.stored_settings(after.ext, "pulls").secrets.len() == 0
+    after.ext.asks = []
+    open_extension(mut after, 0, mut cmds)
+    assert after.ext.asks.len() == 0 && ext_form(after) is .Some(pane) && pane.values[3] == "" && pane.screen is .Form { fields, .. } && fields[3].hint == ""
+    type_field(mut after, 3, TOKEN)
+    on(mut after, .Ext(.Send), mut cmds)
+    assert after.ext.asks.len() == 2 && after.ext.asks[0] is .Keep { text, .. } && text == TOKEN
+    assert after.ext.asks[1] is .Open { secrets, .. } && secrets == ["token"] && !lx1.extensions.blocked_secret("pulls", secrets, after.ext.removing, [])
+    assert !lx1.extensions.lacks_setting(after.ext, after.ext.list[0])
+}
+
+test "every line carries the settings, and one without settings is as it was" {
+    assert lx1.extensions.with_settings("{\"on\":\"open\",\"n\":1}\n", "{\"place\":\"Huế\"}") == "{\"on\":\"open\",\"n\":1,\"settings\":{\"place\":\"Huế\"}}\n"
+    assert lx1.extensions.with_settings("{\"on\":\"open\"}\n", "") == "{\"on\":\"open\"}\n"
+    assert lx1.extensions.all_settings([], []) == "" && lx1.extensions.all_settings([("x", "a \"b\"")], [("y", "c")]) == "{\"x\":\"a \\\"b\\\"\",\"y\":\"c\"}"
+}
+
+test "settings that cannot be a form stop the extension with the reason" {
+    let named = lx1.extensions.ExtField { id: "a", label: "A" }
+    assert lx1.extensions.settings_refusal([named.clone()]) is .None && lx1.extensions.settings_refusal([]) is .None
+    assert lx1.extensions.settings_refusal([named.clone(), named.clone()]) is .Some(why) && why.contains("“a”")
+    assert lx1.extensions.settings_refusal([lx1.extensions.ExtField { id: "", label: "A" }]) is .Some(_) && lx1.extensions.settings_refusal([lx1.extensions.ExtField { id: "a", label: " " }]) is .Some(_)
+    assert lx1.extensions.settings_refusal([lx1.extensions.ExtField { id: "a", label: "A", kind: "secret", value: "x" }]) is .Some(why) && why.contains("secret")
+}
+
+test "the settings page leads to the form, and back to the list" {
+    let s = set_up_state()
+    let cmds = ui.Cmds.new<Msg>()
+    assert lx1.extensions.ext_groups(s.ext, 0).any(|g| g.items.contains(Item.ExtSettings)) && !lx1.extensions.ext_groups(s.ext, 1).any(|g| g.items.contains(Item.ExtSettings))
+    s.ext.landing = "pulls"
+    open_view(mut s, View.Extensions)
+    land_ext_settings(mut s)
+    assert ext_form(s) is .Some(pane) && pane.sets_up == .Some(false) && s.ext.landing == "" && ext_hints(s).contains("⌘↵ save")
+    on(mut s, .Escape, mut cmds)
+    assert s.view == View.Extensions && s.ext.open is .None && s.ext.asks.any(|a| a is .Leave)
+}

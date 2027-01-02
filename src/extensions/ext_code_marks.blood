@@ -1,0 +1,105 @@
+/// Number source lines, not wrapped rows. The original Markdown and its Copy ranges never change.
+namespace lx1.extensions
+
+pub fn marked_markdown(text: str, cols: u64, marks: std.json.Value) -> Vec<lx1.Line> {
+    if marks is .List { items } && items.len() > 0 && items.len() <= 16 {
+        let gutter = "${text.len()}".len() + 1
+        let width = cols - std.num.min<u64>(cols / 2, gutter)
+        let rows = lx1.markdown(text, width, false)
+        if apply_code_marks(text, marks, gutter, width, mut rows).is_none() { return rows }
+    }
+    lx1.markdown(text, cols, false)
+}
+
+pub fn code_marks_problem(text: str, marks: std.json.Value) -> Option<str> {
+    if marks is .Null { return .None }
+    let rows = lx1.markdown(text, 80, false)
+    apply_code_marks(text, marks, 4, 80, mut rows)
+}
+
+fn apply_code_marks(text: str, marks: std.json.Value, gutter: u64, width: u64, mut rows: Vec<lx1.Line>) -> Option<str> {
+    let .List { items } = marks else { return .Some("codeMarks must be a list") }
+    if items.len() > 16 { return .Some("codeMarks holds at most 16 warnings") }
+    if std.json.encode(marks).len() > DECORATION_BYTES { return .Some("codeMarks exceeds 256 KiB") }
+    let heads: Vec<u64> = []
+    for i in 0..rows.len() { if rows[i].first { heads.push(i) } }
+    let total: u64 = 0
+    for k in 0..items.len() {
+        let path = "codeMarks[$k]"
+        let mark = items[k]
+        let .Object { keys, .. } = mark else { return .Some("$path must be an object") }
+        for key in ["block", "label", "detail", "lines", "tone"] {
+            let count: u64 = 0
+            for i in 0..keys.len() { if keys[i] == key { count += 1 } }
+            if count != 1 { return .Some("$path.$key must occur once") }
+        }
+        let tone = lx1.json_text(mark, "tone")
+        if !ext_role(tone) { return .Some("$path.tone must name a colour role") }
+        let number = lx1.json_get(mark, "block").as_u64() ?? 0
+        if number == 0 || number > heads.len() || rows[heads[number - 1]].code.is_none() { return .Some("$path.block must name a complete code block") }
+        let head = heads[number - 1]
+        let label = lx1.json_text(mark, "label")
+        let detail = lx1.json_text(mark, "detail")
+        if label.trim() == "" || detail.trim() == "" { return .Some("$path needs label and detail") }
+        let .Some(start) = warning_paragraph(text, mut rows, head, label, detail, width) else { return .Some("$path.label and detail must match a paragraph before the block") }
+        let .List { items: lines } = lx1.json_get(mark, "lines") else { return .Some("$path.lines must be a list") }
+        total += lines.len()
+        if lines.len() == 0 || total > 64 { return .Some("$path.lines needs at least one line and at most 64 across the page") }
+        let wanted: Vec<u64> = []
+        for j in 0..lines.len() {
+            let n = lines[j].as_u64() ?? 0
+            if n == 0 || wanted.contains(n) { return .Some("$path.lines[$j] must be a distinct positive line number") }
+            wanted.push(n)
+        }
+        let n: u64 = 0
+        let last = head
+        for i in head + 1..rows.len() {
+            rows[i].indent = gutter
+            let bits = rows[i].pieces
+            if bits.len() == 0 || std.text.byte(text, bits[0].from - 1) == 10u8 {
+                n += 1
+                rows[i].mark = "$n"
+                if wanted.contains(n) { rows[i].joint = true; last = i }
+            }
+            if rows[i].last { break }
+        }
+        if wanted.any(|line| line > n) { return .Some("$path.lines goes past line $n") }
+        rows[start].joint = true
+        for i in start..last + 1 { if rows[i].rail == "" || i == start { rows[i].rail = tone.clone() } }
+    }
+    .None
+}
+
+fn warning_paragraph(text: str, mut rows: Vec<lx1.Line>, head: u64, label: str, detail: str, width: u64) -> Option<u64> {
+    let words = "$label $detail"
+    let end = head
+    while end > 0 && rows[end - 1].kind == lx1.LineKind.Text {
+        let start = end - 1
+        while start > 0 && !rows[start].apart && rows[start - 1].kind == lx1.LineKind.Text { start -= 1 }
+        if rows[start].pieces.len() == 0 || rows[end - 1].pieces.len() == 0 { return .None }
+        let from = rows[start].pieces[0].from
+        let tail = rows[end - 1].pieces
+        let to = tail[tail.len() - 1].to
+        if (from == 0 || std.text.byte(text, from - 1) == 10u8) && to == std.text.find_byte_in(text, from, text.len(), 10) && text[from..to] == words {
+            let at = from + label.len()
+            let bits = lx1.bit_lines(text, [lx1.Bit { from, to: at, ink: lx1.Ink.Strong }, lx1.Bit { from: at, to, ink: lx1.Ink.Plain }], width)
+            if bits.len() == end - start { for j in 0..bits.len() { rows[start + j].pieces = bits[j].clone() } }
+            return .Some(start)
+        }
+        end = start
+    }
+    .None
+}
+
+pub fn draw_code_rails(rows: Vec<lx1.Line>, shown: lx1.Window, lay: lx1.Lay, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    for seat in shown.seats {
+        let i = seat.i
+        if rows[i].rail == "" { continue }
+        let ink = lx1.c(role_text(rows[i].rail, lk))
+        let mid = seat.y + lay.row / 2.0
+        let top = if i == 0 || rows[i - 1].rail == "" { mid } else { lay.stop(i) - shown.base }
+        let bottom = if i + 1 == rows.len() || rows[i + 1].rail == "" { mid } else { seat.y + lay.row }
+        lx1.block("rail$i", ui.Rect { x: 2.0, y: top, w: 2.0, h: bottom - top }, ink, 0.0, mut v)
+        if rows[i].joint { lx1.block("joint$i", ui.Rect { x: 2.0, y: mid - 1.0, w: if rows[i].kind == lx1.LineKind.Code { 12.0 } else { 5.0 }, h: 2.0 }, ink, 1.0, mut v) }
+    }
+}

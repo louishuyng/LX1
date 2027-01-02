@@ -44,12 +44,12 @@ with tempfile.TemporaryDirectory() as tmp:
         return token, list(map(int, sizes))
 
     def alone(mode=""):
-        """Muỗi may move this app and offers none of its files."""
+        """LX1 may move this app and offers none of its files."""
         status, token, _, *sizes, bundle, _ = call("scan", app, mode=mode).split("\t")
         assert (status, sizes, bundle) == ("ok", ["-1"] * 5, "")
         return token
 
-    metadata("dev.louishuyng.muoi")
+    metadata("sh.lx1.app")
     assert call("scan", app) == "denied"
     for name in ("com.apple.fake", "../x", "group.example.shared", "a..b"):
         metadata(name)
@@ -266,7 +266,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "sink0").rename(app)
     assert call("move", app, scan()[0], "0", mode="occupied0") == "recovery"
     assert (app / "new").is_file() and not (root / "sink0").exists()
-    recovery, = apps.glob("Muoi Recovery *")
+    recovery, = apps.glob("LX1 Recovery *")
     app.rename(root / "occupied")
     (recovery / app.name).rename(app)
     recovery.rmdir()
@@ -276,7 +276,7 @@ with tempfile.TemporaryDirectory() as tmp:
     interrupted = subprocess.run([binary, "move", app, scan()[0], "0", "0"], cwd=root,
                                  env={"SIMULATE": "interrupt0"})
     assert interrupted.returncode == 70 and not app.exists()
-    recovery, = apps.glob("Muoi Recovery *")
+    recovery, = apps.glob("LX1 Recovery *")
     (recovery / app.name).rename(app)
     recovery.rmdir()
     token = scan()[0]
@@ -295,7 +295,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "sink0").rename(app)
     assert call("move", app, scan()[0], "0") == "ok"
     assert logs.exists()
-    assert not list(root.rglob("Muoi Recovery *"))
+    assert not list(root.rglob("LX1 Recovery *"))
 
     # Deleting for good. The Trash of the fixture has to stay as it is.
     (root / "sink0").rename(app)
@@ -357,7 +357,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert call("delete", app, scan()[0], "0", mode="fail0") == "failed" and executable.is_file()
     # Something new took the place, so both stay.
     assert call("delete", app, scan()[0], "0", mode="occupied0") == "recovery"
-    recovery, = apps.glob("Muoi Recovery *")
+    recovery, = apps.glob("LX1 Recovery *")
     assert (app / "new").is_file() and (recovery / app.name / "Contents/MacOS/Example").is_file()
     app.rename(root / "occupied-app")
     (recovery / app.name).rename(app)
@@ -381,12 +381,12 @@ with tempfile.TemporaryDirectory() as tmp:
     again()
     killed = subprocess.run([binary, "delete", app, scan()[0], "0", "0"], cwd=root, env={"SIMULATE": "kill0"})
     assert killed.returncode == 70 and not app.exists()
-    recovery, = apps.glob("Muoi Recovery *")
+    recovery, = apps.glob("LX1 Recovery *")
     assert (recovery / app.name).exists()
     shutil.rmtree(recovery)
     again()
     assert call("delete", app, scan()[0], "4") == "ok"
     assert places() == (False, False, False) and support.exists() and container.exists()
     assert (outside / "mine").read_bytes() == b"keep"
-    assert sorted(root.glob("sink*")) == trashed and not list(root.rglob("Muoi Recovery *"))
+    assert sorted(root.glob("sink*")) == trashed and not list(root.rglob("LX1 Recovery *"))
     print("uninstall fixtures passed")

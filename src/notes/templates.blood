@@ -1,0 +1,167 @@
+/// What a note can start with: the templates that come with LX1, and the user's own, which are Markdown files in
+/// the folder `templates` beside the notes.
+namespace lx1.notes
+
+pub const TEMPLATES_DIR: str = "templates"
+
+/// The ids of the user's own start here, and those of LX1's after them, so that none is the id of a note.
+pub const OWN_TEMPLATE: u64 = 1 << 32
+
+pub const BUILT_TEMPLATE: u64 = 1 << 40
+
+/// The file that a changed copy gets, what it is for, and the text.
+pub const BUILT_IN: [(str, str, str); 4] = [
+    ("meeting.md", "People, notes, steps", "# Meeting, {date}\n\n## People\n- \n\n## Notes\n- \n\n## Next steps\n- [ ] "),
+    ("today.md", "Plan for one day", "# {day}\n\n- [ ] Most important\n- [ ] \n\n## Notes\n"),
+    ("checklist.md", "Only tasks", "# Checklist\n\n- [ ] \n- [ ] \n- [ ] "),
+    ("project.md", "Goal, steps, links", "# Project\n\n## Goal\n\n## Steps\n- [ ] \n\n## Links\n- ")
+]
+
+pub struct Template { id: u64, name: str, about: str, hidden: bool = false }
+
+/// What the main loop does with a template, for which a handler may not touch files. `Use` starts the note in the
+/// window or the panel with this text.
+pub enum TemplateJob { Use(bool, str), Copy(u64), Keep(str), Drop(u64) }
+
+/// `hidden`: the files of LX1's own that the user does not want to see. `open`: the page that lists them all.
+/// `round` counts what was written, so that an older reading of the folder is thrown away.
+pub struct Templates { shelf: Shelf = Shelf { ids: OWN_TEMPLATE, templates: true }, hidden: Vec<str> = [], open: bool = false, jobs: Vec<TemplateJob> = [], sight: Sheet = Sheet {}, round: u64 = 0, asked: bool = false, wanted: bool = true }
+
+/// The blanks that a template fills in, from byte to byte. Anything else in braces is text.
+fn template_blanks(text: str) -> Vec<(u64, u64, lx1.Blank)> {
+    let out: Vec<(u64, u64, lx1.Blank)> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let open = std.text.find_byte_in(text, at, text.len(), 123)
+        if open == text.len() { break }
+        at = open + 1
+        let .Some(end) = lx1.blank_end(text, open) else { continue }
+        let .Some(blank) = lx1.snippet_blank(text[open + 1..end - 1]) else { continue }
+        if !(blank.source is .Date | .Time | .DateTime | .Day | .Cursor) { continue }
+        out.push((open, end, blank))
+        at = end
+    }
+    out
+}
+
+/// The text with its blanks filled in, and where the caret goes.
+pub fn fill_template(text: str, now: i64) -> (str, Option<u64>) needs { lx1.Dates, lx1.Board } {
+    let out = ""
+    let caret: Option<u64> = .None
+    let from: u64 = 0
+    for (open, end, blank) in template_blanks(text) {
+        out.push(text[from..open])
+        from = end
+        if blank.source == lx1.Origin.Cursor { caret = .Some(out.len()) } else { out.push(lx1.changed(lx1.date_text(blank, now), blank.changes, false)) }
+    }
+    out.push(text[from..text.len()])
+    (out, caret)
+}
+
+/// The first line without its blanks, or the name of the file.
+pub fn template_name(text: str, file: str) -> str {
+    let line = text[0..lx1.line_to(text, 0)].clone()
+    let words = ""
+    let from: u64 = 0
+    for (open, end, _) in template_blanks(line) { words.push(line[from..open]); from = end }
+    words.push(line[from..line.len()])
+    let name = std.text.trim(note_title(words)).clone()
+    while name.ends_with(",") || name.ends_with(":") || name.ends_with("-") || name.ends_with("–") { name = std.text.trim(name[0..lx1.char_before(name, name.len())]).clone() }
+    if name.len() > 0 { name } else { lx1.cased(std.text.replace(std.text.replace(file, ".md", ""), "-", " ")) }
+}
+
+fn own_template(note: Note) -> Template { Template { id: note.id, name: template_name(note.text, note.file), about: "Your own" } }
+
+pub fn built_template(s: Notes, i: u64) -> Template { Template { id: BUILT_TEMPLATE + i, name: template_name(BUILT_IN[i].2, BUILT_IN[i].0), about: BUILT_IN[i].1.clone(), hidden: s.templates.hidden.contains(BUILT_IN[i].0) } }
+
+/// The user's own by name, then those of LX1 that no file of the user replaces. `all`: the hidden ones too, last.
+pub fn templates(s: Notes, all: bool) -> Vec<Template> {
+    let out: Vec<Template> = []
+    for note in s.templates.shelf.list { out.push(own_template(note)) }
+    out.sort_by { a, b => std.text.cmp(lx1.plain(a.name), lx1.plain(b.name)) }
+    for hidden in [false, true] {
+        if hidden && !all { break }
+        for i in 0..BUILT_IN.len {
+            let item = built_template(s, i)
+            if item.hidden == hidden && !s.templates.shelf.list.any(|n| n.file == BUILT_IN[i].0) { out.push(item) }
+        }
+    }
+    out
+}
+
+pub fn is_built(id: u64) -> bool { id >= BUILT_TEMPLATE }
+
+pub fn template_text(s: Notes, id: u64) -> str {
+    if is_built(id) { return BUILT_IN[id - BUILT_TEMPLATE].2.clone() }
+    if s.templates.shelf.at(id) is .Some(i) { s.templates.shelf.list[i].text.clone() } else { "" }
+}
+
+pub fn template_title(s: Notes, id: u64) -> str {
+    if is_built(id) { return built_template(s, id - BUILT_TEMPLATE).name }
+    if s.templates.shelf.at(id) is .Some(i) { own_template(s.templates.shelf.list[i]).name } else { "" }
+}
+
+/// The sign of a template. One that came with LX1 is known by its id, as its file may have another name.
+pub fn template_sign(id: u64) -> lx1.Icon {
+    let names: [str; 4] = ["template-meeting", "template-today", "template-checklist", "template-project"]
+    lx1.listed_sign(if is_built(id) { names[id - BUILT_TEMPLATE] } else { "template-own" }) ?? lx1.Icon.Notes
+}
+
+/// Whether the note in the window or the panel is new and empty, so that the templates are listed under it.
+pub fn offers_templates(s: Notes, float: bool) -> bool {
+    let sheet = if float { s.float } else { s.page }
+    sheet.id != 0 && sheet.fresh && !sheet.template && sheet.pad.text.len() == 0 && sheet.pad.mark.is_none() && !(float && s.find.is_some()) && (s.templates.shelf.list.len() > 0 || s.templates.hidden.len() < BUILT_IN.len)
+}
+
+pub fn offered(s: Notes, float: bool) -> Option<u64> { if offers_templates(s, float) { (if float { s.float } else { s.page }).view.pick } else { .None } }
+
+pub fn SheetView.choose(mut view: SheetView, pick: Option<u64>, lay: lx1.Lay) {
+    view.pick = pick
+    view.stirred = 0
+    lx1.reveal_row(mut view.offers, lay, pick ?? 0)
+}
+
+/// True when the list had a choice, which is gone now.
+pub fn leave_offer(mut s: Notes, float: bool) -> bool {
+    let had = offered(s, float).is_some()
+    if float { s.float.view.pick = .None } else { s.page.view.pick = .None }
+    had
+}
+
+pub fn use_offer(mut s: Notes, float: bool, i: u64) {
+    let all = templates(s, false)
+    if i >= all.len() || !offers_templates(s, float) { return }
+    s.templates.jobs.push(TemplateJob.Use(float, template_text(s, all[i].id)))
+}
+
+/// Puts the text in as one step. Keys that came in between stand where the caret would.
+pub fn put_template(mut sheet: Sheet, text: str, caret: Option<u64>, vim: bool) {
+    sheet.pad.settle()
+    let typed = sheet.pad.text.clone()
+    let at = caret ?? text.len()
+    let end = at + typed.len()
+    sheet.pad.pick(0, typed.len())
+    sheet.pad.paste("${text[0..at]}$typed${text[at..text.len()]}")
+    sheet.pad.go(if vim && sheet.vim.mode == VimMode.Normal { vim_cursor(sheet.pad.text, end) } else { end }, false)
+    sheet.view.pick = .None
+}
+
+pub fn hidden_lines(s: Notes) -> Vec<str> {
+    let out: Vec<str> = []
+    for file in s.templates.hidden { out.push("hide-template=$file") }
+    out
+}
+
+test "a template fills in its dates, keeps any other brace and says where the caret goes" {
+    provide { lx1.Dates, lx1.Board, std.sys.Host } {
+        // Noon on 15 June 2022, UTC.
+        let (text, caret) = fill_template("# {day locale=\"en-US\"} {date format=\"yyyy-MM\"}\n{cursor}{name} {clipboard} {\n", 1655294400)
+        assert text == "# Wednesday 2022-06\n{name} {clipboard} {\n" && caret == .Some(20)
+        for (_, _, built) in BUILT_IN { assert fill_template(built, 1655294400).1 is .None && !std.text.contains(fill_template(built, 1655294400).0, "{") }
+    }
+}
+
+test "a template is called what its first line says without the blanks, else what its file is called" {
+    assert template_name("# Standup, {date}\n", "a.md") == "Standup" && template_name("# {day}\n", "today.md") == "Today"
+    assert template_name("", "weekly-review.md") == "Weekly review" && template_name("# {date}: Đi chợ\n", "a.md") == ": Đi chợ"
+}

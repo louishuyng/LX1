@@ -1,0 +1,117 @@
+namespace lx1
+
+test "theme storage keeps ids through edits and never replaces a name it finds" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-theme-store")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/.config/lx1/themes"
+        assert process_theme(home, .Read).files.len() == 0 && !std.sys.Fs.exists(dir)?
+        let first = process_theme(home, .Create("$NIGHT_SHIFT\n"))
+        assert first.chosen == "night-shift" && first.error == "" && first.deleted == ""
+        assert first.files.len() == 1 && first.files[0].source == "$NIGHT_SHIFT\n"
+        std.sys.Fs.symlink("$dir/missing", "$dir/night-shift-2.json")?
+        std.sys.Fs.write("$dir/night-shift-3.json", std.bytes.of_str("unrelated"))?
+        let copy = process_theme(home, .Create(NIGHT_SHIFT))
+        assert copy.chosen == "night-shift-4" && copy.files.len() == 4
+        assert std.sys.Fs.read_text("$dir/night-shift-3.json")? == "unrelated"
+        assert !std.sys.Fs.exists("$dir/missing")?
+        let next = std.text.replace(NIGHT_SHIFT, "Night Shift", "Morning")
+        let edit = process_theme(home, .Edit(first.chosen.clone(), first.files[0].source.clone(), next.clone()))
+        assert edit.chosen == first.chosen && edit.error == "" && edit.files == read_themes(home)
+        assert std.sys.Fs.read_text("$dir/night-shift.json")? == next
+        assert std.sys.Fs.read_text("$dir/night-shift-4.json")? == NIGHT_SHIFT
+        assert std.sys.Fs.list(dir)?.len() == 4
+    }
+}
+
+test "theme storage rejects bad writes and counts broken entries toward fifty" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-theme-cap")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/.config/lx1/themes"
+        let first = process_theme(home, .Create(NIGHT_SHIFT))
+        let spaces = std.text.repeat(" ", MOST_THEME_BYTES)
+        for bad in ["{}", std.text.replace(NIGHT_SHIFT, "#434b60", "#f8f9fb"), "$NIGHT_SHIFT$spaces"] {
+            assert process_theme(home, .Create(bad.clone())).error != ""
+            let edit = process_theme(home, .Edit(first.chosen.clone(), NIGHT_SHIFT, bad.clone()))
+            assert edit.error != "" && edit.chosen == "" && edit.files == first.files
+        }
+        for i in 1..MOST_THEMES { std.sys.Fs.write("$dir/$i.json", std.bytes.of_str("{"))? }
+        let full = process_theme(home, .Create(NIGHT_SHIFT))
+        assert full.error != "" && full.chosen == "" && full.files.len() == MOST_THEMES
+        assert std.sys.Fs.list(dir)?.len() == MOST_THEMES
+        assert process_theme(home, .Edit(first.chosen.clone(), NIGHT_SHIFT, "$NIGHT_SHIFT\n")).error == ""
+    }
+}
+
+test "theme storage refuses a linked parent and a linked themes folder" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-theme-links")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let config = "$home/.config"
+        let real = "$home/real"
+        std.sys.Fs.make_dir_all("$real/themes")?
+        std.sys.Fs.create_dir(config)?
+        std.sys.Fs.symlink(real, "$config/lx1")?
+        assert process_theme(home, .Create(NIGHT_SHIFT)).error != ""
+        std.sys.Fs.remove("$config/lx1")?
+        std.sys.Fs.create_dir("$config/lx1")?
+        std.sys.Fs.symlink("$real/themes", "$config/lx1/themes")?
+        assert process_theme(home, .Create(NIGHT_SHIFT)).error != ""
+        assert std.sys.Fs.list("$real/themes")?.len() == 0
+    }
+}
+
+priv layer ThemeTools(path: str, success: bool): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "/usr/bin/open" { assert cmd.args == ["-R", path.clone()] } else {
+            assert cmd.program == "/usr/bin/trash" && cmd.args == [path.clone()]
+        }
+        std.sys.Output { status: .Code(if success { 0 } else { 1 }), stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "" }
+    fn pid() -> u32 { 1u32 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+test "theme storage rechecks exact contents before edit or Trash and passes valid paths as arguments" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-theme-tools")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let home = "$base/made up"
+        let dir = "$home/.config/lx1/themes"
+        let path = "$dir/night.json"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(path, std.bytes.of_str("$NIGHT_SHIFT\n"))?
+        std.sys.Fs.symlink(path, "$dir/link.json")?
+        std.sys.Fs.write("$dir/bad.json", std.bytes.of_str("{}"))?
+        std.sys.Fs.write("$home/.config/lx1/outside.json", std.bytes.of_str("$NIGHT_SHIFT\n"))?
+        provide { ThemeTools(path, true) } {
+            for id in ["../outside", "link", "NIGHT", "", "missing", "bad"] {
+                let expected = if id == "bad" { "{}" } else { "$NIGHT_SHIFT\n" }
+                assert process_theme(home, .Reveal(id.clone())).error != ""
+                assert process_theme(home, .Edit(id.clone(), expected.clone(), NIGHT_SHIFT)).error != ""
+                assert process_theme(home, .Trash(id.clone(), expected.clone())).error != ""
+            }
+            let stale = process_theme(home, .Edit("night", NIGHT_SHIFT, NIGHT_SHIFT))
+            assert stale.chosen == "" && stale.error != "" && stale.files == read_themes(home)
+            assert process_theme(home, .Trash("night", NIGHT_SHIFT)).error != ""
+            assert process_theme(home, .Reveal("night")).error == ""
+            let trash = process_theme(home, .Trash("night", "$NIGHT_SHIFT\n"))
+            assert trash.deleted == "night" && trash.error == "" && trash.chosen == ""
+        }
+        provide { ThemeTools(path, false) } {
+            assert process_theme(home, .Reveal("night")).error != ""
+            let refused = process_theme(home, .Trash("night", "$NIGHT_SHIFT\n"))
+            assert refused.deleted == "" && refused.error != ""
+        }
+        // The stand-in never removes a file. Neither may the worker.
+        assert std.sys.Fs.read_text(path)? == "$NIGHT_SHIFT\n"
+    }
+}

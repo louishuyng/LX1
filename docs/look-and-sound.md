@@ -1,16 +1,14 @@
 # Look and sound
 
-Press <kbd>⌘,</kbd> and open the *Look* tab to change Muỗi’s theme, background, text or window.
+Press <kbd>⌘,</kbd> and open *Look* to change LX1’s colours, logo, text or window. The launcher preview stays at the bottom as you scroll. In *Compact*, the layout control shows the search bar alone. The icon controls show the results you see after typing.
 
-The preview of the launcher stays at the bottom as you scroll. Change the size, the mascot, the icon colour or the icon size to see the result there. In *Compact*, the layout control shows the search bar alone. The icon controls show the results you see after typing.
+## Choose a theme and appearance
 
-Under *Colour* → *Theme*, select a mascot’s face. *Blood* uses red, *Bone* keeps a light background, *Amber* uses gold, *Swamp* uses green and *Vein* uses violet. The ring marks the current theme.
+Under *Colour* → *Theme*, choose one of ten built-in themes: *Silver* (the default), *Catppuccin*, *One Dark*, *Dracula*, *Tokyo Night*, *Gruvbox*, *Nord*, *Solarized*, *GitHub* or *Rosé Pine*. You can also [write your own theme](themes.md).
 
-The logo of Muỗi changes with the mascot too: in Finder and in the list of apps, a moment after you choose. This needs Muỗi in an *Applications* folder that your account may change. After an update it is the logo of *Blood* until the new version starts. If you gave Muỗi an icon of your own in Finder, it stays.
+*Appearance* sets when LX1 uses the light or dark colours of your theme. *Follow system* (the default) switches with macOS. Choose *Light* or *Dark* to keep the same appearance all day.
 
-In *Colour style*, click a tile or press <kbd>←</kbd> or <kbd>→</kbd> to change the palette for all five mascots. *Graphite* starts with neutral greys. *Espresso* gives the window a warmer tint. *Carbon* uses the darkest background and brightest accents on dark themes. Your choice also applies when you switch mascots.
-
-![Three colour style tiles over the launcher preview.](media/steps/look-style.webp "Compare styles in the launcher preview without changing the layout.")
+![Colour settings above the launcher preview.](media/steps/look-style.webp "Compare colours in the preview without changing the layout.")
 
 ![Compact layout selected, with only the search bar in the preview.](media/steps/look-compact.webp)
 
@@ -36,30 +34,19 @@ Outside the editor, dragging an edge or corner switches to custom and saves on r
 
 In *Look*, select *Size* and press <kbd>⌫</kbd> to restore medium and forget the custom size.
 
-## Choose where the mascot sits
+## Show or hide the logo
 
-In *Look* → *Window*, *Mascot* sets its place at the search. The launcher follows at once:
+The LX1 logo is a one-eyed cat, black on light backgrounds and white on dark ones. The app icon stays Silver in every theme.
 
-- *Corner*, the default, puts it over the top left corner, a little outside the launcher. At the edge of a screen it moves in and gets smaller.
-- *In bar* puts it whole inside the search bar, before the words.
-- *Hidden* takes it away from the search, and the words start further left. While a function, a scan or a clean-up runs, is done or has failed, a small sign shows before the words. Click it to open the result.
+In setup or *Settings* → *Look* → *Window*, set *Logo* to *In bar* (the default) to show it before the search text. Choose *Hidden* to hide it and move the text to the left.
 
-![Mascot is set to In bar and Mascot size to Medium in Look. In the preview the mascot sits inside the search bar.](media/steps/look-mascot.webp "The preview shows the mascot at its real size.")
+A small sign appears beside the search bar only on the page of a function run or in Storage for its own work. With *Hidden*, the sign stands alone before the page title.
 
-*Mascot size* is *Small*, *Medium* (the default) or *Large*. The line below the row gives its size in points. *In bar* has sizes of its own, so that the mascot fits. Only *Large* needs more room there, and makes the search bar 9 pt higher. With *Hidden*, Muỗi keeps the size for when the mascot is back.
+![Logo set to In bar and Logo size set to Medium in Look.](media/steps/look-mascot.webp "The preview shows the logo at its real size.")
 
-The size of the window, the text and the icons does not change the size of the mascot.
+Set *Logo size* separately in setup or Settings. Choose *Small* (34 pt), *Medium* (43 pt, the default) or *Large* (52 pt). Changing the window, text or icon size leaves the logo size alone. In Settings, select *Logo* or *Logo size* and press <kbd>⌫</kbd> to restore that setting’s default.
 
-Ask, Uninstall Application and [floating notes](notes.md) follow both settings too. A narrow note makes the mascot smaller so that the title stays readable. The box of Improve Text has no corner to spare: its mascot sits in the row where you type, or is away with *Hidden*. The drawing in an empty list stays as it is. Select *Mascot* or *Mascot size* and press <kbd>⌫</kbd> to go back to the default.
-
-## Colour the selected row
-
-In *Look* → *Colour*, *Selection colour* sets the row you are on, in every list, menu and form:
-
-- *Simple*, the default, is neutral and stays the same with every mascot.
-- *Mascot* uses the colour of the mascot you chose.
-
-On a *Glass* background the row is Liquid Glass with that colour over it. This needs macOS 26. On *Solid* it is a flat colour.
+Ask, *Uninstall* and [floating notes](notes.md) follow the logo settings too. In Improve Text, *In bar* shows the logo where you type.
 
 ## Choose a background
 
@@ -71,7 +58,9 @@ On a *Glass* background the row is Liquid Glass with that colour over it. This n
 2. Under *Colour*, choose *Glass* or *Solid* in *Background*.
 3. To restore the default, select that row and press <kbd>⌫</kbd>.
 
-The background and the theme are separate. All five themes (*Blood*, *Bone*, *Amber*, *Swamp* and *Vein*) work with either background. On *Glass*, your theme tints what shows through. On *Solid*, the theme supplies the whole background.
+Every theme works with either background. On *Glass*, the theme tints what shows through. On *Solid*, it supplies the whole background.
+
+The selected row uses a neutral shade from your theme. On *Glass*, the highlight uses Liquid Glass on macOS 26. On *Solid* and in Settings, the highlight is flat.
 
 ## Preview Glow
 
@@ -81,19 +70,31 @@ Switching to *Solid* hides the effect without changing the switch. Return to *Gl
 
 ## If glass looks solid
 
-When **Reduce Transparency** or **Increase Contrast** is on in macOS, Muỗi uses a solid background even if you chose *Glass*. The *Background* row says why: *Solid while Reduce Transparency is on in macOS* or *Solid while Increase Contrast is on in macOS*. Your choice stays saved. If neither macOS option is on, Muỗi uses the background you chose.
+When **Reduce Transparency** or **Increase Contrast** is on in macOS, LX1 uses a solid background even if you chose *Glass*. The *Background* row says why: *Solid while Reduce Transparency is on in macOS* or *Solid while Increase Contrast is on in macOS*. Your choice stays saved. If neither macOS option is on, LX1 uses the background you chose.
 
-## Meet the mosquito
+## When a list is empty
 
-The theme’s mascot stays out of the way while there are results. It comes up when a list has nothing to show, with what is missing and what to do next. It also sits beside a [new version](updates.md) that is ready. With **Reduce Motion** on in macOS, it is there at once.
+LX1 says what’s missing and what to do next, with a small picture of the situation beside it. Pages that ask you something, wait or report an error have one too. The pictures take the colours of your theme.
 
-![A search with no results. The mascot looks over the footer beside the words Nothing called zxqv.](media/steps/release-1-4-1-empty.webp "Press Tab to send the same words to Google or Ask.")
+The LX1 logo appears beside a [new version](updates.md) that’s ready to install.
+
+![A search with no results. A magnifier sits beside the words Nothing called zxqv.](media/steps/release-1-4-1-empty.webp "Press Tab to send the same words to Google or Ask.")
 
 ## Use the compact bar
 
 Under *Window* → *Layout*, choose *Compact*. Type a letter to see results immediately. Clear the search to return to the bar.
 
-Each feature has its own sticker before its name, in the same colours in every theme. Press <kbd>↓</kbd> to move the selection and <kbd>↵</kbd> to open the result.
+Each feature has its own icon before its name. Press <kbd>↓</kbd> to move the selection and <kbd>↵</kbd> to open the result.
+
+## Google and Ask in the search bar
+
+In setup or *Settings* → *Look*, choose what to show under *Google and Ask in the search bar*:
+
+- *Icon and keys* is the default. As you type, each icon appears with its current shortcut instead of a text label. The default shortcuts are <kbd>⌘G</kbd> for Google and <kbd>⌘J</kbd> for Ask.
+- *Icon only* shows the icons without the keys. Hover over an icon or hold the shortcut’s modifier keys to see the shortcut.
+- *Hidden* removes the icons from the search bar. You can still use both rows in the main list and both shortcuts.
+
+If a long search leaves too little room, the bar hides the keys before the icons. The shortcuts still work.
 
 ## Change app icons
 
@@ -102,10 +103,14 @@ Each feature has its own sticker before its name, in the same colours in every t
 
 ![Icon colour is set to full colour and icon size to large. All preview rows show coloured icons.](media/steps/look-large-icons.webp "Compare the selected row with the rows below it. Full colour keeps every app icon in colour.")
 
-*Icon colour* applies to apps in the launcher and Monitor. *Icon size* also sets the size of Muỗi’s own icons in the launcher. The mascot has a [size of its own](#choose-where-the-mascot-sits).
+*Icon colour* applies to macOS apps in the launcher and Monitor. To tint LX1’s own feature icons with the theme’s accent, turn on *Icon colour follows theme* under *Icons*. It’s off by default and doesn’t change *Icon colour*.
+
+*Icon size* also sets the size of LX1’s own icons in the launcher. The Google and Ask tabs use 24, 30 and 36 pt for Small, Medium and Large. The logo has a [size of its own](#show-or-hide-the-logo).
 
 ## Mute action sounds
 
-In settings, go to *General* → *Sound* and set *Actions* to *No sound*.
+Each kind of action has its own short sound, like a soft paw on a wooden table. Moving through a list is the quietest, and quieter still while you hold the key.
+
+To turn them off, go to *General* → *Sound* in settings and set *Actions* to *No sound*.
 
 See [Settings](settings.md) for shortcuts and feature options.

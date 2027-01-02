@@ -1,0 +1,501 @@
+/// Lends the clipboard what it needs of the panel: the pasteboard of macOS, pictures on the display, the rows and ⌘K.
+namespace lx1
+
+const POLL_NS: u64 = 500_000_000
+const TRANSLATE_POLL_NS: u64 = 3_000_000_000
+/// The app behind the panel needs a moment to get the keyboard back before ⌘V reaches it.
+const PASTE_NS: u64 = 90_000_000
+const DAY: i64 = 86400
+
+fn clipboard_dir() -> str needs { std.sys.Env } { own_dir("clipboard") }
+
+fn improve_dir() -> str needs { std.sys.Env } { own_dir("improve") }
+
+fn shows_clips(s: State) -> bool { s.view == View.Clipboard && !is_slash(s.query) }
+
+fn clip_at(s: State, id: u64) -> Option<u64> { lx1.clipboard.clip_at(s.clip, id) }
+
+fn selected_clip(s: State) -> Option<u64> {
+    if s.sel < s.rows.len() && s.rows[s.sel].target is .Clip(id) { .Some(id) } else { .None }
+}
+
+fn clip_rows(s: State) -> Vec<Row> { lx1.clipboard.rows(s.clip, s.query) }
+
+/// Lists the clips again and keeps `id` selected when it is still listed.
+fn relist_clips(mut s: State, id: Option<u64>) {
+    let at = s.sel
+    s.rows = list_rows(s)
+    count_to(mut s, s.rows.len(), true)
+    for i in 0..s.rows.len() { if id is .Some(k) && s.rows[i].target == Target.Clip(k) { at = i } }
+    select(mut s, at)
+}
+
+fn on_clips(mut s: State, msg: lx1.clipboard.ClipMsg) {
+    if msg != lx1.clipboard.ClipMsg.NextKind { s.menu = Menu {} }
+    let clip = selected_clip(s)
+    let wish = lx1.clipboard.on(mut s.clip, msg, clip)
+    apply_list_wish(mut s, wish)
+}
+
+fn pick_kind(mut s: State, i: u64) {
+    s.clip.kind = i
+    resort(mut s)
+}
+
+fn ask_clip(mut s: State, action: Action) {
+    s.menu = Menu {}
+    if selected_clip(s) is .Some(clip) { s.clip.ask = lx1.clipboard.ClipAsk.Run { clip, action } }
+}
+
+fn clip_actions(trusted: bool) -> Vec<Action> { [if trusted { Action.Paste } else { Action.AllowPaste }, Action.Copy, Action.PinClip, Action.Forget, Action.ForgetAll] }
+
+fn tracks_translate_copy(s: State) -> bool { s.features.contains(Feature.Translate) && s.translate_prefs.selected }
+
+fn keeps_clip_history(s: State) -> bool {
+    s.clip.keeps && s.features.contains(Feature.Clipboard) && !(holds_ext(s) && types_password(s))
+}
+
+/// Does what the view asked for, looks for a new copy, and loads the preview. Returns the
+/// milliseconds until it wants another turn.
+fn run_clipboard(mut s: State, mut r: ui.app.Runner<Win, Msg>, work: WorkCost, pictures: lx1.clipboard.PictureWire) -> u64 needs { Board, Mac, Ax, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    if s.clip.ask != lx1.clipboard.ClipAsk.None {
+        let gone = s.clip.ask is .Run { action, .. } && (action == Action.Forget || action == Action.ForgetAll)
+        do_clip(mut s, now)
+        // A new clip can get the number of a deleted one.
+        if gone { let_go_clip_pictures(mut s) }
+        r.invalidate(Win.Panel)
+    }
+    if s.clip.paste_at > 0 && !s.shown && now >= s.clip.paste_at {
+        s.clip.paste_at = 0
+        let to = s.clip.paste_to
+        s.clip.paste_to = 0
+        if to == 0 || front_pid() == to { press_paste() } else { not_pasted(mut s, "another app came to the front. ⌘V pastes it") }
+    }
+    let wait: u64 = if s.clip.paste_at > 0 { 10 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+    wait = std.num.min<u64>(wait, take_picture(mut s, mut r, pictures, now))
+    // After the answer, or the next picture would start with what is left for one that nobody waits for.
+    if s.clip.stale { work.rest(50_000_000) } else { work.wake() }
+    let history = keeps_clip_history(s)
+    let for_translate = tracks_translate_copy(s)
+    if !for_translate { s.clip.recent = RecentCopy {} }
+    if !history {
+        // What is copied while this is off is not taken when it comes back on.
+        s.clip.clips.last_change = .None
+    }
+    if !history && !for_translate { s.clip.polled_at = 0; return wait }
+    // Not while settings are open: ←→ passes the smaller numbers on its way.
+    if history && !s.shown && s.clip.kept != s.choices[KEEP] {
+        s.clip.kept = s.choices[KEEP]
+        let _ = lx1.clipboard.trim(mut s.clip.clips, s.clip.kept, s.clip.dir)
+        let_go_clip_pictures(mut s)
+    }
+    let interval = if history { POLL_NS } else { TRANSLATE_POLL_NS }
+    let sample_at = clipboard_time()
+    let paused = improve_busy(s) || s.snips.lends
+    if !paused && (s.clip.polled_at == 0 || sample_at >= s.clip.polled_at + interval || history && s.clip.clips.last_change.is_none()) {
+        look_at_board(mut s, mut r, Board.general(Board.class()), history, for_translate, sample_at)
+    }
+    let due = s.clip.polled_at + interval
+    wait = std.num.min<u64>(wait, if due <= sample_at { if paused { interval / MS } else { 0 } } else { (due - sample_at) / MS + 1 })
+    if !history { return wait }
+    if !s.shown && s.clip.small < s.clip.clips.list.len() {
+        // One a turn, while nobody looks.
+        let clip = s.clip.clips.list[s.clip.small]
+        if clip.kind == ClipKind.Image {
+            let _ = lx1.clipboard.thumb_rgba(clip, lx1.clipboard.image_path(s.clip.clips, s.clip.small, s.clip.dir), s.clip.dir)
+        }
+        s.clip.small += 1
+        wait = std.num.min<u64>(wait, 20)
+    }
+    if s.shown && shows_clips(s) {
+        wait = std.num.min<u64>(wait, ask_picture(mut s, pictures, now))
+        if load_thumb(mut s, mut r, now) { wait = 1 }
+        if now >= s.clip.since + lx1.clipboard.REST_NS && count_text(mut s) { r.invalidate(Win.Panel) }
+    }
+    wait
+}
+
+/// Takes a new copy from `board`, for the history and for the age that Translate asks for.
+fn look_at_board(mut s: State, mut r: ui.app.Runner<Win, Msg>, board: Obj, history: bool, for_translate: bool, sample_at: u64) needs { Board, Mac, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let change = Board.change(board)
+    if for_translate { s.clip.recent.observe(change, s.clip.polled_at) }
+    s.clip.polled_at = sample_at
+    let seen: Option<u64> = if history { selected_clip(s) } else { .None }
+    if history && lx1.clipboard.poll_change(mut s.clip.clips, s.clip.dir, s.choices[KEEP], board, change) {
+        if shows_clips(s) {
+            relist_clips(mut s, if s.sel > 0 { seen } else { .None })
+            r.invalidate(Win.Panel)
+        } else if s.clip.clips.list[0].kind == ClipKind.Image {
+            // Made while nothing moves on screen, so that the list scrolls past it without a stop.
+            let _ = lx1.clipboard.thumb_rgba(s.clip.clips.list[0], lx1.clipboard.image_path(s.clip.clips, 0, s.clip.dir), s.clip.dir)
+        }
+    }
+    if history && shows_clips(s) { s.clip.now = std.sys.Clock.wall().ns / 1_000_000_000 }
+}
+
+fn do_clip(mut s: State, now: u64) needs { Board, Mac, std.sys.Fs, std.sys.Clock } {
+    let ask = s.clip.ask
+    s.clip.ask = lx1.clipboard.ClipAsk.None
+    if ask is .Keep {
+        s.clip.keeps = true
+        s.clip.polled_at = 0
+        write_list("clipboard", ["keep=on"])
+        relist_clips(mut s, .None)
+        return
+    }
+    let .Run { clip, action } = ask else { return }
+    if action == Action.AllowPaste { need_access(mut s, View.Clipboard, .Some(clip)); return }
+    if action == Action.ForgetAll {
+        let gone = lx1.clipboard.forget_all(mut s.clip.clips, s.clip.dir)
+        tell(mut s, gone, "deleted everything", "could not delete all of it", Cue.Delete)
+        relist_clips(mut s, .None)
+        return
+    }
+    let .Some(i) = clip_at(s, clip) else { return }
+    match action {
+        .PinClip => {
+            let pin = !s.clip.clips.list[i].pinned
+            if !lx1.clipboard.set_pinned(mut s.clip.clips, i, pin, s.clip.dir) { refuse(mut s, "could not pin this") }
+            relist_clips(mut s, .None)
+        }
+        .Forget => {
+            if lx1.clipboard.forget(mut s.clip.clips, i, s.clip.dir) { s.cue = .Some(Cue.Delete) } else { refuse(mut s, "could not delete it") }
+            relist_clips(mut s, .None)
+        }
+        _ => {
+            if !lx1.clipboard.put_back(mut s.clip.clips, i, s.clip.dir) { refuse(mut s, "could not read it back"); return }
+            s.cue = .Some(Cue.Done)
+            if action == Action.Paste { s.clip.paste_at = now + PASTE_NS }
+            s.done = true
+        }
+    }
+}
+
+/// The selected copy is a picture that is not here yet.
+fn awaits_picture(s: State) -> bool {
+    shows_clips(s) && is_split(s) && selected_clip(s) is .Some(id) && lx1.clipboard.lacks_picture(s.clip, id)
+}
+
+/// Hangs the picture that came, if it is still wanted. Returns the milliseconds until it looks again.
+fn take_picture(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: lx1.clipboard.PictureWire, now: u64) -> u64 needs { ui.WindowHost } {
+    let never = ui.app.DEFAULT_IDLE_WAIT_MS
+    if s.clip.reads == 0 { return never }
+    let got = wire.news.try_recv()
+    let .Ok(mail) = move got else { return 4 }
+    let wanted = lx1.clipboard.end_read(mut s.clip)
+    if !wanted || !s.shown || !shows_clips(s) || selected_clip(s) != .Some(mail.clip) { return never }
+    if mail.fault is .Some(fault) { halt(mut s, View.Clipboard, fault); r.invalidate(Win.Panel); return never }
+    let image = if mail.rgba.len() > 0 { upload_sized(mut r, mail.rgba, mail.w, mail.h) } else { ui.ImageId.none() }
+    release(mut r, s.clip.picture.image)
+    s.clip.picture = lx1.clipboard.Picture { clip: mail.clip, w: mail.w, h: mail.h, image }
+    if image.is_none() && mail.rgba.len() > 0 { s.clip.picture = lx1.clipboard.Picture {}; s.picture_retry = now + PICTURE_RETRY }
+    r.invalidate(Win.Panel)
+    never
+}
+
+/// Asks for the selected picture, scaled to the preview. Returns the milliseconds until it is due.
+fn ask_picture(mut s: State, wire: lx1.clipboard.PictureWire, now: u64) -> u64 {
+    let .Some(id) = selected_clip(s) else { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let room: Option<(f32, f32)> = if is_split(s) { .Some((detail_w(s), detail_h(s))) } else { .None }
+    lx1.clipboard.ask_picture(mut s.clip, wire, id, room, s.picture_retry, now)
+}
+
+fn picture_size(s: State, clip: lx1.clipboard.Clip) -> (u64, u64) { lx1.clipboard.picture_size(clip, detail_w(s), detail_h(s)) }
+
+fn let_go_clip_pictures(mut s: State) { for image in lx1.clipboard.leave(mut s.clip) { loosen(mut s, image) } }
+
+/// Loads the next missing thumbnail on screen; false when none is missing.
+fn load_thumb(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> bool needs { Mac, std.sys.Fs, ui.WindowHost } {
+    if now < s.picture_retry { return false }
+    for seat in window_at(list_lay(s), s.slide.at, 1.0).seats {
+        let .Clip(id) = s.rows[seat.i].target else { continue }
+        let .Some(i) = clip_at(s, id) else { continue }
+        if s.clip.clips.list[i].kind != ClipKind.Image || !lx1.clipboard.thumb_of(s.clip, id).is_none() { continue }
+        if s.clip.thumbs.len() >= lx1.clipboard.THUMBS {
+            let old = s.clip.thumbs.remove(0) catch { std.NotFound => return false }
+            release(mut r, old.image)
+        }
+        let rgba = lx1.clipboard.thumb_rgba(s.clip.clips.list[i], lx1.clipboard.image_path(s.clip.clips, i, s.clip.dir), s.clip.dir)
+        let image = if rgba.len() > 0 { upload(mut r, rgba, lx1.clipboard.THUMB_PX) } else { ui.ImageId.none() }
+        if image.is_none() && rgba.len() > 0 { s.picture_retry = now + PICTURE_RETRY; return false }
+        s.clip.thumbs.push(lx1.clipboard.Thumb { clip: id, image })
+        r.invalidate(Win.Panel)
+        return true
+    }
+    false
+}
+
+/// True when it counted the text of another clip.
+fn count_text(mut s: State) -> bool needs { std.sys.Fs } {
+    let .Some(id) = selected_clip(s) else { return false }
+    lx1.clipboard.count(mut s.clip, id)
+}
+
+/// The app whose colour icon is on screen: the selected one, or the one the selected clip came from.
+fn shown_app(s: State) -> Option<u64> { if selected_app(s) is .Some(a) { .Some(a) } else { source_app(s) } }
+
+/// The app that the text on screen came from.
+fn source_app(s: State) -> Option<u64> {
+    if shows_improve(s) { return app_named(s, s.improve.app) }
+    let .Some(id) = selected_clip(s) else { return .None }
+    let .Some(i) = clip_at(s, id) else { return .None }
+    app_named(s, s.clip.clips.list[i].from)
+}
+
+fn draw_clips(s: State, lk: Look, mut v: ui.View<Msg>) {
+    if !s.clip.keeps { draw_says(s, lk, mut v); return }
+    v.row("clips", ui.Box { w: .Fill, h: .Fixed(room(s)) }) { mut v =>
+        draw_tall_list(s, lk, mut v)
+        if is_split(s) && s.rows.len() > 0 {
+            split_gap(mut v)
+            if selected_clip(s) is .Some(id) { lx1.clipboard.draw(s.clip, id, clip_pane(s), lk, mut v) }
+        }
+    }
+}
+
+/// What the page borrows for the selected clip.
+fn clip_pane(s: State) -> lx1.clipboard.Pane {
+    lx1.clipboard.Pane {
+        w: detail_w(s), h: detail_h(s), line: line_h(s), fact_room: fact_room(s), source: if source_app(s) is .Some(a) { s.apps[a].icon } else { ui.ImageId.none() }
+        sign: if shows_seat(s, Win.Panel, .Media) { .Some(sign_since(s, .Running, 0)) } else { .None }
+    }
+}
+
+fn clip_row(s: State, i: u64, id: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    lx1.clipboard.row(s.clip, i, id, is_split(s), list_w(s), lk, row_st, mut v)
+}
+
+fn clip_hints(s: State) -> str {
+    if !s.clip.keeps { return "esc not now · ↵ start saving" }
+    if s.rows.len() == 0 { return "esc back" }
+    let what = if !s.clip.trusted { "copy" } else if s.clip.target.len() > 0 { "paste to ${cut(s.clip.target, 20)}" } else { "paste" }
+    "${hint(s, ACTIONS, "actions")}↵ $what"
+}
+
+/// What was copied, newest first: `most` texts from the history, or the clipboard alone without one.
+/// `wanted`: the places to read when it is not empty. The rest stay empty, and so does what comes after `MOST_FILLED`.
+fn copied_texts(s: State, most: u64, wanted: Vec<u64> = []) -> Vec<str> needs { Board, std.sys.Fs } {
+    let out: Vec<str> = []
+    if s.clip.keeps && s.features.contains(Feature.Clipboard) {
+        let size: u64 = 0
+        for i in 0..s.clip.clips.list.len() {
+            if out.len() == most { break }
+            if s.clip.clips.list[i].kind == ClipKind.Image { continue }
+            if wanted.len() > 0 && (size > MOST_FILLED || !wanted.contains(out.len())) { out.push(""); continue }
+            let text = lx1.clipboard.full_text(s.clip.clips, i, s.clip.dir)
+            size += text.len()
+            out.push(move text)
+        }
+        if out.len() > 0 { return out }
+    }
+    out.push(board_words(Board.general(Board.class())))
+    out
+}
+
+test "the picture of a copy comes from the thread, and one that is not wanted any more is dropped" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let asks = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let news = std.sync.Channel.new<lx1.clipboard.PictureMail>(1)
+        let (ask, reply) = (asks.sink(), news.sink())
+        let wire = lx1.clipboard.picture_wire(move ask, move news)
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        let s = pictured_state()
+        assert r.next(mut s, shell, draw, on) && awaits_picture(s) && seat_in(s, Win.Panel) == .Some(WaitSeat.Media)
+        let .Some(id) = selected_clip(s) else { assert false; return }
+        let start = 9_000 * MS
+        assert ask_picture(mut s, wire, start) <= lx1.clipboard.REST_NS / MS + 1 && s.clip.reads == 0
+        assert ask_picture(mut s, wire, start + lx1.clipboard.REST_NS) == 4 && s.clip.reads == id && take_picture(mut s, mut r, wire, start + lx1.clipboard.REST_NS) == 4
+        let .Ok(mail) = asks.try_recv() else { assert false; return }
+        assert mail.clip == id && mail.w > 0
+        let _ = reply.try_send(lx1.clipboard.PictureMail { clip: id, path: "", w: mail.w, h: mail.h, rgba: Vec.filled<u8>(mail.w * mail.h * 4, 255) })
+        let _ = take_picture(mut s, mut r, wire, start + lx1.clipboard.REST_NS + MS)
+        assert !awaits_picture(s) && !s.clip.picture.image.is_none() && seat_in(s, Win.Panel) is .None && s.clip.reads == 0
+        // A picture that cannot be read ends the wait too.
+        s.clip.picture = lx1.clipboard.Picture {}
+        s.clip.reads = id
+        let _ = reply.try_send(lx1.clipboard.PictureMail { clip: id, path: "", w: mail.w, h: mail.h })
+        let _ = take_picture(mut s, mut r, wire, start + lx1.clipboard.REST_NS + 2 * MS)
+        assert !awaits_picture(s) && s.clip.picture.image.is_none()
+        // What comes after the page was left is not kept.
+        s.clip.reads = id
+        leave_view(mut s, View.Open)
+        s.view = View.Open
+        let _ = reply.try_send(lx1.clipboard.PictureMail { clip: id, path: "", w: 2, h: 2, rgba: Vec.filled<u8>(16, 255) })
+        let _ = take_picture(mut s, mut r, wire, start + lx1.clipboard.REST_NS + 3 * MS)
+        assert s.clip.reads == 0 && s.clip.picture.clip == 0
+        lx1.clipboard.close_picture_wire(move wire)
+        reply.release()
+        asks.release()
+    }
+}
+
+/// The Clipboard with one picture that is selected.
+fn pictured_state() -> State {
+    let s = test_state([])
+    s.shown = true
+    s.clip.keeps = true
+    open_view(mut s, View.Clipboard)
+    s.clip.clips.list = [lx1.clipboard.Clip { id: 7, kind: ClipKind.Image, title: "Image", head: "", bytes: 4096, width: 1200, height: 800, from: "", at: 0, pinned: false }]
+    s.rows = list_rows(s)
+    s.sel = 0
+    s
+}
+
+// What follows has nothing of the history in it. Links, Notes, Snippets, Storage and the extensions use it too.
+
+fn line_h(s: State) -> f32 { text_pt(s) + 6.0 }
+
+fn app_named(s: State, name: str) -> Option<u64> {
+    for a in 0..s.apps.len() { if s.apps[a].name == name { return .Some(a) } }
+    .None
+}
+
+fn size_text(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    if bytes >= 1048576 { return "${std.text.fmt_f64_fixed(bytes.to_f64() / 1048576.0, 1)} MB" }
+    if bytes % 1024 == 0 { return "${bytes / 1024} KB" }
+    "${std.text.fmt_f64_fixed(bytes.to_f64() / 1024.0, 1)} KB"
+}
+
+/// `#rgb`, `#rrggbb` or `#rrggbbaa` as a colour, without its alpha.
+fn hex_colour(text: str) -> u32 {
+    let out: u32 = 0
+    let short = text.len() == 4
+    for i in 1..(if short { 4u64 } else { 7u64 }) {
+        let b = lower(std.text.byte(text, i))
+        let n = if b >= 97u8 { b - 87u8 } else { b - 48u8 }
+        out = (out << 4u32) | n.to_u32()
+        if short { out = (out << 4u32) | n.to_u32() }
+    }
+    out
+}
+
+/// What the list files a clip under, `days` after it was copied.
+fn day_group(days: i64) -> str {
+    if days <= 0 { "today" } else if days == 1 { "yesterday" } else if days < 7 { "last 7 days" } else if days < 30 { "last 30 days" } else { "older" }
+}
+
+fn days_between(at: i64, now: i64, zone: i64) -> i64 { (now + zone) / DAY - (at + zone) / DAY }
+
+fn days_since(s: State, at: i64) -> i64 { days_between(at, s.clip.now, s.clip.zone) }
+
+/// `today 15:38`, or the day and the month before yesterday.
+fn copied_at(at: i64, now: i64, zone: i64) -> str {
+    let local = std.num.max<i64>(0, at + zone)
+    let time = "${two_digits((local % DAY / 3600).to_u64())}:${two_digits((local % 3600 / 60).to_u64())}"
+    let days = days_between(at, now, zone)
+    if days <= 1 { return "${day_group(days)} $time" }
+    let date = std.time.civil_from_days(std.num.min<i64>(local / DAY, 3_000_000))
+    "${date.day.to_u64()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][(date.month - 1).to_u64()]} $time"
+}
+
+fn copied_text(s: State, at: i64) -> str { copied_at(at, s.clip.now, s.clip.zone) }
+
+fn text_counts(text: str) -> (u64, u64) {
+    let chars: u64 = 0
+    let words: u64 = 0
+    let in_word = false
+    for at in 0..text.len() {
+        if splits_char(text, at) { continue }
+        chars += 1
+        let blank = std.text.byte(text, at) <= 32u8
+        if !blank && !in_word { words += 1 }
+        in_word = !blank
+    }
+    (chars, words)
+}
+
+/// `text` in lines of `cols` characters, at most `max` of them.
+fn wrapped(text: str, cols: u64, max: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() && out.len() < max {
+        let before = at
+        let line = ui.tokens.next_wrapped_line(text, std.num.max<u64>(cols, 4), mut at)
+        out.push(std.text.replace(text[line.start..line.end].clone(), "\t", "  "))
+        if at == before { break }
+    }
+    out
+}
+
+test "a clip is filed under the day it was copied" {
+    assert day_group(0) == "today"
+    assert day_group(1) == "yesterday"
+    assert day_group(6) == "last 7 days"
+    assert day_group(400) == "older"
+}
+
+test "the counts of a text are its characters and words" {
+    assert text_counts("một  hai\nba") == (11, 3)
+    assert text_counts("") == (0, 0)
+}
+
+test "a hex colour reads in all three lengths" {
+    assert hex_colour("#fc0") == 0xffcc00u32
+    assert hex_colour("#1234FE") == 0x1234feu32
+    assert hex_colour("#1234feaa") == 0x1234feu32
+}
+
+test "a preview wraps at words and new lines, up to its height" {
+    assert wrapped("một hai ba\nbốn", 7, 9) == ["một hai", "ba", "bốn"]
+    assert wrapped("a\nb\nc", 7, 2).len() == 2
+}
+
+// Tests own this pasteboard, not the general pasteboard.
+fn write_fixture(board: Obj, text: Option<str>, image: Option<Obj>, image_kind: str, marker: str) needs { Board } {
+    let item = Board.new_item(Board.item_class())
+    defer Board.release(item)
+    if text is .Some(value) {
+        let .Some(key) = board_string(BOARD_TEXT) else { assert false; return }
+        defer Board.cf_release(key)
+        let .Some(string) = board_string(value) else { assert false; return }
+        defer Board.cf_release(string)
+        assert Board.set_string(item, string, key)
+    }
+    if image is .Some(data) {
+        let .Some(key) = board_string(image_kind) else { assert false; return }
+        defer Board.cf_release(key)
+        assert Board.set_data(item, data, key)
+    }
+    if marker.len() > 0 {
+        let .Some(key) = board_string(marker) else { assert false; return }
+        defer Board.cf_release(key)
+        assert Board.set_string(item, key, key)
+    }
+    let _ = Board.prepare(board, 1)
+    assert Board.write(board, Board.array_one(Board.array_class(), item))
+}
+
+fn fixture_bitmap(side: i64) -> Option<Obj> needs { Mac, Board } {
+    let .Some(space) = ns("NSDeviceRGBColorSpace") else { return .None }
+    defer Board.cf_release(space)
+    let .Some(bitmap) = Mac.init_bitmap(Mac.alloc(Mac.bitmap_class()), .None, side, side, 8, 3, false, false, space, 0, 0) else {
+        return .None
+    }
+    let length = (Mac.row_bytes(bitmap) * side).to_u64()
+    let pixels = Board.test_pixels(bitmap)
+    Board.test_fill(pixels, length)
+    .Some(bitmap)
+}
+
+fn write_values(board: Obj, values: Vec<(str, str)>, png: Option<Obj>) needs { Board } {
+    let item = Board.new_item(Board.item_class())
+    defer Board.release(item)
+    for (kind, value) in values {
+        let .Some(key) = board_string(kind) else { assert false; return }
+        defer Board.cf_release(key)
+        let .Some(text) = board_string(value) else { assert false; return }
+        defer Board.cf_release(text)
+        assert Board.set_string(item, text, key)
+    }
+    if png is .Some(data) {
+        let .Some(key) = board_string(BOARD_PNG) else { assert false; return }
+        defer Board.cf_release(key)
+        assert Board.set_data(item, data, key)
+    }
+    let _ = Board.prepare(board, 1)
+    assert Board.write(board, Board.array_one(Board.array_class(), item))
+}

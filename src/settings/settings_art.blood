@@ -1,6 +1,6 @@
 /// The pictures of the settings window. A texture belongs to one window, so the launcher's cannot be used here.
 /// They load while the window is open and go with it.
-namespace muoi
+namespace lx1
 
 const ICONS_AT_ONCE: u64 = 6
 
@@ -8,13 +8,14 @@ const ICONS_AT_ONCE: u64 = 6
 pub struct SettingsArt {
     live: bool = false
     icons: Icons = Icons {}
-    /// The faces to pick from, and the mascot at the search of the preview.
-    heads: Vec<ui.ImageId> = []
     face: ui.ImageId = ui.ImageId.none()
     faced: Option<MarkCut> = .None
     pics: Vec<(str, ui.ImageId)> = []
     samples: Vec<ui.ImageId> = []
-    sampled: Option<(u64, u64, u64, u64)> = .None
+    sampled: Option<(u64, u64, Option<Paint>, u64)> = .None
+    app: ui.ImageId = ui.ImageId.none()
+    app_px: u64 = 0
+    settle: Settle = Settle {}
 }
 
 /// What the settings are drawn with: solid, and with the window's own pictures.
@@ -35,7 +36,7 @@ fn run_settings(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { std
         if s.art.live {
             if r.is_open(Win.Settings) { return 0 }
             s.art = SettingsArt {}
-            if !s.shown && !s.wanted && !starts(s) { leave_front() }
+            if !s.shown && !s.wanted && !starts(s) && !has_desk(s) { leave_front() }
         }
         return ui.app.DEFAULT_IDLE_WAIT_MS
     }
@@ -67,17 +68,19 @@ fn run_settings(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { std
         let label = command_fold_label(s)
         let _ = r.with_window(Win.Settings) { mut sh => let _ = sh.a11y_announce(label, true) }
     }
+    if settles(mut s.art.settle, settings_settle_of(s), std.sys.Clock.now(), s.reduced) { r.invalidate(Win.Settings); let _ = load_settings_art(mut s, mut r, std.sys.Clock.now()); return 1 }
     if load_settings_art(mut s, mut r, std.sys.Clock.now()) { r.invalidate(Win.Settings); return 1 }
     ui.app.DEFAULT_IDLE_WAIT_MS
 }
 
-fn redraws(mut r: ui.app.Runner<Win, Msg>, win: Win) -> bool {
-    let .Some(ix) = r.find_slot(win) else { return false }
-    let .Some(slot) = r.take_slot(ix) else { return false }
-    let dirty = slot.session.dirty
-    r.restore_slot(ix, move slot)
-    dirty
+/// Whether the icon of the app is in sight, over the rows about the version.
+fn shows_version(s: State) -> bool {
+    if open_page(s) != .Some(Page.General) || shows_keyboard(s) { return false }
+    window_at(item_lay(s), on_pixel(s.settings.items.at), 0.0).seats.any(|seat| seat.lead > 0.0)
 }
+
+/// What comes to rest once: the icon of the app, or those of the extensions while none is chosen.
+fn settings_settle_of(s: State) -> str { if shows_version(s) { "version" } else if open_page(s) == .Some(Page.Store) { "none" } else { "" } }
 
 fn settings_stickers(s: State) -> Vec<Icon> {
     let wanted: Vec<Icon> = []
@@ -93,24 +96,47 @@ fn settings_stickers(s: State) -> Vec<Icon> {
 
 /// Loads a few of the pictures that are missing. False when all are there.
 fn load_settings_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> bool needs { Mac, std.sys.Fs, ui.WindowHost } {
-    let (theme, style) = (s.worn.theme, s.taste.colour_style)
-    if s.art.icons.sides.len() == 0 || s.art.icons.theme != theme || s.art.icons.colour_style != style || s.art.icons.size != s.taste.size {
+    let (theme, style) = (s.worn.theme, s.worn.colours)
+    let scale = display_scale(r, Win.Settings)
+    if s.art.icons.sides.len() == 0 || s.art.icons.theme != theme || s.art.icons.colours != style || s.art.icons.size != s.taste.size || s.art.icons.scale != scale {
         for id in s.art.icons.sides { release_from(mut r, Win.Settings, id) }
         for (_, id) in s.art.icons.visible { release_from(mut r, Win.Settings, id) }
-        s.art.icons = Icons { theme, colour_style: style, size: s.taste.size, large: std.f32.round(32.0 * zoom(s)) }
+        if s.art.icons.detail is .Some((_, id)) { release_from(mut r, Win.Settings, id) }
+        s.art.icons = Icons { theme, colours: style, size: s.taste.size, large: std.f32.round(32.0 * zoom(s)), scale }
     }
     let (p, k) = (paint(s), zoom(s))
     let some = false
     for _ in 0..ICONS_AT_ONCE { if next_icon_side(mut r, Win.Settings, mut s.art.icons, p, k) { some = true } }
     if some || mend_icon(mut r, Win.Settings, mut s.art.icons, p, k, now) { return true }
     let wanted = settings_stickers(s)
+    let detail: Option<Icon> = .None
+    if s.settings.command is .Some(row) && (!is_narrow(s) || command_strip_h(s) > 0.0) {
+        let icon = system_row_icon(row)
+        if wanted.contains(icon) && command_icons().contains(icon) { detail = .Some(icon) }
+    }
+    if s.art.icons.detail is .Some((icon, id)) && (detail != .Some(icon) || id.is_none() && now >= s.art.icons.retry) {
+        release_from(mut r, Win.Settings, id)
+        s.art.icons.detail = .None
+    }
+    if detail is .Some(icon) && s.art.icons.detail.is_none() {
+        let id = load_icon(mut r, Win.Settings, icon, s.art.icons.large, scale, p)
+        s.art.icons.detail = .Some((icon, id))
+        if id.is_none() { s.art.icons.retry = now + PICTURE_RETRY }
+        return true
+    }
     if load_sticker(mut r, Win.Settings, mut s.art.icons, wanted, p, k, now) { return true }
+    let app_px = if shows_version(s) { (std.f32.round(VERSION_ICON * k) * scale + 0.5).to_u64() } else { 0 }
+    if s.art.app_px != app_px {
+        release_from(mut r, Win.Settings, s.art.app)
+        s.art.app = ui.ImageId.none()
+        s.art.app_px = app_px
+        if app_px == 0 { return true }
+        let drawn = app_icon_art(app_px)
+        if drawn.len() > 0 { s.art.app = upload_to(mut r, Win.Settings, drawn, app_px, app_px) }
+        return true
+    }
     if tab_at(s) == TAB_LOOK {
-        if s.art.heads.len() < THEMES.len() {
-            s.art.heads.push(load_card(mut r, Win.Settings, s.art.heads.len(), TILE_ROOM))
-            return true
-        }
-        let cut = mark_cut(worn_taste(s))
+        let cut = mark_cut(worn_taste(s), p.light, scale)
         if s.art.faced != .Some(cut) {
             release_from(mut r, Win.Settings, s.art.face)
             s.art.face = load_mark(mut r, Win.Settings, cut)
@@ -120,11 +146,27 @@ fn load_settings_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> 
         return load_sample(mut s, mut r)
     }
     if tab_at(s) != TAB_EXTENSIONS { return false }
-    for e in s.ext.list {
-        let key = installed_pic(s, e)
-        if s.art.pics.len() == MOST_PICS || s.art.pics.any(|p| p.0 == key) { continue }
-        let rgba = pic_rgba(ext_pic(e), installed_art(s, e))
-        s.art.pics.push((key, if rgba.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Settings, rgba, PIC_PX, PIC_PX) }))
+    let rows = table_places(s)
+    let all = pages(s, "")
+    let wanted: Vec<u64> = []
+    if open_page(s) is .Some(.Ext(i)) { wanted.push(i) }
+    for seat in window_at(page_lay(s), on_pixel(s.settings.pages.at), 0.0).seats {
+        if all[rows[seat.i].page] is .Ext(i) && !wanted.contains(i) && wanted.len() < lx1.extensions.MOST_PICS { wanted.push(i) }
+    }
+    if open_page(s) == .Some(Page.Store) { for i in spare_exts(s) { if !wanted.contains(i) { wanted.push(i) } } }
+    for i in wanted {
+        let e = s.ext.list[i]
+        let key = installed_pic(s, e, true)
+        if s.art.pics.any(|p| p.0 == key) { continue }
+        if s.art.pics.len() >= lx1.extensions.MOST_PICS {
+            let keys: Vec<str> = []
+            for k in wanted { keys.push(installed_pic(s, s.ext.list[k], true)) }
+            let .Some(at) = s.art.pics.find_index(|p| !keys.contains(p.0)) else { return false }
+            let (_, old) = s.art.pics.remove(at) catch { std.NotFound { .. } => return false }
+            release_from(mut r, Win.Settings, old)
+        }
+        let rgba = pic_rgba(s, key, lx1.extensions.ext_pic(e), lx1.extensions.installed_art(s.ext, e))
+        s.art.pics.push((key, if rgba.len() == 0 { ui.ImageId.none() } else { upload_to(mut r, Win.Settings, rgba, lx1.extensions.PIC_PX, lx1.extensions.PIC_PX) }))
         return true
     }
     false
@@ -133,7 +175,7 @@ fn load_settings_art(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> 
 fn load_sample(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { Mac, ui.WindowHost } {
     let scale = if r.window(Win.Settings) is .Some(w) { w.scale } else { return false }
     let px = app_icon_pixels(s.taste.icon_size, scale)
-    let look = (px, s.worn.theme, s.taste.colour_style, s.taste.icon_colour)
+    let look = (px, s.worn.theme, s.worn.colours, s.taste.icon_colour)
     if s.art.sampled != .Some(look) {
         for id in s.art.samples { release_from(mut r, Win.Settings, id) }
         s.art.samples = []

@@ -13,12 +13,12 @@
 The folder must not exist yet. The tool makes it and fills it with empty files. Give its real path, `/private/tmp/…` and not `/tmp/…`.
 
 ```sh
-blood build --release muoi.cases.main -o build/cases
-build/cases find bench/search/cases.json /private/tmp/muoi-cases build/results.json
+blood build --release lx1.cases.main -o build/cases
+build/cases find bench/search/cases.json /private/tmp/lx1-cases build/results.json
 build/cases time bench/search/cases.json medium
 ```
 
-`find` lists every search with a wrong first row, or with a row that must stay away, and writes all rows to the results file. `time` types every search letter by letter, five times, and says how long the list took: `small` is the Mac of the cases, `medium` has 250 apps, 50 links and 500 notes, `full` has 500 apps, 300 links and as many notes as Muỗi keeps, and `files` looks for 100,000 made-up files once. Drawing is not in these times, and the [file search has a benchmark of its own](../file-search/README.md) with files on the disk. `make budget` runs `medium` and `files` for every pull request.
+`find` lists every search with a wrong first row, or with a row that must stay away, and writes all rows to the results file. `time` types every search letter by letter, five times, and says how long the list took: `small` is the Mac of the cases, `medium` has 250 apps, 50 links and 500 notes, `full` has 500 apps, 300 links and as many notes as LX1 keeps, and `files` looks for 100,000 made-up files once. Drawing is not in these times, and the [file search has a benchmark of its own](../file-search/README.md) with files on the disk. `make budget` runs `medium` and `files` for every pull request.
 
 ## Results
 

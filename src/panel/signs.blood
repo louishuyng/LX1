@@ -1,0 +1,157 @@
+/// Moves the signs of work in every window. A running one is only painted in its new place. A result that comes or goes
+/// draws its window again, and after that nothing does.
+namespace lx1
+
+/// `now`: the clock of every sign. At first it stands where both strokes are whole. `moved`: when the running ones last
+/// moved. `shown`: the signs in sight, and whether each is a result that is still being drawn. `version`: that of the
+/// update, since when, and the same. `waits`: what each window waits for. `swap`: how far the two arrows of a swap have come, and
+/// `swaps` when that began, or 0 before the next turn.
+pub struct Signs { now: u64 = 3_000_000_750_000_000, moved: u64 = 0, shown: Vec<(ChoreId, Sign, bool)> = [], version: Option<(Sign, u64, bool)> = .None, waits: Vec<Wait> = [], swap: f32 = 1.0, swaps: Option<u64> = .None }
+
+const SIGN_WINDOWS: [Win; 6] = [Win.Panel, Win.Note, Win.Start, Win.Settings, Win.Store, Win.Access]
+
+/// The places of the launcher that show how several things go.
+@derive(Copy, Eq) pub enum SignPlace { Row, Pile, List }
+
+/// The only one of them that moves: the selected one if it runs, or else the first that does.
+fn moving_sign(s: State) -> Option<(SignPlace, ChoreId)> {
+    if sign_is_due(s, Win.Panel) { return .None }
+    let list = row_chores(s)
+    if shows_chores(s) {
+        let at = chore_at(s, list)
+        if list[at].state == ChoreState.Running { return .Some((SignPlace.List, list[at].id)) }
+        return if list.find_index(|c| c.state == ChoreState.Running) is .Some(i) { .Some((SignPlace.List, list[i].id)) } else { .None }
+    }
+    if is_running(s) && !holds_fn(s) {
+        if running_row(s, s.sel) is .Some(id) { return .Some((SignPlace.Row, id)) }
+        for seat in window_at(list_lay(s), s.slide.at, 1.0).seats { if running_row(s, seat.i) is .Some(id) { return .Some((SignPlace.Row, id)) } }
+    }
+    if list.find_index(|c| c.state == ChoreState.Running) is .Some(i) { .Some((SignPlace.Pile, list[i].id)) } else { .None }
+}
+
+fn running_row(s: State, i: u64) -> Option<ChoreId> {
+    if i >= s.rows.len() { return .None }
+    let .Function(k) = s.rows[i].target else { return .None }
+    if k < s.fns.list.len() && run_named(s, s.fns.list[k].id) is .Some(r) && s.fns.runs[r].over is .None { .Some(ChoreId.Function(s.fns.runs[r].serial)) } else { .None }
+}
+
+/// The sign of work `id` at `place`, which only moves where `moving_sign` says.
+fn placed_sign(s: State, place: SignPlace, id: ChoreId, sign: Sign, from: u64) -> WorkSign {
+    let w = sign_since(s, sign, from)
+    w.rests = sign == Sign.Running && moving_sign(s) != .Some((place, id))
+    w
+}
+
+/// The sign of the page beside the logo. Its strokes rest while the page itself has the sign that moves.
+fn page_sign(s: State, b: PageWork) -> WorkSign {
+    let w = sign_since(s, b.sign, b.from)
+    w.rests = b.sign == Sign.Running && sign_is_due(s, Win.Panel)
+    w
+}
+
+/// Whether a result that came at `from` is still being drawn.
+fn is_drawn(s: State, from: u64, now: u64) -> bool { !s.reduced && now < from + SIGN_DRAWN_MS * MS }
+
+/// The signs in sight and whether each is a result that is still being drawn, and the milliseconds until one goes by itself.
+fn signs_in_sight(s: State, now: u64) -> (Vec<(ChoreId, Sign, bool)>, u64) {
+    let out: Vec<(ChoreId, Sign, bool)> = []
+    let wait = ui.app.DEFAULT_IDLE_WAIT_MS
+    if !s.shown {
+        if s.background.strip is .Some(t) && t.since > 0 { out.push((t.chore.id, chore_sign(t.chore), is_drawn(s, t.since, now))) }
+        return (out, wait)
+    }
+    if s.done || s.rolled { return (out, wait) }
+    if !holds_fn(s) && s.rows.any(|row| row.target is .Function(_)) {
+        for run in s.fns.runs {
+            let (sign, left) = run_sign(run, now)
+            wait = std.num.min<u64>(wait, left)
+            if sign is .Some(x) { out.push((ChoreId.Function(run.serial), x, x != Sign.Running && is_drawn(s, run.ended, now))) }
+        }
+    }
+    for c in row_chores(s) { if c.ended > 0 { out.push((c.id, chore_sign(c), is_drawn(s, c.ended, now))) } }
+    if badge_of(s) is .Some(b) { out.push((b.id, b.sign, b.sign != Sign.Running && is_drawn(s, b.from, now))) }
+    (out, wait)
+}
+
+/// Does all of the above at clock time `now`. Returns the milliseconds until it wants another turn.
+fn run_signs(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) -> u64 needs { ui.WindowHost } {
+    s.signs.now = now
+    let (shown, wait) = signs_in_sight(s, now)
+    let draws = shown.any(|x| x.2)
+    if draws || shown != s.signs.shown { r.invalidate(if s.shown { Win.Panel } else { Win.Strip }) }
+    s.signs.shown = move shown
+
+    if s.signs.swaps is .Some(at) {
+        let from = if at == 0 { now } else { at }
+        let part = if s.reduced { 1.0 } else { ui.clamp01((now - from).to_f32() / (SWAP_MS * MS.to_f32())) }
+        s.signs.swap = swap_ease(part)
+        s.signs.swaps = if part < 1.0 { .Some(from) } else { .None }
+        draws = draws || part < 1.0
+        r.invalidate(Win.Panel)
+    }
+
+    let was: Option<Sign> = if s.signs.version is .Some(x) { .Some(x.0) } else { .None }
+    let sign = version_sign(s)
+    if sign != was || s.signs.version is .Some(x) && x.2 {
+        let since = if sign != was { now } else if s.signs.version is .Some(x) { x.1 } else { 0 }
+        let still = sign is .None || sign == .Some(Sign.Running) || !is_drawn(s, since, now)
+        s.signs.version = if sign is .Some(x) { .Some((x, since, !still)) } else { .None }
+        r.invalidate(Win.Settings)
+        if offers_update(s) { r.invalidate(Win.Panel) }
+        draws = draws || !still
+    }
+    if draws { wait = std.num.min<u64>(wait, 16) }
+    wait = std.num.min<u64>(wait, run_waits(mut s, mut r, now))
+
+    if now >= s.signs.moved + SIGN_STEP_MS * MS {
+        let any = false
+        let ink = paint(s).roles.info
+        let fresh = false
+        for win in SIGN_WINDOWS {
+            if win == Win.Panel && (!s.shown || s.done) { continue }
+            let (moved, drawn) = move_signs(mut r, win, now / MS, s.reduced, ink)
+            any = any || moved
+            fresh = fresh || drawn
+        }
+        s.signs.moved = if any { now } else { 0 }
+        // The draw of this turn may bring a sign, which nothing else would move for the first time.
+        if fresh && (s.signs.waits.any(|x| x.late) || s.signs.shown.any(|x| x.1 == Sign.Running) || s.signs.version is .Some(x) && x.0 == Sign.Running) { wait = std.num.min<u64>(wait, SIGN_STEP_MS) }
+    }
+    if s.signs.moved > 0 { wait = std.num.min<u64>(wait, SIGN_STEP_MS - std.num.min<u64>(SIGN_STEP_MS - 1, (now - s.signs.moved) / MS)) }
+    wait
+}
+
+/// The arrows of a swap take this long.
+const SWAP_MS: f32 = 160.0
+
+/// Quick at first and slow at the end: the height over `t` of the curve with the points (.2, .8) and (.3, 1).
+fn swap_ease(t: f32) -> f32 {
+    let (low, high): (f32, f32) = (0.0, 1.0)
+    for _ in 0..16u64 {
+        let u = (low + high) / 2.0
+        let x = 3.0 * (1.0 - u) * (1.0 - u) * u * 0.2 + 3.0 * (1.0 - u) * u * u * 0.3 + u * u * u
+        if x < t { low = u } else { high = u }
+    }
+    if t >= 1.0 { return 1.0 }
+    3.0 * (1.0 - low) * (1.0 - low) * low * 0.8 + 3.0 * (1.0 - low) * low * low + low * low * low
+}
+
+/// Puts the running signs of `win` where they are at `at` and has it painted, without a new draw or layout. Returns
+/// whether it has one, and whether the window is to be drawn again in this turn.
+fn move_signs(mut r: ui.app.Runner<Win, Msg>, win: Win, at: u64, still: bool, ink: u32) -> (bool, bool) {
+    let .Some(ix) = r.find_slot(win) else { return (false, false) }
+    let .Some(taken) = r.take_slot(ix) else { return (false, false) }
+    let lw = move taken
+    let any = false
+    // Its next draw has the signs in their place, or has none.
+    if lw.session.dirty || lw.session.scene.pending is .Rebuild { .. } { r.restore_slot(ix, move lw); return (false, true) }
+    for c in 0..lw.session.scene.slab.v.decl.canvases.len() {
+        let rec = lw.session.scene.slab.v.decl.canvases[c]
+        if rec.pure || rec.to != rec.from + 2 { continue }
+        for k in 0..2u64 { let i = rec.from.to_u64() + k; lw.session.scene.slab.v.decl.strokes[i] = moved_stroke(lw.session.scene.slab.v.decl.strokes[i], k, at, still, ink) }
+        any = true
+    }
+    if any { lw.session.scene.pending = lw.session.scene.pending.join(ui.engine.FrameKind.Paint) }
+    r.restore_slot(ix, move lw)
+    (any, false)
+}

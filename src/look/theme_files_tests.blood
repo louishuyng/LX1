@@ -1,0 +1,108 @@
+namespace lx1
+
+const NIGHT_SHIFT: str = "{\"name\":\"Night Shift\",\"light\":{\"surface\":\"#f8f9fb\",\"ink\":\"#18191d\",\"accent\":\"#434b60\"},\"dark\":{\"surface\":\"#141416\",\"ink\":\"#f4f4f5\",\"accent\":\"#ccd2e1\"}}"
+
+test "a theme may give either side or both, with keyInk on just one" {
+    let both = parse_theme("night-2", std.text.replace(NIGHT_SHIFT, "\"dark\":{", "\"extra\":1,\"dark\":{\"future\":true,\"keyInk\":\"#ABCDEF\","))
+    assert both.id == "night-2" && both.name == "Night Shift" && both.error == ""
+    assert both.light == .Some(ThemeSide { surface: 0xf8f9fb, ink: 0x18191d, accent: 0x434b60, key_ink: 0x18191d })
+    assert both.dark == .Some(ThemeSide { surface: 0x141416, ink: 0xf4f4f5, accent: 0xccd2e1, key_ink: 0xabcdef })
+    for side in ["light", "dark"] {
+        let one = parse_theme("night", std.text.replace(NIGHT_SHIFT, side, "unused"))
+        assert one.error == "" && one.light.is_none() == (side == "light") && one.dark.is_none() == (side == "dark")
+    }
+}
+
+test "a bad side rules out the whole theme, even beside a good side" {
+    for bad in ["{", "[]", "{}", "{\"name\":\"Night\"}", "{\"name\":\"Night\",\"light\":{}}",
+                std.text.replace(NIGHT_SHIFT, "\"name\"", "\"title\""),
+                std.text.replace(NIGHT_SHIFT, "\"ink\"", "\"text\""),
+                std.text.replace(NIGHT_SHIFT, "\"dark\":", "\"dark\":null,\"unused\":"),
+                std.text.replace(NIGHT_SHIFT, "\"light\":{", "\"light\":{\"keyInk\":null,"),
+                std.text.replace(NIGHT_SHIFT, "\"dark\":{", "\"dark\":{\"keyInk\":\"#fff\",")] {
+        let t = parse_theme("night", bad)
+        assert t.error != "" && t.light.is_none() && t.dark.is_none()
+    }
+    for bad in ["", "f8f9fb", "#fff", "#f8f9fbff", "#f8g9fb", " #ffffff", "#12 456"] {
+        assert parse_theme("night", std.text.replace(NIGHT_SHIFT, "#f8f9fb", bad)).error.contains("surface")
+    }
+    let low = parse_theme("night", std.text.replace(NIGHT_SHIFT, "#18191d", "#888888"))
+    assert low.error == "" && low.warning.contains("light ink") && low.light.is_some()
+    assert parse_theme("night", std.text.replace(NIGHT_SHIFT, "#434b60", "#888888")).error == ""
+    assert parse_theme("night", std.text.replace(NIGHT_SHIFT, "#ccd2e1", "#404040")).error.contains("dark accent")
+}
+
+test "low contrast ink warns without changing the source or losing the selected theme" {
+    let source = "{\"name\":\"Mist\",\"light\":{\"surface\":\"#f8f9fb\",\"ink\":\"#dddddd\",\"accent\":\"#434b60\"},\"dark\":{\"surface\":\"#666666\",\"ink\":\"#666666\",\"accent\":\"#ffffff\"}}"
+    let file = parse_theme("mist", source)
+    assert file.error == "" && file.warning.len() > 0 && file.source == source
+    let book = ThemeBook { chosen: .Some(file.clone()) }
+    for appearance in [1u64, 2u64] {
+        let t = Taste { user_theme: "mist", appearance }
+        let worn = resolved_look(t, book, Worn {})
+        assert worn.side == (if appearance == 1 { file.light } else { file.dark })
+        let .Some(p) = worn.colours else { assert false; return }
+        assert contrast(p.ink, p.bg) >= 4.5 && contrast(p.ink, p.muted) >= 1.5
+        for face in [p.key, p.key_main, p.key_lit] { assert contrast(p.key_ink, face) >= 4.5 }
+        for liquid in [true, false] {
+            let g = pane_of(liquid)
+            let low = g.low(p, glass_tint(p, g.list))
+            assert contrast(p.ink, low) >= 4.5 && contrast(p.glass_muted, low) >= 4.5
+            assert contrast(p.ink, p.glass_muted) >= 1.5
+        }
+    }
+}
+
+test "a theme name counts characters, not bytes, and excludes controls" {
+    let forty = std.text.repeat("ỗ", 40)
+    let t = parse_theme("night", std.text.replace(NIGHT_SHIFT, "Night Shift", forty))
+    assert t.name == forty && t.error == ""
+    for bad in ["", "$forty!", "a\\nb", "\\u0000", "\\u007f", "\\u0085", "\\u009f"] {
+        assert parse_theme("night", std.text.replace(NIGHT_SHIFT, "Night Shift", bad)).error.contains("name")
+    }
+}
+
+test "theme files stay in the list with a reason when they cannot be used" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-themes")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let home = tmp.path()
+        let dir = "$home/.config/lx1/themes"
+        assert read_themes("").len() == 0
+        assert read_themes(home).len() == 0 && !std.sys.Fs.exists(dir)?
+        for id in ["", "UPPER", "two words", "a.b", "a\nb", "ỗ"] {
+            let t = read_theme_file("$dir/$id.json", id)
+            assert t.id == id && t.error.contains(".json") && !t.name.contains("\n")
+        }
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write("$dir/skip.txt", std.bytes.of_str(NIGHT_SHIFT))?
+        std.sys.Fs.create_dir("$dir/folder.json")?
+        std.sys.Fs.symlink("$dir/skip.txt", "$dir/link.json")?
+        std.sys.Fs.write("$dir/malformed.json", std.bytes.of_str("{"))?
+        std.sys.Fs.write("$dir/night_2.json", std.bytes.of_str(NIGHT_SHIFT))?
+        let full = "$NIGHT_SHIFT${std.text.repeat(" ", 16_384 - NIGHT_SHIFT.len())}"
+        std.sys.Fs.write("$dir/night-2.json", std.bytes.of_str(full))?
+        std.sys.Fs.write("$dir/over.json", std.bytes.of_str("$full "))?
+        let all = read_themes(home)
+        assert all.len() == 6
+        assert all[0].id == "folder" && all[0].error != ""
+        assert all[1].id == "link" && all[1].error != ""
+        assert all[2].id == "malformed" && all[2].error.contains("JSON")
+        assert all[3].id == "night-2" && all[3].error == ""
+        assert all[4].id == "night_2" && all[4].error != ""
+        assert all[5].id == "over" && all[5].error.contains("16 KB")
+    }
+}
+
+test "the first fifty JSON filenames count, including broken themes" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("lx1-theme-limit")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/.config/lx1/themes"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write("$dir/z.json", std.bytes.of_str(NIGHT_SHIFT))?
+        for i in 10..60u64 { std.sys.Fs.write("$dir/$i.json", std.bytes.of_str(if i == 10 { "" } else { NIGHT_SHIFT }))? }
+        let all = read_themes(tmp.path())
+        assert all.len() == 50 && all[0].id == "10" && all[0].error != "" && all[49].id == "59"
+    }
+}

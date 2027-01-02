@@ -1,0 +1,3476 @@
+/// Notes in the launcher: what the keys, the clicks and the timers do to the notes of `lx1.notes`.
+/// What needs `State` or the windows is here. The notes, their text and their desk are behind the door.
+namespace lx1
+
+// notes: Notes: Markdown files in a folder of the user's own. How they are read and found, and how an edit is saved without losing one that was made elsewhere.
+
+fn note_vim_on(s: State) -> bool { s.choices[NOTE_VIM] == 1 }
+
+fn note_vim_changed(mut s: State) {
+    edit_page(mut s) { mut x => x.pad.settle(); x.pad.group = UndoGroup.Off; x.vim = lx1.notes.NoteVim {} }
+    edit_float(mut s) { mut x => x.pad.settle(); x.pad.group = UndoGroup.Off; x.vim = lx1.notes.NoteVim {} }
+    s.notes.vim_changed = floats(s)
+}
+
+fn floats(s: State) -> bool { lx1.notes.floats(s.notes) }
+
+// notes_page: Notes in the panel and in a window that floats over other apps: what the keys do, and what is drawn around a note.
+
+const NOTE_SIZE: (f32, f32) = (330.0, 260.0)
+
+/// How many rows the window makes room for while a note is looked for.
+const LEAST_FOUND: u64 = 4
+
+const MOST_FOUND: u64 = 8
+
+fn shows_notes(s: State) -> bool { s.view == View.Notes && !is_slash(s.query) && s.notes.page.id == 0 }
+
+fn note_list_h(s: State) -> f32 { list_row_h(s) + second_line_h(zoom(s)) }
+
+/// The panel holds a note instead of a list.
+fn holds_note(s: State) -> bool { s.view == View.Notes && s.notes.page.id != 0 }
+
+fn opens_floating(s: State) -> bool { s.choices[NOTES_AS] == 1 }
+
+/// Keep room for the Find field and one full result even at the smallest window size.
+fn note_chrome_scale(s: State) -> f32 {
+    let available = std.num.max<f32>(lx1.notes.NOTE_MIN.1, s.notes.frame.h) - 14.0 - row_h(s)
+    if 84.0 * zoom(s) + foot_of(zoom(s)) <= available { return zoom(s) }
+    std.num.min<f32>(zoom(s), available / (44.0 + 42.0 + 40.0))
+}
+
+/// A Mask in the header makes it higher, as it does the search bar, while the window has the room.
+fn note_head_h(s: State) -> f32 {
+    let k = note_chrome_scale(s)
+    if s.taste.logo_place != IN_BAR { return std.f32.floor(44.0 * k) }
+    let spare = std.num.max<f32>(lx1.notes.NOTE_MIN.1, s.notes.frame.h) - 14.0 - std.num.max<f32>(app_side(s), row_h(s)) - find_h(s) - note_foot_h(s)
+    std.f32.floor(std.num.max<f32>(44.0 * k, std.num.min<f32>(LOGO_SIDES[s.taste.logo_size] + 8.0, spare)))
+}
+
+fn note_foot_h(s: State) -> f32 {
+    let scale = note_chrome_scale(s)
+    if scale == zoom(s) { foot_of(scale) } else { std.f32.floor(42.0 * scale) }
+}
+
+/// Keep room for both shortcuts beside their words at the initial window size.
+fn note_foot_zoom(s: State) -> f32 {
+    let w = s.notes.frame.w - 2.0 * lx1.notes.NOTE_PAD
+    std.num.min<f32>(zoom(s), std.num.max<f32>(1.0, w / 300.0))
+}
+
+fn note_list(s: State) -> Vec<Row> {
+    if s.notes.templates.open { return template_rows(s) }
+    let rows: Vec<Row> = []
+    for f in s.notes.shelf.find(s.query) { rows.push(Row { target: Target.Note(f.id), hits: f.hits.clone(), head: if s.query.len() == 0 { note_group(s, f.id) } else { "" } }) }
+    let heads: Vec<str> = []
+    for r in rows { heads.push(r.head.clone()) }
+    let titles = first_titles(heads)
+    for i in 0..rows.len() { rows[i].head = titles[i].clone() }
+    rows
+}
+
+fn note_group(s: State, id: u64) -> str {
+    let .Some(i) = s.notes.shelf.at(id) else { return "" }
+    let days = days_since(s, s.notes.shelf.list[i].stamp / 1_000_000_000)
+    if days <= 0 { "today" } else if days < 7 { "this week" } else { "earlier" }
+}
+
+fn relist_notes(mut s: State) {
+    if !shows_notes(s) { return }
+    let at: Option<Target> = if s.notes.left != 0 { .Some(if s.notes.left > lx1.notes.OWN_TEMPLATE { Target.Template(s.notes.left) } else { Target.Note(s.notes.left) }) } else if s.sel < s.rows.len() { .Some(s.rows[s.sel].target) } else { .None }
+    let sel = s.sel
+    s.rows = list_rows(s)
+    count_to(mut s, counted(s), true)
+    let returning = s.notes.left != 0
+    if at is .Some(target) { for i in 0..s.rows.len() { if s.rows[i].target == target { sel = i; s.notes.left = 0 } } }
+    s.sel = std.num.min<u64>(sel, std.num.max<u64>(s.rows.len(), 1) - 1)
+    if returning && s.notes.left == 0 { reveal_row(mut s.slide, list_lay(s), s.sel) }
+}
+
+fn close_page(mut s: State) { for image in lx1.notes.close_page(mut s.notes) { loosen(mut s, image) } }
+
+fn close_float(mut s: State) {
+    if !floats(s) { return }
+    if media_target(s, true) { cancel_media_paste(mut s) }
+    clear_media_view(mut s)
+    let sheet = lx1.notes.take_float(mut s.notes)
+    s.notes.shelf.queue(sheet)
+    s.notes.hold = lx1.notes.NoteHold.None
+    if s.menu.float { s.menu = Menu {} }
+}
+
+fn show_page(mut s: State, move sheet: lx1.notes.Sheet) {
+    close_page(mut s)
+    lx1.notes.arrive(mut sheet)
+    s.notes.page = sheet
+    if note_offset(s) > 0.0 && s.notes.shelf.at(s.notes.page.id) is .Some(i) { reveal_row(mut s.notes.rail, rail_lay(s), i) }
+    s.notes.boot_page = lx1.notes.AIMS
+    s.menu = Menu {}
+    s.note = ""
+}
+
+fn show_float(mut s: State, move sheet: lx1.notes.Sheet) {
+    close_float(mut s)
+    lx1.notes.arrive(mut sheet)
+    s.notes.float = sheet
+    s.notes.boot = lx1.notes.AIMS
+    s.notes.made = true
+    s.notes.hidden = 0
+}
+
+fn ready_to_type(s: State, move sheet: lx1.notes.Sheet) -> lx1.notes.Sheet {
+    let out = sheet
+    if note_vim_on(s) { lx1.notes.vim_open(mut out) }
+    out
+}
+
+/// The note, taken from where it is open.
+fn take_sheet(mut s: State, id: u64) -> Option<lx1.notes.Sheet> {
+    if s.notes.page.id == id || s.notes.float.id == id {
+        if media_target(s, s.notes.float.id == id) { cancel_media_paste(mut s) }
+        clear_media_view(mut s)
+    }
+    if s.notes.page.id == id { let sheet = s.notes.page.clone(); s.notes.page = lx1.notes.Sheet {}; return .Some(sheet) }
+    if s.notes.float.id == id { return .Some(lx1.notes.take_float(mut s.notes)) }
+    let .Some(found) = s.notes.shelf.sheet(id) else { return .None }
+    .Some(ready_to_type(s, found))
+}
+
+/// Opens a note from the panel as the settings say, or the one beside it.
+fn open_note(mut s: State, id: u64, beside: bool) {
+    let .Some(sheet) = take_sheet(mut s, id) else { return }
+    put_note(mut s, sheet, opens_floating(s) != beside)
+}
+
+fn put_note(mut s: State, move sheet: lx1.notes.Sheet, float: bool) {
+    if float { show_float(mut s, sheet); s.done = true } else { show_page(mut s, sheet) }
+}
+
+/// The shortcut from any app shows the last floating note or puts it away.
+fn toggle_float(mut s: State) {
+    if floats(s) { close_float(mut s); return }
+    let last: Option<u64> = .None
+    for note in s.notes.shelf.list { if last is .None || note.file == s.notes.last { last = .Some(note.id) } }
+    if last is .Some(id) && take_sheet(mut s, id) is .Some(found) { show_float(mut s, found); return }
+    let sheet = s.notes.shelf.new_sheet()
+    show_float(mut s, ready_to_type(s, sheet))
+}
+
+fn note_commands(s: State, float: bool) -> bool {
+    note_vim_on(s) && (if float { s.notes.float.vim.mode } else { s.notes.page.vim.mode }) != lx1.notes.VimMode.Insert
+}
+
+/// Letters are commands, so an input method must not hold them back. Words to search for may need it.
+fn note_letters(s: State, float: bool) -> bool {
+    note_commands(s, float) && (if float { s.notes.float.vim.mode } else { s.notes.page.vim.mode }) != lx1.notes.VimMode.Search
+}
+
+fn leave_note_mode(mut s: State, float: bool) -> bool {
+    if !note_vim_on(s) { return false }
+    let handled = false
+    if float { edit_float(mut s) { mut x => handled = lx1.notes.vim_escape(mut x) } } else { edit_page(mut s) { mut x => handled = lx1.notes.vim_escape(mut x) } }
+    handled
+}
+
+fn on_notes(mut s: State, move msg: lx1.notes.NoteMsg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Offer(float, i) => {
+            use_offer(mut s, float, i)
+            if float { s.notes.boot = lx1.notes.AIMS }
+            cmds.focus(lx1.notes.pad_id(float))
+        }
+        .Offers(float, down) => {
+            move_offer(mut s, float, down)
+            if float { s.notes.boot = lx1.notes.AIMS }
+        }
+        .Templates => { open_templates(mut s); focus_view(s, mut cmds) }
+        .Vim(float) => {
+            set_choice(mut s, NOTE_VIM, next_choice(NOTE_VIM, s.choices[NOTE_VIM]))
+            if float { s.notes.boot = lx1.notes.AIMS } else { s.notes.boot_page = lx1.notes.AIMS }
+            cmds.focus(lx1.notes.pad_id(float))
+        }
+        .Key(float, c) => {
+            if offer_key(mut s, float, c) { return }
+            if note_commands(s, float) && lx1.notes.note_redo(c.key, c.mods) {
+                if float { edit_float(mut s) { mut x => lx1.notes.redo_note(mut x) } } else { edit_page(mut s) { mut x => lx1.notes.redo_note(mut x) } }
+                return
+            }
+            if note_commands(s, float) && !c.mods.cmd && !c.mods.ctrl {
+                if float { edit_float(mut s) { mut x => lx1.notes.note_command_key(mut x, c.key) } } else { edit_page(mut s) { mut x => lx1.notes.note_command_key(mut x, c.key) } }
+                return
+            }
+            let letter = if c.key is .Char { ch } && c.mods.cmd && !c.mods.shift && !c.mods.opt { ch } else { 0u32 }
+            // Keys other than ⌘C choose text of their own, which Vim must not take for the lines of V.
+            if letter != 99u32 { if float { s.notes.float.vim.lines = false } else { s.notes.page.vim.lines = false } }
+            if letter == 99u32 { s.notes.board = lx1.notes.NoteBoard.Copy(float) } else if letter == 120u32 { s.notes.board = lx1.notes.NoteBoard.Cut(float) } else if letter == 118u32 {
+                if float { edit_float(mut s) { mut x => x.pad.settle() } } else { edit_page(mut s) { mut x => x.pad.settle() } }
+                s.notes.board = lx1.notes.NoteBoard.Paste(float)
+            } else if float { edit_float(mut s) { mut x => lx1.notes.note_key(mut x, c) } } else { edit_page(mut s) { mut x => lx1.notes.note_key(mut x, c) } }
+        }
+        .Write(float, text) => if note_commands(s, float) {
+            // j and k have nowhere to go in an empty note.
+            if (text == "j" || text == "k") && offers_templates(s, float) && (if float { s.notes.float } else { s.notes.page }).vim.pending == "" { move_offer(mut s, float, text == "j"); return }
+            if float { edit_float(mut s) { mut x => lx1.notes.note_command(mut x, text) } } else { edit_page(mut s) { mut x => lx1.notes.note_command(mut x, text) } }
+        } else { edit_note_text(mut s, float) { mut pad => pad.write(text) } }
+        .Compose(float, text, caret) => if !note_commands(s, float) { edit_note_text(mut s, float) { mut pad => pad.compose(text, caret) } }
+        .Menu => {
+            if s.notes.find is .Some(_) { return }
+            edit_float(mut s) { mut x => x.pad.settle() }
+            s.menu = if s.menu.float { Menu {} } else { Menu { open: true, float: true } }
+            s.notes.boot = lx1.notes.AIMS
+        }
+        .Act(action) => press_float(mut s, action, mut cmds)
+        .Press(float, x, y, clicks, mods) => {
+            if s.menu.open { s.menu = Menu {} }
+            if press_media(mut s, float, x, y) || !float && shows_templates(s) { return }
+            let links = false
+            if float { edit_float(mut s) { mut e => links = lx1.notes.press_note(mut e, x, y, clicks, mods) } } else { edit_page(mut s) { mut e => links = lx1.notes.press_note(mut e, x, y, clicks, mods) } }
+            if note_commands(s, float) {
+                if float { lx1.notes.note_pointer_mode(mut s.notes.float) } else { lx1.notes.note_pointer_mode(mut s.notes.page) }
+            }
+            let sheet = if float { s.notes.float } else { s.notes.page }
+            if links { s.notes.visit = lx1.notes.address_at(sheet.pad.text, sheet.pad.caret) ?? "" }
+        }
+        .Pull(float, x, y) => {
+            let commands = note_commands(s, float)
+            if float { edit_float(mut s) { mut e => lx1.notes.pull_note(mut e, x, y); if commands && e.view.held { lx1.notes.note_pointer_mode(mut e) } } }
+            else { edit_page(mut s) { mut e => lx1.notes.pull_note(mut e, x, y); if commands && e.view.held { lx1.notes.note_pointer_mode(mut e) } } }
+        }
+        .Lift(float) => if float { s.notes.float.view.held = false } else { s.notes.page.view.held = false }
+        .Turn(float, by) => if s.notes.find is .Some(_) && float { turn_found(mut s, by) } else if offers_templates(s, float) { turn_offers(mut s, float, by) } else if !float && shows_templates(s) { lx1.notes.turn_sheet(mut s.notes.templates.sight, by) } else if float { lx1.notes.turn_sheet(mut s.notes.float, by) } else { lx1.notes.turn_sheet(mut s.notes.page, by) }
+        .Front(on) => {
+            if !on { s.notes.float.vim.pending = "" }
+            if !on && s.notes.float.pad.mark.is_some() { edit_float(mut s) { mut x => x.pad.settle() } }
+            s.notes.front = on
+            s.notes.float.view.front = on
+        }
+        .Boot => cmds.focus(if s.menu.float { find_id() } else if s.notes.find is .Some(_) { lx1.notes.find_note_id() } else { lx1.notes.pad_id(true) })
+        .New(false) if s.notes.templates.open => { new_template(mut s, ""); focus_view(s, mut cmds) }
+        .New(float) => {
+            let sheet = s.notes.shelf.new_sheet()
+            put_note(mut s, ready_to_type(s, sheet), float || !holds_note(s) && opens_floating(s))
+            if !float { focus_view(s, mut cmds) }
+        }
+        .Swap(false) => if s.notes.page.template { () } else if holds_note(s) {
+            let sheet = s.notes.page.clone()
+            s.notes.page = lx1.notes.Sheet {}
+            put_note(mut s, sheet, true)
+        } else if selected_note(s) is .Some(id) {
+            open_note(mut s, id, true)
+            focus_view(s, mut cmds)
+        }
+        .Swap(true) => if s.notes.find is .Some(find) && find.sel < find.found.len() {
+            land(mut s, find.found[find.sel].id)
+        } else if floats(s) { land(mut s, s.notes.float.id) }
+        .Find => {
+            if s.notes.find is .None { edit_float(mut s) { mut x => x.pad.settle() } }
+            s.notes.find = if s.notes.find is .Some(_) { .None } else { .Some(lx1.notes.NoteSearch { found: s.notes.shelf.find("") }) }
+            s.notes.boot = lx1.notes.AIMS
+        }
+        .Leave => if s.menu.float { leave_menu(mut s); s.notes.boot = lx1.notes.AIMS } else if media_target(s, true) { cancel_media_paste(mut s) } else if s.notes.find is .Some(find) {
+            if find.query.len() > 0 { look_for(mut s, "") } else { s.notes.find = .None }
+            s.notes.boot = lx1.notes.AIMS
+        } else if !leave_offer(mut s, true) && !leave_note_mode(mut s, true) { close_float(mut s) }
+        .Query(q) => look_for(mut s, q)
+        .Up => move_found(mut s, false)
+        .Down => move_found(mut s, true)
+        .Enter => if s.notes.find is .Some(find) { pick_found(mut s, find.sel) }
+        .Pick(i) => pick_found(mut s, i)
+        .RailTurn(by) => turn(mut s.notes.rail, rail_lay(s), by, false)
+        .RailFind => if holds_note(s) { return_to_notes(mut s, mut cmds) }
+        .Rail(id) => if holds_note(s) && id != s.notes.page.id {
+            edit_page(mut s) { mut x => x.pad.settle() }
+            open_note(mut s, id, opens_floating(s))
+            focus_view(s, mut cmds)
+        }
+        .Grab(k) => hold_window(mut s, lx1.notes.NoteHold.Move, k)
+        .Size(edge, k) => hold_window(mut s, edge, k)
+        .Fit => {
+            s.notes.hold = lx1.notes.NoteHold.None
+            s.notes.sized = false
+            s.notes.changed = true
+        }
+    }
+}
+
+fn hold_window(mut s: State, hold: lx1.notes.NoteHold, k: u8) { lx1.notes.hold_window(mut s.notes, hold, k) }
+
+/// From the window to the panel.
+fn land(mut s: State, id: u64) {
+    let .Some(sheet) = take_sheet(mut s, id) else { return }
+    close_float(mut s)
+    s.notes.landing = sheet
+    s.next = View.Notes
+    s.wanted = true
+}
+
+fn look_for(mut s: State, move q: str) { lx1.notes.look_for(mut s.notes, move q) }
+
+fn move_found(mut s: State, down: bool) {
+    let .Some(find) = s.notes.find else { return }
+    let next = find.clone()
+    next.sel = step(find.sel, down, find.found.len())
+    let lay = found_lay(s, next)
+    reveal_row(mut next.slide, lay, next.sel)
+    s.notes.find = .Some(next)
+}
+
+/// Opens a found note in the window; with none found, a new one that starts with the words typed.
+fn pick_found(mut s: State, i: u64) {
+    let .Some(find) = s.notes.find else { return }
+    s.notes.boot = lx1.notes.AIMS
+    if i >= find.found.len() {
+        let words = find.query.clone()
+        let sheet = s.notes.shelf.new_sheet()
+        sheet.pad.write(words)
+        sheet.due = 1
+        show_float(mut s, ready_to_type(s, sheet))
+        return
+    }
+    let id = find.found[i].id
+    if id == s.notes.float.id { s.notes.find = .None; return }
+    if take_sheet(mut s, id) is .Some(sheet) { show_float(mut s, sheet) }
+}
+
+/// ↵ on a search that found no note starts one with its words.
+fn start_note(mut s: State) {
+    if s.notes.templates.open { let words = std.text.trim(s.query).clone(); new_template(mut s, words); return }
+    let sheet = s.notes.shelf.new_sheet()
+    sheet.pad.write(std.text.trim(s.query).clone())
+    sheet.due = 1
+    s.query = ""
+    put_note(mut s, ready_to_type(s, sheet), opens_floating(s))
+}
+
+fn edit_note_text(mut s: State, float: bool, edit: (mut Pad) -> ()) { lx1.notes.edit_note_text(mut s.notes, float, edit) }
+
+fn edit_float(mut s: State, edit: (mut lx1.notes.Sheet) -> ()) { lx1.notes.edit_float(mut s.notes, edit) }
+
+fn edit_page(mut s: State, edit: (mut lx1.notes.Sheet) -> ()) { lx1.notes.edit_page(mut s.notes, edit) }
+
+fn selected_note(s: State) -> Option<u64> { if s.sel < s.rows.len() && s.rows[s.sel].target is .Note(id) { .Some(id) } else { .None } }
+
+/// Lays out what is open, and makes the window as high as its text until it was sized by hand.
+fn lay_notes(mut s: State) {
+    lay_sight(mut s)
+    if s.notes.page.id != 0 { lx1.notes.lay_sheet(mut s.notes.page, inner_w(s) - note_offset(s), room(s), text_pt(s)) }
+    if !floats(s) { return }
+    let chrome = note_head_h(s) + note_foot_h(s) + 14.0
+    let w = s.notes.frame.w - 2.0 * lx1.notes.NOTE_PAD
+    let automatic = !s.notes.sized && (s.notes.hold == lx1.notes.NoteHold.None || s.notes.hold == lx1.notes.NoteHold.Move)
+    if automatic && s.choices[NOTE_FITS] == 1 && s.notes.find is .None {
+        lx1.notes.lay_sheet(mut s.notes.float, w, s.notes.frame.h - chrome, text_pt(s))
+        s.notes.frame.h = std.f32.round(std.num.max<f32>(lx1.notes.NOTE_MIN.1, std.num.min<f32>(s.notes.tallest, s.notes.float.view.sp.h + chrome + (if offers_templates(s, true) { offers_h(s) } else { 0.0 }))))
+    }
+    // A short note leaves no room for a list, so the window grows while a note is looked for.
+    if automatic && s.notes.find is .Some(find) {
+        let rows = std.num.max<u64>(LEAST_FOUND, std.num.min<u64>(find.found.len(), MOST_FOUND)).to_f32()
+        s.notes.frame.h = std.num.min<f32>(s.notes.tallest, std.num.max<f32>(s.notes.frame.h, std.f32.round(chrome + find_h(s) + rows * note_list_h(s))))
+    }
+    lx1.notes.lay_sheet(mut s.notes.float, w, s.notes.frame.h - chrome, text_pt(s))
+}
+
+fn sheet_note(s: State, sheet: lx1.notes.Sheet) -> str { lx1.notes.sheet_note(s.notes, sheet) }
+
+fn return_to_notes(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    edit_page(mut s) { mut x => x.pad.settle() }
+    s.notes.left = s.notes.page.id
+    close_page(mut s)
+    relist_notes(mut s)
+    focus_view(s, mut cmds)
+}
+
+/// The messages of the panel's own keys that mean something else while it holds a note.
+fn in_note(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.menu.open { return false }
+    match msg {
+        .Down | .Up if offers_templates(s, false) => move_offer(mut s, false, msg is .Down)
+        .Down => edit_page(mut s) { mut x => x.vim.lines = false; lx1.notes.note_key(mut x, Chord { key: ui.KeyIn.Down, mods: ui.Mods {} }) }
+        .Up => edit_page(mut s) { mut x => x.vim.lines = false; lx1.notes.note_key(mut x, Chord { key: ui.KeyIn.Up, mods: ui.Mods {} }) }
+        .Escape => {
+            if media_target(s, false) { cancel_media_paste(mut s); return true }
+            if leave_offer(mut s, false) || leave_note_mode(mut s, false) { return true }
+            return_to_notes(mut s, mut cmds)
+        }
+        .Open => if offered(s, false) is .Some(i) { use_offer(mut s, false, i) }
+        .Menu if !s.notes.page.template => { edit_page(mut s) { mut x => x.pad.settle() }; return false }
+        .OpenNth(_) | .Complete | .Erase | .Menu => {}
+        _ => return false
+    }
+    true
+}
+
+fn note_hints(s: State) -> str {
+    if s.notes.page.template { return "esc back" }
+    if holds_note(s) && offers_templates(s, false) { return if offered(s, false) is .Some(_) { "esc back · ↵ use template" } else { "↓ templates · esc back" } }
+    if holds_note(s) { return "${hint(s, FLOAT_NOTE, "float")}${hint(s, ACTIONS, "actions")}esc back" }
+    if s.notes.templates.open { return template_hints(s) }
+    if s.rows.len() == 0 { return "esc ${if s.query.len() > 0 { "clear" } else { "back" }} · ↵ new note" }
+    "${hint(s, ACTIONS, "actions")}${hint(s, FLOAT_NOTE, if opens_floating(s) { "page" } else { "float" })}↵ open"
+}
+
+fn no_note(s: State) -> str { if s.notes.templates.open { "no template is called “${stage_cut(s, s.query, "no template is called")}”. ↵ makes one." } else if s.query.len() == 0 { "no notes yet. ↵ starts one." } else { "no note has “${stage_cut(s, s.query, "no note has")}”. ↵ starts one." } }
+
+/// A search and Vim commands take plain letters, a note and the words of a snippet whatever the user writes with.
+fn wants_latin(s: State) -> bool {
+    if in_settings(s) { return true }
+    if floats(s) && s.notes.front { return s.notes.find.is_some() || note_letters(s, true) }
+    s.shown && !writes_snippet(s) && (!holds_note(s) || note_letters(s, false))
+}
+
+fn notes_state() -> State {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    s.notes.shelf.dir = "/tmp/lx1-none"
+    s.notes.shelf.list = [lx1.notes.made_note(1, "a.md", "Milk\n- [ ] eggs\n- [x] tea", 2, 0), lx1.notes.made_note(2, "b.md", "Plan\nship it", 1, 0)]
+    s.notes.shelf.ids = 2
+    s.notes.frame = ui.Rect { x: 0.0, y: 600.0, w: 330.0, h: 260.0 }
+    open_view(mut s, View.Notes)
+    s.shown = true
+    s
+}
+
+test "switching notes on the rail queues edits and keeps the page caret in the paper" {
+    let s = notes_state()
+    s.taste.size = 15
+    let cmds = ui.Cmds.new<Msg>()
+    open_note(mut s, 1, opens_floating(s))
+    on(mut s, .Note(.Write(false, "!")), mut cmds)
+    on(mut s, .Note(.Rail(2)), mut cmds)
+    assert holds_note(s) && s.notes.page.id == 2 && !floats(s)
+    assert s.notes.shelf.closed.len() == 1 && s.notes.shelf.closed[0].due != 0
+    lay_notes(mut s)
+    assert s.notes.page.view.laid.w == inner_w(s) - note_offset(s)
+    assert caret_box(s, Win.Panel).x >= PAD + note_offset(s) + lx1.notes.NOTE_X
+}
+
+test "Vim handles committed input and Escape in a floating note" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        s.choices[NOTE_VIM] = 1
+        open_note(mut s, 1, true)
+        let _ = lx1.notes.vim_escape(mut s.notes.float)
+        s.shown = false
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        lay_notes(mut s)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        w.input_with(mut s, .Focus { id: lx1.notes.pad_id(true) }, draw_note_window, sent_on)
+        let before = s.notes.float.pad.text.clone()
+        w.input_with(mut s, .Commit { text: "A", composed: false }, draw_note_window, sent_on)
+        w.input_with(mut s, .Commit { text: "đỏ", composed: true }, draw_note_window, sent_on)
+        w.input_with(mut s, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, draw_note_window, sent_on)
+        assert floats(s) && s.notes.float.vim.mode == lx1.notes.VimMode.Normal
+        assert s.notes.float.pad.text == "${before}đỏ"
+        w.input_with(mut s, .Commit { text: "/", composed: false }, draw_note_window, sent_on)
+        w.input_with(mut s, .Commit { text: "tea", composed: false }, draw_note_window, sent_on)
+        w.input_with(mut s, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} }, draw_note_window, sent_on)
+        assert s.notes.float.vim.mode == lx1.notes.VimMode.Normal
+        assert s.notes.float.pad.caret == before.len() - 3
+    }
+}
+
+test "Vim toggles in either editor preserve typing and share one preference" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    assert !note_vim_on(s)
+    on(mut s, .Note(.New(false)), mut cmds)
+    on(mut s, .Note(.Write(false, "Chào")), mut cmds)
+    on(mut s, .Note(.Vim(false)), mut cmds)
+    assert note_vim_on(s) && s.prefs_changed
+    on(mut s, .Note(.Write(false, "A")), mut cmds)
+    assert s.notes.page.vim.mode == lx1.notes.VimMode.Insert
+    on(mut s, .Note(.Compose(false, "bạ", 2)), mut cmds)
+    on(mut s, .Note(.Write(false, " bạn")), mut cmds)
+    on(mut s, .Escape, mut cmds)
+    assert holds_note(s) && s.notes.page.vim.mode == lx1.notes.VimMode.Normal
+    assert s.notes.page.pad.text == "Chào bạn"
+    on(mut s, .Note(.Swap(false)), mut cmds)
+    on(mut s, .Note(.Write(true, "/")), mut cmds)
+    on(mut s, .Note(.Write(true, "bạn")), mut cmds)
+    assert s.notes.float.vim.mode == lx1.notes.VimMode.Search
+    on(mut s, .Note(.Leave), mut cmds)
+    assert floats(s) && s.notes.float.vim.mode == lx1.notes.VimMode.Normal
+    on(mut s, .Note(.Vim(true)), mut cmds)
+    assert !note_vim_on(s) && s.notes.float.pad.text == "Chào bạn"
+    on(mut s, .Note(.Write(true, "dd")), mut cmds)
+    assert std.text.contains(s.notes.float.pad.text, "dd")
+}
+
+test "a note opens on a page, floats, and comes back with what was written" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    assert s.rows.len() == 2 && s.rows[0].target == Target.Note(1)
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert holds_note(s) && s.notes.page.id == 2 && !wants_latin(s)
+    on(mut s, .Note(.Write(false, "!")), mut cmds)
+    assert s.notes.page.pad.text == "Plan\nship it!" && s.notes.page.due == 1
+    on(mut s, .Note(.Swap(false)), mut cmds)
+    assert s.done && !holds_note(s) && s.notes.float.id == 2 && s.notes.float.due == 1
+    s.shown = false
+    on(mut s, .Note(.Swap(true)), mut cmds)
+    assert !floats(s) && s.notes.landing.pad.text == "Plan\nship it!" && s.wanted && s.next == View.Notes
+}
+
+test "esc goes from the note to its row, and keeps the text until it is saved" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Down, mut cmds)
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Note(.Write(false, "!")), mut cmds)
+    on(mut s, .Escape, mut cmds)
+    assert !holds_note(s) && s.view == View.Notes && s.sel == 1 && s.notes.shelf.closed.len() == 1
+    on(mut s, .Open, mut cmds)
+    assert s.notes.page.pad.text == "Plan\nship it!" && s.notes.shelf.closed.len() == 0
+}
+
+test "a click on the box of a task checks it, and one on its words puts the caret there" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Open, mut cmds)
+    let row = s.notes.page.view.sp.rows[1].clone()
+    on(mut s, .Note(.Press(false, 0.5, row.y + 4.0, 1u32, ui.Mods {})), mut cmds)
+    assert s.notes.page.pad.text == "Milk\n- [x] eggs\n- [x] tea"
+    let place = lx1.notes.place_of_words(s.notes.page.pad.text, "gs")
+    on(mut s, .Note(.Press(false, row.col_of(s.notes.page.pad.text, place).to_f32(), row.y + 4.0, 1u32, ui.Mods {})), mut cmds)
+    assert s.notes.page.pad.caret == place
+}
+
+/// A note of 120 tasks with the caret at its end and the page turned to its middle.
+fn turned_tasks(float: bool, vim: str) -> State {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = if vim.len() > 0 { 1 } else { 0 }
+    s.notes.shelf.list[0] = lx1.notes.made_note(1, "a.md", "${std.text.repeat("- [ ] egg\n", 120)}end", 2, 0)
+    open_note(mut s, 1, float)
+    s.shown = !float
+    s.notes.front = float
+    lay_notes(mut s)
+    if vim.len() > 0 {
+        if float { on(mut s, .Note(.Leave), mut cmds) } else { on(mut s, .Escape, mut cmds) }
+        if vim == "V" { on(mut s, .Note(.Write(float, "V")), mut cmds) }
+    }
+    lay_notes(mut s)
+    on(mut s, .Note(.Turn(float, -90_000.0)), mut cmds)
+    on(mut s, .Note(.Turn(float, 407.0)), mut cmds)
+    lay_notes(mut s)
+    assert open_sheet(s, float).view.at == 407.0 && !caret_in_sight(open_sheet(s, float))
+    s
+}
+
+fn open_sheet(s: State, float: bool) -> lx1.notes.Sheet { if float { s.notes.float.clone() } else { s.notes.page.clone() } }
+
+fn caret_in_sight(sheet: lx1.notes.Sheet) -> bool {
+    let r = sheet.view.sp.rows[sheet.view.sp.row_of(sheet.cursor())]
+    r.y >= sheet.view.at - 0.01 && r.y + r.h <= sheet.view.at + sheet.view.laid.h + 0.01
+}
+
+test "a tick by mouse far from the caret leaves the page where it is, and what comes at the caret shows it" {
+    for float in [false, true] {
+        for vim in ["", "on", "V"] {
+            for then in ["tick", "undo", "key", "type", "down"] {
+                if vim.len() > 0 && then == "type" { continue }
+                let s = turned_tasks(float, vim)
+                let cmds = ui.Cmds.new<Msg>()
+                let sheet = open_sheet(s, float)
+                let text = sheet.pad.text.clone()
+                let (at, caret, h) = (sheet.view.at, sheet.pad.caret, sheet.view.sp.h)
+                assert !caret_in_sight(sheet)
+                // A row that the top edge cuts stays cut.
+                let row = sheet.view.sp.rows[sheet.view.sp.row_under(at + 1.0)].clone()
+                for done in ["x", " ", "x"] {
+                    on(mut s, .Note(.Press(float, 0.5, std.num.max<f32>(row.y - at, 0.0) + 1.0, 1u32, ui.Mods {})), mut cmds)
+                    on(mut s, .Note(.Lift(float)), mut cmds)
+                    lay_notes(mut s)
+                    let now = open_sheet(s, float)
+                    assert now.pad.text == "${text[0..row.line + 3]}$done${text[row.line + 4..text.len()]}"
+                    assert now.view.at == at && now.view.sp.h == h && now.pad.caret == caret && now.due == 1
+                }
+                if then == "tick" { continue }
+                let cmd = ui.Mods { cmd: true }
+                match then {
+                    "undo" => on(mut s, .Note(.Key(float, Chord { key: char_key(122u32), mods: cmd })), mut cmds)
+                    "key" => on(mut s, .Note(.Key(float, Chord { key: ui.KeyIn.Up, mods: ui.Mods {} })), mut cmds)
+                    "type" => on(mut s, .Note(.Write(float, "a")), mut cmds)
+                    _ => on(mut s, .Note(.Key(float, Chord { key: ui.KeyIn.Left, mods: ui.Mods {} })), mut cmds)
+                }
+                lay_notes(mut s)
+                let now = open_sheet(s, float)
+                assert caret_in_sight(now) && now.view.at != at
+                if then == "undo" { assert now.pad.text == text && now.pad.caret == caret }
+            }
+        }
+    }
+}
+
+test "a file changed by another program leaves the page where it is, and a letter before a tick still shows the caret" {
+    for float in [false, true] {
+        let s = turned_tasks(float, "")
+        let cmds = ui.Cmds.new<Msg>()
+        let at = open_sheet(s, float).view.at
+        let sheet = open_sheet(s, float)
+        let shelf = s.notes.shelf.clone()
+        shelf.list[0].text = "milk\n${sheet.pad.text}"
+        assert shelf.catch_up(mut sheet)
+        if float { s.notes.float = move sheet } else { s.notes.page = move sheet }
+        lay_notes(mut s)
+        assert open_sheet(s, float).pad.text.starts_with("milk\n") && open_sheet(s, float).view.at == at
+
+        on(mut s, .Note(.Write(float, "a")), mut cmds)
+        on(mut s, .Note(.Press(float, 0.5, 20.0, 1u32, ui.Mods {})), mut cmds)
+        lay_notes(mut s)
+        assert open_sheet(s, float).pad.text.contains("[x]") && caret_in_sight(open_sheet(s, float))
+    }
+}
+
+test "↵ on a search that finds no note starts one with its words" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("zebra"), mut cmds)
+    assert s.rows.len() == 0
+    on(mut s, .Open, mut cmds)
+    assert holds_note(s) && s.notes.page.pad.text == "zebra" && s.notes.page.fresh
+}
+
+test "set to floating, ↵ floats a note and ⌘↵ opens it on a page" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTES_AS] = 1
+    on(mut s, .Note(.Swap(false)), mut cmds)
+    assert holds_note(s) && !floats(s)
+    on(mut s, .Escape, mut cmds)
+    on(mut s, .Open, mut cmds)
+    assert floats(s) && s.done
+    s.shown = false
+    on(mut s, .Summon(View.Notes), mut cmds)
+    assert !floats(s) && s.notes.shelf.closed.len() > 0
+}
+
+test "looking for a note in the window opens the one that is picked" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_note(mut s, 1, true)
+    s.shown = false
+    on(mut s, .Note(.Find), mut cmds)
+    on(mut s, .Note(.Query("ship")), mut cmds)
+    on(mut s, .Note(.Enter), mut cmds)
+    assert s.notes.float.id == 2 && s.notes.find is .None
+    on(mut s, .Note(.Leave), mut cmds)
+    assert !floats(s)
+}
+
+test "a wheel stops at the end of a note" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.notes.page = lx1.notes.Sheet { id: 1, pad: new_pad(std.text.repeat("line\n", 80), 0) }
+    lay_notes(mut s)
+    on(mut s, .Note(.Turn(false, 90_000.0)), mut cmds)
+    assert s.notes.page.view.at == lx1.notes.most_at(s.notes.page) && s.notes.page.view.at > 0.0
+    on(mut s, .Note(.Turn(false, -90_000.0)), mut cmds)
+    assert s.notes.page.view.at == 0.0
+}
+
+fn note_paste_composition(float: bool) {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(float)), mut cmds)
+    assert floats(s) == float && holds_note(s) != float
+    if float { s.shown = false }
+
+    let word = "tiê"
+    on(mut s, .Note(.Compose(float, word.clone(), word.len())), mut cmds)
+    let composing = if float { s.notes.float.pad } else { s.notes.page.pad }
+    assert composing.text == word && composing.mark is .Some(_)
+
+    on(mut s, .Note(.Key(float, Chord { key: char_key(118u32), mods: ui.Mods { cmd: true } })), mut cmds)
+    assert s.notes.board is .Paste(target) && target == float
+    // Supply the paste text without running the general pasteboard request.
+    on(mut s, .Note(.Write(float, " Việt")), mut cmds)
+    let pasted = if float { s.notes.float.pad } else { s.notes.page.pad }
+    assert pasted.text == "tiê Việt"
+    assert pasted.mark is .None && pasted.broke
+
+    on(mut s, .Note(.Key(float, Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } })), mut cmds)
+    let undone = if float { s.notes.float.pad } else { s.notes.page.pad }
+    assert undone.text == word && undone.mark is .None
+}
+
+test "note composition stays when pasting in the panel" {
+    note_paste_composition(false)
+}
+
+test "note composition stays when pasting in the floating window" {
+    note_paste_composition(true)
+}
+
+test "note composition stays when a raw Space key arrives" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(false)), mut cmds)
+    on(mut s, .Note(.Compose(false, "tiê", "tiê".len())), mut cmds)
+    assert s.notes.page.pad.text == "tiê" && s.notes.page.pad.mark is .Some(_)
+    on(mut s, .Note(.Key(false, Chord { key: ui.KeyIn.Space, mods: ui.Mods {} })), mut cmds)
+    assert s.notes.page.pad.text == "tiê "
+    assert s.notes.page.pad.mark is .None && s.notes.page.pad.broke
+}
+
+test "note composition followed by committed text ending in a space is replaced once" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(false)), mut cmds)
+    on(mut s, .Note(.Compose(false, "tiê", "tiê".len())), mut cmds)
+    assert s.notes.page.pad.text == "tiê" && s.notes.page.pad.mark is .Some(_)
+    on(mut s, .Note(.Write(false, "tiếng ")), mut cmds)
+    assert s.notes.page.pad.text == "tiếng "
+    assert s.notes.page.pad.mark is .None && !s.notes.page.pad.broke
+}
+
+fn note_paste_pad(s: State, float: bool) -> Pad { if float { s.notes.float.pad.clone() } else { s.notes.page.pad.clone() } }
+
+fn paste_test_note(mut s: State, float: bool, board: Obj, text: str, mut cmds: ui.Cmds<Msg>) needs { Board, lx1.notes.PasteHost } {
+    assert write_board(board, std.bytes.of_str(text), false) is .Some(_)
+    on(mut s, .Note(.Key(float, Chord { key: char_key(118u32), mods: ui.Mods { cmd: true } })), mut cmds)
+    assert s.notes.board is .Paste(target) && target == float
+    use_note_board(mut s, board)
+    assert s.notes.board == lx1.notes.NoteBoard.None
+}
+
+fn note_paste_undo(float: bool, composed: bool, pasted: str) needs { Board, lx1.notes.PasteHost } {
+    let .Some(board) = test_board("note-undo-$float") else { assert false; return }
+    defer Board.release_board(board)
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(float)), mut cmds)
+    if float { s.shown = false }
+    let word = "điệ"
+    if composed {
+        on(mut s, .Note(.Compose(float, word.clone(), word.len())), mut cmds)
+        assert note_paste_pad(s, float).mark is .Some(_)
+    } else {
+        for letter in ["đ", "i", "ệ"] { on(mut s, .Note(.Write(float, letter.clone())), mut cmds) }
+    }
+    assert note_paste_pad(s, float).text == word
+
+    paste_test_note(mut s, float, board, pasted.clone(), mut cmds)
+    let full = "$word$pasted"
+    let pad = note_paste_pad(s, float)
+    assert pad.text == full && pad.mark is .None && pad.broke == composed
+
+    let undo = Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } }
+    let redo = Chord { key: char_key(122u32), mods: ui.Mods { cmd: true, shift: true } }
+    on(mut s, .Note(.Key(float, undo)), mut cmds)
+    assert note_paste_pad(s, float).text == word
+    on(mut s, .Note(.Key(float, undo)), mut cmds)
+    assert note_paste_pad(s, float).text == ""
+    on(mut s, .Note(.Key(float, redo)), mut cmds)
+    assert note_paste_pad(s, float).text == word
+    on(mut s, .Note(.Key(float, redo)), mut cmds)
+    assert note_paste_pad(s, float).text == full
+
+    paste_test_note(mut s, float, board, "X", mut cmds)
+    let twice = "${full}X"
+    on(mut s, .Note(.Write(float, "!")), mut cmds)
+    assert note_paste_pad(s, float).text == "$twice!"
+    on(mut s, .Note(.Key(float, undo)), mut cmds)
+    assert note_paste_pad(s, float).text == twice
+}
+
+test "note paste undo keeps the word in the panel" {
+    provide { Board, lx1.notes.PasteHost } {
+        for composed in [false, true] {
+            for pasted in ["X", "👩‍👧"] { note_paste_undo(false, composed, pasted.clone()) }
+        }
+    }
+}
+
+test "note paste undo keeps the word in the floating window" {
+    provide { Board, lx1.notes.PasteHost } {
+        for composed in [false, true] {
+            for pasted in ["X", "👩‍👧"] { note_paste_undo(true, composed, pasted.clone()) }
+        }
+    }
+}
+
+fn note_column(float: bool, edit: str, board: Obj) needs { Board, lx1.notes.PasteHost } {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(float)), mut cmds)
+    if float { s.shown = false }
+    on(mut s, .Note(.Write(float, "abcdef\nx\nabcdef")), mut cmds)
+    if float { s.notes.float.pad.go(5, false) } else { s.notes.page.pad.go(5, false) }
+    let down = Chord { key: ui.KeyIn.Down, mods: ui.Mods {} }
+    lay_notes(mut s)
+    on(mut s, .Note(.Key(float, down)), mut cmds)
+    assert note_paste_pad(s, float).caret == 8
+    match edit {
+        "write" => on(mut s, .Note(.Write(float, "z")), mut cmds)
+        "compose" => on(mut s, .Note(.Compose(float, "z", 1)), mut cmds)
+        "paste" => paste_test_note(mut s, float, board, "z", mut cmds)
+        _ => {}
+    }
+    lay_notes(mut s)
+    on(mut s, .Note(.Key(float, down)), mut cmds)
+    assert note_paste_pad(s, float).caret == (if edit == "" { 14 } else { 12 })
+}
+
+fn note_column_both(edit: str) needs { Board, lx1.notes.PasteHost } {
+    let .Some(board) = test_board("note-column-$edit") else { assert false; return }
+    defer Board.release_board(board)
+    for float in [false, true] { note_column(float, edit, board) }
+}
+
+test "note column starts at the caret after typing" {
+    provide { Board, lx1.notes.PasteHost } { note_column_both("write") }
+}
+
+test "note column starts at the caret after composing" {
+    provide { Board, lx1.notes.PasteHost } { note_column_both("compose") }
+}
+
+test "note column starts at the caret after pasting" {
+    provide { Board, lx1.notes.PasteHost } { note_column_both("paste") }
+}
+
+test "note column survives two down arrows across a short line" {
+    provide { Board, lx1.notes.PasteHost } { note_column_both("") }
+}
+
+test "note paste undo does not treat a pasted letter as retyping" {
+    provide { Board, lx1.notes.PasteHost } {
+        let .Some(board) = test_board("note-letter") else { assert false; return }
+        defer Board.release_board(board)
+        let s = notes_state()
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Note(.New(false)), mut cmds)
+        on(mut s, .Note(.Write(false, "a")), mut cmds)
+        on(mut s, .Note(.Key(false, Chord { key: ui.KeyIn.Backspace, mods: ui.Mods {} })), mut cmds)
+        assert s.notes.page.pad.text == ""
+        paste_test_note(mut s, false, board, "á", mut cmds)
+        assert s.notes.page.pad.text == "á"
+        let undo = Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } }
+        on(mut s, .Note(.Key(false, undo)), mut cmds)
+        assert s.notes.page.pad.text == ""
+        on(mut s, .Note(.Key(false, undo)), mut cmds)
+        assert s.notes.page.pad.text == "a"
+    }
+}
+
+test "note input retries focus for repeated opens and new pages" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    for fresh in [false, false, true] {
+        if fresh { on(mut s, .Note(.New(false)), mut cmds) } else { on(mut s, .Open, mut cmds) }
+        assert holds_note(s) && s.notes.boot_page == lx1.notes.AIMS
+        s.notes.boot_page = 0
+        let before = s.notes.page.pad.text.clone()
+        on(mut s, .Note(.Write(false, "đ")), mut cmds)
+        assert s.notes.page.pad.text == "${before}đ"
+        on(mut s, .Note(.Key(false, Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } })), mut cmds)
+        assert s.notes.page.pad.text == before
+        on(mut s, .Escape, mut cmds)
+    }
+}
+
+test "note input preserves composition across floating find" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(true)), mut cmds)
+    s.shown = false
+    on(mut s, .Note(.Compose(true, "tiê", 4)), mut cmds)
+    on(mut s, .Note(.Find), mut cmds)
+    on(mut s, .Note(.Leave), mut cmds)
+    on(mut s, .Note(.Write(true, "!")), mut cmds)
+    assert s.notes.float.pad.text == "tiê!"
+}
+
+test "note input preserves composition across floating blur" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(true)), mut cmds)
+    s.shown = false
+    on(mut s, .Note(.Front(true)), mut cmds)
+    on(mut s, .Note(.Compose(true, "tiê", 4)), mut cmds)
+    on(mut s, .Note(.Front(false)), mut cmds)
+    on(mut s, .Note(.Front(true)), mut cmds)
+    on(mut s, .Note(.Write(true, "!")), mut cmds)
+    assert s.notes.float.pad.text == "tiê!"
+}
+
+test "note input moves through panel find with configured keys" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: bar_id(s) }, draw_panel, sent_on)
+        w.input_with(mut s, .Key { key: char_key(106u32), mods: ui.Mods { ctrl: true } }, draw_panel, sent_on)
+        assert s.sel == 1
+        w.input_with(mut s, .Key { key: char_key(107u32), mods: ui.Mods { ctrl: true } }, draw_panel, sent_on)
+        assert s.sel == 0
+    }
+}
+
+test "Vim C changes from a clicked character to the end of the line" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        s.choices[NOTE_VIM] = 1
+        open_note(mut s, 1, true)
+        let _ = lx1.notes.vim_escape(mut s.notes.float)
+        s.shown = false
+        s.notes.float.pad = pad_from("|abế xyz\nnext")
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        lay_notes(mut s)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        w.input_with(mut s, .Focus { id: lx1.notes.pad_id(true) }, draw_note_window, sent_on)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Note(.Press(true, 2.0, 4.0, 1u32, ui.Mods {})), mut cmds)
+        on(mut s, .Note(.Lift(true)), mut cmds)
+        assert s.notes.float.pad.caret == 2
+        w.input_with(mut s, .Commit { text: "C", composed: false }, draw_note_window, sent_on)
+        assert pad_text(s.notes.float.pad) == "ab|\nnext"
+        assert s.notes.float.vim.mode == lx1.notes.VimMode.Insert && s.notes.float.vim.yank == "ế xyz"
+        w.input_with(mut s, .Commit { text: "đỏ", composed: true }, draw_note_window, sent_on)
+        assert s.notes.float.pad.text == "abđỏ\nnext"
+        w.input_with(mut s, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} }, draw_note_window, sent_on)
+        w.input_with(mut s, .Commit { text: "u", composed: false }, draw_note_window, sent_on)
+        assert pad_text(s.notes.float.pad) == "ab|ế xyz\nnext"
+        w.input_with(mut s, .Key { key: char_key(114u32), mods: ui.Mods { ctrl: true } }, draw_note_window, sent_on)
+        assert s.notes.float.pad.text == "abđỏ\nnext"
+        assert s.notes.float.vim.mode == lx1.notes.VimMode.Normal
+    }
+}
+
+test "Vim mouse selections enter Visual and a click cancels search" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = 1
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Escape, mut cmds)
+    s.notes.page.pad = pad_from("|tea cup")
+    lay_notes(mut s)
+    on(mut s, .Note(.Write(false, "/")), mut cmds)
+    on(mut s, .Note(.Write(false, "c")), mut cmds)
+    on(mut s, .Note(.Press(false, 0.0, 4.0, 1u32, ui.Mods {})), mut cmds)
+    assert s.notes.page.vim.mode == lx1.notes.VimMode.Normal && s.notes.page.vim.query == ""
+    on(mut s, .Note(.Pull(false, 3.0, 4.0)), mut cmds)
+    on(mut s, .Note(.Lift(false)), mut cmds)
+    assert s.notes.page.vim.mode == lx1.notes.VimMode.Visual
+    on(mut s, .Note(.Write(false, "d")), mut cmds)
+    assert s.notes.page.pad.text == " cup"
+    lay_notes(mut s)
+    on(mut s, .Note(.Press(false, 2.0, 4.0, 2u32, ui.Mods {})), mut cmds)
+    assert s.notes.page.vim.mode == lx1.notes.VimMode.Visual
+    on(mut s, .Note(.Press(false, 0.0, 4.0, 1u32, ui.Mods {})), mut cmds)
+    assert s.notes.page.vim.mode == lx1.notes.VimMode.Normal
+}
+
+test "Vim pointer movement cancels a pending delete" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = 1
+    on(mut s, .Open, mut cmds)
+    on(mut s, .Escape, mut cmds)
+    let before = s.notes.page.pad.text.clone()
+    on(mut s, .Note(.Write(false, "d")), mut cmds)
+    on(mut s, .Note(.Press(false, 0.0, 4.0, 1u32, ui.Mods {})), mut cmds)
+    assert s.notes.page.pad.caret == 0
+    on(mut s, .Note(.Write(false, "d")), mut cmds)
+    assert s.notes.page.pad.text == before && s.notes.page.vim.pending == "d"
+}
+
+test "Vim pointer at line end draws the block on the character x deletes" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        s.choices[NOTE_VIM] = 1
+        open_note(mut s, 1, true)
+        let _ = lx1.notes.vim_escape(mut s.notes.float)
+        s.shown = false
+        s.notes.float.pad = pad_from("abế|\nnext")
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        lay_notes(mut s)
+        let id = lx1.notes.pad_id(true).child("over").child("in").child("caret").child("r")
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        let .Some(end) = w.rect_of(id) else { assert false; return }
+        let .Some(pad) = w.rect_of(lx1.notes.pad_id(true)) else { assert false; return }
+        assert end.x == std.f32.round(pad.x + lx1.notes.NOTE_X + 2.0 * end.w) - 1.0
+        lx1.notes.vim_command(mut s.notes.float, "x")
+        assert s.notes.float.pad.text == "ab\nnext"
+    }
+}
+
+test "note vim regression: losing focus cancels a pending delete" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = 1
+    open_note(mut s, 1, true)
+    let _ = lx1.notes.vim_escape(mut s.notes.float)
+    s.notes.float.pad = pad_from("|tea\ncup")
+    on(mut s, .Note(.Front(true)), mut cmds)
+    on(mut s, .Note(.Write(true, "d")), mut cmds)
+    on(mut s, .Note(.Front(false)), mut cmds)
+    on(mut s, .Note(.Front(true)), mut cmds)
+    on(mut s, .Note(.Write(true, "d")), mut cmds)
+    assert s.notes.float.pad.text == "tea\ncup" && s.notes.float.vim.pending == "d"
+}
+
+test "a note opened with Vim on takes letters at once, and Escape leads to the commands" {
+    let cmds = ui.Cmds.new<Msg>()
+    for way in 0..5u64 {
+        let s = notes_state()
+        s.choices[NOTE_VIM] = 1
+        match way {
+            0 => open_note(mut s, 1, true)
+            1 => { s.notes.last = "a.md"; toggle_float(mut s) }
+            2 => on(mut s, .Note(.New(true)), mut cmds)
+            3 => on(mut s, .Open, mut cmds)
+            _ => { s.query = "tea"; start_note(mut s) }
+        }
+        let float = floats(s)
+        let before = note_paste_pad(s, float).text.clone()
+        on(mut s, .Note(.Compose(float, "tr", 2)), mut cmds)
+        on(mut s, .Note(.Write(float, "trà")), mut cmds)
+        assert note_paste_pad(s, float).text == "${before}trà"
+        if float { on(mut s, .Note(.Leave), mut cmds) } else { on(mut s, .Escape, mut cmds) }
+        assert floats(s) == float && note_commands(s, float)
+        on(mut s, .Note(.Write(float, "u")), mut cmds)
+        assert note_paste_pad(s, float).text == before
+        // Moving an open note keeps its mode.
+        on(mut s, .Note(.Swap(float)), mut cmds)
+        let moved = if float { s.notes.landing } else { s.notes.float }
+        assert moved.vim.mode == lx1.notes.VimMode.Normal
+    }
+}
+
+test "after V, ⌘A and d take the whole note" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = 1
+    for float in [true, false] {
+        open_note(mut s, 1, float)
+        s.shown = !float
+        s.notes.front = float
+        if float { on(mut s, .Note(.Leave), mut cmds) } else { on(mut s, .Escape, mut cmds) }
+        on(mut s, .Note(.Write(float, "V")), mut cmds)
+        on(mut s, .Note(.Key(float, Chord { key: ui.KeyIn.Char { ch: 97u32 }, mods: ui.Mods { cmd: true } })), mut cmds)
+        on(mut s, .Note(.Write(float, "d")), mut cmds)
+        assert (if float { s.notes.float } else { s.notes.page }).pad.text == ""
+        on(mut s, .Note(.Write(float, "u")), mut cmds)
+        if float { close_float(mut s) }
+    }
+}
+
+test "a floating note keeps its input source over the launcher search" {
+    let s = notes_state()
+    open_view(mut s, View.Open)
+    s.notes.float = lx1.notes.Sheet { id: 1, pad: new_pad("", 0) }
+    s.notes.front = true
+    assert s.shown && floats(s)
+    assert writes_in(s) == .Some(Win.Note) && !wants_latin(s)
+    s.notes.find = .Some(lx1.notes.NoteSearch {})
+    assert writes_in(s).is_none() && wants_latin(s)
+    s.notes.front = false
+    assert wants_latin(s)
+}
+
+test "an input method stays away from Vim commands and returns for typing and search" {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.choices[NOTE_VIM] = 1
+    for float in [true, false] {
+        let win = if float { Win.Note } else { Win.Panel }
+        open_note(mut s, 1, float)
+        s.shown = !float
+        s.notes.front = float
+        assert !wants_latin(s) && writes_in(s) == .Some(win)
+        if float { on(mut s, .Note(.Leave), mut cmds) } else { on(mut s, .Escape, mut cmds) }
+        assert wants_latin(s) && writes_in(s) is .None
+        on(mut s, .Note(.Write(float, "v")), mut cmds)
+        assert wants_latin(s) && writes_in(s) is .None
+        for key in ["v", "/"] { on(mut s, .Note(.Write(float, key.clone())), mut cmds) }
+        assert !wants_latin(s) && writes_in(s) == .Some(win)
+        if float { on(mut s, .Note(.Leave), mut cmds); close_float(mut s) }
+    }
+    s.choices[NOTE_VIM] = 0
+    assert !wants_latin(s)
+    // The settings hide the launcher, and their search takes plain letters too.
+    s.shown = false
+    s.settings.open = true
+    s.settings.front = true
+    assert wants_latin(s)
+}
+
+/// `keep` prepares a note, ⌘/ is pressed twice, and the text comes back as it was.
+fn turns_vim_twice(float: bool, keep: str) needs { ui.WindowHost } {
+    let s = notes_state()
+    let cmds = ui.Cmds.new<Msg>()
+    open_note(mut s, 1, opens_floating(s) != float)
+    s.shown = !float
+    s.notes.front = float
+    if keep != "off" && keep != "composing" { on(mut s, .Note(.Vim(float)), mut cmds) }
+    for key in std.text.split_whitespace(keep) {
+        if key.starts_with(":") { on(mut s, .Note(.Write(float, key[1..key.len()].clone())), mut cmds) }
+    }
+    if keep.ends_with("composing") { on(mut s, .Note(.Compose(float, "ế", 3)), mut cmds) }
+    if keep == "find" { on(mut s, .Note(.Find), mut cmds) }
+    let text = if float { s.notes.float.pad.text.clone() } else { s.notes.page.pad.text.clone() }
+    let on_first = !note_vim_on(s)
+    lay_notes(mut s)
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, if float { s.notes.frame.w } else { win_w(s) }, if float { s.notes.frame.h } else { win_h(s) })
+    w.prefer(.Instant)
+    let key = ui.Input.Key { key: char_key(47u32), mods: ui.Mods { cmd: true } }
+    if float {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        w.input_with(mut s, .Focus { id: if keep == "find" { lx1.notes.find_note_id() } else { lx1.notes.pad_id(true) } }, draw_note_window, sent_on)
+    } else {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        w.input_with(mut s, .Focus { id: lx1.notes.pad_id(false) }, draw_panel, sent_on)
+    }
+    for want in [on_first, !on_first] {
+        s.prefs_changed = false
+        if float { w.input_with(mut s, key.clone(), draw_note_window, sent_on) } else { w.input_with(mut s, key.clone(), draw_panel, sent_on) }
+        assert note_vim_on(s) == want && s.prefs_changed
+        assert (if float { s.notes.float.pad.text } else { s.notes.page.pad.text }) == text
+        assert (if float { s.notes.float.pad.mark } else { s.notes.page.pad.mark }) is .None
+    }
+    assert s.notes.find.is_some() == (keep == "find")
+}
+
+test "⌘/ turns Vim on and off in every mode of both editors, and keeps a letter being composed" {
+    let s = notes_state()
+    assert s.keys[VIM_NOTE] == .Some(Chord { key: char_key(47u32), mods: ui.Mods { cmd: true } }) && action_id(VIM_NOTE) == "note-vim"
+    provide { ui.WindowHost } {
+        for float in [true, false] {
+            for keep in ["off", "composing", "normal", ":i", ":v", ":V", ":/ :te", ":d", ":i composing", ":/ composing"] { turns_vim_twice(float, keep) }
+        }
+        turns_vim_twice(true, "find")
+    }
+}
+
+test "a note longer than its view shows how far it is scrolled, and a short one does not" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        open_note(mut s, 1, true)
+        s.shown = false
+        s.notes.sized = true
+        let id = lx1.notes.pad_id(true).child("scroll").child("r")
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        lay_notes(mut s)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        assert w.rect_of(id) is .None
+        s.notes.float.pad = new_pad(std.text.repeat("line\n", 80), 0)
+        lay_notes(mut s)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        let .Some(top) = w.rect_of(id) else { assert false; return }
+        lx1.notes.turn_sheet(mut s.notes.float, 90_000.0)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        let .Some(end) = w.rect_of(id) else { assert false; return }
+        assert end.y > top.y && end.x + end.w <= s.notes.frame.w && end.h >= 24.0
+    }
+}
+
+// note_window: What stands around a note: the page in the panel, the window that floats, and the lists of notes.
+
+/// Clearance between the caret and the prompt above a list.
+const NOTE_PROMPT_GAP: f32 = 4.0
+
+fn find_h(s: State) -> f32 { std.f32.floor(40.0 * note_chrome_scale(s)) }
+
+test "floating Find never covers the footer at minimum height" {
+    let s = notes_state()
+    s.notes.frame.h = lx1.notes.NOTE_MIN.1
+    for size in 11..19u64 {
+        s.taste.size = size
+        assert find_h(s) >= line_h(s)
+        assert note_room(s) >= find_h(s) + row_h(s)
+    }
+}
+
+/// The height the window has between its header and its footer.
+fn note_room(s: State) -> f32 { std.num.max<f32>(0.0, s.notes.frame.h - note_head_h(s) - note_foot_h(s) - 14.0) }
+
+fn found_lay(s: State, find: lx1.notes.NoteSearch) -> Lay {
+    let heads: Vec<str> = []
+    for _ in find.found { heads.push("") }
+    let h = std.num.max<f32>(row_h(s), note_room(s) - find_h(s))
+    lay_out(heads, std.num.min<f32>(note_list_h(s), h), 0.0, 0.0, h)
+}
+
+fn note_vim_label(s: State, sheet: lx1.notes.Sheet) -> str {
+    if !note_vim_on(s) { return "Vim off" }
+    match sheet.vim.mode {
+        .Normal => "Vim NORMAL"
+        .Insert => "Vim INSERT"
+        .Visual => if sheet.vim.lines { "Vim V-LINE" } else { "Vim VISUAL" }
+        .Search => cut("/${sheet.vim.query}", 12)
+    }
+}
+
+fn page_head(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let offset = note_offset(s)
+    let inset = if offset == 0.0 && lk.mark == 0.0 { lx1.notes.NOTE_X } else { 0.0 }
+    let room = inner_w(s) - (if offset > 0.0 { offset } else if inset > 0.0 { inset } else { lk.mark + 10.0 })
+    let key = key_of(s, NEW_NOTE)
+    let keys = if room > 12.0 * lk.em + caps_w(key, lk) + 64.0 { key } else { "" }
+    let cols = std.num.max<f32>(1.0, (room - icon_side(Icon.Notes, lk.k) - 30.0 - (if s.notes.page.template { 0.0 } else { v.measure_text("New", ui.Font.sized(text_pt(s), HEADING_FACE)) + (if keys.len() > 0 { 8.0 + caps_w(keys, lk) } else { 0.0 }) })) / lk.em).to_u64()
+    v.row("hdr", ui.Box { w: .Fill, h: .Fixed(head_row(s)), align: .Center, gap: 10.0, pad: ui.Insets { left: inset } }) { mut v =>
+        if offset > 0.0 {
+            v.row("find", ui.Box { w: .Fixed(offset - 10.0), h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                v.on_click(Msg.Note(.RailFind))
+                mark(lk, mut v)
+                let font = ui.Font.sized(text_pt(s) + 2.0, FONT)
+                let hint = if v.measure_text("Find a note", font) + lk.mark + 10.0 <= rail_w(s) { "Find a note" } else { "Find" }
+                v.text("hint", hint, v.style(ui.Style { font, color: .Some(c(lk.p.muted)) }))
+            }
+        } else if lk.mark > 0.0 { mark(lk, mut v) }
+        draw_icon(s, Icon.Notes, false, false, lk, mut v)
+        v.text("word", cut_to(lx1.notes.sheet_title(s.notes.page), cols, lk, mut v), lk.page)
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if !s.notes.page.template { picker("New", false, keys, Msg.Note(.New(false)), lk, mut v) }
+    }
+}
+
+fn rail_w(s: State) -> f32 { std.f32.round(inner_w(s) * 0.29) }
+
+/// The paper, its wrapped lines and the input method all start after the same gap.
+fn note_offset(s: State) -> f32 {
+    if is_split(s) && s.notes.shelf.list.len() > 0 && !s.notes.page.template { rail_w(s) + SPLIT } else { 0.0 }
+}
+
+fn rail_lay(s: State) -> Lay {
+    let heads: Vec<str> = []
+    for _ in s.notes.shelf.list { heads.push("") }
+    lay_out(heads, note_list_h(s), 0.0, 0.0, room(s))
+}
+
+fn note_rail(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let w = rail_w(s)
+    let h = room(s)
+    let shown = window("rail", rail_lay(s), s.notes.rail, mut v)
+    let active = s.notes.shelf.at(s.notes.page.id)
+    v.stack("rail", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.list("over", strip(h), slid(shown)) { mut v =>
+            v.stack("in", strip(h + shown.shift)) { mut v =>
+                let tall = lk
+                tall.row = note_list_h(s)
+                if active is .Some(i) { selection("sel", shown, i, ui.Size { w, h: h + shown.shift }, false, tall, mut v) }
+                v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for seat in shown.seats {
+                        let note = s.notes.shelf.list[seat.i]
+                        draw_note_item(s, note, [], "", w, Msg.Note(.Rail(note.id)), s.icons, tall.on_row(note.id == s.notes.page.id), cut_row(shown, seat, h, tall, mut v), mut v)
+                    }
+                }
+            }
+        }
+        soft_edges(shown, h, lk, mut v)
+        if scroll_thumb(h, shown.all, shown.base + shown.shift, w + GRIP_W - 6.0) is .Some(bar) { draw_thumb(bar, lk, mut v) }
+    }
+    v.on_input { move ev => match ev.kind { .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Note(.RailTurn(dy))) }, _ => .Pass } }
+}
+
+fn draw_page_note(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let offset = note_offset(s)
+    let w = inner_w(s) - offset
+    v.row("spread", strip(room(s))) { mut v =>
+        if offset > 0.0 { note_rail(s, lk, mut v); split_gap(mut v) }
+        v.stack("sheet", strip(room(s))) { mut v =>
+            lx1.notes.draw_sheet(s.notes.page, media_pictures(s, false), false, w, room(s), note_vim_on(s), lk, mut v)
+            draw_offers(s, false, w, lk, mut v)
+        }
+    }
+}
+
+/// Use the open sheet's layout until its edits have reached the shelf. `set`: the pictures of the window it stands in.
+fn draw_note_item(s: State, note: lx1.notes.Note, hits: Vec<u64>, query: str, w: f32, msg: Msg, set: Icons, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let left = if msg is .Note(.Pick(_)) { ROW_LEFT + NOTE_PROMPT_GAP } else { ROW_LEFT }
+    let cols = std.num.max<f32>(1.0, (w - left - 14.0 - mark_w(s)) / lk.em).to_u64()
+    let page = note.id == s.notes.page.id
+    let float = note.id == s.notes.float.id
+    let tasks = if page { s.notes.page.view.sp.tasks } else if float { s.notes.float.view.sp.tasks } else { note.tasks }
+    let title = cut_to(if page { lx1.notes.sheet_title(s.notes.page) } else if float { lx1.notes.sheet_title(s.notes.float) } else { note.title }, cols, lk, mut v)
+    let line = lk
+    line.row = lk.row / 2.0
+    v.row("n${note.id}", ui.Box { style: row_st, w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left } }) { mut v =>
+        v.on_click(msg.clone())
+        v.row("mark", mark_box(s)) { mut v => draw_icon_of(set, Icon.Notes, true, false, lk, mut v) }
+        v.col("words", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            if title == note.title { name_stamps(title, hits, line, mut v) } else { lx1.notes.centred(title, line.row, lk.text, mut v) }
+            if tasks.any {
+                lx1.notes.lit_line("tasks", cut_to(tasks.label(), cols, lk, mut v), [], line, mut v)
+            } else if msg is .Note(.Rail(_)) {
+                lx1.notes.lit_line("file", cut_to(note.file, cols, lk, mut v), [], line, mut v)
+            } else {
+                let (words, lit) = lx1.notes.note_line(note, std.text.split_whitespace(plain(query)), cols)
+                lx1.notes.lit_line("line", words, lit, line, mut v)
+            }
+        }
+    }
+}
+
+fn note_row(s: State, i: u64, id: u64, lk: Look, row_st: ui.StyleId, mut v: ui.View<Msg>) {
+    let .Some(at) = s.notes.shelf.at(id) else { return }
+    let tall = lk
+    tall.row = note_list_h(s)
+    draw_note_item(s, s.notes.shelf.list[at], s.rows[i].hits, s.query, inner_w(s), Msg.OpenNth(i), s.icons, tall, row_st, mut v)
+}
+
+fn note_window_keys(s: State, mut v: ui.View<Msg>) {
+    let keys: Vec<(u64, lx1.notes.NoteMsg)> = [(FLOAT_NOTE, lx1.notes.NoteMsg.Swap(true)), (NEW_NOTE, lx1.notes.NoteMsg.New(true)), (FIND_NOTE, lx1.notes.NoteMsg.Find), (VIM_NOTE, lx1.notes.NoteMsg.Vim(true)), (ACTIONS, lx1.notes.NoteMsg.Menu)]
+    for (key, msg) in keys { if s.keys[key] is .Some(k) { v.key(k.key, k.mods, .Note(msg.clone())) } }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Note(.Leave))
+    for a in note_actions(s, true) {
+        let .Some(key) = action_key(a) else { continue }
+        if key != FLOAT_NOTE && key != NEW_NOTE && s.keys[key] is .Some(k) { v.key(k.key, k.mods, if s.menu.float { Msg.Act(a) } else { Msg.Note(.Act(a)) }) }
+    }
+    if s.menu.float {
+        bind_list_keys(list_keys(s), .Down, .Up, mut v)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, .Open)
+        return
+    }
+    if offers_templates(s, true) { bind_list_keys(list_keys(s), .Note(.Offers(true, true)), .Note(.Offers(true, false)), mut v) }
+    if s.notes.find is .None { return }
+    bind_list_keys(list_keys(s), .Note(.Down), .Note(.Up), mut v)
+    v.key(ui.KeyIn.Enter, ui.Mods {}, .Note(.Enter))
+}
+
+fn draw_note_window(s: State, mut v: ui.View<Msg>) {
+    if !floats(s) { return }
+    note_window_keys(s, mut v)
+    let lk = glass_look(s, s.notes.glass, pane_of(s.liquid).note, mut v)
+    // Pictures belong to one window.
+    lk.sign = ui.ImageId.none()
+    lk.mark = note_mark(s)
+    for i in 0..lk.signs.len() { lk.signs[i] = if i < s.notes.signs.len() { s.notes.signs[i] } else { ui.ImageId.none() } }
+    let hole = v.style(ui.Style { bg: .Some(ui.Color.clear()), vibrancy: true })
+    let f = s.notes.frame
+    let w = f.w - 2.0 * lx1.notes.NOTE_PAD
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.rect("hole", ui.Box { style: hole, w: .Fill, h: .Fill })
+        draw_pane(f.h, lk, mut v)
+        draw_calm(note_head_h(s), note_foot_h(s), f.h, lk, mut v)
+        v.col("main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(lx1.notes.NOTE_PAD, 0.0) }) { mut v =>
+            note_window_head(s, w, lk, mut v)
+            v.spacer("s1", .Fill, .Fixed(8.0))
+            if s.notes.find is .Some(find) { draw_found(s, find, w, lk, mut v) } else { v.stack("sheet", strip(note_room(s))) { mut v => lx1.notes.draw_sheet(s.notes.float, media_pictures(s, true), true, w, note_room(s), note_vim_on(s), lk, mut v); draw_offers(s, true, w, lk, mut v) } }
+            v.spacer("s2", .Fill, .Fixed(6.0))
+            note_window_foot(s, w, lk, mut v)
+        }
+        draw_note_mask(s, mut v)
+        if s.menu.float { draw_menu(s, lk, mut v) }
+        lx1.notes.note_edge("left", lx1.notes.NoteHold.Left, lk, mut v)
+        lx1.notes.note_edge("right", lx1.notes.NoteHold.Right, lk, mut v)
+        lx1.notes.note_edge("top", lx1.notes.NoteHold.Top, lk, mut v)
+        lx1.notes.note_edge("bottom", lx1.notes.NoteHold.Bottom, lk, mut v)
+        lx1.notes.note_edge("top-left", lx1.notes.NoteHold.TopLeft, lk, mut v)
+        lx1.notes.note_edge("top-right", lx1.notes.NoteHold.TopRight, lk, mut v)
+        lx1.notes.note_edge("bottom-left", lx1.notes.NoteHold.BottomLeft, lk, mut v)
+        lx1.notes.draw_grip(lk, mut v)
+    }
+}
+
+fn note_window_head(s: State, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let gap = if w > 26.0 * lk.em { 10.0 } else { 6.0 }
+    let room = w - (if lk.mark > 0.0 { lk.mark + gap } else { 0.0 }) - 3.0 * gap - std.num.max<f32>(CLICK, cap_side(lk)) - std.num.max<f32>(CLICK, caps_w("esc", lk))
+    let key = key_of(s, FIND_NOTE)
+    let keys = if caps_w(key, lk) + 4.0 * lk.em <= room { key } else { "" }
+    // The title is worth more than a button that has a shortcut.
+    let finds = keys.len() > 0 || room >= 9.0 * lk.em + 6.0
+    if !finds { room += gap }
+    let words = if finds && (keys.len() == 0 || room - caps_w(keys, lk) >= 12.0 * lk.em + 6.0) { "find" } else { "" }
+    let label = if words.len() == 0 { 0.0 } else { 4.0 * lk.em + 6.0 }
+    let waits = s.notes.exports
+    let cols = std.num.max<f32>(1.0, (room - caps_w(keys, lk) - label - (if waits { WAIT_SIDE + gap } else { 0.0 })) / lk.em).to_u64()
+    v.row("hdr", ui.Box { w: .Fill, h: .Fixed(note_head_h(s)), align: .Center, gap }) { mut v =>
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .Some(Msg.Note(.Grab(0u8)))
+                .Move => .Some(Msg.Note(.Grab(1u8)))
+                .End | .Cancel => .Some(Msg.Note(.Grab(2u8)))
+            }
+        }
+        if lk.mark > 0.0 { mark(lk, mut v) }
+        v.text_box("title", cut_to(lx1.notes.sheet_title(s.notes.float), cols, lk, mut v), .Fill, .Hug, lk.page)
+        if waits { wait_place(s, Win.Note, .Bar, lk, mut v, true) }
+        lx1.notes.note_hint("new", "", "+", Msg.Note(.New(true)), lk, mut v, note_head_h(s))
+        if finds { lx1.notes.note_hint("find", words, keys, Msg.Note(.Find), lk, mut v, note_head_h(s)) }
+        lx1.notes.note_hint("esc", "", "esc", Msg.Note(.Leave), lk, mut v, note_head_h(s))
+    }
+}
+
+test "floating New starts an empty note and queues the previous edit" {
+    provide { ui.WindowHost } {
+        click_new_note(330.0, 260.0, 13)
+        click_new_note(220.0, 170.0, 18)
+    }
+}
+
+fn click_new_note(width: f32, height: f32, size: u64) needs { ui.WindowHost } {
+    let s = notes_state()
+    s.notes.frame.w = width
+    s.notes.frame.h = height
+    s.taste.size = size
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Note(.New(true)), mut cmds)
+    s.shown = false
+    on(mut s, .Note(.Write(true, "Tea time")), mut cmds)
+    let previous = s.notes.float.id
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+    w.prefer(.Instant)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+    let .Some(at) = w.rect_of(ui.key("root").child("main").child("hdr").child("new")) else { assert false; return }
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: ((at.x + at.w / 2.0) * 16.0).to_i32(), b: ((at.y + at.h / 2.0) * 16.0).to_i32(), t_ns: 9 }, mut w, mut s, draw_note_window, sent_on)
+    }
+    assert floats(s) && s.notes.float.id != previous && s.notes.float.pad.text == ""
+    assert s.notes.shelf.closed.len() == 1 && s.notes.shelf.closed[0].pad.text == "Tea time"
+    on(mut s, .Note(.Write(true, "Next")), mut cmds)
+    assert s.notes.float.pad.text == "Next"
+}
+
+fn note_window_foot(s: State, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let foot = lk
+    foot.k = note_foot_zoom(s)
+    if s.notes.foot_signs.len() == foot.signs.len() {
+        for i in 0..foot.signs.len() { foot.signs[i] = s.notes.foot_signs[i] }
+    }
+    let font = ui.Font.sized(small_pt(13.0 * foot.k), FONT)
+    let words = ui.Font.sized(13.0 * foot.k, FONT)
+    foot.pop = v.style(ui.Style { color: .Some(c(lk.p.pop)), font: words })
+    foot.key_label = v.style(ui.Style { color: .Some(c(lk.p.key_ink)), font: words })
+    foot.em = v.measure_text("0", words)
+    let em = v.measure_text("0", font)
+    let copied = s.note == "code copied" || s.note == "could not copy code"
+    let alarm = copied || s.notes.shelf.say.len() > 0
+    let vim = note_vim_label(s, s.notes.float)
+    let status = if copied { s.note.clone() }
+        else if s.notes.find is .Some(find) && !alarm { if find.found.len() == 1 { "1 note" } else { "${find.found.len()} notes" } } else { sheet_note(s, s.notes.float) }
+    if media_target(s, true) {
+        let space = w - lx1.notes.GRIP_ROOM - 4.0 - v.measure_text("Stop", words) - caps_w("esc", foot) - 14.0
+        let told = lx1.notes.drawn_status(status, std.num.max<f32>(0.0, space / em).to_u64(), lk, mut v)
+        v.row("foot", ui.Box { w: .Fill, h: .Fixed(note_foot_h(s)), align: .Center }) { mut v =>
+            if told.len() > 0 { v.text("note", cased(told), v.style(ui.Style { font, color: .Some(c(lk.p.muted)) })) }
+            v.spacer("fill", .Fill, .Fixed(1.0))
+            lx1.notes.note_hint("stop", "stop", "esc", Msg.Note(.Leave), foot, mut v, note_foot_h(s))
+            v.spacer("end", .Fixed(lx1.notes.GRIP_ROOM), .Fixed(1.0))
+        }
+        return
+    }
+    let must = lx1.notes.status_cols(status)
+    let sign = if alarm { ALARM_W } else { 0.0 }
+    let need = if must == 0 { 0.0 } else { must.to_f32() * em + 6.0 + sign }
+    let pick = offered(s, true)
+    let offers = offers_templates(s, true)
+    let offer = if pick is .Some(_) { "Use" } else { "Templates" }
+    let left = w - lx1.notes.GRIP_ROOM - 8.0
+    let code = note_code_target(s, true)
+    let code_keys = key_of(s, COPY_CODE)
+    let copy_w = v.measure_text("Copy", words) + caps_w(code_keys, foot) + 12.0
+    // A hint never stands without its key, so words give way: first Actions, then the word before the mode of Vim. After
+    // them goes Copy, which the menu has too. Vim is not in the menu, and goes only when what
+    // the note has to say, or the list under an empty note, needs the room.
+    let vim_keys = key_of(s, VIM_NOTE)
+    let act_keys = if offers { "↵" } else { key_of(s, ACTIONS) }
+    let act = if offers { offer.clone() } else { "Actions" }
+    let bare = if offers || act_keys == "" { act.clone() } else { "" }
+    let mode = if note_vim_on(s) && vim.starts_with("Vim ") { vim["Vim ".len()..vim.len()].clone() } else { vim.clone() }
+    let vim_caps = if vim_keys == "" { 0.0 } else { caps_w(vim_keys, foot) + 6.0 }
+    let act_caps = if act_keys == "" { 0.0 } else { caps_w(act_keys, foot) + 6.0 }
+    let shapes: Vec<(str, str)> = [(vim.clone(), act.clone()), (vim.clone(), bare.clone()), (mode, bare)]
+    let can_copy = code.is_some() && code_keys != ""
+    let fits = false
+    let used: f32 = 0.0
+    for copies in [can_copy, false] {
+        for (a, b) in shapes {
+            if fits { break }
+            used = v.measure_text(a, words) + vim_caps + v.measure_text(b, words) + act_caps + if copies { copy_w } else { 0.0 }
+            vim = a.clone()
+            act = b.clone()
+            can_copy = copies
+            fits = left - used >= need
+        }
+    }
+    left -= if fits { used } else { used - v.measure_text(vim, words) - vim_caps - 8.0 }
+    // The menu has this one too, so it is here only when nothing else needs the room, also while the note is being saved.
+    let page_w = v.measure_text("Page", words) + caps_w(key_of(s, FLOAT_NOTE), foot) + 18.0
+    let page = left - page_w >= std.num.max<f32>(need, 10.0 * em)
+    if page { left -= page_w }
+    let cols = std.num.max<f32>(0.0, (left - 6.0 - sign) / em).to_u64()
+    v.row("foot", ui.Box { w: .Fill, h: .Fixed(note_foot_h(s)), align: .Center }) { mut v =>
+        if fits {
+            lx1.notes.note_hint("vim", vim, vim_keys, Msg.Note(.Vim(true)), foot, mut v, note_foot_h(s))
+            v.spacer("gap", .Fixed(8.0), .Fixed(1.0))
+        }
+        if alarm { message_drop(is_fault(if copied { s.note } else { s.notes.shelf.say }, s.judged), lk, mut v) }
+        let told = lx1.notes.drawn_status(status, cols, lk, mut v)
+        if told.len() > 0 { v.text("note", cased(told), v.style(ui.Style { font, color: .Some(if alarm { lk.lit() } else { c(lk.p.muted) }) })) }
+        v.spacer("fill", .Fill, .Fixed(1.0))
+        if can_copy && code is .Some(pick) {
+            lx1.notes.note_hint("code", "copy", code_keys, .CodePick(pick), foot, mut v, note_foot_h(s))
+            v.spacer("code-gap", .Fixed(6.0), .Fixed(1.0))
+        }
+        if offers { lx1.notes.note_hint("offer", offer, if pick is .Some(_) { "↵" } else { "↓" }, if pick is .Some(i) { Msg.Note(.Offer(true, i)) } else { Msg.Note(.Offers(true, true)) }, foot, mut v, note_foot_h(s)) } else { lx1.notes.note_hint("act", act, act_keys, Msg.Note(.Menu), foot, mut v, note_foot_h(s)) }
+        if page { v.spacer("by", .Fixed(12.0), .Fixed(1.0)); lx1.notes.note_hint("page", "page", key_of(s, FLOAT_NOTE), Msg.Note(.Swap(true)), foot, mut v, note_foot_h(s)) }
+        v.spacer("end", .Fixed(lx1.notes.GRIP_ROOM), .Fixed(1.0))
+    }
+}
+
+test "the bar under a floating note has its shortcuts, and room for what is not saved" {
+    provide { ui.WindowHost } {
+        let bar = ui.key("root").child("main").child("foot")
+        for (width, height) in [NOTE_SIZE, (460.0, 300.0), (270.0, 200.0), lx1.notes.NOTE_MIN] {
+            for size in 11..19u64 {
+                for vim in [0u64, 1u64] {
+                    for say in ["", "writing", "new", "could not write to the folder"] {
+                        let s = notes_state()
+                        s.taste.size = size
+                        s.choices[NOTE_VIM] = vim
+                        open_note(mut s, 1, true)
+                        if say == "new" { s.notes.float.file = "" } else if say == "writing" { s.notes.float.due = 1 } else { s.notes.shelf.say = say.clone() }
+                        s.notes.frame.w = width
+                        s.notes.frame.h = height
+                        s.notes.sized = true
+                        s.shown = false
+                        lay_notes(mut s)
+                        let sh = ui.Window.headless(.Dark)
+                        let w = ui.Scene.open<Msg>(4096, width, height)
+                        w.prefer(.Instant)
+                        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+                        let .Some(act) = w.rect_of(bar.child("act")) else { assert false; return }
+                        let page = w.rect_of(bar.child("page"))
+                        let last = page ?? act
+                        assert last.x + last.w <= width - lx1.notes.NOTE_PAD - lx1.notes.GRIP_ROOM + 1.0
+                        if width > 400.0 && size < 14 && vim == 0 && say == "" { assert page is .Some(_) }
+                        if say == "" || say == "writing" {
+                            assert w.rect_of(bar.child("vim").child("k")) is .Some(_)
+                            if width >= NOTE_SIZE.0 { assert w.rect_of(bar.child("act").child("w")) is .Some(_) }
+                        }
+                        // Words give way before keys, and what has no room for its key is not there.
+                        assert w.rect_of(bar.child("act").child("k")) is .Some(_) && w.rect_of(bar.child("vim")).is_some() == w.rect_of(bar.child("vim").child("k")).is_some()
+                        let note = w.rect_of(bar.child("note"))
+                        if say == "" { assert note is .None; continue }
+                        if say == "writing" && (width < NOTE_SIZE.0 || width == NOTE_SIZE.0 && vim == 1) { continue }
+                        let .Some(told) = note else { assert false; return }
+                        assert told.x + told.w <= act.x
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "the bar under a note page keeps the Vim switch, with or without its shortcut" {
+    provide { ui.WindowHost } {
+        let bar = ui.key("root").child("main").child("in").child("foot")
+        for window in 0..4u64 {
+            for size in 11..19u64 {
+                for (bare, say, vim_on) in [(false, "", 1u64), (true, "", 1), (false, "could not write to the folder", 1), (false, "", 0)] {
+                    let s = notes_state()
+                    s.taste.size = size
+                    s.taste.window = window
+                    if window == 3 { s.taste.window = CUSTOM_WINDOW; s.taste.custom = PanelSize { w: 480, h: 440 } }
+                    s.worn = worn_look(s.taste)
+                    s.choices[NOTE_VIM] = vim_on
+                    if bare { s.keys[VIM_NOTE] = .None }
+                    open_note(mut s, 1, false)
+                    s.notes.shelf.say = say.clone()
+                    lay_notes(mut s)
+                    let sh = ui.Window.headless(.Dark)
+                    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+                    w.prefer(.Instant)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                    let .Some(vim) = w.rect_of(bar.child("vim")) else { assert false; return }
+                    // In the least window with the largest text, what went wrong is all there is room for.
+                    let .Some(hints) = w.rect_of(bar.child("hints")) else { assert window == 3 && size > 14 && say != ""; continue }
+                    assert vim.x + vim.w <= hints.x && hints.x + hints.w <= win_w(s) - PAD + 0.5
+                    assert w.rect_of(bar.child("vim").child("k")).is_some() != bare
+                    // No word is squeezed.
+                    let (_, shown) = (0u8, std.text.split(note_hints(s), " · "))
+                    let n: u64 = 0
+                    while w.rect_of(bar.child("hints").child("h$n")) is .Some(_) { n += 1 }
+                    assert n > 0
+                    let (_, back) = hint_parts(shown[shown.len() - 1])
+                    let .Some(one) = w.rect_of(bar.child("hints").child("h${n - 1}").child("w")) else { assert false; return }
+                    for i in 0..n {
+                        let (_, words) = hint_parts(shown[shown.len() - n + i])
+                        let .Some(r) = w.rect_of(bar.child("hints").child("h$i").child("w")) else { assert false; return }
+                        assert r.w >= one.w / back.len().to_f32() * words.len().to_f32() - 1.0
+                    }
+                    if window == 3 && size == 14 && vim_on == 0 { assert n == 2 }
+                }
+            }
+        }
+    }
+}
+
+test "a saved note says nothing under it, and one that is not on disk always says so" {
+    let s = notes_state()
+    open_note(mut s, 1, false)
+    assert sheet_note(s, s.notes.page) == ""
+    s.notes.page.due = 1
+    assert sheet_note(s, s.notes.page) == "writing"
+    assert lx1.notes.short_status("writing", 7) == "writing" && lx1.notes.short_status("writing", 6) == ""
+    s.notes.page.due = 0
+    s.notes.page.file = ""
+    assert lx1.notes.short_status(sheet_note(s, s.notes.page), 13) == "not saved yet" && lx1.notes.short_status(sheet_note(s, s.notes.page), 7) == "unsaved"
+    s.notes.shelf.say = "could not write to the folder"
+    assert lx1.notes.short_status(sheet_note(s, s.notes.page), 40) == "could not write to the folder" && lx1.notes.short_status(sheet_note(s, s.notes.page), 7) == "unsaved"
+}
+
+fn draw_found(s: State, find: lx1.notes.NoteSearch, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    let l = found_lay(s, find)
+    let h = l.h
+    let shown = window("found", l, find.slide, mut v)
+    let font = ui.Font.sized(text_pt(s) + 2.0, FONT)
+    let field_h = std.num.min<f32>(find_h(s), text_pt(s) + 15.0)
+    let st = launcher_field(s, lk, mut v)
+    let tall = lk
+    tall.row = l.row
+    v.col("look", strip(note_room(s))) { mut v =>
+        v.row("find", ui.Box { w: .Fill, h: .Fixed(find_h(s)), align: .Center, pad: ui.Insets { left: ROW_LEFT } }) { mut v =>
+            v.stack("qwrap", ui.Box { w: .Fill, h: .Fixed(field_h) }) { mut v =>
+                if find.query.len() == 0 { v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: NOTE_PROMPT_GAP } }) { mut v => v.decorative(); v.text("t", "Find a note", v.style(ui.Style { font, color: .Some(c(lk.p.muted)) })) } }
+                v.field("q", "", find.query, ui.FieldSpec { w: .Fill, h: .Fixed(field_h), style: st }, |move t| Msg.Note(.Query(move t)))
+            }
+        }
+        v.stack("found", strip(h)) { mut v =>
+            if find.found.len() == 0 { v.row("none", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT + NOTE_PROMPT_GAP } }) { mut v => v.text("t", cut_to("None has it. ↵ starts one", ((w - ROW_LEFT - NOTE_PROMPT_GAP - 8.0) / lk.em).to_u64(), lk, mut v, false), lk.muted) } }
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    selection("nsel", shown, find.sel, ui.Size { w, h: h + shown.shift }, false, tall, mut v)
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        for seat in shown.seats {
+                            let found = find.found[seat.i]
+                            if s.notes.shelf.at(found.id) is .Some(at) {
+                                draw_note_item(s, s.notes.shelf.list[at], found.hits, find.query, w, Msg.Note(.Pick(seat.i)), s.notes.art, tall.on_row(seat.i == find.sel), cut_row(shown, seat, h, tall, mut v), mut v)
+                            }
+                        }
+                    }
+                }
+            }
+            soft_edges(shown, h, lk, mut v)
+            if scroll_thumb(h, shown.all, shown.base + shown.shift, w + GRIP_W - 6.0) is .Some(bar) { draw_thumb(bar, lk, mut v) }
+        }
+        v.on_input { move ev => match ev.kind { .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Note(.Turn(true, dy))) }, _ => .Pass } }
+    }
+}
+
+fn turn_found(mut s: State, by: f32) {
+    let .Some(old) = s.notes.find else { return }
+    let find = old.clone()
+    let l = found_lay(s, find)
+    turn(mut find.slide, l, by, false)
+    find.sel = row_in_sight(find.slide, l, find.sel)
+    s.notes.find = .Some(find)
+}
+
+test "note input moves through floating find with configured keys and returns to typing" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        let cmds = ui.Cmds.new<Msg>()
+        open_note(mut s, 1, true)
+        s.shown = false
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        for ch in [106u32, 110u32] {
+            s.keys[DOWN] = .Some(Chord { key: char_key(ch), mods: ui.Mods { ctrl: true } })
+            on(mut s, .Note(.Find), mut cmds)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            w.input_with(mut s, .Focus { id: lx1.notes.find_note_id() }, draw_note_window, sent_on)
+            if ch != 106u32 {
+                w.input_with(mut s, .Key { key: char_key(106u32), mods: ui.Mods { ctrl: true } }, draw_note_window, sent_on)
+                assert s.notes.find is .Some(start) && start.sel == 0
+            }
+            w.input_with(mut s, .Key { key: char_key(ch), mods: ui.Mods { ctrl: true } }, draw_note_window, sent_on)
+            assert s.notes.find is .Some(f) && f.sel == 1
+            w.input_with(mut s, .Key { key: char_key(107u32), mods: ui.Mods { ctrl: true } }, draw_note_window, sent_on)
+            assert s.notes.find is .Some(g) && g.sel == 0
+            w.input_with(mut s, .Key { key: ui.KeyIn.Down, mods: ui.Mods {} }, draw_note_window, sent_on)
+            assert s.notes.find is .Some(next) && next.sel == 1
+            w.input_with(mut s, .Key { key: ui.KeyIn.Up, mods: ui.Mods {} }, draw_note_window, sent_on)
+            assert s.notes.find is .Some(first) && first.sel == 0
+            s.notes.boot = 0
+            w.input_with(mut s, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} }, draw_note_window, sent_on)
+            assert s.notes.find is .None && s.notes.boot == lx1.notes.AIMS
+            lay_notes(mut s)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            w.input_with(mut s, .Focus { id: lx1.notes.pad_id(true) }, draw_note_window, sent_on)
+            let before = s.notes.float.pad.text.clone()
+            w.input_with(mut s, .Commit { text: "!", composed: false }, draw_note_window, sent_on)
+            assert s.notes.float.pad.text == "$before!"
+        }
+    }
+}
+
+// note_input: Where an input method such as Telex writes. macOS lets it see the keys only while a window says that it takes text, and the package says so for its own fields alone.
+
+/// The window that has the note or the snippet the keys go to.
+fn writes_in(s: State) -> Option<Win> {
+    if floats(s) && s.notes.front && s.notes.find is .None && !s.menu.float { return if note_letters(s, true) { .None } else { .Some(Win.Note) } }
+    if s.shown && !(s.menu.open && holds_note(s)) && (holds_note(s) && !note_letters(s, false) || writes_snippet(s)) { return .Some(Win.Panel) }
+    .None
+}
+
+/// The caret in its window, for the list of characters that some input methods open beside it.
+fn caret_box(s: State, win: Win) -> ui.Rect {
+    if win == Win.Panel && writes_snippet(s) { return snippet_caret(s) }
+    let float = win == Win.Note
+    let sheet = if float { s.notes.float } else { s.notes.page }
+    let (left, top) = if float { (lx1.notes.NOTE_PAD, note_head_h(s) + 8.0) } else { (PAD + note_offset(s), head_h(s) + 19.0) }
+    let sp = sheet.view.sp
+    if sp.rows.len() == 0 { return ui.Rect { x: left, y: top, w: 1.5, h: text_pt(s) } }
+    let at = if sheet.pad.mark is .Some(m) { m.0 } else { sheet.pad.caret }
+    let r = sp.rows[sp.row_of(at)]
+    ui.Rect { x: left + lx1.notes.row_x(r, sheet.pad.text, at, text_pt(s) * NOTE_EM), y: top + r.y - sheet.view.at, w: 1.5, h: r.h }
+}
+
+/// Says where composed text goes. True when that is another window than before, or none.
+fn run_note_input(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost } {
+    let win = writes_in(s)
+    let was = s.notes.writes
+    s.notes.writes = win
+    if was is .Some(old) && was != win {
+        let _ = r.with_window(old) { mut sh =>
+            let _ = sh.set_ime_cursor(ui.ImeCursor.inactive())
+            // The field that takes over, if there is one, has said so already.
+            let field = sh.core.ime_cursor
+            let _ = sh.set_ime_cursor(field)
+        }
+    }
+    let .Some(at) = win else { return was != win }
+    let broke = if at == Win.Note { s.notes.float.pad.broke } else { s.notes.page.pad.broke || snippet_broke(mut s) }
+    let box = caret_box(s, at)
+    let _ = r.with_window(at) { mut sh =>
+        // The input method still holds words that the text has already taken as they were.
+        if broke { let _ = sh.set_ime_cursor(ui.ImeCursor.inactive()) }
+        let cursor = ui.ImeCursor.at(box, 0u32, 0u32)
+        // Words follow the input source, and macOS changes it only if it gets the keys. See app/LX1Source.h.
+        cursor.active = 2u32
+        let _ = sh.set_ime_cursor(cursor)
+    }
+    if at == Win.Note { s.notes.float.pad.broke = false } else { s.notes.page.pad.broke = false }
+    was != win
+}
+
+test "composed text goes to the note that has the keyboard" {
+    let s = notes_state()
+    s.shown = true
+    assert writes_in(s) is .None
+    s.notes.page = lx1.notes.Sheet { id: 1, pad: new_pad("một", 5) }
+    assert writes_in(s) == .Some(Win.Panel)
+    s.shown = false
+    assert writes_in(s) is .None
+    s.notes.float = lx1.notes.Sheet { id: 2, pad: new_pad("", 0) }
+    s.notes.front = true
+    assert writes_in(s) == .Some(Win.Note)
+    s.notes.find = .Some(lx1.notes.NoteSearch {})
+    assert writes_in(s) is .None
+}
+
+test "the caret box follows the caret, and stays at the start of what is composed" {
+    let s = notes_state()
+    s.notes.page = lx1.notes.Sheet { id: 1, pad: new_pad("ab\ncd", 0) }
+    lay_notes(mut s)
+    let first = caret_box(s, Win.Panel)
+    s.notes.page.pad.go(5, false)
+    let last = caret_box(s, Win.Panel)
+    assert last.x > first.x && last.y > first.y
+    s.notes.page.pad.compose("ê", 2)
+    assert caret_box(s, Win.Panel) == last
+    s.notes.page.pad.step(Unit.Char, false, false)
+    assert s.notes.page.pad.broke
+}
+
+// note_mask: The Mask of the note that floats. It follows the place and the size that the launcher's has.
+
+/// What the header keeps for the title and the buttons beside the Mask, in heights of the text.
+const NOTE_WORDS: f32 = 10.0
+
+/// Where it is, from the top left corner of the window; none while it is hidden.
+fn note_mask(s: State) -> Option<ui.Rect> {
+    if hides_logo(s) { return .None }
+    let head = note_head_h(s)
+    let at = bar_place(head, s.taste.logo_size)
+    let most = s.notes.frame.w - NOTE_WORDS * text_pt(s)
+    if at.w > most {
+        at = bar_place(8.0 + most, s.taste.logo_size)
+        at.y = std.f32.round((head - at.h) / 2.0)
+    }
+    .Some(at)
+}
+
+/// How wide its place in the header is.
+fn note_mark(s: State) -> f32 { if note_mask(s) is .Some(at) { std.f32.ceil(at.x + at.w) - lx1.notes.NOTE_PAD } else { 0.0 } }
+
+/// What the window itself draws now; none while the Mask is hidden.
+fn note_cut(s: State, scale: f32 = 2.0) -> Option<MarkCut> {
+    let .Some(at) = note_mask(s) else { return .None }
+    .Some(cut_of(paint(s).light, s.taste.logo_place, at, scale))
+}
+
+/// Keep the texture at the header’s backing resolution even during a resize.
+fn dress_note_bar(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { Mac, std.sys.Fs, ui.WindowHost } {
+    let wanted = note_cut(s, display_scale(r, Win.Note))
+    if s.notes.cut == wanted || now < s.picture_retry { return }
+    let face = if wanted is .Some(cut) { load_mark(mut r, Win.Note, cut) } else { ui.ImageId.none() }
+    if wanted.is_some() && face.is_none() { s.picture_retry = now + PICTURE_RETRY; return }
+    release_from(mut r, Win.Note, s.notes.face)
+    s.notes.face = face
+    s.notes.cut = wanted
+    r.invalidate(Win.Note)
+}
+
+fn draw_note_mask(s: State, mut v: ui.View<Msg>) {
+    if s.notes.face.is_none() { return }
+    let .Some(at) = note_mask(s) else { return }
+    placed("mask", at.x, at.y, mut v) { mut v => v.image("m", ui.Size { w: at.w, h: at.h }, s.notes.face) }
+}
+
+// note_actions: What ⌘K offers for a note: in the list, on its page and in the window that floats.
+
+/// A note that is open has its own way to the Trash, because ⌘⌫ deletes words there.
+fn note_actions(s: State, float: bool) -> Vec<Action> {
+    let sheet = if float { s.notes.float } else { s.notes.page }
+    let out = [Action.FloatNote, Action.CopyNote]
+    if note_code_target(s, float).is_some() { out.push(Action.CopyCode) }
+    if sheet.file.len() > 0 { out.push(Action.CopyPath) }
+    for a in [Action.ExportNote, Action.PrintNote, Action.KeepTemplate] { out.push(a) }
+    if sheet.file.len() > 0 || sheet.pad.text.len() > 0 { out.push(Action.TrashNote) }
+    out.push(Action.NewNote)
+    if !float { out.push(Action.Templates) }
+    out
+}
+
+/// The id, the title and the text of the note that the menu is about.
+fn note_in_hand(s: State) -> Option<(u64, str, str)> {
+    let open = if s.menu.float { s.notes.float } else { s.notes.page }
+    if open.id != 0 { return .Some((open.id, lx1.notes.note_name(open.pad.text, open.file), open.pad.text.clone())) }
+    let .Some(i) = s.notes.shelf.at(selected_note(s)?) else { return .None }
+    let note = s.notes.shelf.list[i]
+    .Some((note.id, note.title.clone(), note.text.clone()))
+}
+
+fn note_in_hand_path(s: State) -> Option<str> {
+    let file = (if s.menu.float { s.notes.float } else { s.notes.page }).file
+    if file.len() > 0 { .Some(s.notes.shelf.path(file)) } else { .None }
+}
+
+fn do_note(mut s: State, action: Action, float: bool) {
+    let .Some((id, title, text)) = note_in_hand(s) else { return }
+    match action {
+        .CopyNote => s.notes.copies = text
+        .ExportNote | .PrintNote => s.notes.out = .Some(lx1.notes.NoteOut { id, float, page: holds_note(s), pdf: action == Action.PrintNote, title, text })
+        .KeepTemplate => if has_words(text, 0, text.len()) { s.notes.templates.jobs.push(lx1.notes.TemplateJob.Keep(text)) }
+        .TrashNote => s.notes.delete = .Some(id)
+        _ => {}
+    }
+}
+
+/// The menu in the floating window, and the shortcuts of its rows. True when it took the message.
+fn in_float_menu(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !s.menu.float { return false }
+    if !floats(s) { s.menu = Menu {}; return false }
+    match msg {
+        .Down => move_menu(mut s, true)
+        .Up => move_menu(mut s, false)
+        .Open => pick_menu(mut s, s.menu.sel, mut cmds)
+        .MenuPick(i) => pick_menu(mut s, i, mut cmds)
+        .Find(text) => find_action(mut s, text.clone())
+        .Escape => leave_menu(mut s)
+        .Act(action) => press_action(mut s, action, mut cmds)
+        .Fire => if s.menu.fired is .Some(action) { perform(mut s, action, mut cmds) }
+        .Hold(mods) => hold(mut s, mods)
+        _ => return false
+    }
+    if floats(s) { s.notes.boot = lx1.notes.AIMS }
+    true
+}
+
+/// A shortcut in the floating window with its menu closed.
+fn press_float(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
+    s.menu = Menu { float: true }
+    press_action(mut s, action, mut cmds)
+    if !s.menu.open { s.menu = Menu {} } else { s.notes.boot = lx1.notes.AIMS }
+}
+
+/// Asks where the file goes once the panel is off the screen. Returns the turns waited so far.
+fn note_file_box(mut s: State, turns: u64) -> u64 needs { Mac } {
+    if s.shown { s.done = true; return 1 }
+    if turns < 3 { return turns + 1 }
+    let .Some(out) = std.mem.replace<Option<lx1.notes.NoteOut>>(mut s.notes.out, .None) else { return 0 }
+    if ask_file(if out.pdf { "Export the note as a PDF" } else { "Export the note as Markdown" }, lx1.notes.out_name(out.title, out.pdf), if out.pdf { "pdf" } else { "md" }) is .Some(path) {
+        s.notes.exports = true
+        s.notes.sends.push(if out.pdf { lx1.notes.DeskAsk.Paper { text: out.text, title: out.title, notes: s.notes.shelf.dir.clone(), path } } else { lx1.notes.DeskAsk.Markdown { text: out.text, notes: s.notes.shelf.dir.clone(), path } })
+        return 0
+    }
+    if out.float { s.notes.boot = lx1.notes.AIMS; return 0 }
+    if out.page && take_sheet(mut s, out.id) is .Some(sheet) { s.notes.landing = sheet } else { s.notes.left = out.id }
+    s.next = View.Notes
+    s.wanted = true
+    0
+}
+
+/// Finder shows a file that was written. What went wrong is said on the notes.
+fn note_sent(mut s: State, sent: lx1.notes.NoteSent) {
+    s.notes.exports = false
+    let word = if sent.path.len() == 0 { if sent.pdf { "could not make that PDF" } else { "could not write that file" } } else if sent.missing == 1 { "exported, but one picture was not there" } else if sent.missing > 1 { "exported, but ${sent.missing} pictures were not there" } else { return }
+    s.notes.later = word.clone()
+    if floats(s) || s.shown { return }
+    s.next = View.Notes
+    s.wanted = true
+}
+
+fn tell_float(mut s: State, words: str, now: u64) { lx1.notes.tell_float(mut s.notes, words, now) }
+
+/// Copies a note, says what waits to be said, and lets go of old words. True when something changed.
+fn run_note_actions(mut s: State, now: u64) -> bool needs { Board } {
+    let news = false
+    if s.notes.copies.len() > 0 {
+        let text = std.mem.take<str>(mut s.notes.copies)
+        let copied = write_board(Board.general(Board.class()), std.bytes.of_str(text), false) is .Some(_)
+        if s.shown { tell(mut s, copied, "note copied", "could not copy it", Cue.Done) } else { tell_float(mut s, if copied { "copied" } else { "could not copy it" }, now) }
+        news = true
+    }
+    if s.notes.later.len() > 0 && (s.shown && s.view == View.Notes || !s.shown && floats(s)) {
+        let words = std.mem.take<str>(mut s.notes.later)
+        if s.shown { refuse(mut s, words) } else { tell_float(mut s, words, now) }
+        news = true
+    }
+    if s.notes.told.len() > 0 && now > s.notes.told_at + 2 * lx1.notes.SAID_NS { s.notes.told = ""; news = true }
+    news
+}
+
+fn open_page_state() -> State {
+    let s = notes_state()
+    open_note(mut s, 1, false)
+    s.notes.page.file = "a.md"
+    lay_notes(mut s)
+    s
+}
+
+test "a note has the same actions in the list, on its page and in the window, each with a shortcut of its own" {
+    let cmds = ui.Cmds.new<Msg>()
+    let list = notes_state()
+    let page = open_page_state()
+    let float = notes_state()
+    open_note(mut float, 1, true)
+    float.shown = false
+    on(mut float, .Note(.Menu), mut cmds)
+    assert float.menu.open && float.notes.boot == lx1.notes.AIMS
+    for (s, trash) in [(list, Action.DropNote), (page, Action.TrashNote), (float, Action.TrashNote)] {
+        let all = selected_actions(s)
+        for a in [Action.FloatNote, Action.CopyNote, Action.CopyPath, Action.ExportNote, Action.PrintNote, Action.KeepTemplate, Action.NewNote, trash] { assert all.contains(a) }
+        let keys: Vec<str> = []
+        for a in all {
+            if a == Action.OpenIt { continue }
+            let .Some(k) = chord_of(s, a) else { assert false; return }
+            let text = chord_text(k, s.leader)
+            assert !keys.contains(text)
+            keys.push(text)
+        }
+        assert action_text(s, Action.FloatNote, false) == (if s.menu.float { "open as a page" } else { "float it" })
+    }
+}
+
+test "⌘K over an open note takes the keys, and esc gives them back to the note" {
+    provide { ui.WindowHost } {
+        for float in [false, true] {
+            let s = if float { notes_state() } else { open_page_state() }
+            if float { open_note(mut s, 1, true); s.shown = false; lay_notes(mut s) }
+            let text = (if float { s.notes.float } else { s.notes.page }).pad.text.clone()
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, if float { s.notes.frame.w } else { win_w(s) }, if float { s.notes.frame.h } else { win_h(s) })
+            w.prefer(.Instant)
+            note_step(mut s, mut w, mut sh, float, .Focus { id: lx1.notes.pad_id(float) })
+            note_step(mut s, mut w, mut sh, float, .Key { key: char_key(107u32), mods: CMD })
+            assert s.menu.open && s.menu.float == float && writes_in(s) is .None
+            note_step(mut s, mut w, mut sh, float, .Focus { id: find_id() })
+            assert w.focused() == find_id()
+            for (key, mods, at) in [(ui.KeyIn.Down, NO_KEYS, 1u64), (char_key(106u32), ui.Mods { ctrl: true }, 2), (ui.KeyIn.Up, NO_KEYS, 1), (char_key(107u32), ui.Mods { ctrl: true }, 0)] {
+                note_step(mut s, mut w, mut sh, float, .Key { key, mods })
+                assert s.menu.sel == at
+            }
+            note_step(mut s, mut w, mut sh, float, .Commit { text: "pdf" })
+            assert menu_rows(s).len() == 1 && menu_rows(s)[0].0 == Action.PrintNote
+            note_step(mut s, mut w, mut sh, float, .Key { key: ui.KeyIn.Escape, mods: NO_KEYS })
+            note_step(mut s, mut w, mut sh, float, .Key { key: ui.KeyIn.Escape, mods: NO_KEYS })
+            assert !s.menu.open && !s.menu.float && (if float { floats(s) } else { holds_note(s) })
+            note_step(mut s, mut w, mut sh, float, .Focus { id: lx1.notes.pad_id(float) })
+            note_step(mut s, mut w, mut sh, float, .Commit { text: "!" })
+            assert (if float { s.notes.float } else { s.notes.page }).pad.text == "$text!"
+        }
+    }
+}
+
+test "the note menu copies the caret block on the page and in the floating window" {
+    provide { ui.WindowHost } {
+        for float in [false, true] {
+            let s = notes_state()
+            let sheet = lx1.notes.sheet_with(mut s.notes.shelf, "Intro\n```sh\necho tea\n```\n")
+            sheet.file = "tea.md"
+            sheet.pad.caret = 15
+            if float { s.notes.float = sheet; s.shown = false } else { s.view = View.Notes; s.notes.page = sheet; s.shown = true }
+            lay_notes(mut s)
+            let sh = ui.Window.headless(.Dark)
+            defer sh.close()
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, if float { s.notes.frame.w } else { win_w(s) }, if float { s.notes.frame.h } else { win_h(s) })
+            w.prefer(.Instant)
+            note_step(mut s, mut w, mut sh, float, .Focus { id: lx1.notes.pad_id(float) })
+            note_step(mut s, mut w, mut sh, float, .Key { key: char_key(107u32), mods: CMD })
+            assert s.menu.open && s.menu.float == float
+            let actions = selected_actions(s)
+            assert actions.contains(Action.ExportNote) && actions.contains(Action.TrashNote)
+            let .Some(at) = actions.find_index(|a| a == Action.CopyNote) else { assert false; return }
+            assert actions[at + 1] == Action.CopyCode
+            on(mut s, .MenuPick(at + 1), mut ui.Cmds.new<Msg>())
+            if s.menu.fired.is_some() { on(mut s, .Fire, mut ui.Cmds.new<Msg>()) }
+            assert s.job is .CopyCode(words, from_window) && from_window == float && words == "echo tea" && !s.menu.open
+        }
+    }
+}
+
+fn note_step(mut s: State, mut w: ui.Scene<Msg>, mut sh: ui.Window, float: bool, input: ui.Input) needs { ui.WindowHost } {
+    if float { w.input_with(mut s, input, draw_note_window, sent_on) } else { w.input_with(mut s, input, draw_panel, sent_on) }
+    w.invalidate()
+    let _ = if float { w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window) } else { w.step_with(s, mut sh, ui.OutlineText {}, draw_panel) }
+}
+
+test "the shortcuts of an open note act on it, and the Trash waits for a second press" {
+    provide { ui.WindowHost } {
+        for float in [false, true] {
+            let s = if float { notes_state() } else { open_page_state() }
+            if float { open_note(mut s, 1, true); s.shown = false; lay_notes(mut s) }
+            let id = if float { s.notes.float.id } else { s.notes.page.id }
+            let sh = ui.Window.headless(.Dark)
+            let w = ui.Scene.open<Msg>(PANEL_ROOM, if float { s.notes.frame.w } else { win_w(s) }, if float { s.notes.frame.h } else { win_h(s) })
+            w.prefer(.Instant)
+            note_step(mut s, mut w, mut sh, float, .Focus { id: lx1.notes.pad_id(float) })
+            note_step(mut s, mut w, mut sh, float, .Key { key: char_key(99u32), mods: ui.Mods { cmd: true, opt: true } })
+            assert s.notes.copies.starts_with("Milk\n")
+            for (ch, pdf) in [(101u32, false), (112u32, true)] {
+                note_step(mut s, mut w, mut sh, float, .Key { key: char_key(ch), mods: ui.Mods { cmd: true, shift: true } })
+                let .Some(out) = s.notes.out else { assert false; return }
+                assert out.id == id && out.pdf == pdf && out.float == float && out.page != float && out.title == "Milk"
+            }
+            let trash = ui.Input.Key { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true, shift: true } }
+            note_step(mut s, mut w, mut sh, float, trash)
+            assert s.menu.open && s.menu.armed && s.notes.delete is .None
+            note_step(mut s, mut w, mut sh, float, .Focus { id: find_id() })
+            note_step(mut s, mut w, mut sh, float, trash)
+            assert s.notes.delete == .Some(id) && !s.menu.open
+        }
+    }
+}
+
+test "a template has no note actions, and an empty note offers nothing to throw away" {
+    let s = blank_page()
+    assert !selected_actions(s).contains(Action.TrashNote) && !selected_actions(s).contains(Action.CopyPath)
+    edit_template(mut s, lx1.notes.BUILT_TEMPLATE)
+    assert selected_actions(s).len() == 0
+    on(mut s, .Menu, mut ui.Cmds.new<Msg>())
+    assert !s.menu.open
+}
+
+test "a file gets the name of its note, and what went wrong with it is said on the notes" {
+    assert lx1.notes.out_name("Plan 1/2: trip", true) == "Plan 1-2- trip.pdf" && lx1.notes.out_name("", false) == "note.md" && lx1.notes.out_name("..", false) == "note.md"
+    let s = notes_state()
+    s.shown = false
+    note_sent(mut s, lx1.notes.NoteSent { path: "/x/a.md" })
+    assert !s.wanted && s.notes.later == ""
+    note_sent(mut s, lx1.notes.NoteSent { pdf: true })
+    assert s.wanted && s.next == View.Notes && s.notes.later == "could not make that PDF"
+    provide { Board } {
+        assert !run_note_actions(mut s, 1)
+        s.shown = true
+        assert run_note_actions(mut s, 1) && s.note == "could not make that PDF" && s.notes.later == ""
+    }
+}
+
+test "in the smallest floating window the menu stays inside, and a click on a row or on Actions does what its key does" {
+    provide { ui.WindowHost } {
+        for (width, height) in [NOTE_SIZE, (270.0, 200.0), lx1.notes.NOTE_MIN] {
+            for size in [11u64, 14, 18] {
+                let s = notes_state()
+                s.taste.size = size
+                s.worn = worn_look(s.taste)
+                s.notes.frame.w = width
+                s.notes.frame.h = height
+                s.notes.sized = true
+                open_note(mut s, 1, true)
+                s.shown = false
+                lay_notes(mut s)
+                let sh = ui.Window.headless(.Dark)
+                let w = ui.Scene.open<Msg>(PANEL_ROOM, width, height)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+                let .Some(hint) = w.rect_of(ui.key("root").child("main").child("foot").child("act")) else { assert false; return }
+                click_in(mut sh, mut w, mut s, hint, draw_note_window)
+                assert s.menu.open && s.menu.float
+                w.invalidate()
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+                let menu = ui.key("root").child("menuw").child("menu")
+                let .Some(box) = w.rect_of(menu) else { assert false; return }
+                assert box.x >= 0.0 && box.y >= 0.0 && box.x + box.w <= width && box.y + box.h <= height
+                let .Some(row) = w.rect_of(menu.child("items").child("over").child("in").child("list").child("m1")) else { assert false; return }
+                assert row.h <= 1.5 * row_h(s)
+                click_in(mut sh, mut w, mut s, row, draw_note_window)
+                assert s.notes.copies.starts_with("Milk\n") && !s.menu.open && floats(s)
+            }
+        }
+    }
+}
+
+// note_desk: The thread that reads and makes files for notes, so that a slow disk or a long note never stops a key.
+
+/// Takes in what the thread found, and asks it for more. True when something changed.
+fn run_desk(mut s: State, wire: lx1.notes.DeskWire) -> bool {
+    let news = false
+    if wire.news.try_recv() is .Ok(mail) {
+        match move mail {
+            .Media(picture) => {
+                s.notes.sending = false
+                s.notes.media_view.ready = .Some(move picture)
+                news = true
+            }
+            .Trashed { dir, note, moved } => {
+                s.notes.sending = false
+                finish_note_trash(mut s, dir, note, moved)
+                news = true
+            }
+            .Cleaned => s.notes.sending = false
+            .Templates { round, list } => { s.notes.templates.asked = false; if list is .Some(found) { news = take_templates(mut s, round, found) } }
+            .Sent(sent) => { s.notes.sending = false; note_sent(mut s, sent) }
+        }
+    }
+    // A one-slot reply channel can hold only one outstanding answer.
+    if s.notes.sending || s.notes.templates.asked { return news }
+    if s.notes.sends.len() > 0 {
+        let ask = s.notes.sends.remove(0) catch { std.NotFound => return news }
+        s.notes.sending = true
+        if wire.ask.try_send(ask.clone()) is .Ok(_) { return news }
+        s.notes.sending = false
+        s.notes.sends.push(ask)
+        return news
+    }
+    if sweep_copies(mut s, wire) { return news }
+    if s.notes.templates.wanted && !s.notes.templates.asked && wire.ask.try_send(.Templates { round: s.notes.templates.round, shelf: s.notes.templates.shelf.clone() }) is .Ok(_) {
+        s.notes.templates.wanted = false
+        s.notes.templates.asked = true
+    }
+    news
+}
+
+/// Ids are given here, because a template may have been started since the thread was asked.
+fn take_templates(mut s: State, round: u64, found: Vec<lx1.notes.Note>) -> bool {
+    if round != s.notes.templates.round { s.notes.templates.wanted = true; return false }
+    let all: Vec<lx1.notes.Note> = []
+    for note in found {
+        let mine = note.clone()
+        if s.notes.templates.shelf.list.find_index(|n| n.file == note.file) is .Some(i) { mine.id = s.notes.templates.shelf.list[i].id } else { s.notes.templates.shelf.ids += 1; mine.id = s.notes.templates.shelf.ids }
+        all.push(mine)
+    }
+    s.notes.templates.shelf.list = move all
+    if s.notes.page.template { let _ = s.notes.templates.shelf.catch_up(mut s.notes.page) }
+    relist_notes(mut s)
+    true
+}
+
+// note_history: Undo across visits to a note.
+
+fn stop_notes(mut s: State) {
+    close_page(mut s)
+    close_float(mut s)
+    s.notes.shelf.history = []
+    for i in 0..s.notes.shelf.closed.len() {
+        s.notes.shelf.closed[i].pad.past = []
+        s.notes.shelf.closed[i].pad.future = []
+    }
+}
+
+test "note history follows a saved page and floating window across closes" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        let cmds = ui.Cmds.new<Msg>()
+        s.notes.shelf = lx1.notes.test_shelf("history")
+        let sheet = lx1.notes.sheet_with(mut s.notes.shelf, "Plan\nship it")
+        assert s.notes.shelf.save(mut sheet) == lx1.notes.Saved.Fine
+        relist_notes(mut s)
+        let undo = Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } }
+        let redo = Chord { key: undo.key, mods: ui.Mods { cmd: true, shift: true } }
+        open_note(mut s, sheet.id, false)
+        s.notes.page.pad.go(5, false)
+        on(mut s, .Note(.Write(false, "Go ")), mut cmds)
+        on(mut s, .Escape, mut cmds)
+        assert s.notes.shelf.put_away()
+        assert lx1.notes.read_note(s.notes.shelf.path(sheet.file)) == .Some("Plan\nGo ship it")
+        open_note(mut s, sheet.id, false)
+        assert lx1.notes.tend(mut s.notes.shelf, mut s.notes.page, 1)
+        assert s.notes.page.pad.caret == 8
+        on(mut s, .Note(.Key(false, undo)), mut cmds)
+        assert s.notes.page.pad.text == "Plan\nship it" && s.notes.page.pad.caret == 5
+        assert s.notes.page.due == 1
+        on(mut s, .Note(.Swap(false)), mut cmds)
+        assert floats(s) && !holds_note(s)
+        close_float(mut s)
+        assert s.notes.shelf.put_away()
+        assert lx1.notes.read_note(s.notes.shelf.path(sheet.file)) == .Some("Plan\nship it")
+        open_note(mut s, sheet.id, true)
+        assert lx1.notes.tend(mut s.notes.shelf, mut s.notes.float, 2)
+        assert s.notes.float.pad.caret == 5
+        on(mut s, .Note(.Key(true, redo)), mut cmds)
+        assert s.notes.float.pad.text == "Plan\nGo ship it" && s.notes.float.pad.caret == 8
+        open_note(mut s, sheet.id, false)
+        assert !floats(s) && s.notes.page.pad.caret == 8
+        toggle_float(mut s)
+        assert !holds_note(s) && s.notes.float.pad.caret == 8
+    }
+}
+
+test "note history ends on deletion, folder change and turning Notes off" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        s.notes.shelf = lx1.notes.test_shelf("history-end")
+        for i in 0..2u64 {
+            let sheet = lx1.notes.sheet_with(mut s.notes.shelf, "Tea $i")
+            s.notes.shelf.queue(sheet)
+        }
+        assert s.notes.shelf.put_away() && s.notes.shelf.history.len() == 2
+        std.sys.Fs.remove(s.notes.shelf.path("tea-0.md"))?
+        assert s.notes.shelf.read() && s.notes.shelf.history.len() == 1 && s.notes.shelf.history[0].id == 2
+        change_notes_folder(mut s, lx1.notes.test_shelf("history-next").dir)
+        assert s.notes.shelf.history.len() == 0 && s.notes.shelf.list.len() == 0
+        let first = lx1.notes.sheet_with(mut s.notes.shelf, "Keep")
+        s.notes.shelf.queue(first)
+        assert s.notes.shelf.put_away() && s.notes.shelf.history.len() == 1
+        s.notes.float = lx1.notes.sheet_with(mut s.notes.shelf, "Also")
+        stop_notes(mut s)
+        assert s.notes.shelf.put_away() && s.notes.shelf.history.len() == 0
+        assert lx1.notes.read_note(s.notes.shelf.path("also.md")) == .Some("Also")
+    }
+}
+
+test "note history clears but failed writes follow a folder change without replacing matching files" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        let tmp = std.test.TempDir.with_prefix("lx1-note-retry")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let existing = "${tmp.path()}/plan.md"
+        std.sys.Fs.write(existing, std.bytes.of_str("Plan"))?
+        s.notes.shelf.dir = "/dev/null/notes"
+        s.notes.page = lx1.notes.Sheet { id: 1, file: "plan.md", base: "Plan", pad: new_pad("Plan", 4), due: 1 }
+        s.notes.page.pad.write("\nRetry")
+        s.notes.float = lx1.notes.sheet_with(mut s.notes.shelf, "Draft")
+        keep_notes(mut s)
+        assert s.notes.shelf.closed.len() == 2 && s.notes.shelf.closed[0].due != 0
+        s.notes.retry = 100
+        change_notes_folder(mut s, tmp.path())
+        assert s.notes.shelf.dir == tmp.path() && s.notes.retry == 0
+        assert s.notes.shelf.put_away() && s.notes.shelf.closed.len() == 0
+        assert lx1.notes.read_note(existing) == .Some("Plan")
+        assert lx1.notes.read_note(s.notes.shelf.path("plan-2.md")) == .Some("Plan\nRetry")
+        assert lx1.notes.read_note(s.notes.shelf.path("draft.md")) == .Some("Draft")
+        assert s.notes.shelf.history.len() == 0
+    }
+}
+
+test "note history ends a Vim insert and Telex composition on launcher close" {
+    provide { std.sys.Host } {
+        let s = notes_state()
+        s.notes.shelf = lx1.notes.test_shelf("history-vim")
+        s.choices[NOTE_VIM] = 1
+        let cmds = ui.Cmds.new<Msg>()
+        let sheet = lx1.notes.sheet_with(mut s.notes.shelf, "Plan\n")
+        assert s.notes.shelf.save(mut sheet) == lx1.notes.Saved.Fine
+        open_note(mut s, sheet.id, false)
+        on(mut s, .Note(.Write(false, "Mua ")), mut cmds)
+        on(mut s, .Note(.Compose(false, "trà", 4)), mut cmds)
+        rest_panel(mut s)
+        assert s.notes.shelf.put_away() && s.notes.page.id == 0
+        toggle_float(mut s)
+        assert lx1.notes.tend(mut s.notes.shelf, mut s.notes.float, 1)
+        assert s.notes.float.pad.text == "Plan\nMua trà" && s.notes.float.pad.mark.is_none()
+        assert s.notes.float.pad.group == UndoGroup.Start
+        on(mut s, .Note(.Leave), mut cmds)
+        on(mut s, .Note(.Write(true, "u")), mut cmds)
+        assert s.notes.float.pad.text == "Plan\n" && s.notes.float.due == 1
+        on(mut s, .Note(.Key(true, Chord { key: char_key(114u32), mods: ui.Mods { ctrl: true } })), mut cmds)
+        assert s.notes.float.pad.text == "Plan\nMua trà"
+    }
+}
+
+// notes_run: The turns of the main loop that notes need: saving, reading the folder, the clipboard, and moving the window that floats.
+
+const NOTE_EDGE: f32 = 24.0
+
+/// Where the mouse and the window were when a drag began.
+struct NoteGrip { mouse: ui.app.Point = ui.app.Point { x: 0.0, y: 0.0 }, frame: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+fn read_notes(mut s: State, saved: Vec<str>) { lx1.notes.read_notes(mut s.notes, s.home, saved) }
+
+fn note_lines(s: State) -> Vec<str> { lx1.notes.note_lines(s.notes, s.home) }
+
+/// Puts the window where it was, or at the right of the screen under the mouse the first time.
+fn place_float(mut s: State) needs { Mac } {
+    if s.notes.frame.w <= 0.0 {
+        let m = mouse()
+        let (_, vis) = screen_at(m.x, m.y)
+        let size = (NOTE_SIZE.0 * zoom(s), NOTE_SIZE.1 * zoom(s))
+        s.notes.frame = ui.Rect { x: vis.x + vis.w - size.0 - NOTE_EDGE, y: vis.y + vis.h - NOTE_EDGE, w: size.0, h: size.1 }
+    }
+    settle_float(mut s)
+}
+
+fn settle_float(mut s: State) needs { Mac } {
+    let f = s.notes.frame
+    let (_, vis) = screen_at(f.x + f.w / 2.0, f.y - 10.0)
+    s.notes.frame = lx1.notes.inside(f, vis)
+    s.notes.tallest = std.num.max<f32>(lx1.notes.NOTE_MIN.1, s.notes.frame.y - vis.y)
+}
+
+/// Follows the mouse while the window is held.
+fn hold_float(mut s: State, mut grip: NoteGrip) needs { Mac } {
+    if s.notes.grabbed {
+        s.notes.grabbed = false
+        grip = NoteGrip { mouse: mouse(), frame: s.notes.frame }
+    }
+    let m = mouse()
+    let (dx, dy) = (m.x - grip.mouse.x, m.y - grip.mouse.y)
+    let f = grip.frame
+    match s.notes.hold {
+        .Move => s.notes.frame = ui.Rect { x: f.x + dx, y: f.y + dy, w: f.w, h: s.notes.frame.h }
+        .None => {}
+        _ => resize_note(mut s, f, dx, dy)
+    }
+}
+
+fn resize_note(mut s: State, f: ui.Rect, dx: f32, dy: f32) { lx1.notes.resize_note(mut s.notes, f, dx, dy) }
+
+fn use_note_board(mut s: State, board: Obj) needs { lx1.notes.PasteHost, Board } {
+    let ask = s.notes.board
+    s.notes.board = lx1.notes.NoteBoard.None
+    match ask {
+        .None => {}
+        .Copy(float) | .Cut(float) => {
+            let words = (if float { s.notes.float } else { s.notes.page }).pad.selected()
+            if words.len() == 0 || write_board(board, std.bytes.of_str(words), false) is .None || ask is .Copy(_) { return }
+            if float { edit_float(mut s) { mut x => x.pad.delete(Unit.Char, false) } } else { edit_page(mut s) { mut x => x.pad.delete(Unit.Char, false) } }
+        }
+        .Paste(float) => {
+            if begin_media_paste(mut s, float, board) { return }
+            let .Some(items) = Board.items(board) else { return }
+            let .Some(words) = text_on_board(items) else { return }
+            edit_note_text(mut s, float) { mut pad => pad.paste(words) }
+        }
+    }
+}
+
+fn trash_note(mut s: State, wanted: u64) needs { std.sys.Process, std.sys.Fs } {
+    // The last words are saved first, so that they are in the Trash too, or still there when it fails.
+    let id = wanted
+    if take_sheet(mut s, id) is .Some(sheet) {
+        if s.notes.shelf.save(mut sheet) is .Failed { s.notes.shelf.closed.push(sheet); refuse(mut s, "could not save that note"); return }
+        id = sheet.id
+    }
+    let .Some(i) = s.notes.shelf.at(id) else { return }
+    s.notes.sends.push(.Trash { dir: s.notes.shelf.dir.clone(), note: s.notes.shelf.list[i].clone() })
+}
+
+fn finish_note_trash(mut s: State, dir: str, note: lx1.notes.Note, moved: bool) {
+    if dir != s.notes.shelf.dir { return }
+    if moved {
+        s.notes.media_checks.push(lx1.notes.NoteCopy { dir: dir.clone(), text: note.text.clone() })
+        s.notes.shelf.list.retain(|n| n.id != note.id || n.stamp != note.stamp)
+        s.notes.shelf.history.retain(|item| item.id != note.id)
+        s.notes.stale = true
+    }
+    relist_notes(mut s)
+    tell(mut s, moved, "${cut(note.title, 24)} is in the Trash", "could not move it to Trash", Cue.Delete)
+}
+
+fn drop_hidden(mut s: State, now: u64) -> bool { lx1.notes.drop_hidden(mut s.notes, now) }
+
+/// Zero means the footer can use the window's signs after rounding to whole points.
+fn note_sign_sides(s: State) -> (f32, f32) {
+    let side = icon_side(Icon.Command, zoom(s))
+    let foot = icon_side(Icon.Command, note_foot_zoom(s))
+    (side, if foot == side { 0.0 } else { foot })
+}
+
+/// The signs of the rows in a floating note: the templates under an empty one, or the notes it finds. They go with the rows.
+fn load_offer_signs(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { ui.WindowHost } {
+    let wanted = offer_signs(s, true)
+    if wanted.len() == 0 && s.notes.art.visible.len() == 0 { return }
+    let (p, scale, large) = (panel_paint(s), display_scale(r, Win.Note), row_side(s))
+    if s.notes.art.colours != .Some(p) || s.notes.art.scale != scale || s.notes.art.large != large {
+        for (_, id) in s.notes.art.visible { release_from(mut r, Win.Note, id) }
+        s.notes.art = Icons { colours: .Some(p), scale, large }
+    }
+    while load_sticker(mut r, Win.Note, mut s.notes.art, wanted, p, 1.0, now) { r.invalidate(Win.Note) }
+}
+
+/// Dresses the window as the panel is, and gives it its own pictures of the keys.
+fn dress_note(mut s: State, mut r: ui.app.Runner<Win, Msg>, now: u64) needs { Board, ui.WindowHost, Mac, std.sys.Fs } {
+    if !s.notes.made || !r.is_open(Win.Note) { return }
+    let news = s.notes.glass.turn(NOTES_ON_GLASS && wants_glass(s), is_light(paint(s)), now, true)
+    if news && s.notes.ready { dress_window(r, Win.Note, s.notes.glass); r.invalidate(Win.Note) }
+    if !s.notes.ready {
+        dress_window(r, Win.Note, s.notes.glass)
+        s.notes.ready = true
+        r.invalidate(Win.Note)
+    }
+    dress_note_bar(mut s, mut r, now)
+    if !floats(s) { return }
+    load_offer_signs(mut s, mut r, now)
+    let scale = display_scale(r, Win.Note)
+    let (side, foot) = note_sign_sides(s)
+    let px = icon_pixels(side, scale)
+    let foot_px = icon_pixels(foot, scale)
+    let changed = s.notes.shown_theme != s.worn.theme || s.notes.shown_colours != s.worn.colours
+    if !changed && s.notes.shown_size == px && s.notes.shown_foot_size == foot_px { return }
+    let p = paint(s)
+    if changed || s.notes.shown_size != px { lx1.notes.load_note_signs(mut r, mut s.notes.signs, side, scale, p) }
+    if changed || s.notes.shown_foot_size != foot_px { lx1.notes.load_note_signs(mut r, mut s.notes.foot_signs, foot, scale, p) }
+    s.notes.shown_theme = s.worn.theme
+    s.notes.shown_colours = s.worn.colours
+    s.notes.shown_size = px
+    s.notes.shown_foot_size = foot_px
+    r.invalidate(Win.Note)
+}
+
+/// Gives the note in `win` the keyboard, which only works once the window was drawn with the note in it.
+/// Returns the turns left to try.
+fn aim(mut s: State, mut r: ui.app.Runner<Win, Msg>, win: Win, left: u64) -> u64 needs { ui.WindowHost } {
+    let float = win == Win.Note
+    let want = if float && s.menu.float { find_id() } else if float && s.notes.find is .Some(_) { lx1.notes.find_note_id() } else { lx1.notes.pad_id(float) }
+    // What had the keyboard before the last drawing says nothing about the next one.
+    if left + 3 <= lx1.notes.AIMS && focused_in(mut r, win) == want { return 0 }
+    let msg: Msg = if float { .Note(.Boot) } else { .Boot }
+    let _ = r.send(mut s, win, msg, on)
+    r.invalidate(win)
+    left - 1
+}
+
+/// Does what notes wait for. Returns the milliseconds until they want another turn.
+fn run_notes(mut s: State, mut r: ui.app.Runner<Win, Msg>, mut grip: NoteGrip, desk: lx1.notes.DeskWire, now: u64) -> u64 needs { lx1.notes.PasteHost, Dates, std.sys.Clock, std.sys.Fs, std.sys.Process, Board, Mac, ui.WindowHost } {
+    if !s.features.contains(Feature.Notes) { stop_notes(mut s) }
+    let moved = run_note_input(mut s, mut r)
+    let _ = drop_hidden(mut s, now)
+    let open = floats(s) || s.view == View.Notes
+    let asked = run_media_paste(mut s)
+    if run_desk(mut s, desk) || s.notes.media_paste.job != 0 || s.notes.media_view.release.len() > 0 { asked = true }
+    if s.notes.templates.asked && !open && !s.notes.stale { return 4 }
+    if s.notes.sending || s.notes.sends.len() > 0 { asked = true }
+    if !open && !asked && s.notes.later.len() == 0 && s.notes.templates.shelf.closed.len() == 0 && s.notes.templates.jobs.len() == 0 && s.notes.shelf.closed.len() == 0 && !s.notes.changed && !s.notes.stale { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let fresh = floats(s) && s.notes.boot == lx1.notes.AIMS
+    if fresh { place_float(mut s) }
+    let news = run_note_actions(mut s, now) || asked || run_template_jobs(mut s, std.sys.Clock.wall().ns / 1_000_000_000)
+    if s.notes.page.template {
+        let base = s.notes.page.base.clone()
+        if lx1.notes.tend(mut s.notes.templates.shelf, mut s.notes.page, now) { news = true }
+        if s.notes.page.base != base { s.notes.templates.round += 1 }
+        s.notes.shelf.say = s.notes.templates.shelf.say.clone()
+    } else if lx1.notes.tend(mut s.notes.shelf, mut s.notes.page, now) { news = true }
+    if s.notes.vim_changed { news = true; s.notes.vim_changed = false }
+    if lx1.notes.tend(mut s.notes.shelf, mut s.notes.float, now) { news = true }
+    if s.notes.shelf.closed.len() > 0 && now >= s.notes.retry {
+        let _ = s.notes.shelf.put_away()
+        if s.notes.shelf.closed.len() > 0 { s.notes.retry = now + lx1.notes.AGAIN_NS }
+        relist_notes(mut s)
+        news = true
+    }
+    if s.notes.templates.shelf.closed.len() > 0 && now >= s.notes.retry {
+        let _ = s.notes.templates.shelf.put_away()
+        s.notes.templates.round += 1
+        s.notes.shelf.say = s.notes.templates.shelf.say.clone()
+        if s.notes.templates.shelf.closed.len() > 0 { s.notes.retry = now + lx1.notes.AGAIN_NS }
+        relist_notes(mut s)
+        news = true
+    }
+    if s.notes.delete is .Some(id) { s.notes.delete = .None; trash_note(mut s, id); news = true }
+    if s.notes.stale || open && (s.notes.looked == 0 || now >= s.notes.looked + lx1.notes.LOOK_NS) {
+        s.notes.stale = false
+        s.notes.looked = now
+        s.notes.templates.wanted = true
+        if s.notes.shelf.read() {
+            if !s.notes.page.template { let _ = s.notes.shelf.catch_up(mut s.notes.page) }
+            let _ = s.notes.shelf.catch_up(mut s.notes.float)
+            relist_notes(mut s)
+            news = true
+        }
+    }
+    if s.notes.board != lx1.notes.NoteBoard.None { use_note_board(mut s, Board.general(Board.class())); news = true }
+    if s.notes.visit.len() > 0 {
+        if s.notes.visit.starts_with("https://") || s.notes.visit.starts_with("http://") { open_app(s.notes.visit, "", s.home) }
+        s.notes.visit = ""
+    }
+    if s.notes.hold != lx1.notes.NoteHold.None { hold_float(mut s, mut grip); news = true }
+    if floats(s) && s.notes.float.file.len() > 0 && s.notes.float.file != s.notes.last { s.notes.last = s.notes.float.file.clone(); s.notes.changed = true }
+    if s.notes.changed && s.notes.hold == lx1.notes.NoteHold.None {
+        s.notes.changed = false
+        if floats(s) { settle_float(mut s) }
+        write_list("notes", note_lines(s))
+    }
+    dress_note(mut s, mut r, now)
+    if s.notes.page.id != 0 && s.notes.page.live_to(now, s.reduced) { news = true }
+    if floats(s) && s.notes.ready && s.notes.boot == 0 && s.notes.float.live_to(now, s.reduced) { news = true }
+    lay_notes(mut s)
+    if guard_float(mut s) { news = true }
+    if run_media_view(mut s, mut r) is .Some(mail) {
+        if desk.ask.try_send(.Media(move mail)) is .Ok(_) { s.notes.sending = true }
+    }
+    if news || fresh { r.invalidate(Win.Panel); if s.notes.made { r.invalidate(Win.Note) } }
+    if s.notes.boot > 0 && s.notes.ready && r.is_open(Win.Note) { s.notes.boot = if floats(s) { aim(mut s, mut r, Win.Note, s.notes.boot) } else { 0 } }
+    if s.notes.boot_page > 0 { s.notes.boot_page = if s.shown && holds_note(s) { aim(mut s, mut r, Win.Panel, s.notes.boot_page) } else { 0 } }
+    if s.notes.templates.asked || s.notes.templates.jobs.len() > 0 || s.notes.hold != lx1.notes.NoteHold.None || s.notes.boot > 0 || s.notes.boot_page > 0 || moved || s.notes.due_now() { return 4 }
+    if s.notes.sending || s.notes.told.len() > 0 || s.notes.media_paste.job != 0 || s.notes.sends.len() > 0 || copies_ready(s) { return 30 }
+    let wait = std.num.min<u64>(lx1.notes.sheet_wait(s.notes.page, now), lx1.notes.sheet_wait(s.notes.float, now))
+    if open { std.num.min<u64>(wait, lx1.notes.LOOK_NS / 1_000_000) } else { wait }
+}
+
+/// Ends one of the two places that show a note. Its text is queued to be saved, as when the user closes it.
+fn halt_note(mut s: State, float: bool, fault: Fault) {
+    if !float { halt(mut s, View.Notes, fault); return }
+    close_float(mut s)
+    s.halted = .Some((View.Notes, fault))
+}
+
+/// `guard_open` looks at the page only, and the window can be open without it. True when it had to end.
+fn guard_float(mut s: State) -> bool {
+    if !floats(s) { return false }
+    let (held, most) = lx1.notes.held_float(s.notes)
+    if held <= most { return false }
+    halt_note(mut s, true, Fault.Memory)
+    true
+}
+
+/// Saves everything that is open, before LX1 quits.
+fn keep_notes(mut s: State) needs { std.sys.Fs } {
+    close_page(mut s)
+    close_float(mut s)
+    let _ = s.notes.shelf.put_away()
+    let _ = s.notes.templates.shelf.put_away()
+}
+
+/// Asks for the folder once the panel is off the screen, which takes two turns. Returns the turns
+/// waited so far.
+fn run_folder_box(mut s: State, turns: u64) -> u64 needs { Mac, std.sys.Fs } {
+    if s.notes.out is .Some(_) { return note_file_box(mut s, turns) }
+    if !s.notes.pick_folder && !s.files.pick_folder { return 0 }
+    if s.shown { s.done = true; return 1 }
+    if turns < 3 { return turns + 1 }
+    if s.files.pick_folder {
+        s.files.pick_folder = false
+        if ask_folder("Choose a folder where LX1 may look for files") is .Some(path) { add_root_folder(mut s, path) }
+        // The first start goes on, or already asked for the panel.
+        if starts(s) || s.wanted { return 0 }
+        return_to_settings(mut s)
+        show_folder(mut s, Page.Of(Feature.Files), Item.AddRoot)
+        return 0
+    }
+    s.notes.pick_folder = false
+    return_to_settings(mut s)
+    show_folder(mut s, Page.Of(Feature.Notes), Item.Folder)
+    if ask_folder("Choose the folder for your notes") is .Some(path) && path != s.notes.shelf.dir { change_notes_folder(mut s, path) }
+    0
+}
+
+fn change_notes_folder(mut s: State, path: str) needs { std.sys.Fs } {
+    keep_notes(mut s)
+    let pending = std.mem.take<Vec<lx1.notes.Sheet>>(mut s.notes.shelf.closed)
+    s.notes.shelf = lx1.notes.Shelf { dir: path.clone(), ids: s.notes.shelf.ids }
+    s.notes.templates.shelf = lx1.notes.Shelf { dir: "$path/${lx1.notes.TEMPLATES_DIR}", ids: s.notes.templates.shelf.ids, templates: true }
+    s.notes.templates.round += 1
+    s.notes.templates.wanted = true
+    // Even a file with the same name and base text belongs to the new folder.
+    for sheet in move pending {
+        sheet.pad.past = []
+        sheet.pad.future = []
+        s.notes.shelf.closed.push(lx1.notes.Sheet { id: sheet.id, pad: sheet.pad, fresh: true, due: 1 })
+    }
+    s.notes.retry = 0
+    s.notes.last = ""
+    s.notes.changed = true
+    s.note = "notes are in ${short_path(path, s.home)}"
+}
+
+test "floating resize holds the opposite edge and saves on release or cancel" {
+    provide { ui.WindowHost } {
+        let s = notes_state()
+        open_note(mut s, 1, true)
+        s.shown = false
+        let f = ui.Rect { x: 10.0, y: 600.0, w: 330.0, h: 260.0 }
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, f.w, f.h)
+        w.prefer(.Instant)
+        let edges: Vec<(lx1.notes.NoteHold, f32, f32)> = [
+            (lx1.notes.NoteHold.Left, 1.0, 130.0), (lx1.notes.NoteHold.Right, 325.0, 80.0),
+            (lx1.notes.NoteHold.Top, 165.0, 1.0), (lx1.notes.NoteHold.Bottom, 90.0, 255.0),
+            (lx1.notes.NoteHold.Left, 8.0, 44.0), (lx1.notes.NoteHold.Right, 322.0, 200.0),
+            (lx1.notes.NoteHold.Top, 48.0, 8.0), (lx1.notes.NoteHold.Bottom, 165.0, 252.0),
+            (lx1.notes.NoteHold.TopLeft, 10.0, 10.0), (lx1.notes.NoteHold.TopRight, 320.0, 10.0),
+            (lx1.notes.NoteHold.BottomLeft, 10.0, 250.0),
+            (lx1.notes.NoteHold.Size, 320.0, 250.0)
+        ]
+        for (edge, x, y) in edges {
+            s.notes.frame = f
+            s.notes.sized = false
+            s.notes.changed = false
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            w.input_with(mut s, ui.Input.Down { x, y }, draw_note_window, sent_on)
+            assert s.notes.hold == edge && s.notes.grabbed
+            resize_note(mut s, f, 0.0, 0.0)
+            assert !s.notes.sized
+            let left = edge == lx1.notes.NoteHold.Left || edge == lx1.notes.NoteHold.TopLeft || edge == lx1.notes.NoteHold.BottomLeft
+            let top = edge == lx1.notes.NoteHold.Top || edge == lx1.notes.NoteHold.TopLeft || edge == lx1.notes.NoteHold.TopRight
+            let dx: f32 = if left { 200.0 } else { -200.0 }
+            let dy: f32 = if top { -200.0 } else { 200.0 }
+            resize_note(mut s, f, dx, dy)
+            let expected = ui.Rect {
+                x: if left { 120.0 } else { f.x },
+                y: if top { 510.0 } else { f.y },
+                w: if edge == lx1.notes.NoteHold.Top || edge == lx1.notes.NoteHold.Bottom { f.w } else { 220.0 },
+                h: if edge == lx1.notes.NoteHold.Left || edge == lx1.notes.NoteHold.Right { f.h } else { 170.0 }
+            }
+            assert s.notes.frame == expected && s.notes.sized && !s.notes.changed
+            if edge == lx1.notes.NoteHold.Top { w.input_with(mut s, ui.Input.Cancel, draw_note_window, sent_on) }
+            else { w.input_with(mut s, ui.Input.Up { x, y }, draw_note_window, sent_on) }
+            assert s.notes.hold == lx1.notes.NoteHold.None && s.notes.changed
+            let restored = notes_state()
+            read_notes(mut restored, note_lines(s))
+            assert restored.notes.sized && restored.notes.frame == expected
+        }
+    }
+}
+
+test "a hidden note window goes after ten seconds, and one on screen stays" {
+    let s = notes_state()
+    open_note(mut s, 1, true)
+    s.notes.ready = true
+    assert s.notes.made && !drop_hidden(mut s, 1) && !drop_hidden(mut s, 1 + 9 * lx1.notes.NOTE_KEEP_NS)
+    close_float(mut s)
+    assert !drop_hidden(mut s, 5) && !drop_hidden(mut s, 4 + lx1.notes.NOTE_KEEP_NS)
+    // It came back in time, so the wait starts anew.
+    open_note(mut s, 1, true)
+    assert !drop_hidden(mut s, 6 + lx1.notes.NOTE_KEEP_NS)
+    close_float(mut s)
+    assert !drop_hidden(mut s, 7 + lx1.notes.NOTE_KEEP_NS) && s.notes.made
+    assert drop_hidden(mut s, 7 + 2 * lx1.notes.NOTE_KEEP_NS) && !s.notes.made && !s.notes.ready && s.notes.signs.len() == 0
+    open_note(mut s, 1, true)
+    assert s.notes.made && !s.notes.ready
+}
+
+// media_paste: A paste belongs to the selection that requested it. Keep polling a cancelled job until all files it published have been handed to the same cleanup as an undone paste.
+
+fn media_pasting(s: State) -> bool { lx1.notes.media_pasting(s.notes) }
+
+fn media_target(s: State, float: bool) -> bool { lx1.notes.media_target(s.notes, float) }
+
+fn cancel_media_paste(mut s: State) { lx1.notes.cancel_media_paste(mut s.notes) }
+
+fn begin_media_paste(mut s: State, float: bool, board: Obj) -> bool needs { Board, lx1.notes.PasteHost } { lx1.notes.begin_media_paste(mut s.notes, float, board) }
+
+fn run_media_paste(mut s: State) -> bool needs { Board, lx1.notes.PasteHost } {
+    if s.notes.media_paste.job == 0 { return false }
+    let p = s.notes.media_paste.clone()
+    let sheet = if p.float { s.notes.float } else { s.notes.page }
+    let stale = !lx1.notes.paste_matches(p, sheet, s.notes.shelf.dir) || !p.float && (!s.shown || !holds_note(s))
+    if stale { cancel_media_paste(mut s) }
+    let .Some(class) = lx1.notes.PasteHost.paste_class(c"LX1Paste") else { s.notes.media_paste = lx1.notes.MediaPaste {}; return true }
+    let .Some(reply) = lx1.notes.PasteHost.poll(class, p.job, stale) else { return stale && !p.cancelled }
+    let dir = p.dir.clone()
+    let float = p.float
+    s.notes.media_paste = lx1.notes.MediaPaste {}
+    let problem = Board.utf8(Board.item(reply, 0)) ?? "could not paste that file"
+    let links: Vec<str> = []
+    for i in 1..Board.count(reply) {
+        let row = Board.item(reply, i)
+        let .Some(file) = Board.utf8(Board.item(row, 0)) else { continue }
+        if Board.count(row) == 3 { track_media(mut s, dir, file) }
+        let .Some((kind, _)) = lx1.notes.media_kind(file) else { continue }
+        let name = Board.utf8(Board.item(row, 1)) ?? "media"
+        links.push(lx1.notes.media_text(kind, name, file))
+    }
+    if stale { return true }
+    if problem.len() > 0 { s.notes.later = problem.clone(); return true }
+    if links.len() > 0 {
+        let text = std.text.join(links, "\n")
+        edit_note_text(mut s, float) { mut pad => lx1.notes.put_media(mut pad, text) }
+    }
+    true
+}
+
+// media_view: Pictures and the first frame of a video, only for lines in sight.
+
+fn seed_media_picture(mut s: State, file: str, image: ui.ImageId) { lx1.notes.seed_media_picture(mut s.notes, file, image) }
+
+fn held_media(s: State) -> u64 { lx1.notes.held_media(s.notes) }
+
+fn clear_media_view(mut s: State) { for image in lx1.notes.clear_media_view(mut s.notes) { loosen(mut s, image) } }
+
+fn media_wait(s: State, float: bool) -> Option<str> { lx1.notes.media_wait(s.notes, float) }
+
+fn opens_media(s: State, float: bool) -> bool { lx1.notes.opens_media(s.notes, float) }
+
+/// The pictures of `float` or of the page, with the sign of what it waits for.
+fn media_pictures(s: State, float: bool) -> Vec<lx1.notes.MediaPicture> {
+    let out = if float { s.notes.media_view.float.clone() } else { s.notes.media_view.page.clone() }
+    let .Some(file) = media_wait(s, float) else { return out }
+    let sign: Option<WorkSign> = if shows_seat(s, if float { Win.Note } else { Win.Panel }, .Media) { .Some(sign_since(s, .Running, 0)) } else { .None }
+    let at = out.find_index(|p| p.file == file)
+    if opens_media(s, float) { if at is .Some(i) { out[i].opens = true; out[i].sign = sign } } else if at is .None { out.push(lx1.notes.MediaPicture { file: file.clone(), image: ui.ImageId.none(), reads: true, sign }) }
+    out
+}
+
+fn press_media(mut s: State, float: bool, x: f32, y: f32) -> bool {
+    let sheet = if float { s.notes.float } else if shows_templates(s) { s.notes.templates.sight } else { s.notes.page }
+    let sp = sheet.view.sp
+    let at = y + sheet.view.at
+    if x < 0.0 || at < 0.0 || at >= sp.h || sp.media.len() == 0 { return false }
+    let .Media(i) = sp.rows[sp.row_under(at)].shape else { return false }
+    if !sp.media[i].video { return false }
+    s.notes.media_view.play = sp.media[i].file.clone()
+    s.notes.media_view.opens = .Some((sp.media[i].file.clone(), float))
+    true
+}
+
+/// The desk serialises jobs. Consume one reply, then ask for at most one visible frame.
+fn run_media_view(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> Option<lx1.notes.MediaMail> needs { ui.WindowHost } {
+    for image in s.notes.media_view.release { release_from(mut r, Win.Note, image) }
+    s.notes.media_view.release = []
+    if s.notes.media_view.ready is .None && (s.notes.sending || s.notes.sends.len() > 0 || s.notes.templates.asked) { return .None }
+    let round = s.notes.media_view.round
+    let dir = s.notes.shelf.dir
+    let page: Vec<str> = []
+    if s.shown && holds_note(s) { page = lx1.notes.visible_media(s.notes.page) }
+    else if s.shown && shows_templates(s) && is_split(s) { page = lx1.notes.visible_media(s.notes.templates.sight) }
+    let float: Vec<str> = if floats(s) && s.notes.find is .None && r.is_open(Win.Note) { lx1.notes.visible_media(s.notes.float) } else { [] }
+    if s.notes.media_view.ready is .Some(mail) && mail.round == round && mail.dir == dir && mail.fault is .Some(fault) {
+        let there = mail.float
+        s.notes.media_view.ready = .None
+        s.notes.media_view.reads = .None
+        halt_note(mut s, there, fault)
+        return .None
+    }
+    if s.notes.media_view.ready is .Some(mail) && mail.round == round && mail.dir == dir {
+        if mail.play {
+            s.notes.media_view.opens = .None
+            r.invalidate(Win.Panel)
+            if r.is_open(Win.Note) { r.invalidate(Win.Note) }
+            if mail.kind == 0 { s.notes.shelf.say = "could not open the video" }
+        } else if mail.float {
+            lx1.notes.take_media_picture(mut s.notes.media_view.float, float, Win.Note, mail, mut r)
+        } else {
+            lx1.notes.take_media_picture(mut s.notes.media_view.page, page, Win.Panel, mail, mut r)
+        }
+    }
+    if s.notes.media_view.ready is .Some(mail) && !mail.play { s.notes.media_view.reads = .None }
+    s.notes.media_view.ready = .None
+    if s.notes.sending || s.notes.sends.len() > 0 || s.notes.templates.asked { return .None }
+    if s.notes.media_view.play.len() > 0 {
+        let file = s.notes.media_view.play.clone()
+        s.notes.media_view.play = ""
+        return .Some(lx1.notes.MediaMail { dir: dir.clone(), file, round, float: false, play: true })
+    }
+    for file in page {
+        if !s.notes.media_view.page.any(|p| p.file == file) { s.notes.media_view.reads = .Some((file.clone(), false)); return .Some(lx1.notes.MediaMail { dir: dir.clone(), file: file.clone(), round, float: false }) }
+    }
+    for file in float {
+        if !s.notes.media_view.float.any(|p| p.file == file) { s.notes.media_view.reads = .Some((file.clone(), true)); return .Some(lx1.notes.MediaMail { dir: dir.clone(), file: file.clone(), round, float: true }) }
+    }
+    .None
+}
+
+test "note media scroll performance: a long floating note draws only pictures in sight" {
+    provide { std.sys.Host, ui.WindowHost, LoginItem, Board } {
+        let s = notes_state()
+        s.choices[NOTES_AS] = 0
+        open_note(mut s, 1, true)
+        s.shown = false
+        let before = lx1.notes.note_test_rss()
+        let text = ""
+        for i in 0..2000 { text.push("Line $i\n![lake](media/lake-${i % lx1.notes.MEDIA_KEEP}.png)\n") }
+        s.notes.float.pad = new_pad(text, 0)
+        s.notes.float.view = lx1.notes.SheetView {}
+        lay_notes(mut s)
+        assert s.notes.float.view.sp.media.len() == 2000
+        let sh = ui.Window.headless(.Dark)
+        let w = ui.Scene.open<Msg>(4096, s.notes.frame.w, s.notes.frame.h)
+        w.prefer(.Instant)
+        for i in 0..lx1.notes.MEDIA_KEEP {
+            let image = sh.replace_image(ui.ImageId.none(), Vec.filled<u8>(800 * 500 * 4, 255u8), 800, 500)
+            s.notes.media_view.float.push(lx1.notes.MediaPicture { file: "lake-$i.png", image, w: 800, h: 500 })
+        }
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+        let warm = lx1.notes.note_test_rss()
+        let times: Vec<u64> = []
+        for _ in 0..200 {
+            let start = std.sys.Clock.now()
+            lx1.notes.turn_sheet(mut s.notes.float, 1800.0)
+            lay_notes(mut s)
+            let seen = lx1.notes.visible_media(s.notes.float)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+            times.push(std.sys.Clock.now() - start)
+            assert seen.len() > 0 && seen.len() <= lx1.notes.MEDIA_KEEP
+        }
+        let after = lx1.notes.note_test_rss()
+        for p in s.notes.media_view.float { if !p.image.is_none() { sh.release_image(p.image) } }
+        times.sort()
+        std.sys.Stdio.eprintln("note media RSS bytes before $before loaded $warm after 200 frames $after")
+        std.sys.Stdio.eprintln("note media scroll: ns p50 ${times[100]} p95 ${times[190]} max ${times[199]}")
+    }
+}
+
+test "pressing a video queues playback without changing Vim mode or the selection" {
+    for float in [false, true] {
+        let s = notes_state()
+        s.choices[NOTE_VIM] = 1
+        let sheet = lx1.notes.Sheet { id: 1, pad: new_pad("Lake\n[Clip](media/lake.mov)\n", 0) }
+        let _ = lx1.notes.vim_escape(mut sheet)
+        if float { s.notes.float = sheet } else { s.notes.page = sheet }
+        lay_notes(mut s)
+        assert !press_media(mut s, float, 1.0, 2.0)
+        assert press_media(mut s, float, 1.0, 48.0)
+        assert s.notes.media_view.play == "lake.mov"
+        let after = if float { s.notes.float } else { s.notes.page }
+        assert after.pad.caret == 0 && after.vim.mode == lx1.notes.VimMode.Normal
+    }
+}
+
+test "a picture that is read has a quiet place, then a sign, and a missing one a dashed edge inside its place" {
+    let s = notes_state()
+    s.shown = true
+    assert media_wait(s, false) is .None && media_pictures(s, false).len() == 0
+    s.notes.media_view.reads = .Some(("lake.png", true))
+    assert media_wait(s, false) is .None && media_wait(s, true) == .Some("lake.png")
+    let out = media_pictures(s, true)
+    assert out.len() == 1 && out[0].reads && out[0].sign is .None && media_pictures(s, false).len() == 0
+    s.notes.media_view.float = [lx1.notes.MediaPicture { file: "a.mov", image: ui.ImageId { raw: 7u32 }, w: 640, h: 360 }]
+    s.notes.media_view.opens = .Some(("a.mov", true))
+    assert media_pictures(s, true).len() == 1 && media_pictures(s, true)[0].opens && opens_media(s, true) && !opens_media(s, false)
+    clear_media_view(mut s)
+    assert media_wait(s, true) is .None
+    for room in [60.0f32, 220.0, 500.0, 900.0] { for high in [90.0f32, 180.0, 400.0] {
+        let size = lx1.notes.media_place(room, high)
+        assert size.w <= room && size.h <= 230.0 && size.h <= high + 0.5 && (size.w / size.h - 16.0 / 9.0).abs() < 0.1
+        let lines = lx1.notes.dashed_edge(size, 1.5, 0u32)
+        assert lines.len() > 8 && lines.len() <= 256
+        for l in lines { for (x, y) in [(l.x, l.y), (l.to_x, l.to_y)] { assert x >= 0.74 && y >= 0.74 && x <= size.w - 0.74 && y <= size.h - 0.74 } }
+    } }
+}
+
+// media_cleanup: only files that were pasted, or links from a note just moved to the Trash.
+
+fn track_media(mut s: State, dir: str, file: str) { lx1.notes.track_media(mut s.notes, dir, file) }
+
+fn copies_ready(s: State) -> bool { lx1.notes.copies_ready(s.notes) }
+
+fn sweep_copies(mut s: State, wire: lx1.notes.DeskWire) -> bool { lx1.notes.sweep_copies(mut s.notes, wire) }
+
+test "undo keeps its media until both editors close and pending saves finish" {
+    let s = notes_state()
+    track_media(mut s, "/notes", "one.png")
+    track_media(mut s, "/notes", "one.png")
+    assert s.notes.media_checks.len() == 1 && s.notes.media_checks[0].files.len() == 1
+    s.notes.page = lx1.notes.Sheet { id: 1 }
+    s.notes.float = lx1.notes.Sheet { id: 2 }
+    assert !copies_ready(s)
+    close_page(mut s)
+    s.notes.shelf.closed = []
+    assert !copies_ready(s)
+    close_float(mut s)
+    assert !copies_ready(s)
+    s.notes.shelf.closed = []
+    assert copies_ready(s)
+}
+
+// templates: What a note can start with: the templates that come with LX1, and the user's own, which are Markdown files in the folder `templates` beside the notes.
+
+fn built_template(s: State, i: u64) -> lx1.notes.Template { lx1.notes.built_template(s.notes, i) }
+
+fn templates(s: State, all: bool) -> Vec<lx1.notes.Template> { lx1.notes.templates(s.notes, all) }
+
+fn template_text(s: State, id: u64) -> str { lx1.notes.template_text(s.notes, id) }
+
+fn template_title(s: State, id: u64) -> str { lx1.notes.template_title(s.notes, id) }
+
+/// Opens a template to change it. One of LX1's own gets a file, and only once something changed.
+fn edit_template(mut s: State, id: u64) {
+    if lx1.notes.is_built(id) {
+        let text = template_text(s, id)
+        s.notes.templates.shelf.ids += 1
+        show_page(mut s, ready_to_type(s, lx1.notes.Sheet { id: s.notes.templates.shelf.ids, file: lx1.notes.BUILT_IN[id - lx1.notes.BUILT_TEMPLATE].0.clone(), base: text.clone(), pad: new_pad(text, text.len()), template: true }))
+        return
+    }
+    let .Some(found) = s.notes.templates.shelf.sheet(id) else { return }
+    found.template = true
+    show_page(mut s, ready_to_type(s, found))
+}
+
+fn new_template(mut s: State, words: str) {
+    let sheet = s.notes.templates.shelf.new_sheet()
+    sheet.template = true
+    if words.len() > 0 { sheet.pad.write("# $words\n"); sheet.due = 1 }
+    s.query = ""
+    show_page(mut s, ready_to_type(s, sheet))
+}
+
+fn hide_template(mut s: State, id: u64) {
+    if !lx1.notes.is_built(id) { return }
+    let file = lx1.notes.BUILT_IN[id - lx1.notes.BUILT_TEMPLATE].0
+    if s.notes.templates.hidden.contains(file) { s.notes.templates.hidden.retain(|f| f != file) } else { s.notes.templates.hidden.push(file.clone()) }
+    s.notes.changed = true
+    relist_notes(mut s)
+}
+
+/// The signs of the templates on show, each once: under the empty note of a window, or on their own page. The notes that a
+/// floating note finds have the sign of a note.
+fn offer_signs(s: State, float: bool) -> Vec<Icon> {
+    let out: Vec<Icon> = []
+    if float && floats(s) && s.notes.find is .Some(_) { return [Icon.Notes] }
+    let page = !float && shows_templates(s)
+    if !page && !(offers_templates(s, float) && (if float { floats(s) } else { holds_note(s) })) { return out }
+    for item in templates(s, page) {
+        let icon = lx1.notes.template_sign(item.id)
+        if !out.contains(icon) { out.push(icon) }
+    }
+    out
+}
+
+fn offers_templates(s: State, float: bool) -> bool { lx1.notes.offers_templates(s.notes, float) }
+
+fn offered(s: State, float: bool) -> Option<u64> { lx1.notes.offered(s.notes, float) }
+
+/// Moves the choice under an empty note: ↓ enters the list, and ↑ on the first one leaves it.
+fn move_offer(mut s: State, float: bool, down: bool) {
+    let n = templates(s, false).len()
+    if n == 0 { return }
+    let at = offered(s, float)
+    let next: Option<u64> = match at { .None => if down { .Some(0) } else { .None }, .Some(0) => if down { .Some(std.num.min<u64>(1, n - 1)) } else { .None }, .Some(i) => .Some(step(i, down, n)) }
+    let lay = offer_lay(s, float)
+    if float { s.notes.float.view.choose(next, lay) } else { s.notes.page.view.choose(next, lay) }
+}
+
+fn leave_offer(mut s: State, float: bool) -> bool { lx1.notes.leave_offer(mut s.notes, float) }
+
+fn use_offer(mut s: State, float: bool, i: u64) { lx1.notes.use_offer(mut s.notes, float, i) }
+
+/// The keys that the list under an empty note takes; the rest write, as they do without it.
+fn offer_key(mut s: State, float: bool, c: Chord) -> bool {
+    if c.mods != NO_KEYS || !offers_templates(s, float) { return false }
+    match c.key {
+        .Down => move_offer(mut s, float, true)
+        .Up => move_offer(mut s, float, false)
+        .Enter => if offered(s, float) is .Some(i) { use_offer(mut s, float, i) } else { return false }
+        _ => return false
+    }
+    true
+}
+
+/// A note of its own that starts with a template.
+fn start_from(mut s: State, id: u64) {
+    let text = template_text(s, id)
+    let float = opens_floating(s)
+    let sheet = s.notes.shelf.new_sheet()
+    s.notes.templates.open = false
+    put_note(mut s, ready_to_type(s, sheet), float)
+    s.notes.templates.jobs.push(lx1.notes.TemplateJob.Use(float, text))
+}
+
+/// Does what was asked about templates, one thing a turn. True when something changed.
+fn run_template_jobs(mut s: State, now: i64) -> bool needs { Dates, Board, std.sys.Fs, std.sys.Process } {
+    if s.notes.templates.jobs.len() == 0 { return false }
+    let job = s.notes.templates.jobs.remove(0) catch { std.NotFound => return false }
+    match move job {
+        .Use(float, text) => {
+            let (words, caret) = lx1.notes.fill_template(text, now)
+            let vim = note_vim_on(s)
+            if float { edit_float(mut s) { mut x => lx1.notes.put_template(mut x, words, caret, vim) } } else { edit_page(mut s) { mut x => lx1.notes.put_template(mut x, words, caret, vim) } }
+        }
+        .Copy(id) => {
+            let name = template_title(s, id)
+            let text = template_text(s, id)
+            let end = line_to(text, 0)
+            // A name that stands in the text says there that it is a copy.
+            let first = std.text.replace(text[0..end].clone(), name, "$name copy")
+            keep_template(mut s, "$first${text[end..text.len()]}", "${lx1.notes.slug_of(name)}-copy", "duplicated")
+        }
+        .Keep(text) => keep_template(mut s, text, lx1.notes.slug_of(lx1.notes.template_name(text, "template.md")), "saved as a template")
+        .Drop(id) => {
+            let .Some(i) = s.notes.templates.shelf.at(id) else { return false }
+            let title = template_title(s, id)
+            let moved = lx1.notes.to_trash(s.notes.templates.shelf.path(s.notes.templates.shelf.list[i].file))
+            if moved { s.notes.templates.shelf.list.retain(|n| n.id != id); s.notes.templates.round += 1 }
+            relist_notes(mut s)
+            tell(mut s, moved, "${cut(title, 24)} is in the Trash", "could not move it to Trash", Cue.Delete)
+        }
+    }
+    true
+}
+
+fn keep_template(mut s: State, text: str, slug: str, said: str) needs { std.sys.Fs } {
+    let sheet = s.notes.templates.shelf.new_sheet()
+    sheet.pad = new_pad(text, 0)
+    sheet.fresh = false
+    std.sys.Fs.make_dir_all(s.notes.templates.shelf.dir) catch { std.sys.IoError { .. } => {} }
+    sheet.file = s.notes.templates.shelf.free_file(slug)
+    let done = s.notes.templates.shelf.save(mut sheet) is .Fine
+    s.notes.templates.round += 1
+    if done { s.notes.left = sheet.id }
+    relist_notes(mut s)
+    tell(mut s, done, said, "could not write to the folder", Cue.Done)
+}
+
+fn hidden_lines(s: State) -> Vec<str> { lx1.notes.hidden_lines(s.notes) }
+
+fn blank_page(vim: u64 = 0) -> State {
+    let s = notes_state()
+    s.choices[NOTE_VIM] = vim
+    on(mut s, .Note(.New(false)), mut ui.Cmds.new<Msg>())
+    lay_notes(mut s)
+    s
+}
+
+test "the user's templates come first, a matching name replaces a built-in, and hidden templates come last" {
+    let s = notes_state()
+    s.notes.templates.shelf.list = [lx1.notes.made_note(lx1.notes.OWN_TEMPLATE + 1, "standup.md", "# Standup, {date}", 1, 0), lx1.notes.made_note(lx1.notes.OWN_TEMPLATE + 2, "today.md", "# {day}\n- own", 1, 0)]
+    hide_template(mut s, lx1.notes.BUILT_TEMPLATE)
+    let names: Vec<str> = []
+    for t in templates(s, false) { names.push(t.name.clone()) }
+    assert names == ["Standup", "Today", "Checklist", "Project"]
+    let all = templates(s, true)
+    assert all.len() == 5 && all[4].name == "Meeting" && all[4].hidden
+    assert note_lines(s).contains("hide-template=meeting.md")
+    let again = notes_state()
+    read_notes(mut again, note_lines(s))
+    assert again.notes.templates.hidden == ["meeting.md"]
+}
+
+test "a template comes in as one step, and undo brings back the empty note and its list" {
+    provide { Dates, Board, std.sys.Host } {
+        for (vim, float) in [(0u64, false), (1, false), (0, true), (1, true)] {
+            let s = notes_state()
+            s.choices[NOTE_VIM] = vim
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Note(.New(float)), mut cmds)
+            if vim == 1 { assert !leave_offer(mut s, float); let _ = leave_note_mode(mut s, float) }
+            on(mut s, .Note(.Key(float, Chord { key: ui.KeyIn.Down, mods: NO_KEYS })), mut cmds)
+            if vim == 1 { on(mut s, .Note(.Write(float, "j")), mut cmds); on(mut s, .Note(.Write(float, "k")), mut cmds) }
+            assert offered(s, float) == .Some(0)
+            on(mut s, .Note(.Key(float, Chord { key: ui.KeyIn.Enter, mods: NO_KEYS })), mut cmds)
+            assert run_template_jobs(mut s, 1655294400) && !offers_templates(s, float)
+            let sheet = if float { s.notes.float } else { s.notes.page }
+            assert sheet.pad.text.starts_with("# Meeting, ") && sheet.pad.text.ends_with("## Next steps\n- [ ] ") && sheet.due == 1
+            if float { s.notes.float.pad.undo() } else { s.notes.page.pad.undo() }
+            assert offers_templates(s, float) && offered(s, float) is .None
+        }
+    }
+}
+
+test "a key that comes before the template does is kept" {
+    provide { Dates, Board, std.sys.Host } {
+        let s = blank_page()
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Note(.Offer(false, 2)), mut cmds)
+        on(mut s, .Note(.Write(false, "a")), mut cmds)
+        assert run_template_jobs(mut s, 1655294400)
+        assert s.notes.page.pad.text == "# Checklist\n\n- [ ] \n- [ ] \n- [ ] a" && s.notes.page.pad.caret == s.notes.page.pad.text.len()
+    }
+}
+
+test "typing, a space, Return and Telex write in an empty note as they did without the list" {
+    for vim in [0u64, 1] {
+        let cmds = ui.Cmds.new<Msg>()
+        for (key, text) in [(ui.KeyIn.Space, " "), (ui.KeyIn.Enter, "\n")] {
+            let s = blank_page(vim)
+            on(mut s, .Note(.Key(false, Chord { key, mods: NO_KEYS })), mut cmds)
+            assert s.notes.page.pad.text == text && !offers_templates(s, false)
+        }
+        let s = blank_page(vim)
+        move_offer(mut s, false, true)
+        on(mut s, .Note(.Compose(false, "â", 2)), mut cmds)
+        assert !offers_templates(s, false)
+        on(mut s, .Note(.Write(false, "ấ")), mut cmds)
+        assert s.notes.page.pad.text == "ấ" && s.notes.page.view.pick is .None
+        // A composition that is taken back leaves the empty note as it was.
+        let t = blank_page(vim)
+        on(mut t, .Note(.Compose(false, "a", 1)), mut cmds)
+        on(mut t, .Note(.Compose(false, "", 0)), mut cmds)
+        assert t.notes.page.pad.text == "" && offers_templates(t, false)
+    }
+}
+
+test "an empty note leaves no file, and a changed built-in becomes a file of the user's own" {
+    provide { lx1.notes.Paper, lx1.notes.MediaHost, Dates, Board, std.sys.Host } {
+        let dir = "/tmp/lx1-templates-${std.sys.Clock.now()}"
+        defer { std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} } }
+        let s = blank_page()
+        s.notes.shelf.dir = dir.clone()
+        s.notes.templates.shelf.dir = "$dir/${lx1.notes.TEMPLATES_DIR}"
+        move_offer(mut s, false, true)
+        close_page(mut s)
+        let _ = s.notes.shelf.put_away()
+        assert !(std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => true })
+        edit_template(mut s, lx1.notes.BUILT_TEMPLATE)
+        assert lx1.notes.sheet_title(s.notes.page) == "Template · Meeting" && !offers_templates(s, false)
+        let cmds = ui.Cmds.new<Msg>()
+        // Nothing changed, so there is nothing to keep.
+        close_page(mut s)
+        let _ = s.notes.templates.shelf.put_away()
+        assert s.notes.templates.shelf.list.len() == 0
+        edit_template(mut s, lx1.notes.BUILT_TEMPLATE)
+        on(mut s, .Note(.Write(false, "call")), mut cmds)
+        close_page(mut s)
+        let _ = s.notes.templates.shelf.put_away()
+        assert lx1.notes.read_note("$dir/templates/meeting.md") is .Some(text) && text.ends_with("- [ ] call")
+        assert templates(s, true).len() == lx1.notes.BUILT_IN.len && !lx1.notes.is_built(templates(s, true)[0].id) && s.notes.shelf.list.len() == 2
+        s.notes.templates.jobs.push(lx1.notes.TemplateJob.Copy(s.notes.templates.shelf.list[0].id))
+        assert run_template_jobs(mut s, 1655294400)
+        assert lx1.notes.read_note("$dir/templates/meeting-copy.md") is .Some(copy) && copy.starts_with("# Meeting copy, {date}\n")
+        s.notes.page = lx1.notes.Sheet { id: 1, pad: new_pad("# Trip {name}\n- [ ] socks", 0) }
+        do_note(mut s, Action.KeepTemplate, false)
+        assert run_template_jobs(mut s, 1655294400)
+        assert lx1.notes.read_note("$dir/templates/trip-name.md") == .Some("# Trip {name}\n- [ ] socks")
+        // The thread finds the same files, and an answer from before the last change is thrown away.
+        let .Templates { round, list } = lx1.notes.desk_answer(.Templates { round: s.notes.templates.round, shelf: lx1.notes.Shelf { dir: "$dir/${lx1.notes.TEMPLATES_DIR}", templates: true } }) else { assert false; return }
+        let .Some(found) = list else { assert false; return }
+        assert found.len() == 3 && take_templates(mut s, round, found) && s.notes.templates.shelf.list.len() == 3
+        s.notes.templates.wanted = false
+        assert !take_templates(mut s, round - 1, []) && s.notes.templates.wanted && s.notes.templates.shelf.list.len() == 3
+    }
+}
+
+// template_page: How templates look: the list under an empty note, and the page that lists them all with one of them beside it.
+
+/// A floating note that fits its text makes room for this many templates.
+const MOST_OFFERED: u64 = 6
+
+fn shows_templates(s: State) -> bool { s.notes.templates.open && shows_notes(s) }
+
+/// The first line of an empty note, and where the list under it starts.
+fn offer_line(s: State, float: bool) -> f32 {
+    let sheet = if float { s.notes.float } else { s.notes.page }
+    if sheet.view.sp.rows.len() > 0 { sheet.view.sp.rows[0].h } else { 1.6 * text_pt(s) }
+}
+
+/// The words over the list, with the space before them, when the note has room for them and a row.
+fn offer_head(s: State, float: bool, room: f32) -> f32 {
+    let head = (SECTION_H + 12.0) * zoom(s)
+    if room - offer_line(s, float) >= head + note_list_h(s) { head } else { 0.0 }
+}
+
+fn offer_lay(s: State, float: bool) -> Lay {
+    let heads: Vec<str> = []
+    for _ in templates(s, false) { heads.push("") }
+    let space = if float { note_room(s) } else { room(s) }
+    let h = std.num.max<f32>(row_h(s), space - offer_line(s, float) - offer_head(s, float, space))
+    lay_out(heads, std.num.min<f32>(note_list_h(s), h), 0.0, 0.0, h)
+}
+
+/// The height that an empty floating note wants for its list.
+fn offers_h(s: State) -> f32 { (SECTION_H + 12.0) * zoom(s) + std.num.min<u64>(templates(s, false).len(), MOST_OFFERED).to_f32() * note_list_h(s) }
+
+/// The letters that fit beside the sign of a template, which starts at `left`.
+fn template_cols(s: State, w: f32, left: f32, em: f32) -> u64 { std.num.max<f32>(1.0, (w - left - ROW_LEFT - mark_w(s)) / em).to_u64() }
+
+/// `set`: the pictures of the window it stands in.
+fn template_item(s: State, item: lx1.notes.Template, hits: Vec<u64>, w: f32, msg: Msg, on: bool, set: Icons, lk: Look, mut v: ui.View<Msg>) {
+    // Under an empty note the signs start where its first words do.
+    let left = if msg is .Note(.Offer(_, _)) { ROW_LEFT + NOTE_PROMPT_GAP } else { ROW_LEFT }
+    let cols = template_cols(s, w, left, lk.em)
+    let line = lk.on_row(on)
+    // Nearer to each other than to the next template.
+    line.row = std.f32.round(lk.row * 0.4)
+    v.row("tp${item.id}", ui.Box { w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left } }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, item.name)
+        v.row("mark", mark_box(s)) { mut v => draw_icon_of(set, lx1.notes.template_sign(item.id), true, false, lk, mut v) }
+        v.col("words", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            let name = cut_to(item.name, cols, lk, mut v)
+            name_stamps(name, if name == item.name { hits.clone() } else { [] }, line, mut v)
+            v.row("about", ui.Box { w: .Hug, h: .Fixed(line.row), align: .Center }) { mut v => v.text("t", cut_to(item.about, cols, lk, mut v, false), line.about) }
+        }
+    }
+}
+
+/// What an empty note says, and the templates it can start with. It lies over the note and takes only clicks.
+fn draw_offers(s: State, float: bool, w: f32, lk: Look, mut v: ui.View<Msg>) {
+    if !offers_templates(s, float) { return }
+    let view = if float { s.notes.float.view } else { s.notes.page.view }
+    let first = offer_line(s, float)
+    let head = offer_head(s, float, if float { note_room(s) } else { room(s) })
+    let l = offer_lay(s, float)
+    let words = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: lx1.notes.note_font(0u8, 13.0 * lk.k) })
+    let left = lx1.notes.NOTE_X + NOTE_PROMPT_GAP
+    placed("blank", left, 0.0, mut v) { mut v => v.decorative(); lx1.notes.centred("Start writing", first, words, mut v) }
+    if head > 0.0 {
+        let title = cut_to("Or start with a template", ((w - left) / lk.em).to_u64(), lk, mut v, false)
+        placed("offer", left, first + 12.0 * lk.k, mut v) { mut v => v.decorative(); lx1.notes.centred(title, head - 12.0 * lk.k, lk.muted, mut v) }
+    }
+    let wide = w - lx1.notes.NOTE_X + ROW_LEFT
+    let shown = window("offers", l, view.offers, mut v)
+    let tall = lk
+    tall.row = l.row
+    v.col("offers", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: lx1.notes.NOTE_X - ROW_LEFT, top: first + head } }) { mut v =>
+        v.stack("list", ui.Box { w: .Fixed(wide), h: .Fixed(l.h) }) { mut v =>
+            v.list("over", strip(l.h), slid(shown)) { mut v =>
+                v.stack("in", strip(l.h + shown.shift)) { mut v =>
+                    if view.pick is .Some(at) { selection("osel", shown, at, ui.Size { w: wide, h: l.h + shown.shift }, false, tall, mut v) }
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        let all = templates(s, false)
+                        for seat in shown.seats { template_item(s, all[seat.i], [], wide, Msg.Note(.Offer(float, seat.i)), view.pick == .Some(seat.i), if float { s.notes.art } else { s.icons }, tall, mut v) }
+                    }
+                }
+            }
+            v.on_input { move ev => match ev.kind { .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Note(.Turn(float, dy))) }, _ => .Pass } }
+            list_edges(shown, wide, l.h, lk, mut v, .Offers(float))
+        }
+    }
+}
+
+fn turn_offers(mut s: State, float: bool, by: f32) {
+    let l = offer_lay(s, float)
+    if float { turn(mut s.notes.float.view.offers, l, by, false) } else { turn(mut s.notes.page.view.offers, l, by, false) }
+}
+
+fn template_rows(s: State) -> Vec<Row> {
+    let words = std.text.split_whitespace(plain(s.query))
+    let rows: Vec<Row> = []
+    let heads: Vec<str> = []
+    for item in templates(s, true) {
+        let all = plain("${item.name} ${item.about}")
+        if words.any(|w| !std.text.contains(all, w)) { continue }
+        rows.push(Row { target: Target.Template(item.id), hits: if words.len() > 0 { lx1.notes.word_hits(item.name, words) } else { [] } })
+        heads.push(if words.len() > 0 { "" } else if item.hidden { "hidden" } else if lx1.notes.is_built(item.id) { "built in" } else { "yours" })
+    }
+    let titles = first_titles(heads)
+    for i in 0..rows.len() { rows[i].head = titles[i].clone() }
+    rows
+}
+
+fn selected_template(s: State) -> Option<u64> { if s.sel < s.rows.len() && s.rows[s.sel].target is .Template(id) { .Some(id) } else { .None } }
+
+fn open_templates(mut s: State) {
+    close_page(mut s)
+    s.notes.templates.open = true
+    s.notes.templates.wanted = true
+    s.query = ""
+    s.note = ""
+    s.menu = Menu {}
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    relist_notes(mut s)
+}
+
+fn leave_templates(mut s: State) { lx1.notes.leave_templates(mut s.notes) }
+
+/// Back to the notes.
+fn close_templates(mut s: State) {
+    leave_templates(mut s)
+    s.note = ""
+    s.sel = 0
+    s.slide = new_slide(s.slide)
+    relist_notes(mut s)
+}
+
+/// Lays out the template beside the list, once for each.
+fn lay_sight(mut s: State) {
+    let .Some(id) = selected_template(s) else { s.notes.templates.sight = lx1.notes.Sheet {}; return }
+    if !shows_templates(s) || !is_split(s) { s.notes.templates.sight = lx1.notes.Sheet {}; return }
+    let text = template_text(s, id)
+    if s.notes.templates.sight.id != id || s.notes.templates.sight.pad.text != text { s.notes.templates.sight = lx1.notes.Sheet { id, pad: new_pad(text, 0), template: true, view: lx1.notes.SheetView { front: false } } }
+    lx1.notes.lay_sheet(mut s.notes.templates.sight, detail_w(s), room(s), text_pt(s))
+}
+
+fn draw_templates(s: State, lk: Look, mut v: ui.View<Msg>) {
+    let h = room(s)
+    let w = if s.rows.len() == 0 { inner_w(s) } else { list_w(s) }
+    let shown = window("templates", list_lay(s), s.slide, mut v)
+    let tall = lk
+    tall.row = note_list_h(s)
+    v.row("templates", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.stack("list", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+            draw_stage(s, w, h, lk, mut v)
+            v.list("over", strip(h), slid(shown)) { mut v =>
+                v.stack("in", strip(h + shown.shift)) { mut v =>
+                    selection("sel_templates", shown, s.sel, ui.Size { w, h: h + shown.shift }, s.menu.open, tall, mut v)
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        let all = templates(s, true)
+                        for seat in shown.seats {
+                            if seat.head.len() > 0 { section("s_${seat.head}", seat.head, lk, mut v) }
+                            let on = seat.i == s.sel && !s.menu.open
+                            if s.rows[seat.i].target is .Template(id) && all.find_index(|t| t.id == id) is .Some(k) { template_item(s, all[k], s.rows[seat.i].hits, w, if seat.i == s.sel { Msg.OpenNth(seat.i) } else { Msg.Select(seat.i) }, on, s.icons, tall, mut v) }
+                        }
+                    }
+                }
+            }
+            list_edges(shown, w, h, lk, mut v)
+        }
+        if s.notes.templates.sight.id != 0 && s.rows.len() > 0 && is_split(s) {
+            v.stack("sight", ui.Box { w: .Fixed(detail_w(s)), h: .Fill }) { mut v =>
+                lx1.notes.draw_sheet_lines(s.notes.templates.sight, detail_w(s), h, false, lk, mut v, media_pictures(s, false))
+                v.on_input { move ev => match ev.kind {
+                    .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Note(.Turn(false, dy))) }
+                    .Down { button, clicks } if button is .Left => .Send(Msg.Note(.Press(false, ev.x - lx1.notes.NOTE_X, ev.y, clicks, ev.mods)))
+                    _ => .Pass
+                } }
+            }
+        }
+    }
+}
+
+fn template_hints(s: State) -> str {
+    if s.rows.len() == 0 { return "esc clear · ↵ new template" }
+    "${hint(s, ACTIONS, "actions")}${hint(s, EDIT_TEMPLATE, "edit")}↵ use"
+}
+
+fn do_template(mut s: State, action: Action) {
+    if action == Action.NewTemplate { new_template(mut s, ""); return }
+    let .Some(id) = selected_template(s) else { return }
+    match action {
+        .EditTemplate => edit_template(mut s, id)
+        .TwinTemplate => s.notes.templates.jobs.push(lx1.notes.TemplateJob.Copy(id))
+        .HideTemplate => hide_template(mut s, id)
+        .DropTemplate => s.notes.templates.jobs.push(lx1.notes.TemplateJob.Drop(id))
+        _ => {}
+    }
+}
+
+test "under an empty note a click on a template, or on the hint of the list, does what its key does" {
+    provide { ui.WindowHost } {
+        for (width, height) in [NOTE_SIZE, (270.0, 200.0), lx1.notes.NOTE_MIN] {
+            for size in 11..19u64 {
+                for vim in [0u64, 1] {
+                    let s = notes_state()
+                    s.taste.size = size
+                    s.choices[NOTE_VIM] = vim
+                    s.notes.frame.w = width
+                    s.notes.frame.h = height
+                    s.notes.sized = true
+                    on(mut s, .Note(.New(true)), mut ui.Cmds.new<Msg>())
+                    s.shown = false
+                    lay_notes(mut s)
+                    let sh = ui.Window.headless(.Dark)
+                    let w = ui.Scene.open<Msg>(4096, width, height)
+                    w.prefer(.Instant)
+                    let main = ui.key("root").child("main")
+                    for at in [Option<u64>.None, Option<u64>.Some(0)] {
+                        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+                        assert offered(s, true) == at
+                        let .Some(hint) = w.rect_of(main.child("foot").child("offer")) else { assert false; return }
+                        assert hint.x + hint.w <= width - lx1.notes.NOTE_PAD - lx1.notes.GRIP_ROOM + 1.0
+                        click_in(mut sh, mut w, mut s, hint, draw_note_window)
+                    }
+                    assert s.notes.templates.jobs.len() == 1 && s.notes.boot == lx1.notes.AIMS
+                    s.notes.templates.jobs = []
+                    w.invalidate()
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+                    let .Some(row) = w.rect_of(main.child("sheet").child("offers").child("list").child("over").child("in").child("rows").child("tp${lx1.notes.BUILT_TEMPLATE}")) else { assert false; return }
+                    click_in(mut sh, mut w, mut s, row, draw_note_window)
+                    assert s.notes.templates.jobs.len() == 1 && s.notes.float.pad.text == ""
+                }
+            }
+        }
+    }
+}
+
+test "the sign of a template stands inside its row and leaves its name whole in every window, text and icon size" {
+    provide { ui.WindowHost } {
+        for (width, height) in [NOTE_SIZE, lx1.notes.NOTE_MIN] {
+            for size in 11..19u64 {
+                for icon in 0..3u64 {
+                    let s = notes_state()
+                    s.taste.size = size
+                    s.taste.icon_size = icon
+                    s.notes.frame.w = width
+                    s.notes.frame.h = height
+                    s.notes.sized = true
+                    on(mut s, .Note(.New(true)), mut ui.Cmds.new<Msg>())
+                    s.shown = false
+                    s.notes.art.large = row_side(s)
+                    lay_notes(mut s)
+                    assert offer_signs(s, true) == [lx1.notes.template_sign(lx1.notes.BUILT_TEMPLATE), lx1.notes.template_sign(lx1.notes.BUILT_TEMPLATE + 1), lx1.notes.template_sign(lx1.notes.BUILT_TEMPLATE + 2), lx1.notes.template_sign(lx1.notes.BUILT_TEMPLATE + 3)] && offer_signs(s, false).len() == 0
+                    for item in templates(s, false) { assert columns(item.name) <= template_cols(s, width - 2.0 * lx1.notes.NOTE_PAD - lx1.notes.NOTE_X + ROW_LEFT, ROW_LEFT + NOTE_PROMPT_GAP, text_pt(s) * NOTE_EM) }
+                    let sh = ui.Window.headless(.Dark)
+                    let w = ui.Scene.open<Msg>(4096, width, height)
+                    w.prefer(.Instant)
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_note_window)
+                    let row = ui.key("root").child("main").child("sheet").child("offers").child("list").child("over").child("in").child("rows").child("tp${lx1.notes.BUILT_TEMPLATE}")
+                    let .Some(all) = w.rect_of(row) else { assert false; return }
+                    let .Some(sign) = w.rect_of(row.child("mark").child("icon")) else { assert false; return }
+                    let .Some(words) = w.rect_of(row.child("words")) else { assert false; return }
+                    // The smallest window has less room than a whole row wants.
+                    assert all.h == offer_lay(s, true).row && sign.w == row_side(s) && (sign.x - all.x - ROW_LEFT - NOTE_PROMPT_GAP - 1.0).abs() < 0.01
+                    assert sign.y >= all.y + 4.0 && sign.y + sign.h <= all.y + all.h - 4.0
+                    assert words.x == all.x + ROW_LEFT + NOTE_PROMPT_GAP + mark_w(s) && words.y >= all.y && words.y + words.h <= all.y + all.h
+                    // The first letter takes the list and its signs away.
+                    on(mut s, .Note(.Write(true, "T")), mut ui.Cmds.new<Msg>())
+                    assert offer_signs(s, true).len() == 0
+                }
+            }
+        }
+    }
+}
+
+fn click_in(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut s: State, at: ui.Rect, draw: (State, mut ui.View<Msg>) -> ()) needs { ui.WindowHost } {
+    for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] {
+        let _ = sh.route_event_with(ui.engine.HostEvent { kind, mods: 0u32, a: ((at.x + at.w / 2.0) * 16.0).to_i32(), b: ((at.y + at.h / 2.0) * 16.0).to_i32(), t_ns: 9 }, mut w, mut s, draw, sent_on)
+    }
+}
+
+test "⌘N, esc and the actions of a template work from its list, and the list goes when the user leaves" {
+    provide { ui.WindowHost } {
+        let cmds = ui.Cmds.new<Msg>()
+        let s = notes_state()
+        on(mut s, .Note(.Templates), mut cmds)
+        lay_notes(mut s)
+        assert s.notes.templates.sight.id == lx1.notes.BUILT_TEMPLATE
+        assert selected_actions(s) == [Action.OpenIt, Action.EditTemplate, Action.TwinTemplate, Action.NewTemplate, Action.HideTemplate]
+        on(mut s, .Act(.HideTemplate), mut cmds)
+        assert s.rows.len() == lx1.notes.BUILT_IN.len && templates(s, false).len() == lx1.notes.BUILT_IN.len - 1 && s.notes.changed
+        on(mut s, .Note(.New(false)), mut cmds)
+        assert s.notes.page.template && s.notes.page.pad.text == "" && !offers_templates(s, false) && footer_hint(s) == "esc back"
+        on(mut s, .Escape, mut cmds)
+        assert shows_templates(s) && s.notes.templates.shelf.closed.len() == 1 && s.notes.shelf.closed.len() == 0
+        select(mut s, 1)
+        on(mut s, .Open, mut cmds)
+        assert holds_note(s) && !s.notes.page.template && !s.notes.templates.open && s.notes.templates.jobs.len() == 1
+        on(mut s, .Note(.Templates), mut cmds)
+        set_query(mut s, "week", mut cmds)
+        assert s.rows.len() == 0
+        on(mut s, .Open, mut cmds)
+        assert s.notes.page.template && s.notes.page.pad.text == "# week\n"
+        on(mut s, .Escape, mut cmds)
+        on(mut s, .Escape, mut cmds)
+        assert shows_notes(s) && !shows_templates(s) && s.rows.len() == 2
+        on(mut s, .Note(.Templates), mut cmds)
+        open_view(mut s, View.Open)
+        assert !s.notes.templates.open && s.notes.templates.sight.id == 0
+    }
+}
+
+test "the files of a user's own templates are offered to the Trash, those of LX1 are not" {
+    let cmds = ui.Cmds.new<Msg>()
+    let s = notes_state()
+    s.notes.templates.shelf.dir = "/tmp/lx1-none/templates"
+    s.notes.templates.shelf.list = [lx1.notes.made_note(lx1.notes.OWN_TEMPLATE + 1, "a.md", "# Standup", 1, 0)]
+    on(mut s, .Note(.Templates), mut cmds)
+    assert selected_actions(s) == [Action.OpenIt, Action.EditTemplate, Action.TwinTemplate, Action.NewTemplate, Action.Finder, Action.DropTemplate]
+    assert row_path(s) == .Some("/tmp/lx1-none/templates/a.md")
+    on(mut s, .Act(.DropTemplate), mut cmds)
+    assert s.menu.open && s.menu.armed && s.notes.templates.jobs.len() == 0
+    on(mut s, .Act(.DropTemplate), mut cmds)
+    assert s.notes.templates.jobs.len() == 1 && s.notes.templates.jobs[0] is .Drop(id) && id == lx1.notes.OWN_TEMPLATE + 1
+}

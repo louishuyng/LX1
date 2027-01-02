@@ -1,0 +1,129 @@
+/// Draws every screen in the light and the dark side of each theme: words need 4.5 : 1 against what lies under them,
+/// marks 3 : 1, and everything keeps its place. docs/layout.md, "Contrast, clicks and appearance".
+namespace lx1
+
+fn light_of(x: ui.Color) -> f32 { 0.2126 * x.r + 0.7152 * x.g + 0.0722 * x.b }
+
+fn clear_by(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (light_of(a) + 0.05, light_of(b) + 0.05)
+    if x > y { x / y } else { y / x }
+}
+
+/// `top` at `a` over `low`. pkg/ui mixes in linear light, and so does this.
+fn laid_on(top: ui.Color, low: ui.Color, a: f32) -> ui.Color {
+    ui.Color { r: top.r * a + low.r * (1.0 - a), g: top.g * a + low.g * (1.0 - a), b: top.b * a + low.b * (1.0 - a), a: 1.0 }
+}
+
+/// The colour that lies under node `i` at a point, and none where the window itself shows.
+fn ground_at(w: ui.Scene<Msg>, sight: Sight, filled: Vec<u64>, i: u64, x: f32, y: f32) -> Option<ui.Color> {
+    let out: Option<ui.Color> = .None
+    for k in filled {
+        if k >= i { break }
+        let r = clipped_to(w.slab.shown.presented[k], w.slab.shown.clip[k])
+        if sight.layer[k] != sight.layer[i] && sight.layer[k] != 0 || x < r.x || x > right_of(r) || y < r.y || y > bottom_of(r) { continue }
+        let .Some(c) = w.slab.shown.style[k].bg else { continue }
+        let a = c.a * w.slab.shown.alpha[k]
+        out = .Some(if out is .Some(low) && a < 0.995 { laid_on(c, low, a) } else { c })
+    }
+    out
+}
+
+// Kind 20: words and marks that are too pale on what lies under them.
+fn pale_faults(w: ui.Scene<Msg>, screen: str) -> Vec<LayoutFault> {
+    let out: Vec<LayoutFault> = []
+    let sight = sight_of(w)
+    let filled: Vec<u64> = []
+    for i in 0..w.slab.v.decl.len() { if (if w.slab.shown.style[i].bg is .Some(c) { c.a > 0.0 } else { false }) && is_seen(w, sight, i) { filled.push(i) } }
+    for a in sight.all {
+        // What the end of a list hides has nothing under it here.
+        if !a.text || a.seen.w <= 2.0 || a.seen.h <= 2.0 { continue }
+        let .Some(ink) = w.slab.shown.style[a.node].color else { continue }
+        // Color Picker shows how a word reads on a colour that a person chose.
+        if screen.starts_with("color-picker") && words_at(w, a.node) == "Aa" { continue }
+        let .Some(low) = ground_at(w, sight, filled, a.node, a.seen.x + a.seen.w / 2.0, a.seen.y + a.seen.h / 2.0) else { continue }
+        let has = clear_by(laid_on(ink, low, ink.a * w.slab.shown.alpha[a.node]), low)
+        if has < 4.495 { add_fault(w, 20, a.node, .None, "$has : 1", a.r, mut out) }
+    }
+    for i in 0..w.slab.v.decl.len() {
+        if !is_seen(w, sight, i) || sight.shot[i] { continue }
+        let r = clipped_to(w.slab.shown.presented[i], w.slab.shown.clip[i])
+        if r.w < 4.0 || r.h < 4.0 { continue }
+        let st = w.slab.shown.style[i]
+        // A tick box is its line, and a switch its knob on the track.
+        let mark = if close_to(r.w, MARK) && close_to(r.h, MARK) && st.border_w > 0.0 { st.border } else if is_child(w, i, "knob") { st.bg } else { Option<ui.Color>.None }
+        if mark is .Some(ink) && ground_at(w, sight, filled, i, r.x + r.w / 2.0, r.y + r.h / 2.0) is .Some(low) {
+            let has = clear_by(laid_on(ink, low, ink.a), low)
+            if has < 2.995 { add_fault(w, 20, i, .None, "a mark of $has : 1", r, mut out) }
+        }
+    }
+    out
+}
+
+// Kind 21: something that stands elsewhere, or has another size, in one appearance than in the other.
+fn moved_faults(w: ui.Scene<Msg>, was: Vec<ui.Rect>) -> Vec<LayoutFault> {
+    let out: Vec<LayoutFault> = []
+    if was.len() != w.slab.v.decl.len() { add_fault(w, 21, 0, .None, "${w.slab.v.decl.len()} parts, not ${was.len()}", ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mut out); return out }
+    for i in 0..was.len() {
+        let r = w.slab.shown.presented[i]
+        if out.len() == 0 && !(close_to(r.x, was[i].x) && close_to(r.y, was[i].y) && close_to(r.w, was[i].w) && close_to(r.h, was[i].h)) { add_fault(w, 21, i, .None, "${rect_words(r)}, and ${rect_words(was[i])} in the first theme", r, mut out) }
+    }
+    out
+}
+
+/// One of `SETS`. A colour does not hang on a size, so one is enough.
+const COLOUR_SET: u64 = 4
+
+fn colour_faults(names: Vec<str>) -> str needs { ui.WindowHost } {
+    let sh = ui.Window.open(900.0, 680.0, "", .Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    wear_faces(mut sh, SETS[COLOUR_SET].5)
+    let out: Vec<str> = []
+    for name in names {
+        let (s, wide, high) = sized_state(name, COLOUR_SET)
+        to_last_page(name, mut s, wide, high, mut sh)
+        let first: Vec<ui.Rect> = []
+        for t in 0..THEMES.len() * 2 {
+            s.worn.colours = .Some(style_paint(t / 2, 1 + t % 2))
+            let w = draw_state(name, s, wide, high, mut sh)
+            if t == 0 { for i in 0..w.slab.v.decl.len() { first.push(w.slab.shown.presented[i]) } }
+            let found = pale_faults(w, name)
+            for f in moved_faults(w, first) { found.push(f.clone()) }
+            for f in found { out.push("${FAULT_KINDS[f.kind]} in “$name”, theme ${t / 2} ${if t % 2 == 0 { "light" } else { "dark" }}: ${f.a}, ${f.more}") }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+test "the words of the launcher can be read in every theme, and nothing moves between light and dark" { provide { ui.WindowHost } { assert colour_faults(screens_of("")) == "" } }
+
+test "the words of each window can be read in every theme, and nothing moves between light and dark" {
+    provide { ui.WindowHost } { for kind in ["settings", "store", "setup", "float"] { assert colour_faults(screens_of(kind)) == "" } }
+}
+
+fn pale_plant(s: u64, mut v: ui.View<Msg>) {
+    let ink = v.style(ui.Style { font: ui.Font.sized(13.0, FONT), color: .Some(c(if s == 1 { 0x777777u32 } else { 0xffffffu32 })) })
+    v.stack("root", ui.Box { style: v.style(ui.Style { bg: .Some(c(0x222222u32)) }), w: .Fill, h: .Fill }) { mut v =>
+        placed("in", if s == 3 { 24.0 } else { 20.0 }, 20.0, mut v) { mut v => v.text("t", "Words", ink) }
+        let line = v.style(ui.Style { border: .Some(c(if s == 2 { 0x555555u32 } else { 0x888888u32 })), border_w: 1.0 })
+        placed("box", 20.0, 60.0, mut v) { mut v => v.stack("b", ui.Box { style: line, w: .Fixed(MARK), h: .Fixed(MARK) }) { mut v => v.spacer("s", .Fill, .Fill) } }
+    }
+}
+
+test "the check finds pale words, a pale mark and a place that moves" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(200.0, 100.0, "", .Dark, .Headless { scale: .Retina2x })
+        defer sh.close()
+        wear_faces(mut sh, false)
+        let first: Vec<ui.Rect> = []
+        for (plant, pale, moved) in [(0u64, "", ""), (1, "“Words”", ""), (2, "a box", ""), (3, "", "“Words”")] {
+            let w = ui.Scene.open<Msg>(64, 200.0, 100.0)
+            w.prefer(.Instant)
+            let _ = w.step_host_with(plant, mut sh, pale_plant)
+            if plant == 0 { for i in 0..w.slab.v.decl.len() { first.push(w.slab.shown.presented[i]) } }
+            let (a, b) = (pale_faults(w, ""), moved_faults(w, first))
+            assert a.len() == (if pale == "" { 0 } else { 1 }) && b.len() == (if moved == "" { 0 } else { 1 })
+            if plant == 1 { assert a[0].a == pale }
+            if plant == 3 { assert b[0].a == moved }
+        }
+    }
+}

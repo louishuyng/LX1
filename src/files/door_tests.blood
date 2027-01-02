@@ -1,0 +1,79 @@
+namespace lx1.files
+
+test "Files counts a hundred thousand files and refuses growth without losing a name" {
+    let ix = new_index()
+    add_root(mut ix, "/Users/a")
+    let root = ix.folders[0]
+    for k in 0..2000u64 {
+        add_item(mut ix, root, std.bytes.of_str("group-$k"), true)
+        let folder = ix.folders[k + 1]
+        for j in 0..50u64 { add_item(mut ix, folder, std.bytes.of_str("plan-${k * 50 + j}.txt"), false) }
+    }
+    assert index_held(ix) == 4_209_843 && !ix.full
+    let beyond = INDEX_LIMIT - index_held(ix) + 1
+    assert !admits(mut ix, beyond)
+    add_item(mut ix, root, std.bytes.of_str("later"), false)
+    assert ix.full && index_held(ix) == 4_209_843 && path_of(ix, size(ix) - 1) == "/Users/a/group-1999/plan-99999.txt"
+}
+
+test "Files stops a reader, keeps the searchable prefix and reads a new job" {
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks, lx1.WorkHost } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}lx1-reader-${std.sys.Clock.now()}"
+        for d in ["", "/deep", "/next"] { std.sys.Fs.create_dir("$root$d") catch { std.sys.IoError { .. } => {} } }
+        put_empty(root, "vault.txt")
+        put_empty(root, "next/fresh.txt")
+        for i in 0..50u64 { put_empty(root, "deep/plan-$i.txt") }
+        let jobs = std.sync.Channel.new<Errand>(8)
+        let news = std.sync.Channel.new<Answer>(8)
+        let ask = jobs.sink()
+        let tell = news.sink()
+        let cost = Costs { readers: lx1.new_work(CHUNK + root.len() + 256), ..costs() }
+        let stopped = false
+        let prefix = false
+        let sibling = false
+        let next = false
+        scope {
+            let worker = fork { keep_files(cost, root, jobs, tell) }
+            let _ = ask.send(.Start { roots: [root.clone()], leave: [] })
+            if news.recv_timeout(2_000_000_000) is .Ok(a) {
+                stopped = a.limited && a.fault == .Some(lx1.Fault.Memory) && cost.readers.cost().1 == 0
+            }
+            let serial: u64 = 1
+            prefix = test_seek(ask, news, mut serial, "vault")
+            sibling = test_seek(ask, news, mut serial, "fresh")
+            let _ = ask.send(.Start { roots: ["$root/next"], leave: [] })
+            next = test_seek(ask, news, mut serial, "fresh")
+            jobs.close()
+            worker.join_ok()
+        }
+        ask.release()
+        tell.release()
+        news.release()
+        jobs.release()
+        std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
+        assert stopped && prefix && sibling && next
+    }
+}
+
+test "Files still removes deleted and renamed paths from a full index" {
+    provide { std.sys.Host, std.os.Libc, Threads, std.tasks.PoolTasks, lx1.WorkHost } {
+        let root = "${std.sys.Env.var("TMPDIR") ?? "/tmp/"}lx1-full-${std.sys.Clock.now()}"
+        std.sys.Fs.create_dir(root) catch { std.sys.IoError { .. } => {} }
+        for name in ["stay", "gone", "before"] { put_empty(root, name) }
+        let ix = new_index()
+        add_root(mut ix, root)
+        let work = lx1.new_work(READER_LIMIT)
+        while read_more(mut ix, [], 8, work) {}
+        assert size(ix) == 4
+        ix.full = true
+        std.sys.Fs.remove("$root/gone") catch { std.sys.IoError { .. } => {} }
+        std.sys.Fs.rename("$root/before", "$root/after") catch { std.sys.IoError { .. } => {} }
+        let l = new_listing()
+        let chunk = std.bytes.Bytes.zeroed(CHUNK)
+        let changed = refresh_folder(mut ix, 0, mut l, mut chunk, [], work)
+        std.sys.Fs.remove_tree(root) catch { std.sys.IoError { .. } => {} }
+        assert changed && ix.full && size(ix) == 4 && ix.gone == 2
+        assert item_at(ix, std.bytes.of_str("$root/stay")).is_some()
+        for name in ["gone", "before", "after"] { assert item_at(ix, std.bytes.of_str("$root/$name")).is_none() }
+    }
+}

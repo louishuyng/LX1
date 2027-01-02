@@ -1,5 +1,5 @@
 /// Text and the icons of files drawn into pixels on any thread, so that the panel only uploads them.
-namespace muoi
+namespace lx1
 
 /// Only calls that Apple allows away from the main thread, each on objects that the caller alone holds.
 shareable extern service Brush {
@@ -28,7 +28,10 @@ shareable extern service Brush {
     @objc("drawInRect:fromRect:operation:fraction:") fn draw_image(image: Obj, move into: NsRect, move from: NsRect, op: u64, fraction: f64)
     @objc_class("NSFont") fn font_class() -> Obj
     @objc("systemFontOfSize:") fn system_font(class: Obj, points: f64) -> Obj
+    @objc("fontWithName:size:") fn named_font(class: Obj, name: Obj, points: f64) -> Option<Obj>
     @objc("capHeight") fn cap_height(font: Obj) -> f64
+    @objc("ascender") fn ascender(font: Obj) -> f64
+    @objc("descender") fn descender(font: Obj) -> f64
     @objc_class("NSDictionary") fn dict_class() -> Obj
     @objc("dictionaryWithObject:forKey:") fn dict(class: Obj, value: Obj, key: Obj) -> Obj
     @objc_class("NSAttributedString") fn styled_class() -> Obj
@@ -37,6 +40,8 @@ shareable extern service Brush {
     fn line_width(line: Obj, ascent: Option<Obj>, descent: Option<Obj>, leading: Option<Obj>) -> f64 = "CTLineGetTypographicBounds"
     fn place_text(canvas: Obj, x: f64, y: f64) = "CGContextSetTextPosition"
     fn draw_line(line: Obj, canvas: Obj) = "CTLineDraw"
+    fn text_mode(canvas: Obj, mode: i32) = "CGContextSetTextDrawingMode"
+    fn line_thickness(canvas: Obj, points: f64) = "CGContextSetLineWidth"
 }
 
 fn brush_text(text: str) -> Option<Obj> needs { Brush } {
@@ -90,6 +95,55 @@ fn stamp_row(stamps: Vec<Stamp>, x: f32, w: u64, h: u64, scale: f64) -> Vec<u8> 
     let _ = Brush.copy_pixels(mut rgba, data, w * h * 4)
     make_straight(mut rgba)
     rgba
+}
+
+/// Letters as a drawing of their own, in straight RGBA.
+struct Lettering { rgba: Vec<u8> = [], w: u64 = 0, h: u64 = 0 }
+
+/// `text` in the face named `face`, or the system's when the Mac has none of that name, in the middle of `h` points.
+/// A character that the face lacks comes from the one that macOS picks. `hollow`: only its outline, 1 point wide.
+fn letter_pixels(text: str, face: str, pt: f64, h: f64, scale: f64, hollow: bool, rgb: u32, alpha: f32) -> Lettering needs { Brush } {
+    let none = Lettering {}
+    let pool = Brush.push_pool()
+    defer Brush.pop_pool(pool)
+    let .Some(font_name) = brush_text("NSFont") else { return none }
+    defer Brush.release(font_name)
+    let .Some(space) = brush_text("NSDeviceRGBColorSpace") else { return none }
+    defer Brush.release(space)
+    let .Some(words) = brush_text(text) else { return none }
+    defer Brush.release(words)
+    let .Some(name) = brush_text(face) else { return none }
+    defer Brush.release(name)
+    let font = Brush.named_font(Brush.font_class(), name, pt) ?? Brush.system_font(Brush.font_class(), pt)
+    let .Some(styled) = Brush.styled(Brush.alloc(Brush.styled_class()), words, Brush.dict(Brush.dict_class(), font, font_name)) else { return none }
+    defer Brush.release(styled)
+    let .Some(line) = Brush.text_line(styled) else { return none }
+    defer Brush.release(line)
+    // Room for what leans out of its place, such as the arm of a slanted letter.
+    let edge = std.f64.ceil(pt * 0.08)
+    let pw = std.f64.ceil((Brush.line_width(line, .None, .None, .None) + 2.0 * edge) * scale).to_u64()
+    let ph = std.f64.round(h * scale).to_u64()
+    if pw == 0 || ph == 0 || pw > 2048 || ph > 2048 { return none }
+    let .Some(bitmap) = Brush.init_bitmap(Brush.alloc(Brush.bitmap_class()), .None, pw.to_i64(), ph.to_i64(), 8, 4, true, false, space, pw.to_i64() * 4, 32) else { return none }
+    defer Brush.release(bitmap)
+    Brush.set_size(bitmap, NsSize { w: pw.to_f64() / scale, h: ph.to_f64() / scale })
+    let .Some(context) = Brush.context(Brush.context_class(), bitmap) else { return none }
+    let canvas = Brush.canvas(context)
+    if hollow { Brush.text_mode(canvas, 1); Brush.line_thickness(canvas, 1.0) }
+    let (up, down) = (Brush.ascender(font), Brush.descender(font))
+    Brush.place_text(canvas, edge, std.f64.round(((h - up + down) / 2.0 - down) * scale) / scale)
+    Brush.draw_line(line, canvas)
+    let data = Brush.bitmap_data(bitmap)
+    if data.is_null() || Brush.row_bytes(bitmap) != pw.to_i64() * 4 { return none }
+    let rgba = Vec.filled<u8>(pw * ph * 4, 0)
+    let _ = Brush.copy_pixels(mut rgba, data, pw * ph * 4)
+    for i in 0..pw * ph {
+        rgba[i * 4] = ((rgb >> 16u32) & 255u32).to_u8()
+        rgba[i * 4 + 1] = ((rgb >> 8u32) & 255u32).to_u8()
+        rgba[i * 4 + 2] = (rgb & 255u32).to_u8()
+        rgba[i * 4 + 3] = (rgba[i * 4 + 3].to_f32() * alpha + 0.5).to_u8()
+    }
+    Lettering { rgba, w: pw, h: ph }
 }
 
 /// The icon of `kind`: a path, or what all files with an extension or a type such as `public.folder` share, for which

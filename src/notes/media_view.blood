@@ -1,0 +1,278 @@
+/// Pictures and the first frame of a video, only for lines in sight.
+namespace lx1.notes
+
+pub struct MediaLink { file: str, name: str, video: bool }
+
+fn media_line(text: str, from: u64, to: u64) -> Option<MediaLink> {
+    let line = std.text.trim(text[from..to])
+    if !line.ends_with(")") || !line.contains("](media/") { return .None }
+    let video = line.starts_with("[")
+    if !video && !line.starts_with("![") { return .None }
+    let start: u64 = if video { 1 } else { 2 }
+    let shut = std.text.find_sub_in(line, start, line.len(), "](")?
+    if line[start..shut].contains("]") || lx1.next_mark(line, ")", shut, line.len()) != line.len() - 1 { return .None }
+    let address = line[shut + 2..lx1.next_mark(line, " \"", shut, line.len() - 1)]
+    if !address.starts_with("media/") { return .None }
+    let file = address[6..address.len()].clone()
+    if file.starts_with(".") || file.contains("/") || file.contains("\\") || file.len() > 255 { return .None }
+    for b in std.bytes.of_str(file) { if b < 32u8 { return .None } }
+    let (kind, _) = media_kind(file)?
+    if video != (kind == MediaKind.Video) { return .None }
+    let name = if shut == start { file.clone() } else { line[start..shut].clone() }
+    .Some(MediaLink { file, name, video })
+}
+
+/// `reads`: it has no picture yet, and a sign that runs when that takes long. `opens`: macOS is asked to play it.
+pub struct MediaPicture { file: str, image: ui.ImageId, w: u64 = 0, h: u64 = 0, seconds: u64 = 0, reads: bool = false, opens: bool = false, sign: Option<lx1.WorkSign> = .None }
+
+/// Images belong to one window. A reply from before a clear cannot populate the next note.
+pub struct MediaView {
+    page: Vec<MediaPicture> = []
+    float: Vec<MediaPicture> = []
+    release: Vec<ui.ImageId> = []
+    round: u64 = 0
+    play: str = ""
+    /// What is read now, and the video that macOS was asked to play. True: in the window of its own.
+    reads: Option<(str, bool)> = .None
+    opens: Option<(str, bool)> = .None
+    ready: Option<MediaMail> = .None
+}
+
+pub struct MediaMail {
+    dir: str
+    file: str
+    round: u64
+    float: bool
+    play: bool = false
+    kind: u64 = 0
+    w: u64 = 0
+    h: u64 = 0
+    rgba: Vec<u8> = []
+    fault: Option<lx1.Fault> = .None
+}
+
+pub fn seed_media_picture(mut s: Notes, file: str, image: ui.ImageId) {
+    s.media_view.page.push(MediaPicture { file: file.clone(), image, w: 640, h: 360, seconds: if file.ends_with(".mov") { 42 } else { 0 } })
+}
+
+pub fn held_media(s: Notes) -> u64 {
+    let n: u64 = 0
+    for p in s.media_view.page { if !p.image.is_none() { n += 1 } }
+    for p in s.media_view.float { if !p.image.is_none() { n += 1 } }
+    n
+}
+
+/// Returns the pictures of the panel. Those of the window wait in `release`.
+pub fn clear_media_view(mut s: Notes) -> Vec<ui.ImageId> {
+    let pictures: Vec<ui.ImageId> = []
+    for p in s.media_view.page { pictures.push(p.image) }
+    for p in s.media_view.float { if !p.image.is_none() { s.media_view.release.push(p.image) } }
+    s.media_view.page = []
+    s.media_view.float = []
+    s.media_view.round += 1
+    s.media_view.play = ""
+    s.media_view.reads = .None
+    s.media_view.opens = .None
+    s.media_view.ready = .None
+    pictures
+}
+
+fn media_duration(seconds: u64) -> str {
+    let rest = seconds % 60
+    "${seconds / 60}:${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+/// What `float` or the page waits for: a picture that is read, or a video that is asked to play.
+pub fn media_wait(s: Notes, float: bool) -> Option<str> {
+    let m = s.media_view
+    if m.opens is .Some((file, there)) && there == float { return .Some(file.clone()) }
+    if m.reads is .Some((file, there)) && there == float { .Some(file.clone()) } else { .None }
+}
+
+pub fn opens_media(s: Notes, float: bool) -> bool { s.media_view.opens is .Some((_, there)) && there == float }
+
+const PLAY_PLATE: f32 = 40.0
+const PLAY_SIGN: f32 = 18.0
+pub const MISSING_SIGN: f32 = 28.0
+
+/// The corner of a place without a picture, and the lines of its edge where the picture is missing.
+const PLACE_CORNER: f32 = 8.0
+
+const DASH: f32 = 7.0
+const DASH_GAP: f32 = 6.0
+
+/// The place of a picture whose size is not known.
+pub fn media_place(room: f32, high: f32) -> ui.Size {
+    let h = std.num.min<f32>(std.num.min<f32>(high, 230.0), room * 9.0 / 16.0)
+    ui.Size { w: std.f32.round(std.num.min<f32>(room, h * 16.0 / 9.0)), h: std.f32.round(h) }
+}
+
+/// The dashes of an edge with round corners, from the middle of its line.
+pub fn dashed_edge(size: ui.Size, wide: f32, ink: u32) -> Vec<lx1.SignLine> {
+    let (l, t, r, b) = (wide / 2.0, wide / 2.0, size.w - wide / 2.0, size.h - wide / 2.0)
+    let q = std.num.min<f32>(PLACE_CORNER, std.num.min<f32>(r - l, b - t) / 2.0)
+    let path: Vec<(f32, f32)> = [(l + q, t)]
+    for (x, y, from) in [(r - q, t + q, -1.5707963f32), (r - q, b - q, 0.0), (l + q, b - q, 1.5707963), (l + q, t + q, 3.1415927)] {
+        for i in 0..5u64 { let a = from + 1.5707963 * i.to_f32() / 4.0; path.push((x + q * std.f32.cos(a), y + q * std.f32.sin(a))) }
+    }
+    let out: Vec<lx1.SignLine> = []
+    let gone: f32 = 0.0
+    for i in 1..path.len() {
+        let ((ax, ay), (bx, by)) = (path[i - 1], path[i])
+        let long = std.f32.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+        let at: f32 = 0.0
+        while at < long - 0.01 {
+            let in_dash = gone < DASH
+            let step = std.num.min<f32>(long - at, (if in_dash { DASH } else { DASH + DASH_GAP }) - gone)
+            if in_dash { out.push(lx1.SignLine { x: ax + (bx - ax) * at / long, y: ay + (by - ay) * at / long, to_x: ax + (bx - ax) * (at + step) / long, to_y: ay + (by - ay) * (at + step) / long, wide, ink, square: true }) }
+            at += step
+            gone += step
+            if gone >= DASH + DASH_GAP - 0.01 { gone = 0.0 }
+        }
+    }
+    out
+}
+
+fn draw_media_line(link: MediaLink, pictures: Vec<MediaPicture>, w: f32, h: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let room = w - NOTE_X - NOTE_END
+    if room < lk.em { return }
+    let line = note_line_h(13.0 * lk.k)
+    let high = h - 8.0 - (if link.video { line } else { 0.0 })
+    let cols = (room / lk.em).to_u64()
+    let at = pictures.find_index(|p| p.file == link.file)
+    let quiet = v.style(ui.Style { color: .Some(lx1.c(lk.p.muted)), font: note_font(0u8, lx1.small_pt(13.0 * lk.k)) })
+    if at is .Some(i) && !pictures[i].image.is_none() {
+        let p = pictures[i]
+        let scale = std.num.min<f32>(room / p.w.to_f32(), high / p.h.to_f32())
+        let size = ui.Size { w: p.w.to_f32() * scale, h: p.h.to_f32() * scale }
+        let top = 4.0 + (high - size.h) / 2.0
+        lx1.placed("media", NOTE_X, top, mut v) { mut v => v.image("picture", size, p.image) }
+        if !link.video { return }
+        let plate = std.num.min<f32>(PLAY_PLATE, size.h)
+        lx1.placed("play", NOTE_X + std.f32.round((size.w - plate) / 2.0), std.f32.round(top + (size.h - plate) / 2.0), mut v) { mut v => play_plate(p, plate, lk, mut v) }
+        let time = media_duration(p.seconds)
+        let space = lx1.drawn_span(time, lk, mut v) + 1
+        let st = v.style(ui.Style { color: .Some(lx1.c(lk.p.pop)), font: note_font(0u8, lx1.small_pt(13.0 * lk.k)) })
+        lx1.placed("caption", NOTE_X, high + 4.0, mut v) { mut v => centred(if cols > space { "${lx1.cut_to(link.name, cols - space, lk, mut v)} $time" } else { lx1.cut_to(time, cols, lk, mut v) }, line, st, mut v) }
+        return
+    }
+    let size = media_place(room, high)
+    let gone = at is .Some(i) && !pictures[i].reads
+    let sign: Option<lx1.WorkSign> = if at is .Some(i) { pictures[i].sign } else { .None }
+    lx1.placed("media", NOTE_X, 4.0, mut v) { mut v => if gone { missing_place(link, size, line, quiet, lk, mut v) } else { quiet_place(size, sign, lk, mut v) } }
+}
+
+/// The sign over the middle of a video.
+fn play_plate(p: MediaPicture, side: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    v.row("plate", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(lk.p.bg, 0.9)), radius: 4.0 }), w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center }) { mut v =>
+        if p.opens { if p.sign is .Some(sign) { lx1.draw_work_sign("s", PLAY_SIGN, sign, lk.p, mut v) } } else {
+            // A triangle looks centred a little to the right of it.
+            v.spacer("right", .Fixed(2.0), .Fixed(1.0))
+            lx1.draw_mark("m", .Play, PLAY_SIGN, lk.p.ink, lk, mut v)
+        }
+    }
+}
+
+/// Keeps the place of a picture that is not read yet.
+fn quiet_place(size: ui.Size, sign: Option<lx1.WorkSign>, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    v.stack("place", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        lx1.block("plate", ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }, lk.tint(lk.p.ink, 0.07), PLACE_CORNER, mut v)
+        if sign is .Some(w) { lx1.placed("waits", std.f32.round((size.w - MISSING_SIGN) / 2.0), std.f32.round((size.h - MISSING_SIGN) / 2.0), mut v) { mut v => lx1.draw_work_sign("s", MISSING_SIGN, w, lk.p, mut v) } }
+    }
+}
+
+fn missing_place(link: MediaLink, size: ui.Size, line: f32, quiet: ui.StyleId, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    v.stack("place", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v =>
+        let edge = dashed_edge(size, 1.5, lk.p.muted)
+        v.canvas_static("edge", size) { mut cx => lx1.sign_strokes(mut cx, edge, 1.0) }
+        v.col("says", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+            if size.h >= MISSING_SIGN + line + 12.0 { lx1.draw_mark("m", if link.video { .Video } else { .Picture }, MISSING_SIGN, lk.p.muted, lk, mut v, .Some(1.5)) }
+            centred(lx1.cut_to("Missing: ${link.name}", std.num.max<f32>(1.0, (size.w - 12.0) / lk.em).to_u64(), lk, mut v), line, quiet, mut v)
+        }
+    }
+}
+
+pub shareable extern service MediaHost {
+    fn preview(@ptr path: [u8], @ptr mut output: [u8], capacity: u64, @ptr mut size: [u64]) -> u64 = "lx1_media_preview"
+    fn open(@ptr path: [u8]) -> u64 = "lx1_media_open"
+}
+
+fn media_bytes(path: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for b in std.bytes.of_str(path) { if b == 0u8 { return [] }; bytes.push(b) }
+    bytes.push(0u8)
+    bytes
+}
+
+/// A preview is at most 800 by 800.
+pub const PREVIEW_BYTES: u64 = 800 * 800 * 4
+
+pub fn media_answer(move mail: MediaMail) -> MediaMail needs { MediaHost } {
+    let path = media_bytes("${mail.dir}/media/${mail.file}")
+    if path.len() == 0 { return mail }
+    if mail.play { mail.kind = MediaHost.open(path); return mail }
+    let size = [0u64, 0u64]
+    let capacity = PREVIEW_BYTES
+    let rgba = Vec.filled<u8>(capacity, 0u8)
+    mail.kind = MediaHost.preview(path, mut rgba, capacity, mut size)
+    if mail.kind == 0 || size[0] > 800 || size[1] > 800 { return mail }
+    mail.w = size[0]
+    mail.h = size[1]
+    rgba.truncate(mail.w * mail.h * 4)
+    lx1.make_straight(mut rgba)
+    mail.rgba = move rgba
+    mail
+}
+
+/// Keep at most eight entries per window, including failures so a missing file does not spin.
+pub const MEDIA_KEEP: u64 = 8
+
+pub fn visible_media(sheet: Sheet) -> Vec<str> {
+    let seen: Vec<str> = []
+    let sp = sheet.view.sp
+    if sp.media.len() == 0 { return seen }
+    let bottom = sheet.view.at + sheet.view.laid.h
+    for i in sp.row_under(sheet.view.at)..sp.rows.len() {
+        if sp.rows[i].y >= bottom || seen.len() == MEDIA_KEEP { break }
+        if sp.rows[i].shape is .Media(k) && !seen.contains(sp.media[k].file) { seen.push(sp.media[k].file.clone()) }
+    }
+    seen
+}
+
+pub fn take_media_picture(mut pictures: Vec<MediaPicture>, seen: Vec<str>, win: lx1.Win, mail: MediaMail, mut r: ui.app.Runner<lx1.Win, lx1.Msg>) needs { ui.WindowHost } {
+    if !seen.contains(mail.file) { return }
+    if pictures.len() >= MEDIA_KEEP {
+        let .Some(i) = pictures.find_index(|p| !seen.contains(p.file)) else { return }
+        let old = pictures.remove(i) catch { std.NotFound => return }
+        lx1.release_from(mut r, win, old.image)
+    }
+    let image = if mail.rgba.len() > 0 { lx1.upload_to(mut r, win, mail.rgba, mail.w, mail.h) } else { ui.ImageId.none() }
+    pictures.push(MediaPicture { file: mail.file.clone(), image, w: mail.w, h: mail.h, seconds: if mail.kind >= 2 { mail.kind - 2 } else { 0 } })
+    r.invalidate(win)
+}
+
+/// PROC_PIDTASKINFO: the second 64-bit field is pti_resident_size in bytes.
+pub fn note_test_rss() -> u64 needs { lx1.LoginItem, lx1.Board } {
+    let info = Vec.filled<u64>(32, 0)
+    if lx1.LoginItem.process(lx1.Board.test_process(), 4, 0, mut info, 256) < 16 { return 0 }
+    info[1]
+}
+
+test "note media stays inside media and keeps the name of a video" {
+    let text = media_text(MediaKind.Video, "Mưa.mov", "rain.mov")
+    let .Some(link) = media_line(text, 0, text.len()) else { assert false; return }
+    assert link.video && link.name == "Mưa.mov" && link.file == "rain.mov"
+    for bad in ["[a](media/../a.mov)", "![a](media/.a.png)", "[a](media/sub/a.mov)", "![a](https://x/a.png)", "[a](media/a.png)", "[a](media/a.mov) more"] {
+        assert media_line(bad, 0, bad.len()) is .None
+    }
+}
+
+test "an inline picture leaves the caret on its Markdown and arrows skip the extra frame" {
+    let text = "a\n![x](media/x.png)\nb"
+    let still = spread_note(text, set_for(50, .None))
+    assert still.rows.len() == 3 && still.rows[1].shape is .Media(_)
+    let live = spread_note(text, set_for(50, .Some(3)))
+    assert live.rows.len() == 4 && live.row_of(text.len() - 2) == 1
+    assert live.beside(text, 3, 0.0, true) == text.len() - 1
+    assert live.beside(text, text.len(), 0.0, false) == 2
+}

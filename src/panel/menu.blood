@@ -1,21 +1,22 @@
 /// The ⌘K menu: what can be done with the selected row, each with its own shortcut.
-namespace muoi
+namespace lx1
 
-const ARM: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.14, bounce: 0.0 }, exit: ui.motion.INSTANT.exit }
+const ARM_INSET: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.12, bounce: 0.0 }, exit: ui.motion.INSTANT.exit }
 const MENU_W: f32 = 318.0
 /// How long the keys of a shortcut stay full of blood before it acts.
 const PRESS_MS: i64 = 110
 
 /// `sel` counts the rows that `typed` leaves. `armed`: a row that loses something was chosen once and
 /// needs a second ↵. `held` are the modifier keys that are down, `fired` the action whose shortcut was
-/// pressed. `apps`: the menu offers these apps to pick one from, and no actions.
-pub struct Menu { language: u64 = 0, open: bool = false, apps: Vec<u64> = [], sel: u64 = 0, armed: bool = false, typed: str = "", held: ui.Mods = NO_KEYS, fired: Option<Action> = .None, slide: Slide = Slide {} }
+/// pressed. `apps`: the menu offers these apps to pick one from, and no actions. `float`: it is about the floating note, in whose window it
+/// opens.
+pub struct Menu { float: bool = false, language: u64 = 0, code: bool = false, open: bool = false, apps: Vec<u64> = [], sel: u64 = 0, armed: bool = false, typed: str = "", held: ui.Mods = NO_KEYS, fired: Option<Action> = .None, slide: Slide = Slide {} }
 
 /// Work for the main loop: message handlers cannot call AppKit or start processes.
-pub enum Job { None, Run { app: u64, action: Action }, Reveal(str), CopyPath(str), CopyResult(str) }
+pub enum Job { None, Run { app: u64, action: Action }, Reveal(str), CopyPath(str), CopyResult(str), CopyCode(str, bool), CopyLink(str) }
 
 @derive(Copy, Eq)
-pub enum Action { OpenIt, Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, Deed(u64), CopyResult, EmptyTrash, EmojiPaste, EmojiCopy, Bring(BringAction), QuietApp(u64), Translate(u64), Language(u64), Disk(DiskMsg), Control(u64, u64) }
+pub enum Action { OpenIt, CopyCode, CopyBlock(CodePick, u64), Finder, CopyPath, Pin, Quit, ForceQuit, Trash, Paste, Copy, PinClip, Forget, ForgetAll, AllowPaste, EditSnippet, FavoriteSnippet, DuplicateSnippet, NewSnippet, ImportSnippets, ExportSnippets, DeleteSnippet, EditLink, TwinLink, PinLink, CopyLink, HideLink, UnderLink, NewLink, ImportLinks, ExportLinks, DeleteLink, FloatNote, NewNote, DropNote, Templates, EditTemplate, TwinTemplate, NewTemplate, HideTemplate, DropTemplate, KeepTemplate, CopyNote, ExportNote, PrintNote, TrashNote, Unlearn, UnlearnAll, EditFn, FnKey, HideFn, NewFn, DropFn, StopFn, CopyOutput, StopExt, UndoExt, Deed(u64), CopyResult, EmptyTrash, EmojiPaste, EmojiCopy, Bring(BringAction), QuietApp(u64), Translate(u64), Language(u64), Disk(lx1.storage.DiskMsg), Control(u64, u64), Offer(lx1.extensions.OfferDeed), Theme(ThemeAction) }
 
 /// `live`: the app has a process. Menu bar apps have one without being marked as running.
 fn actions_for(app: App, live: bool, on: Vec<Feature>) -> Vec<Action> {
@@ -28,12 +29,14 @@ fn actions_for(app: App, live: bool, on: Vec<Feature>) -> Vec<Action> {
     out
 }
 
-fn needs_confirm(a: Action) -> bool { a == Action.ForceQuit || a == Action.ForgetAll || a == Action.DeleteSnippet || a == Action.DeleteLink || a == Action.DropNote || a == Action.UnlearnAll || a == Action.DropFn }
+fn needs_confirm(a: Action) -> bool { a == Action.ForceQuit || a == Action.ForgetAll || a == Action.DeleteSnippet || a == Action.DeleteLink || a == Action.DropNote || a == Action.DropTemplate || a == Action.TrashNote || a == Action.UnlearnAll || a == Action.DropFn || a == Action.Offer(.Remove) || a == Action.Theme(.Trash) }
 
 fn action_text(s: State, a: Action, armed: bool) -> str {
     match a {
         .Control(_, i) => control_action_name(s, i)
-        .OpenIt => if system_selected(s) is .Some(row) { control_hint(s, row) } else if selected_snippet(s) is .Some(_) { if s.clip.trusted { "paste" } else { "copy" } } else if holds_fn(s) { "run again" } else if s.rows[s.sel].target is .Function(k) { if s.fns.list[k].fields.len() > 0 { "open" } else { "run" } } else if s.rows[s.sel].target == Target.Ask { "ask" } else if s.rows[s.sel].target is .Offer(_) { offer_deed(s) } else if selected_link(s) is .Some(id) && id >= READY_ID { "add" } else { "open" }
+        .Theme(a) => theme_action_name(a, armed)
+        .Offer(d) => lx1.extensions.deed_text(s.shop, s.store, s.ext, s.update.version, d, armed)
+        .OpenIt => if selected_template(s) is .Some(_) { "new note from it" } else if system_selected(s) is .Some(row) { control_hint(s, row) } else if selected_snippet(s) is .Some(_) { if s.clip.trusted { "paste" } else { "copy" } } else if holds_fn(s) { "run again" } else if s.rows[s.sel].target is .Function(k) { if s.fns.list[k].fields.len() > 0 { "open" } else { "run" } } else if s.rows[s.sel].target == Target.Ask { "ask" } else if selected_link(s) is .Some(id) && id >= READY_ID { "add" } else { "open" }
         .Finder => "show in Finder"
         .EmptyTrash => "empty…"
         .CopyPath => "copy path"
@@ -41,10 +44,12 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .Quit => "quit"
         .ForceQuit => if armed { "again, unsaved work is lost" } else { "force quit…" }
         .Trash => "uninstall application…"
-        .DropNote | .DropFn => if armed { "again to move it" } else { "move to Trash…" }
+        .DropNote | .DropFn | .DropTemplate | .TrashNote => if armed { "again to move it" } else { "move to Trash…" }
         .Paste | .EmojiPaste => "paste"
         .Copy | .CopyOutput | .EmojiCopy => "copy"
         .CopyResult => "copy result"
+        .CopyCode => "copy code block"
+        .CopyBlock(pick, i) => code_choice_text(s, pick, i)
         .Bring(a) => bring_text(s, a)
         .PinClip => if selected_clip(s) is .Some(id) && clip_at(s, id) is .Some(i) && s.clip.clips.list[i].pinned { "unpin" } else { "pin" }
         .Forget => "delete"
@@ -58,19 +63,29 @@ fn action_text(s: State, a: Action, armed: bool) -> str {
         .ExportSnippets => "export to a file…"
         .DeleteSnippet => if armed { "again to delete it" } else { "delete…" }
         .EditLink | .TwinLink | .PinLink | .CopyLink | .HideLink | .UnderLink | .NewLink | .ImportLinks | .ExportLinks | .DeleteLink => link_action_text(s, a, armed)
-        .FloatNote => if opens_floating(s) { "open as a page" } else { "float it" }
+        .FloatNote => if s.menu.float { "open as a page" } else if holds_note(s) { "float it" } else if opens_floating(s) { "open as a page" } else { "float it" }
         .NewNote => "new note"
+        .Templates => "templates"
+        .EditTemplate => "edit"
+        .TwinTemplate => "duplicate"
+        .NewTemplate => "new template"
+        .HideTemplate => if selected_template(s) is .Some(id) && lx1.notes.is_built(id) && built_template(s, id - lx1.notes.BUILT_TEMPLATE).hidden { "show again" } else { "hide" }
+        .KeepTemplate => "save as template"
+        .CopyNote => "copy note"
+        .ExportNote => "export as Markdown…"
+        .PrintNote => "export as PDF…"
         .EditFn => "edit"
         .FnKey => "set a shortcut"
         .HideFn => if fn_in_hand(s) is .Some(k) && s.fns.hidden.contains(s.fns.list[k].id) { "show in search" } else { "hide from search" }
         .NewFn => "new function"
-        .StopFn => "stop"
+        .StopFn | .StopExt => "stop"
+        .UndoExt => "undo"
         .Unlearn => "reset ranking"
-        .Deed(i) => if ext_pane(s) is .Some(pane) && i < ext_actions(pane.screen).len() { cut(ext_actions(pane.screen)[i].title, 30) } else { "" }
+        .Deed(i) => if ext_pane(s) is .Some(pane) && i < lx1.extensions.ext_actions(pane.screen).len() { lx1.extensions.ext_actions(pane.screen)[i].title.clone() } else { "" }
         .UnlearnAll => if armed { "again to reset all" } else { "reset all rankings…" }
         .Language(i) => if i == 0 { if in_settings(s) { "Auto-detect" } else { "Detect language" } } else { s.translate.languages[i - 1].name.clone() }
-        .Translate(i) => translation_label(i)
-        .Disk(m) => disk_deed(m)
+        .Translate(i) => lx1.translate.translation_label(i)
+        .Disk(m) => lx1.storage.disk_deed(m)
         .QuietApp(a) => s.apps[a].name.clone()
     }
 }
@@ -80,13 +95,14 @@ fn action_key(a: Action) -> Option<u64> {
     match a {
         .Finder => .Some(FINDER)
         .CopyPath | .Copy | .CopyLink | .CopyOutput | .CopyResult | .EmojiCopy => .Some(COPY_ITEM)
+        .CopyCode => .Some(COPY_CODE)
         .EmojiPaste => .Some(EMOJI_PASTE)
         .EditFn => .Some(EDIT_FUNCTION)
         .FnKey => .Some(SETTINGS)
         .HideFn => .Some(HIDE_FUNCTION)
         .NewFn => .Some(NEW_FUNCTION)
         .DropFn => .Some(DELETE_FUNCTION)
-        .StopFn => .Some(STOP_FUNCTION)
+        .StopFn | .StopExt => .Some(STOP_FUNCTION)
         .Pin => .Some(FAVORITE)
         .Quit => .Some(QUIT)
         .ForceQuit => .Some(FORCE)
@@ -113,15 +129,24 @@ fn action_key(a: Action) -> Option<u64> {
         .PinLink => .Some(PIN_LINK)
         .DeleteLink => .Some(DELETE_LINK)
         .FloatNote => .Some(FLOAT_NOTE)
-        .NewNote => .Some(NEW_NOTE)
-        .DropNote => .Some(DELETE_NOTE)
+        .NewNote | .NewTemplate => .Some(NEW_NOTE)
+        .DropNote | .DropTemplate => .Some(DELETE_NOTE)
+        .Templates => .Some(TEMPLATES)
+        .EditTemplate => .Some(EDIT_TEMPLATE)
+        .TwinTemplate => .Some(TWIN_TEMPLATE)
+        .HideTemplate => .Some(HIDE_TEMPLATE)
+        .KeepTemplate => .Some(KEEP_TEMPLATE)
+        .CopyNote => .Some(COPY_NOTE)
+        .ExportNote => .Some(EXPORT_NOTE)
+        .PrintNote => .Some(PRINT_NOTE)
+        .TrashNote => .Some(TRASH_NOTE)
         // ↵ does the first one.
-        .OpenIt | .Paste | .AllowPaste | .Deed(_) | .EmptyTrash | .Bring(_) | .QuietApp(_) | .Translate(_) | .Language(_) | .Disk(_) | .Control(_, _) => .None
+        .OpenIt | .Paste | .AllowPaste | .Deed(_) | .UndoExt | .EmptyTrash | .Bring(_) | .QuietApp(_) | .Translate(_) | .Language(_) | .Disk(_) | .Control(_, _) | .CopyBlock(_, _) | .Offer(_) | .Theme(_) => .None
     }
 }
 
 /// The keys that do `a`; none for the first action, which is ↵.
-fn chord_of(s: State, a: Action) -> Option<Chord> { if a is .Control(_, j) { control_chord(s, j) } else if a is .Translate(i) { translate_key(i) } else if a is .Disk(m) { disk_key(m) } else if a is .Bring(b) { bring_chord(b) } else if a == Action.EmptyTrash { .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true, shift: true } }) } else if a is .Deed(i) { deed_chord(i) } else if action_key(a) is .Some(k) { s.keys[k] } else { .None } }
+fn chord_of(s: State, a: Action) -> Option<Chord> { if a is .Theme(action) { theme_chord(s, action) } else if a is .Offer(d) { deed_key(s, d) } else if a is .Control(_, j) { control_chord(s, j) } else if a is .Translate(i) { lx1.translate.translate_key(i) } else if a is .Disk(m) { lx1.storage.disk_key(m) } else if a is .Bring(b) { bring_chord(b) } else if a == Action.EmptyTrash { .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true, shift: true } }) } else if a is .Deed(i) { ext_chord(s, i) } else if a == Action.UndoExt { .Some(Chord { key: char_key(122u32), mods: ui.Mods { cmd: true } }) } else if action_key(a) is .Some(k) { s.keys[k] } else { .None } }
 
 fn is_live(s: State, a: u64) -> bool { s.apps[a].running || s.view == View.Monitor }
 
@@ -130,37 +155,49 @@ fn can_act(s: State) -> bool { !in_settings(s) && !holds_note(s) && !is_box(s) &
 
 /// What ⌘K offers for the selected row; empty when it offers nothing.
 fn selected_actions(s: State) -> Vec<Action> {
+    if theme_row(s) { return theme_actions(s) }
+    if s.menu.float { return note_actions(s, true) }
+    if lx1.extensions.in_shop(s.shop) { return lx1.extensions.shop_deeds(s.shop, s.store, s.ext, s.update.version) }
     if s.controls.page.owner.is_some() { return control_actions(s) }
+    if s.menu.code { return code_choices(s) }
+    if shows_chat(s) {
+        return if offers_code(s) { [Action.CopyCode] } else { [] }
+    }
     if s.menu.apps.len() > 0 {
         let all: Vec<Action> = []
         for a in s.menu.apps { if a < s.apps.len() { all.push(Action.QuietApp(a)) } }
         return all
     }
-    if translating(s) { return translation_actions(s.translate) }
+    if translating(s) { return lx1.translate.translation_actions(s.translate) }
     if shows_disk(s) { let all: Vec<Action> = []; for m in disk_deeds(s) { all.push(Action.Disk(m)) }; return all }
     if uninstall_filter(s) is .Some(_) { return [] }
     if s.view == View.Import { return bring_actions(s) }
     if shows_emoji(s) {
-        return if s.access.step != AccessStep.Asking && picked_emoji(s.emoji) is .Some(_) { [Action.EmojiPaste, Action.EmojiCopy] } else { [] }
+        return if s.access.step != AccessStep.Asking && lx1.emoji.picked_emoji(s.emoji) is .Some(_) { [Action.EmojiPaste, Action.EmojiCopy] } else { [] }
     }
-    if ext_pane(s) is .Some(pane) {
-        let deeds: Vec<Action> = []
-        if s.rows.len() > 0 || !(pane.screen is .List { .. }) { for i in 0..ext_actions(pane.screen).len() { deeds.push(Action.Deed(i)) } }
-        return deeds
+    if can_halt(s) { return [Action.StopExt] }
+    if ext_pane(s) is .Some(_) {
+        let all: Vec<Action> = []
+        if can_undo(s) { all.push(Action.UndoExt) }
+        for i in deeds(s) { all.push(Action.Deed(i)) }
+        if offers_code(s) { all.push(Action.CopyCode) }
+        return all
     }
     if shown_run(s) is .Some(k) && !is_slash(s.query) { return if s.fns.runs[k].over is .None { [Action.StopFn] } else { [Action.OpenIt, Action.CopyOutput, Action.EditFn] } }
     if shows_snippets(s) && s.snips.form is .None && s.rows.len() == 0 && !s.rolled && s.access.step != AccessStep.Asking { return [Action.NewSnippet, Action.ImportSnippets, Action.ExportSnippets] }
+    if holds_note(s) && !in_settings(s) && !is_box(s) && s.access.step != AccessStep.Asking { return if s.notes.page.template { [] } else { note_actions(s, false) } }
     if !can_act(s) { return [] }
     if trash_selected(s) { return [Action.OpenIt, Action.EmptyTrash] }
     if s.rows[s.sel].target == Target.Sum { return [Action.CopyResult] }
+    if selected_template(s) is .Some(id) { return lx1.notes.template_actions(id) }
     let out: Vec<Action> = if selected_clip(s) is .Some(_) { clip_actions(s.clip.trusted) } else { [Action.OpenIt] }
     let note = s.view == View.Notes && selected_note(s) is .Some(_)
-    if note { out.push(Action.FloatNote) }
+    if note { out.push(Action.FloatNote); out.push(Action.CopyNote) }
     if row_path(s) is .Some(_) {
         if !note { out.push(Action.Finder) }
         out.push(Action.CopyPath)
     }
-    if note { out.push(Action.NewNote); out.push(Action.DropNote) }
+    if note { for x in [Action.ExportNote, Action.PrintNote, Action.KeepTemplate, Action.DropNote, Action.NewNote, Action.Templates] { out.push(x) } }
     if selected_app(s) is .Some(a) { for x in actions_for(s.apps[a], is_live(s, a), s.features) { out.push(x) } }
     if selected_snippet(s) is .Some(_) {
         out.push(Action.EditSnippet)
@@ -180,13 +217,15 @@ fn selected_actions(s: State) -> Vec<Action> {
 
 /// Where the selected app, file or note is.
 fn row_path(s: State) -> Option<str> {
+    if s.menu.float || holds_note(s) { return note_in_hand_path(s) }
     if s.sel >= s.rows.len() { return .None }
     match s.rows[s.sel].target {
         .App(a) => .Some(s.apps[a].path.clone())
-        .File(f) => .Some(s.files.list[f].path.clone())
+        .File(f) => if s.files.list.get_view(f) is .Some(file) { .Some(file.path.clone()) } else { .None }
         .Note(id) => if s.notes.shelf.at(id) is .Some(i) { .Some(s.notes.shelf.path(s.notes.shelf.list[i].file)) } else { .None }
+        .Template(id) => if s.notes.templates.shelf.at(id) is .Some(i) { .Some(s.notes.templates.shelf.path(s.notes.templates.shelf.list[i].file)) } else { .None }
         .Function(i) => .Some(s.fns.list[i].path.clone())
-        .Extension(i) => .Some(ext_path(s, i))
+        .Extension(i) => .Some(lx1.extensions.ext_path(s.ext, i))
         _ => .None
     }
 }
@@ -215,7 +254,7 @@ fn menu_rows(s: State) -> Vec<(Action, Vec<u64>)> {
     let typed = plain(std.text.trim(s.menu.typed))
     if s.menu.language != 0 {
         let auto = in_settings(s) && s.menu.language == 3 && typed.starts_with("auto-") && "auto-detect".starts_with(typed)
-        let rows = language_rows(s.translate, s.menu.language, if auto { "auto detect" } else { typed })
+        let rows = lx1.translate.language_rows(s.translate, s.menu.language, if auto { "auto detect" } else { typed })
         if in_settings(s) { rows.retain(|r| r.0 is .Language(i) && allowed_setting_language(s, s.menu.language, i)) }
         return rows
     }
@@ -249,7 +288,7 @@ fn move_menu(mut s: State, down: bool) {
 
 fn find_action(mut s: State, move typed: str) {
     if !s.menu.open { return }
-    s.menu = Menu { open: true, language: s.menu.language, apps: s.menu.apps.clone(), typed, held: s.menu.held }
+    s.menu = Menu { open: true, float: s.menu.float, language: s.menu.language, code: s.menu.code, apps: s.menu.apps.clone(), typed, held: s.menu.held }
 }
 
 /// esc takes back one thing at a time.
@@ -269,12 +308,16 @@ fn pick_menu(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
 
 fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
     let side = s.menu.language
+    let float = s.menu.float
+    // What the action is about is read before the menu goes.
+    if action == Action.CopyNote || action == Action.ExportNote || action == Action.PrintNote || action == Action.KeepTemplate || action == Action.TrashNote { do_note(mut s, action, float); s.menu = Menu {}; return }
+    let path = row_path(s)
     s.menu = Menu {}
     match action {
         .Language(row) => {
             if in_settings(s) { choose_setting_language(mut s, side, row) }
             else if translating(s) && row <= s.translate.languages.len() && (side == 3 || side == 4 && row != 0) {
-                choose_language(mut s.translate, side, row, s.last_translation_source)
+                lx1.translate.choose_language(mut s.translate, side, row, s.last_translation_source)
                 let source = s.translate.source
                 let target = if s.translate.reversed_from == "" { s.translate.target } else { s.translate.reversed_from }
                 if source != target && (source == "" || translate_pref_code(source)) && translate_pref_code(target) {
@@ -300,11 +343,17 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
         .NewFn => { on_fn(mut s, .New, mut cmds); return }
         .DropFn => { on_fn(mut s, .Drop, mut cmds); return }
         .StopFn => { on_fn(mut s, .Stop, mut cmds); return }
+        .UndoExt => { undo_ext(mut s); focus_view(s, mut cmds); return }
+        .StopExt => { halt_ext(mut s); focus_view(s, mut cmds); return }
         .CopyOutput => { on_fn(mut s, .Copy, mut cmds); return }
         .Translate(i) => {
             if (i == 3 || i == 4) && s.translate.languages.len() > 0 {
                 s.menu = Menu { open: true, language: i }
-            } else { translation_action(mut s.translate, i) }
+            } else {
+                // Without a language on both sides there is nothing to swap.
+                if i == 2 && (s.translate.source.len() > 0 || s.translate.detected.len() > 0) { s.signs.swaps = .Some(0) }
+                lx1.translate.translation_action(mut s.translate, i)
+            }
             focus_view(s, mut cmds)
             return
         }
@@ -315,13 +364,19 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
             return
         }
         .CopyResult => { copy_result(mut s, s.sel); return }
+        .CopyCode => { choose_code_copy(mut s, float); return }
+        .CopyBlock(pick, _) => { queue_code_copy(mut s, pick); return }
+        .Theme(a) => { do_theme(mut s, a); return }
+        .Offer(d) => { do_offer_deed(mut s, d, mut cmds); return }
         .Deed(i) => { do_action(mut s, i); return }
         .Unlearn | .UnlearnAll => { unlearn(mut s, action == Action.UnlearnAll); return }
-        .Finder => { if row_path(s) is .Some(path) { s.job = Job.Reveal(path) }; return }
-        .CopyPath => { if row_path(s) is .Some(path) { s.job = Job.CopyPath(path) }; return }
-        .FloatNote => { on_notes(mut s, .Swap(false), mut cmds); return }
-        .NewNote => { on_notes(mut s, .New(false), mut cmds); return }
+        .Finder => { if path is .Some(path) { s.job = Job.Reveal(path) }; return }
+        .CopyPath => { if float { s.notes.copies = path ?? "" } else if path is .Some(path) { s.job = Job.CopyPath(path) }; return }
+        .FloatNote => { on_notes(mut s, .Swap(float), mut cmds); return }
+        .NewNote => { on_notes(mut s, .New(float), mut cmds); return }
         .DropNote => { s.notes.delete = selected_note(s); return }
+        .Templates => { on_notes(mut s, .Templates, mut cmds); return }
+        .EditTemplate | .TwinTemplate | .NewTemplate | .HideTemplate | .DropTemplate => { do_template(mut s, action); focus_view(s, mut cmds); return }
         .QuietApp(a) => { s.snips.adds = .Some((s.apps[a].name.clone(), s.apps[a].path.clone())); return }
         _ => {}
     }
@@ -332,6 +387,10 @@ fn perform(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
 fn press_action(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) {
     if !selected_actions(s).contains(action) { return }
     // In a text field ⌘⌫ clears the words.
+    if action == Action.Offer(.Remove) && (if s.menu.open { s.menu.typed.len() } else { s.shop.query.len() }) > 0 {
+        if s.menu.open { find_action(mut s, "") } else { s.shop.query = ""; lx1.extensions.seek_offers(mut s.shop, mut s.store, s.ext, s.taste) }
+        return
+    }
     if action_key(action) is .Some(k) && s.keys[k] == .Some(Chord { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true } }) {
         if s.menu.open && s.menu.typed.len() > 0 { find_action(mut s, ""); return }
         if !s.menu.open && s.query.len() > 0 { set_query(mut s, "", mut cmds); return }
@@ -355,7 +414,7 @@ fn arm_menu(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) -> bool {
     let actions = selected_actions(s)
     for i in 0..actions.len() {
         if actions[i] != action { continue }
-        if s.menu.open && s.menu.armed && s.menu.typed.len() == 0 && s.menu.sel == i { perform(mut s, action, mut cmds) } else { s.menu = Menu { open: true, sel: i, armed: true, held: s.menu.held } }
+        if s.menu.open && s.menu.armed && s.menu.typed.len() == 0 && s.menu.sel == i { perform(mut s, action, mut cmds) } else { s.menu = Menu { open: true, float: s.menu.float, sel: i, armed: true, held: s.menu.held } }
         return true
     }
     false
@@ -364,8 +423,8 @@ fn arm_menu(mut s: State, action: Action, mut cmds: ui.Cmds<Msg>) -> bool {
 /// Whether `msg` deletes something or stops an app or function, at once or after a second press.
 fn loses(msg: Msg) -> bool {
     match msg {
-        .Act(a) => needs_confirm(a) || a == Action.Forget || a == Action.StopFn
-        .Clip(m) => m == ClipMsg.Forget
+        .Act(a) => needs_confirm(a) || a == Action.Forget || a == Action.StopFn || a == Action.StopExt
+        .Clip(m) => m == lx1.clipboard.ClipMsg.Forget
         .Link(m) => m is .Delete
         .Force => true
         _ => false
@@ -379,7 +438,7 @@ fn needs_press(s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
         .Enter => mods == NO_KEYS || s.settings.recording || !list_keys(s).any(|k| k.0 == Chord { key, mods })
         .Char { ch } => if mods.cmd && ch >= 49u32 && ch <= 57u32 {
             let row = (ch - 49u32).to_u64()
-            if mods.opt && holds_ext(s) { deed_chord(row) == .Some(Chord { key, mods }) } else {
+            if mods.opt && holds_ext(s) { lx1.extensions.deed_chord(row) == .Some(Chord { key, mods }) } else {
                 s.links.armed is .Some(_) || s.store.sure.len() > 0 || row < s.rows.len() && (s.rows[row].target is .Function(_) || s.rows[row].target is .Snippet(_) || s.rows[row].target is .Deed(k) && system_deed(DEEDS, k).is_some())
             }
         } else { false }
@@ -430,9 +489,8 @@ fn quit_app(mut s: State, app: u64, force: bool) needs { Mac } {
         s.note = "asked $name to quit"
         return
     }
-    let back = if usage_of(s, app) is .Some(k) { " · ${bytes_text(s.monitor.usage[k].mem)} back" } else { "" }
+    let back = if s.view == View.Monitor && monitor_event(mut s, .Ended(app)) is .Removed(text) { text } else { "" }
     tell(mut s, true, "ended $name$back", "", Cue.Delete)
-    s.monitor.usage.retain(|u| u.app != app)
     if s.apps[app].running && s.open_n > 0 { s.open_n -= 1 }
     s.apps[app].running = false
     relist(mut s)
@@ -447,15 +505,20 @@ fn review_uninstall(mut s: State, app: u64) {
 fn find_id() -> ui.Id { ui.key("root").child("menuw").child("menu").child("find").child("qwrap").child("q") }
 
 fn menu_title(s: State) -> str {
+    if theme_row(s) { return theme_caption(s) }
+    if lx1.extensions.in_shop(s.shop) { return if lx1.extensions.picked_at(s.shop) is .Some(i) { s.store.list[i].title.clone() } else { "Store" } }
+    if s.menu.code { return "Choose a code block" }
+    if shows_chat(s) { return "Ask" }
     if s.controls.page.owner.is_some() {
         let page = s.controls.page
         return if page.sel < page.items.len() { page.items[page.sel].title.clone() } else { page.title.clone() }
     }
     if translating(s) { return "Translate" }
     if s.menu.apps.len() > 0 { return "Add an app…" }
+    if s.menu.float || holds_note(s) { return lx1.notes.sheet_title(if s.menu.float { s.notes.float } else { s.notes.page }) }
     if s.view == View.Import { return if s.sel < s.bring.batch.items.len() { s.bring.batch.items[bring_index(s, s.sel)].name.clone() } else { cased(view_word(View.Import)) } }
-    if shows_emoji(s) && picked_emoji(s.emoji) is .Some(i) { return emoji_display(s.emoji, i, 3) }
-    if ext_pane(s) is .Some(pane) && !(pane.screen is .List { .. }) { return ext_title(pane.screen) }
+    if shows_emoji(s) && lx1.emoji.picked_emoji(s.emoji) is .Some(i) { return lx1.emoji.emoji_display(s.emoji, i, 3) }
+    if ext_pane(s) is .Some(pane) && !(pane.screen is .List { .. }) { return lx1.extensions.ext_title(pane.screen) }
     if holds_fn(s) { return fn_word(s) }
     if s.sel >= s.rows.len() { return "" }
     match s.rows[s.sel].target {
@@ -463,13 +526,13 @@ fn menu_title(s: State) -> str {
         .Clip(id) => if clip_at(s, id) is .Some(i) { s.clip.clips.list[i].title.clone() } else { "" }
         .Snippet(_) => row_name(s, s.sel)
         .Link(id) => if link_at(s, id) is .Some(l) { l.name.clone() } else { "" }
-        .File(f) => file_name(s.files.list[f].path)
+        .File(f) => if s.files.list.get_view(f) is .Some(file) { lx1.files.file_name(file.path) } else { "" }
         .Place(p) => cased(view_word(p.view))
         .Note(id) => if s.notes.shelf.at(id) is .Some(i) { s.notes.shelf.list[i].title.clone() } else { "" }
+        .Template(id) => template_title(s, id)
         .Function(i) => s.fns.list[i].title.clone()
         .Extension(i) => s.ext.list[i].title.clone()
-        .Item(i) => ext_row_title(s, true, i)
-        .Offer(_) => if picked_offer(s) is .Some(o) { o.title } else { "Make your own" }
+        .Item(i) => lx1.extensions.ext_row_title(s.ext, true, i)
         .New(_) => cased(view_word(View.News))
         .AllFiles | .AskKey | .AskWhere | .Where(_) => row_title(s, s.sel)
         .Knob(_) | .Deed(_) => row_title(s, s.sel)
@@ -505,13 +568,16 @@ fn find_row_h(s: State) -> f32 { std.f32.round(34.0 * zoom(s)) }
 fn picker_place(s: State) -> (bool, f32) {
     let layout = item_lay(s)
     let y = if s.settings.sel < layout.seats.len() { layout.seats[s.settings.sel].y - s.settings.items.at } else { 0.0 }
-    let top = TITLE_BAR + tabs_h(s) + 11.0 + page_title_h(s) + y
+    let top = TITLE_BAR + tabs_h(s) + PAGE_TOP + page_title_h(s) + y
     let end = top + layout.row
     if s.settings.h - settings_foot_h(s) - end > top - TITLE_BAR { (true, end) } else { (false, top) }
 }
 
 /// The size of the window that the menu opens in, and of its footer.
-fn menu_ground(s: State) -> (f32, f32, f32) { if in_settings(s) { (s.settings.w, s.settings.h, settings_foot_h(s)) } else { (win_w(s), win_h(s), foot_h(s)) } }
+fn menu_ground(s: State) -> (f32, f32, f32) { if s.menu.float { (s.notes.frame.w, s.notes.frame.h, if s.notes.frame.h < 330.0 { -12.0 } else { note_foot_h(s) - 12.0 }) } else if lx1.extensions.in_shop(s.shop) { (s.shop.w, s.shop.h, settings_foot_h(s)) } else if in_settings(s) { (s.settings.w, s.settings.h, settings_foot_h(s)) } else { (win_w(s), win_h(s), foot_h(s)) } }
+
+/// A low floating note leaves the title out: its own stands right above, free of the menu as long as two rows fit.
+fn menu_title_h(s: State) -> f32 { if s.menu.float && s.notes.frame.h < 330.0 { 0.0 } else { std.f32.round(24.0 * zoom(s)) } }
 
 /// The rows that fit above the footer, at least one.
 fn menu_h(s: State) -> f32 {
@@ -523,11 +589,22 @@ fn menu_h(s: State) -> f32 {
         return std.num.max<u64>(1, std.num.min<u64>(menu_rows(s).len(), count)).to_f32() * row
     }
     let (_, tall, foot) = menu_ground(s)
-    let most = std.num.max<f32>(2.0, (tall - foot - 18.0 - 12.0 - menu_tools_h(s) - 24.0 * zoom(s) - find_row_h(s) - 7.0 - 12.0) / row).to_u64()
-    std.num.max<u64>(1, std.num.min<u64>(menu_rows(s).len(), most)).to_f32() * row
+    if menu_title_h(s) == 0.0 { tall -= 30.0 }
+    let most = std.num.max<f32>(2.0, (tall - foot - 18.0 - 12.0 - menu_tools_h(s) - menu_title_h(s) - find_row_h(s) - 7.0 - 12.0) / row).to_u64()
+    let heads = menu_heads(s, menu_rows(s)).count(|h| h.len() > 0).to_f32() * SECTION_H * zoom(s)
+    let rows = std.num.max<u64>(1, menu_rows(s).len()).to_f32() * row
+    if heads == 0.0 { std.num.min<f32>(rows, most.to_f32() * row) } else { std.num.min<f32>(rows + heads, most.to_f32() * row) }
 }
 
-fn menu_tools_h(s: State) -> f32 { if s.controls.page.owner.is_some() || s.menu.apps.len() > 0 || s.menu.language != 0 { 0.0 } else { find_row_h(s) } }
+/// The groups of an extension's actions, while nothing is typed to find one.
+fn menu_heads(s: State, rows: Vec<(Action, Vec<u64>)>) -> Vec<str> {
+    let out: Vec<str> = []
+    let actions: Vec<lx1.extensions.ExtAction> = if s.menu.typed.len() == 0 && ext_pane(s) is .Some(pane) { lx1.extensions.ext_actions(pane.screen) } else { [] }
+    for r in rows { out.push(if r.0 is .Deed(i) && i < actions.len() { actions[i].section.clone() } else { "" }) }
+    first_titles(out)
+}
+
+fn menu_tools_h(s: State) -> f32 { if theme_row(s) || s.menu.float || lx1.extensions.in_shop(s.shop) || s.controls.page.owner.is_some() || s.menu.apps.len() > 0 || s.menu.language != 0 { 0.0 } else { find_row_h(s) } }
 
 /// The feature that the selected row, or the view without rows, belongs to.
 fn row_feature(s: State) -> Option<Feature> {
@@ -538,7 +615,7 @@ fn row_feature(s: State) -> Option<Feature> {
             .Snippet(_) => return .Some(Feature.Snippets)
             .Link(_) => return .Some(Feature.Links)
             .File(_) | .AllFiles | .AskWhere | .Where(_) => return .Some(Feature.Files)
-            .Note(_) => return .Some(Feature.Notes)
+            .Note(_) | .Template(_) => return .Some(Feature.Notes)
             .Function(_) => return .Some(Feature.Functions)
             .Ask => return .Some(Feature.Ask)
             .Sum => return .Some(Feature.Calculator)
@@ -554,7 +631,6 @@ fn row_page(s: State) -> Option<Page> {
     if s.sel < s.rows.len() {
         match s.rows[s.sel].target {
             .Extension(i) => return .Some(Page.Ext(i))
-            .Offer(_) => return .Some(Page.Store)
             .Place(p) => if p.view == View.Store { return .Some(Page.Store) }
             .Knob(i) => return .Some(knobs()[i].page)
             _ => {}
@@ -578,7 +654,7 @@ fn menu_key(s: State, rows: Vec<(Action, Vec<u64>)>) -> Option<(Page, Item)> {
     let action = rows[s.menu.sel].0
     if action != Action.OpenIt && action != Action.Paste && action != Action.FnKey { return .None }
     if fn_in_hand(s) is .Some(k) { return .Some((Page.Of(Feature.Functions), Item.FnKey(k))) }
-    if s.sel < s.rows.len() && s.rows[s.sel].target is .Extension(i) { return if is_ext_on(s, s.ext.list[i].id) { .Some((Page.Ext(i), Item.ExtKey)) } else { .None } }
+    if s.sel < s.rows.len() && s.rows[s.sel].target is .Extension(i) { return if lx1.extensions.is_ext_on(s.ext, s.ext.list[i].id) { .Some((Page.Ext(i), Item.ExtKey)) } else { .None } }
     let .Some(f) = row_feature(s) else { return .None }
     let keys = feature_keys(f)
     if keys.len() == 0 || !s.features.contains(f) { return .None }
@@ -602,32 +678,39 @@ fn change_menu_key(mut s: State, mut cmds: ui.Cmds<Msg>) {
 fn menu_tool(id: str, label: str, keys: str, msg: Msg, lk: Look, mut v: ui.View<Msg>) {
     v.row(id, ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 6.0 }) { mut v =>
         v.on_click(msg.clone())
-        v.text("label", cased(label), lk.text)
-        if keys.len() > 0 && caps_w(keys, lk) < 62.0 * lk.k { key_caps("caps", keys, NO_KEYS, false, lk, mut v) }
+        let wide = std.f32.ceil(v.measure_text(cased(label), ui.Font.sized(13.0 * lk.k, FONT)))
+        v.text_box("label", cased(label), .Fixed(wide), .Hug, lk.text)
+        if keys.len() > 0 && caps_w(keys, lk) < 62.0 * lk.k { key_caps("caps", keys, NO_KEYS, false, lk, mut v, std.f32.round(34.0 * lk.k)) }
     }
 }
 
 fn menu_lay(s: State) -> Lay {
-    let heads: Vec<str> = []
-    for _ in menu_rows(s) { heads.push("") }
-    lay_out(heads, row_h(s), 0.0, 0.0, menu_h(s))
+    lay_out(menu_heads(s, menu_rows(s)), row_h(s), SECTION_H * zoom(s), 0.0, menu_h(s))
+}
+
+fn popup_style(lk: Look, mut v: ui.View<Msg>) -> ui.StyleId {
+    let style = ui.Style {
+        bg: .Some(c(popup_ground(lk.mid, lk.p.ink))), radius: 12.0
+        pad: ui.Insets.xy(6.0, 6.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
+    }
+    if lk.lined { style.border = .Some(lk.tint(lk.p.ink, 0.5)); style.border_w = 1.0 }
+    v.style(style)
 }
 
 fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
+    // A shortcut can open the menu already armed. Start the inset from rest even then.
+    let settled = v.spring("arm_inset", if s.menu.open && s.menu.armed { 1.0 } else { 0.0 }, if s.reduced { ui.motion.INSTANT } else { ARM_INSET })
     if !s.menu.open { return }
-    let box_st = v.style(ui.Style {
-        bg: .Some(lk.tint(lk.p.ink, 0.05)), border: .Some(lk.tint(lk.p.ink, 0.16)), border_w: 1.0, radius: CORNER
-        pad: ui.Insets.xy(6.0, 6.0), shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.5
-    })
+    let box_st = popup_style(lk, mut v)
     let list = menu_rows(s)
     let find_h = find_row_h(s)
     let shown = window("menu", menu_lay(s), s.menu.slide, mut v)
     let h = menu_h(s)
     let (wide, tall, foot) = menu_ground(s)
-    let w = std.num.min<f32>(MENU_W * lk.k, wide - 2.0 * PAD)
+    let w = std.f32.round(std.num.min<f32>(MENU_W * lk.k, wide - 2.0 * PAD))
     let held = held_keys(s.menu.held)
     let picking = s.menu.language != 0
-    if picking || s.controls.page.owner.is_some() {
+    if picking || theme_row(s) || s.controls.page.owner.is_some() {
         v.col("dismiss", ui.Box { w: .Fill, h: .Fill }) { mut v => v.on_click(.Escape) }
     }
     let anchor = if picking && in_settings(s) {
@@ -640,10 +723,9 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
         v.col("menu", ui.Box { style: box_st, w: .Fixed(w), h: .Hug }) { mut v =>
             if picking {
                 find_row(s, find_h, lk, mut v)
-                hairline(lk, mut v, "rule")
-                v.spacer("gap", .Fill, .Fixed(6.0))
-            } else { v.row("title", ui.Box { w: .Fill, h: .Fixed(24.0 * lk.k), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
-                v.text("t", cut(menu_title(s), ((w - 40.0) / lk.em).to_u64()), lk.heading)
+                v.spacer("gap", .Fill, .Fixed(7.0))
+            } else if menu_title_h(s) > 0.0 { v.row("title", ui.Box { w: .Fill, h: .Fixed(menu_title_h(s)), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 10.0 } }) { mut v =>
+                v.text("t", cut_to(menu_title(s), ((w - 40.0) / lk.em).to_u64(), lk, mut v), lk.heading)
             } }
             v.stack("items", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
                 if list.len() == 0 {
@@ -653,23 +735,36 @@ fn draw_menu(s: State, lk: Look, mut v: ui.View<Msg>) {
                 v.list("over", strip(h), slid(shown)) { mut v =>
                     v.stack("in", strip(h + shown.shift)) { mut v =>
                         selection("menu", shown, s.menu.sel, ui.Size { w: w - 12.0, h: h + shown.shift }, held != NO_KEYS && !steers_menu(s, held), lk, mut v)
-                        let fill = v.spring("arm", if s.menu.armed { 1.0 } else { 0.0 }, ARM)
                         for seat in shown.seats {
                             if !s.menu.armed || seat.i != s.menu.sel { continue }
                             v.col("armw", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: seat.y } }) { mut v =>
-                                v.rect("arm", ui.Box { style: v.style(ui.Style { bg: .Some(c(lk.p.danger)), radius: row_corner(lk.row) }), w: .Fixed((w - 12.0) * fill), h: .Fixed(lk.row) })
+                                v.decorative()
+                                let danger = lk.p.roles.danger
+                                let radius = row_corner(lk.row)
+                                let edge = v.style(ui.Style { bg: .Some(c(danger)), radius })
+                                let tile = v.style(ui.Style { bg: .Some(c(readable_fill(lk.p.bg, danger, lk.p.ink, 16))), radius })
+                                v.row("arm", ui.Box { style: edge, w: .Fill, h: .Fixed(lk.row), pad: ui.Insets { left: 8.0 - 4.0 * settled } }) { mut v =>
+                                    v.rect("tile", ui.Box { style: tile, w: .Fill, h: .Fill })
+                                }
                             }
                         }
-                        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v => for seat in shown.seats { menu_row(s, seat.i, list[seat.i].0, list[seat.i].1, held, lk.on_row(seat.i == s.menu.sel && !(held != NO_KEYS && !steers_menu(s, held))), mut v) } }
+                        v.col("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            for seat in shown.seats {
+                                if seat.head.len() > 0 { section("s${seat.i}", cut_to(seat.head, ((w - 12.0 - 2.0 * ROW_LEFT) / lk.em).to_u64(), lk, mut v), lk, mut v, ROW_LEFT) }
+                                let node = v.node_count()
+                                let selected = seat.i == s.menu.sel
+                                menu_row(s, seat.i, list[seat.i].0, list[seat.i].1, held, lk.on_row(selected && !(held != NO_KEYS && !steers_menu(s, held))), mut v)
+                                row_pointer(node, selected, lk, mut v)
+                            }
+                        }
                     }
                 }
             }
             if !picking {
-                v.spacer("gap", .Fill, .Fixed(6.0))
-                hairline(lk, mut v, "rule")
+                v.spacer("gap", .Fill, .Fixed(7.0))
                 find_row(s, find_h, lk, mut v)
                 if menu_tools_h(s) > 0.0 {
-                    v.row("tools", ui.Box { w: .Fill, h: .Fixed(menu_tools_h(s)), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
+                    v.row("tools", ui.Box { w: .Fill, h: .Fixed(menu_tools_h(s)), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: ROW_END } }) { mut v =>
                         if menu_key(s, list).is_some() {
                             let key = if bindings(s).any(|b| b.0 == COMPLETE) { key_of(s, COMPLETE) } else { "" }
                             menu_tool("edit", "change key", key, Msg.Complete, lk, mut v)
@@ -691,10 +786,10 @@ fn find_row(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
         bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
         pad: ui.Insets.zero(), color: .Some(c(lk.p.ink)), font: f, caret_ink: .Some(c(lk.p.accent))
     })
-    v.row("find", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
+    v.row("find", ui.Box { w: .Fill, h: .Fixed(h), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: ROW_END } }) { mut v =>
         v.stack("qwrap", ui.Box { w: .Fill, h: .Fixed(tall) }) { mut v =>
             if s.menu.typed.len() == 0 {
-                v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
+                v.row("hint", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 2.0 } }) { mut v =>
                     v.decorative()
                     v.text("t", if s.menu.language != 0 { "Search languages…" } else if s.menu.apps.len() > 0 { "Find an app" } else { "Find an action" }, lk.muted)
                 }
@@ -707,9 +802,9 @@ fn find_row(s: State, h: f32, lk: Look, mut v: ui.View<Msg>) {
                 _ => .Pass
             } }
         }
-        v.row("esc", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.row("esc", click_box()) { mut v =>
             v.on_click(.Escape)
-            key_caps("k", "esc", NO_KEYS, false, lk, mut v)
+            key_caps("k", "esc", NO_KEYS, false, lk, mut v, h)
         }
     }
 }
@@ -721,7 +816,7 @@ fn menu_row(s: State, i: u64, a: Action, hits: Vec<u64>, held: ui.Mods, lk: Look
     let fits = starts_with_keys(chord, held)
     let far = menu_row_far(s, chord, held) && !armed
     let keys = if a is .QuietApp(_) { "" } else if armed || action_key(a) is .None && chord is .None { "↵" } else if chord is .Some(k) { chord_text(k, s.leader) } else { "" }
-    v.row("m$i", ui.Box { style: v.style(ui.Style { opacity: if far { 0.32 } else { 1.0 } }), w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: 8.0 } }) { mut v =>
+    v.row("m$i", ui.Box { style: v.style(ui.Style { opacity: if far { 0.32 } else { 1.0 } }), w: .Fill, h: .Fixed(lk.row), align: .Center, pad: ui.Insets { left: ROW_LEFT, right: ROW_END } }) { mut v =>
         v.on_click(.MenuPick(i))
         if a is .Language(row) {
             let t = s.translate
@@ -730,27 +825,31 @@ fn menu_row(s: State, i: u64, a: Action, hits: Vec<u64>, held: ui.Mods, lk: Look
                 if s.menu.language == 3 { s.translate_prefs.source } else { s.translate_prefs.target }
             } else if s.menu.language == 3 { t.source } else { t.target }
             let name = action_text(s, a, false)
-            let width = std.num.min<f32>(MENU_W * lk.k, inner_w(s)) - 68.0
+            let width = std.num.min<f32>(MENU_W * lk.k, inner_w(s)) - 70.0
             let cols = std.num.max<f32>(4.0, width / lk.em).to_u64()
             let used = drawn_columns(name, 0, name.len())
-            v.text("name", cut(name, cols), lk.name)
+            v.text("name", cut_to(name, cols, lk, mut v), lk.name)
             v.spacer("fill", .Fill, .Fixed(1.0))
             if row > 0 && name != t.languages[row - 1].native && used + 5 < cols {
-                v.text("native", cut(t.languages[row - 1].native, cols - used - 2), lk.muted)
+                v.text("native", cut_to(t.languages[row - 1].native, cols - used - 2, lk, mut v, false), lk.muted)
             }
-            if !in_settings(s) && current == code && t.missing && row != 0 { v.text("missing", "↓", lk.accent) }
-            v.text("check", if current == code { " ✓" } else { "  " }, lk.accent)
+            if !in_settings(s) && current == code && t.missing && row != 0 { draw_mark("missing", .Download, MARK_SIDE, lk.p.accent, lk, mut v) }
+            v.row("check", ui.Box { w: .Fixed(2.0 * lk.em), h: .Hug, justify: .End }) { mut v => if current == code { draw_mark("sign", .Check, 14.0, lk.p.accent, lk, mut v) } }
             v.describe(if current == code { ui.SELECTED } else { ui.SELECTABLE }, name)
             return
         }
         if armed {
-            let warning = v.style(ui.Style { bg: .Some(c(lk.p.danger)), radius: 2.0 })
-            v.row("warning", ui.Box { style: warning, w: .Hug, h: .Hug }) { mut v =>
-                v.text("l", cased(action_text(s, a, true)), lk.stamp_text)
+            v.row("warning", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.text("l", cased(action_text(s, a, true)), lk.name)
             }
-        } else { name_stamps(if a is .QuietApp(_) { action_text(s, a, false) } else { cased(action_text(s, a, false)) }, hits, lk, mut v) }
+        } else if a is .Deed(i) { ext_deed_name(s, i, hits, caps_w(keys, lk), lk, mut v) } else {
+            let name = if a is .QuietApp(_) { action_text(s, a, false) } else { cased(action_text(s, a, false)) }
+            // A floating note can be narrower than the menu wants to be.
+            let short = if s.menu.float { cut_to(name, std.num.max<f32>(4.0, (std.num.min<f32>(MENU_W * lk.k, s.notes.frame.w - 2.0 * PAD) - 12.0 - ROW_LEFT - 6.0 - ROW_END - caps_w(keys, lk)) / lk.em).to_u64(), lk, mut v) } else { name.clone() }
+            name_stamps(short, if short == name { hits } else { [] }, lk, mut v)
+        }
         v.spacer("fill", .Fill, .Fixed(1.0))
-        if keys.len() > 0 { key_caps("k", keys, if fits { held } else { NO_KEYS }, fired, lk, mut v) }
+        if keys.len() > 0 { key_caps("k", keys, if fits { held } else { NO_KEYS }, fired, lk, mut v, lk.row) }
     }
 }
 
@@ -920,7 +1019,7 @@ fn press_keys(mut s: State, key: i32, mods: u32, repeats: u64) -> Vec<str> needs
     let sh = ui.Window.headless(.Dark)
     let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-    w.input_with(mut s, .Focus { id: if takes_keys(s) { type_id() } else { bar_id(s) } }, draw_panel, sent_on)
+    w.input_with(mut s, .Focus { id: if takes_keys(s) { lx1.extensions.type_id() } else { bar_id(s) } }, draw_panel, sent_on)
     let lost: Vec<str> = []
     for i in 0..=repeats {
         // The menu has a field of its own.
@@ -936,7 +1035,7 @@ fn press_keys(mut s: State, key: i32, mods: u32, repeats: u64) -> Vec<str> needs
 fn take_loss(mut s: State) -> Option<str> {
     let what = if s.job is .Run { app, action } { "${s.apps[app].name}" } else if s.clip.ask is .Run { clip, action } { if action == Action.ForgetAll { "all clips" } else if action == Action.Forget { "clip $clip" } else { "used $clip" } } else if s.notes.delete is .Some(id) { "note $id" } else if s.fns.drops.len() > 0 { s.fns.drops.clone() } else if s.launch.len() > 0 { "opened ${s.launch}" } else { return .None }
     s.job = Job.None
-    s.clip.ask = ClipAsk.None
+    s.clip.ask = lx1.clipboard.ClipAsk.None
     s.notes.delete = .None
     s.fns.drops = ""
     s.launch = ""
@@ -955,7 +1054,7 @@ fn risky_state(action: Action) -> State {
         .Forget | .ForgetAll => {
             open_view(mut s, View.Clipboard)
             s.clip.keeps = true
-            for id in 1..=3u64 { s.clip.clips.list.push(Clip { id, kind: ClipKind.Text, title: "clip $id", head: "clip $id", bytes: 6, width: 0, height: 0, from: "", at: 0 - id.to_i64(), pinned: false }) }
+            for id in 1..=3u64 { s.clip.clips.list.push(lx1.clipboard.Clip { id, kind: ClipKind.Text, title: "clip $id", head: "clip $id", bytes: 6, width: 0, height: 0, from: "", at: 0 - id.to_i64(), pinned: false }) }
             s.rows = list_rows(s)
         }
         .DeleteLink => {
@@ -1058,23 +1157,23 @@ test "a held key answers no second question" {
     s.links.armed = .None
     s.store.sure = "-pulls"
     assert needs_press(s, char_key(50u32), cmd) && !needs_press(s, ui.KeyIn.Escape, NO_KEYS)
-    s.links.form = .Some(Form { link: QuickLink {}, changed: true, sure: true })
+    s.links.form = .Some(lx1.links.Form { link: QuickLink {}, changed: true, sure: true })
     assert needs_press(s, ui.KeyIn.Escape, NO_KEYS)
 }
 
 test "a held key sends one pick even when the extension answers before the repeat" {
     provide { ui.WindowHost } {
         let ports = "{\"show\":\"list\",\"id\":\"ports\",\"title\":\"ports\",\"items\":[{\"id\":\"80\",\"title\":\"web\"}],\"actions\":[{\"id\":\"open\",\"title\":\"open\"},{\"id\":\"copy\",\"title\":\"copy\"},{\"id\":\"stop\",\"title\":\"stop…\"}]}"
-        for (line, key, mods, action) in [(ports, 51i32, 5u32, "stop"), (TYPE_LINE, 9i32, 0u32, "again")] {
+        for (line, key, mods, action) in [(ports, 51i32, 5u32, "stop"), (lx1.extensions.TYPE_LINE, 9i32, 0u32, "again")] {
             let s = typing_state(line)
             let _ = press_keys(mut s, key, mods, 0)
-            let first = told_ext(mut s)
+            let first = lx1.extensions.told_ext(mut s.ext)
             assert first.contains("\"action\":\"$action\"")
             hear_lines(mut s, [line.clone()])
             let _ = press_keys(mut s, key, mods | ui.engine.MOD_REPEAT, 4)
-            assert told_ext(mut s) == ""
+            assert lx1.extensions.told_ext(mut s.ext) == ""
             let _ = press_keys(mut s, key, mods, 0)
-            assert told_ext(mut s) == first
+            assert lx1.extensions.told_ext(mut s.ext) == first
         }
     }
 }
@@ -1082,7 +1181,7 @@ test "a held key sends one pick even when the extension answers before the repea
 test "a held key stops a function once" {
     provide { ui.WindowHost } {
         let s = fn_state()
-        s.fns.list[1].mode = FnMode.Page
+        s.fns.list[1].mode = lx1.functions.FnMode.Page
         open_function(mut s, 1)
         let _ = asked_run(mut s)
         let _ = press_keys(mut s, 46, 1u32, 5)
@@ -1165,7 +1264,7 @@ test "in the menu Tab changes the shortcut of the selected row, and ⌘, opens i
     ] {
         for tab in [true, false] {
             let s = store_state()
-            s.notes.shelf.list = [made_note(1, "a.md", "Milk", 2, 0)]
+            s.notes.shelf.list = [lx1.notes.made_note(1, "a.md", "Milk", 2, 0)]
             open_view(mut s, view)
             s.rows = [Row { target, hits: [] }]
             s.sel = 0

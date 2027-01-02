@@ -1,12 +1,8 @@
 /// The glass look: every number of it, and how its colours come from them. Another tint or row is a change
 /// here alone. Greys are what was measured on macOS 26.6 behind the panel.
-namespace muoi
+namespace lx1
 
-/// The words on glass that are not ink, by theme. Lighter than on the solid look, darker for bone.
-const GLASS_MUTED: [u32; 5] = [0xc8c8c8, 0x4a453e, 0xe0c9a6, 0xc4d1c7, 0xc4ccde]
-/// How much ink lies between rows and under the search bar.
-const LINE: f32 = 0.16
-const HEAD_LINE: f32 = 0.30
+
 
 const GLASS_IN_NS: f32 = 200_000_000.0
 
@@ -67,11 +63,69 @@ fn see_through(rgb: u32, a: f32) -> ui.Color {
     ui.Color { r: to_linear(channel(rgb, 16u32) / 255.0 * a) / a, g: to_linear(channel(rgb, 8u32) / 255.0 * a) / a, b: to_linear(channel(rgb, 0u32) / 255.0 * a) / a, a }
 }
 
-/// Laid over the background to set a part of it off by the same step on glass, whatever is behind, and on solid.
-fn wash(p: Paint) -> ui.Color { ui.Color.from_rgb(p.ink, if is_light(p) { 0.12 } else { 0.008 }) }
+/// `more` of the same colour on a pane that has `a` of it, as if all of it had been laid at once.
+fn laid_over(rgb: u32, a: f32, more: f32) -> ui.Color {
+    let (under, whole) = (see_through(rgb, a), see_through(rgb, more + a * (1.0 - more)))
+    let all = more + a * (1.0 - more)
+    let rest = a * (1.0 - more)
+    if more <= 0.001 { return ui.Color.clear() }
+    ui.Color { r: (whole.r * all - under.r * rest) / more, g: (whole.g * all - under.g * rest) / more, b: (whole.b * all - under.b * rest) / more, a: more }
+}
 
-/// Bone lets a fifth as much desktop through, keeping the cream warm over black.
-fn glass_tint(p: Paint, tint: f32) -> f32 { if is_light(p) { 1.0 - (1.0 - tint) * 0.2 } else { tint } }
+/// How much lighter than a dark ground a part is that is set off, of 255.
+const WASH_STEP: f32 = 12.0
+
+/// Laid over the background to set a part of it off by the same step on glass, whatever is behind, and on solid.
+/// The same bit of ink lifts a black ground more than a grey one, so a dark theme takes it from its own ground.
+fn wash(p: Paint) -> ui.Color {
+    if is_light(p) { return ui.Color.from_rgb(p.ink, 0.12) }
+    let ground = channel(p.bg, 8u32)
+    let low = to_linear(ground / 255.0)
+    ui.Color.from_rgb(p.ink, (to_linear((ground + WASH_STEP) / 255.0) - low) / (to_linear(channel(p.ink, 8u32) / 255.0) - low))
+}
+
+fn pane_tint(light: bool, tint: f32) -> f32 { if light { 1.0 - (1.0 - tint) * 0.2 } else { tint } }
+
+fn glass_tint(p: Paint, tint: f32) -> f32 { pane_tint(p.light, tint) }
+
+fn glass_muted(p: Paint, low: u32) -> u32 { readable_ink(p.muted, p.bg, low, p.ink, 4.6) }
+
+/// The list lets more through than a note. Either generation of glass can give it the harder background.
+fn glass_limit(bg: u32, light: bool) -> u32 {
+    let low = bg
+    for liquid in [true, false] {
+        let g = pane_of(liquid)
+        let ground = over_grey(bg, pane_tint(light, g.list), if light { g.light[0] } else { g.dark[2] })
+        if (luminance(ground) < luminance(low)) == light { low = ground }
+    }
+    low
+}
+
+/// Dark row glass varies more than the pane. Start its tint at the lightest list ground
+/// so it also stands out over the solid fill of a menu, without thickening the pane.
+fn glass_row(bg: u32, low: u32, ink: u32, light: bool) -> (u32, f32) {
+    if light { (blend(bg, ink, 0.35), 0.62) } else { (blend(low, ink, 0.15), 0.76) }
+}
+
+fn row_reads(bg: u32, low: u32, ink: u32, light: bool) -> bool {
+    let (rgb, alpha) = glass_row(bg, low, ink, light)
+    let row = over_grey(rgb, alpha, if light { ROW_LIGHT[0] } else { ROW_DARK[2] })
+    contrast(ink, row) >= 4.55
+}
+
+/// The roles of a theme on a selected row of glass over its lightest ground.
+fn glass_roles(p: Paint) -> IconInk {
+    let (rgb, alpha) = glass_row(p.bg, glass_limit(p.bg, p.light), p.ink, p.light)
+    let row = over_grey(rgb, alpha, if p.light { ROW_LIGHT[0] } else { ROW_DARK[2] })
+    let r = p.roles
+    IconInk {
+        info: readable_ink(r.info, p.bg, row, p.ink, 3.0)
+        success: readable_ink(r.success, p.bg, row, p.ink, 3.0)
+        warning: readable_ink(r.warning, p.bg, row, p.ink, 3.0)
+        danger: readable_ink(r.danger, p.bg, row, p.ink, 3.0)
+        secondary: readable_ink(r.secondary, p.bg, row, p.ink, 3.0)
+    }
+}
 
 fn sample_glow(p: Paint, w: f32, h: f32, spread: f32, mut v: ui.View<Msg>) {
     let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
@@ -90,6 +144,28 @@ fn sample_glow(p: Paint, w: f32, h: f32, spread: f32, mut v: ui.View<Msg>) {
                 cx.tri(outer[j], inner[k], inner[j], lo, hi, hi, sharp)
             }
         }
+    }
+}
+
+/// How much more of the tint lies over the search and the footer on glass. Rows that scroll away end there,
+/// and over a busy page the three parts still tell apart.
+const CALM: f32 = 0.34
+const CALM_FADE: f32 = 9.0
+
+/// The surface of the search, `head` points high, and of the footer, `foot` high, of a window of height `h`.
+/// Increase Contrast turns glass off and asks for lines, so there a line says where each of them ends.
+fn draw_calm(head: f32, foot: f32, h: f32, lk: Look, mut v: ui.View<Msg>) {
+    if lk.lined { for (key, y) in [("head", head), ("foot", h - foot)] { block(key, ui.Rect { x: 0.0, y, w: v.width(), h: 1.0 }, c(lk.mix(lk.p.ink, 0.5)), 0.0, mut v) } }
+    if lk.glass <= 0.0 { return }
+    let tint = laid_over(lk.p.bg, lk.cover, CALM * lk.glass)
+    let none = tint.with_alpha(0.0)
+    v.col("calm", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        v.decorative()
+        v.rect("head", ui.Box { style: v.style(ui.Style { bg: .Some(tint), radii: .Some(ui.CornerRadii { tl: CORNER, tr: CORNER, br: 0.0, bl: 0.0 }) }), w: .Fill, h: .Fixed(head) })
+        v.rect("under", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: tint, to: none, vertical: true }) }), w: .Fill, h: .Fixed(CALM_FADE) })
+        v.spacer("list", .Fill, .Fill)
+        v.rect("over", ui.Box { style: v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: tint, vertical: true }) }), w: .Fill, h: .Fixed(CALM_FADE) })
+        v.rect("foot", ui.Box { style: v.style(ui.Style { bg: .Some(tint), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: CORNER, bl: CORNER }) }), w: .Fill, h: .Fixed(foot) })
     }
 }
 
@@ -145,26 +221,63 @@ fn grey_behind(seen: [f32; 3], grey: f32) -> f32 {
 test "words and the selected row can be read on glass over every grey page" {
     for liquid in [true, false] {
         let g = pane_of(liquid)
-        for pair in 0..(THEMES.len() * COLOUR_STYLES.len()) {
-            let theme = pair % THEMES.len()
-            let p = style_paint(theme, pair / THEMES.len())
-            assert contrast(p.ink, p.selection) >= 4.5
-            for a in [g.list, g.note, glass_tint(p, g.list), glass_tint(p, g.note)] {
-                // The words on a key that is not the last one of a shortcut.
-                assert contrast(GLASS_MUTED[theme], blend(g.mid(p, a), p.ink, 0.1)) >= 4.5
-                for grey in 0..256u64 {
-                    let ground = ground_over(g, p, a, grey.to_f32())
-                    assert contrast(GLASS_MUTED[theme], ground) >= 5.5
-                    assert contrast(p.ink, ground) >= 7.0
-                    assert contrast(linked(p), ground) >= 4.5
-                    // The glass of the row has no background over it, only some of its own colour.
-                    for dyed in [true, false] {
-                        let (rgb, much) = row_tint(p, dyed, liquid)
-                        let row = if liquid { over_grey(rgb, much, grey_behind(if is_light(p) { ROW_LIGHT } else { ROW_DARK }, grey.to_f32())) } else { blend(ground, rgb, much) }
+        for pair in PAIRS {
+            for side in [pair.0, pair.1] {
+                let p = palette(side, false)
+                assert contrast(p.ink, p.selection) >= 4.5
+                for face in [p.key, p.key_main, p.key_lit] { assert contrast(p.key_ink, face) >= 4.5 }
+                assert contrast(p.ink, p.glass_muted) >= 1.5
+                for tint in [g.list, g.note] {
+                    let a = glass_tint(p, tint)
+                    let low = g.low(p, a)
+                    let mid = g.mid(p, a)
+                    let menu = blend(mid, p.ink, 0.05)
+                    let strip = blend(mid, p.ink, QUIET_TINT)
+                    let quiet = flat_row(p, low, 1.0, true)
+                    let (rgb, alpha) = row_tint(p, true)
+                    assert a < 1.0 && alpha > 0.0 && alpha < 1.0
+                    assert contrast(p.ink, quiet) >= 4.5 && contrast(glass_words(p, true), quiet) >= 4.5
+                    assert contrast(quiet, menu) >= 1.20
+                    if tint == g.list { assert contrast(glass_words(p, true), strip) >= 4.5 }
+                    assert contrast(p.glass_muted, blend(mid, p.ink, 0.08)) >= 4.5
+                    assert contrast(p.ink, blend(mid, p.accent, 0.32)) >= 4.5
+                    for grey in 0..256u64 {
+                        let ground = ground_over(g, p, a, grey.to_f32())
+                        let foot = ground_over(g, p, a + CALM * (1.0 - a), grey.to_f32())
+                        if tint == g.list { assert contrast(strip, ground) >= 1.20 }
+                        for word in [p.ink, p.glass_muted, p.pop, linked(p)] {
+                            assert contrast(word, ground) >= 4.5 && contrast(word, foot) >= 4.5
+                        }
+                        let row = if liquid { over_grey(rgb, alpha, grey_behind(if p.light { ROW_LIGHT } else { ROW_DARK }, grey.to_f32())) } else { flat_row(p, low, 1.0, false) }
                         assert contrast(p.ink, row) >= 4.5
-                        assert contrast(row, ground) >= 1.08
+                        assert contrast(row, menu) >= 1.20
+                        for surface in [ground, foot] {
+                            assert contrast(row, surface) >= 1.20 && contrast(quiet, surface) >= 1.20
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+
+test "solid lists, cards and menus keep both active and waiting rows visible" {
+    for pair in PAIRS {
+        for side in [pair.0, pair.1] {
+            let p = palette(side, false)
+            let menu = blend(p.bg, p.ink, 0.05)
+            assert contrast(p.muted, blend(p.bg, p.ink, QUIET_TINT)) >= 4.5
+            for ground in [p.bg, card_colour(p), menu] {
+                let row = flat_row(p, ground, 0.0, false)
+                let quiet = flat_row(p, ground, 0.0, true)
+                assert contrast(row, ground) > contrast(quiet, ground) && contrast(quiet, ground) >= 1.20
+                assert contrast(p.ink, row) >= 4.5 && contrast(p.muted, quiet) >= 4.5
+            }
+            // The launcher draws the menu on a solid surface even when its selection has a native lens.
+            let (rgb, alpha) = row_tint(p, true)
+            for grey in 0..256u64 {
+                let row = over_grey(rgb, alpha, grey_behind(if p.light { ROW_LIGHT } else { ROW_DARK }, grey.to_f32()))
+                assert contrast(row, menu) >= 1.20
             }
         }
     }
@@ -177,11 +290,12 @@ test "a ground without glass is the background of the theme" {
     }
 }
 
-test "the lines of blood on macOS 26 are the ones that were drawn for it" {
-    let p = paint_of(0)
-    let low = pane_of(true).low(p, pane_of(true).list)
-    assert blend(low, p.ink, LINE) == 0x5f5f60 && blend(low, p.ink, HEAD_LINE) == 0x787879
-    assert pane_of(true).mid(p, pane_of(true).list) == 0x333435
+test "the macOS 26 glass samples follow the brightness of the worn side" {
+    let g = pane_of(true)
+    for side in [PAIRS[0].0, PAIRS[0].1] {
+        let p = palette(side, false)
+        assert g.low(p, g.list) == over_grey(p.bg, g.list, if p.light { 201.0 } else { 104.0 })
+    }
 }
 
 test "a pale tint is made darker before it is laid over the glass" {
@@ -213,4 +327,19 @@ test "the rounded path stays on the edge" {
         assert (nx - x).abs() + (ny - y).abs() < 45.0
     }
     assert ring.len() <= 256
+}
+
+test "a coloured line of an icon reads on a selected row of glass in every theme, and moves no further than it must" {
+    let moved: u64 = 0
+    for theme in 0..THEMES.len() { for side in 1..3u64 {
+        let p = style_paint(theme, side)
+        let (rgb, alpha) = glass_row(p.bg, glass_limit(p.bg, p.light), p.ink, p.light)
+        let row = over_grey(rgb, alpha, if p.light { ROW_LIGHT[0] } else { ROW_DARK[2] })
+        let (r, g) = (p.roles, glass_roles(p))
+        for (was, now) in [(r.info, g.info), (r.success, g.success), (r.warning, g.warning), (r.danger, g.danger), (r.secondary, g.secondary)] {
+            assert contrast(now, row) >= 3.0 && contrast(now, p.bg) >= 3.0
+            if was != now { moved += 1; assert contrast(was, row) < 3.0 }
+        }
+    } }
+    assert moved > 0 && moved < 50
 }

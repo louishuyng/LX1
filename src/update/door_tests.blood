@@ -1,0 +1,35 @@
+/// A look that fails in the update worker, and a saved time that is damaged. No test reaches the network.
+namespace lx1.update
+
+test "a look that fails touches nothing, and the same worker takes the next one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let said = std.sync.Channel.new<str>(16)
+        let asks = std.sync.Channel.new<UpdateAsk>(2)
+        let news = std.sync.Channel.new<UpdateNews>(16)
+        let (say, ask, tell) = (said.sink(), asks.sink(), news.sink())
+        scope {
+            let worker = fork { provide { Asked(say) } { run_updates("/invented/LX1.app", "1.5.0", asks, tell) } }
+            assert (news.recv() catch { std.sync.ChannelClosed => .Newest }) is .Own(own) && own
+            for _ in 0..2 {
+                let _ = ask.send(.Look { asked: true, skip: "" })
+                // The tools of this test answer with nothing, which no key has signed.
+                assert (news.recv() catch { std.sync.ChannelClosed => .Newest }) is .Failed(why) && why == "the release is not signed by LX1"
+            }
+            ask.close()
+            worker.join_ok()
+        }
+        // The signature of the app that runs, and two looks. Nothing was downloaded, unpacked or opened.
+        for tool in ["/usr/bin/codesign ", "/usr/bin/curl ", "/usr/bin/curl "] { assert said.try_recv() is .Ok(line) && line.starts_with(tool) }
+        assert said.try_recv() is .Err(_)
+        ask.release(); tell.release(); say.release()
+        asks.release(); news.release(); said.release()
+    }
+}
+
+test "a saved time out of range is looked at again and does not end the app" {
+    let u = Update { own: true }
+    read_updates(mut u, ["told=on", "looked=18446744073709551615"])
+    assert is_due(u, true, 900_000)
+    read_updates(mut u, ["looked=99999999999999999999999"])
+    assert u.looked == 0 && is_due(u, true, 900_000)
+}

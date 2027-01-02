@@ -1,0 +1,263 @@
+/// Ask and Improve at their limits, on every way out, and as LX1 quits. The largest real data of both is here.
+namespace lx1
+
+/// The thread of the AI takes what was asked, as it does in the app.
+fn hand_over(mut s: State) {
+    let (wire, launch) = lx1.ai.ai_wire("")
+    let current: Option<lx1.ai.Task> = .Some(move wire)
+    let _ = lx1.ai.run_ai(mut s.ai, mut current, new_work(MIB), 0)
+    if move current is .Some(w) { lx1.ai.close_ai_wire(move w) }
+    lx1.ai.release_ai_worker(move launch)
+}
+
+fn ask_more(mut s: State) {
+    send_question(mut s, "And then?")
+    hand_over(mut s)
+}
+
+const PROSE: str = "The lamps along the path are lit before dusk, and the cups stay warm until the last guest has gone.\n\n"
+const LIST: str = "- Light **the lamps** before *dusk*, and keep `the cups` warm.\n"
+
+/// A talk of `n` answers of about 64,000 bytes, laid out, with the last one just arrived.
+fn long_talk(n: u64, part: str = PROSE) -> State {
+    let s = chat_state()
+    s.shown = true
+    let answer = std.text.repeat(part, 64_000 / part.len())
+    for i in 0..n { s.chat.turns.push(lx1.ai.Turn { question: "What happens on evening $i?", answer: answer.clone() }) }
+    s.chat.typed = answer.len()
+    let _ = lay_chat(mut s)
+    s
+}
+
+fn held_by(s: State, view: View) -> u64 { if owned_in(s, view) is .Some((held, _)) { held } else { std.u64.MAX } }
+
+fn open_box() -> State {
+    let s = chat_state()
+    s.shown = true
+    s.view = View.Improve
+    s.improve.app = "Notes"
+    begin(mut s, "The meeting are at ten.")
+    hand_over(mut s)
+    s
+}
+
+/// An open box with a rewrite that is ready, its marks and its proof.
+fn ready_box() -> State {
+    let s = open_box()
+    s.ai.replies = [lx1.ai.Reply.Text("The meeting is at ten."), lx1.ai.Reply.Done]
+    assert hear_reply(mut s) && s.improve.step == lx1.ai.Step.Ready && s.improve.marks.len() > 0
+    s
+}
+
+test "Improve holds nothing after any way out, also while it asks" {
+    for asking in [false, true] {
+        for next in every_view() {
+            if next == View.Improve { continue }
+            let s = if asking { open_box() } else { ready_box() }
+            assert held_by(s, View.Improve) > 0
+            open_view(mut s, next)
+            assert held_by(s, View.Improve) == 0 && s.improve.step == lx1.ai.Step.Empty
+        }
+        for way in 0..3 {
+            let s = if asking { open_box() } else { ready_box() }
+            match way {
+                0 => rest_panel(mut s)
+                1 => halt(mut s, View.Improve, Fault.Failed)
+                // The sign-in went away meanwhile, which leaving alone would take for the page that asks for one.
+                _ => { s.ai.account = lx1.ai.Account.Out; halt(mut s, View.Improve, Fault.Failed) }
+            }
+            assert s.view == View.Open && held_by(s, View.Improve) == 0
+        }
+    }
+}
+
+test "a talk lasts through every view until the panel closes, and then nothing of it is held" {
+    for next in every_view() {
+        let s = long_talk(1)
+        ask_more(mut s)
+        let was = held_by(s, View.Ask)
+        assert was > 64_000
+        open_view(mut s, next)
+        assert s.chat.turns.len() == 2 && is_answering(s) && held_by(s, View.Ask) == was
+        s.ai.replies = [lx1.ai.Reply.Text("They sleep."), lx1.ai.Reply.Done]
+        assert hear_answer(mut s) && s.chat.turns[1].answer == "They sleep."
+        rest_panel(mut s)
+        assert held_by(s, View.Ask) == 0 && s.chat.turns.len() == 0
+    }
+}
+
+test "the largest real talk stays under the limit of Ask, and more than that closes Ask alone" {
+    provide { std.sys.Host } {
+        let s = long_talk(40)
+        let .Some((held, most)) = owned_in(s, View.Ask) else { assert false; return }
+        let listed = held_by(long_talk(40, LIST), View.Ask)
+        std.sys.Stdio.eprintln("the longest talk: $held of $most bytes, as a list $listed")
+        assert listed < most
+        assert held > most / 2 && held < most
+        assert !guard_open(mut s) && s.view == View.Ask
+        while held_by(s, View.Ask) <= most {
+            let more = s.chat.turns[0].answer.clone()
+            for _ in 0..8 { s.chat.turns.push(lx1.ai.Turn { question: "more", answer: more.clone() }) }
+            let _ = lay_chat(mut s)
+        }
+        assert guard_open(mut s)
+        assert s.view == View.Open && s.note == fault_words(View.Ask, Fault.Memory) && held_by(s, View.Ask) == 0
+        assert !guard_open(mut s)
+        s.query = ""
+        open_view(mut s, View.Ask)
+        assert s.note == "" && !guard_open(mut s)
+    }
+}
+
+test "the largest real text stays under the limit of Improve, and more than that closes Improve alone" {
+    provide { std.sys.Host } {
+        let s = open_box()
+        // As many characters as fit, four bytes each, and a reply that grew far beyond them.
+        begin(mut s, std.text.repeat("𝔞", lx1.ai.MOST_CHARS))
+        hand_over(mut s)
+        assert s.improve.step == lx1.ai.Step.Asking && s.improve.old.len() == 80_000
+        s.ai.replies = [lx1.ai.Reply.Text(std.text.repeat("lamp ", 102_400)), lx1.ai.Reply.Done]
+        assert hear_reply(mut s) && s.improve.step == lx1.ai.Step.Ready
+        let .Some((held, most)) = owned_in(s, View.Improve) else { assert false; return }
+        std.sys.Stdio.eprintln("the longest text: $held of $most bytes")
+        assert held > most / 2 && held < most
+        assert !guard_open(mut s) && s.view == View.Improve
+        s.improve.new = std.text.repeat("x", lx1.ai.MOST_IMPROVE + 1)
+        assert guard_open(mut s)
+        assert s.view == View.Open && s.note == fault_words(View.Improve, Fault.Memory) && held_by(s, View.Improve) == 0
+        assert !guard_open(mut s)
+        open_view(mut s, View.Improve)
+        assert s.note == "" && !guard_open(mut s)
+    }
+}
+
+test "a selection of many megabytes says that it is too long, and is no fault" {
+    let s = open_box()
+    begin(mut s, std.text.repeat("lamp ", 1_200_000))
+    assert s.improve.step == lx1.ai.Step.Failed && s.improve.wrong.starts_with("too long: 6000000 characters")
+    assert !guard_open(mut s) && s.view == View.Improve
+    open_view(mut s, View.Open)
+    assert held_by(s, View.Improve) == 0
+}
+
+test "the launcher answers the next key after Ask or Improve was closed" {
+    for view in [View.Ask, View.Improve] {
+        let s = test_state(["Sample"])
+        s.shown = true
+        s.ai.account = lx1.ai.Account.In("you@example.com")
+        open_view(mut s, view)
+        if view == View.Ask { s.chat.pending = std.text.repeat("x", lx1.ai.MOST_ASK + 1) } else { s.improve.new = std.text.repeat("x", lx1.ai.MOST_IMPROVE + 1) }
+        assert guard_open(mut s) && s.view == View.Open
+        launcher_answers(mut s)
+    }
+}
+
+test "the accounts that stay after closing are small" {
+    let s = chat_state()
+    for i in 0..8 { s.ai.defaults.profiles.push(lx1.ai.AiProfile { client_id: "oaiapp_${std.text.repeat("a", 60)}$i", sub: std.text.repeat("s", 60), email: "someone-with-a-long-name-$i@example.com" }) }
+    for _ in 0..128 { s.ai.models.push(lx1.ai.AiModel { slug: std.text.repeat("m", 128), effort: "minimal" }) }
+    assert lx1.ai.held_account(s.ai) < 64 * 1024
+    rest_panel(mut s)
+    assert s.ai.models.len() == 128
+}
+
+test "a question that took too much ends Ask or Improve, also when Ask is not the open view" {
+    for fault in [Fault.Memory, Fault.Work] {
+        let s = long_talk(1)
+        ask_more(mut s)
+        s.ai.replies = [lx1.ai.Reply.Text("They"), lx1.ai.Reply.Ended(fault)]
+        assert hear_answer(mut s)
+        assert s.view == View.Open && s.note == fault_words(View.Ask, fault) && held_by(s, View.Ask) == 0 && !is_answering(s)
+
+        let away = long_talk(1)
+        ask_more(mut away)
+        open_view(mut away, View.Notes)
+        away.ai.replies = [lx1.ai.Reply.Ended(fault)]
+        assert hear_answer(mut away)
+        assert away.view == View.Notes && away.note == "" && held_by(away, View.Ask) == 0
+        open_view(mut away, View.Ask)
+        assert away.note == fault_words(View.Ask, fault)
+
+        let box = open_box()
+        box.ai.replies = [lx1.ai.Reply.Text("The"), lx1.ai.Reply.Ended(fault)]
+        assert hear_reply(mut box)
+        assert box.view == View.Open && box.note == fault_words(View.Improve, fault) && held_by(box, View.Improve) == 0
+    }
+}
+
+test "a reply that no one waits for changes neither Ask nor Improve" {
+    let late: Vec<lx1.ai.Reply> = [lx1.ai.Reply.Text("late"), lx1.ai.Reply.Done]
+    let s = open_box()
+    rest_panel(mut s)
+    s.ai.replies = late.clone()
+    assert !hear_answer(mut s) && !hear_reply(mut s)
+    assert held_by(s, View.Improve) == 0 && s.improve.step == lx1.ai.Step.Empty && s.chat.turns.len() == 0
+    // The box is open again and empty: nothing was selected.
+    open_view(mut s, View.Improve)
+    begin(mut s, "")
+    s.ai.replies = late.clone()
+    assert !hear_reply(mut s) && s.improve.new == "" && s.ai.replies.len() == 0
+}
+
+/// The user's clipboard is on loan, and `board` holds what LX1 or the app behind put there.
+fn lend(mut s: State, board: Obj, step: lx1.ai.Step, now: u64) needs { Board } {
+    assert write_board(board, std.bytes.of_str("the user's own"), false) is .Some(_)
+    s.improve.borrowed = borrow_board(board)
+    s.improve.change = Board.change(board)
+    s.improve.step = step
+    s.improve.since = now
+    s.improve.new = "The meeting is at ten."
+}
+
+test "quitting gives the clipboard back while Improve waits for a copy or for its paste" {
+    provide { Board, Mac, Ax, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("improve-quit") else { assert false; return }
+        defer Board.release_board(board)
+        for step in [lx1.ai.Step.Copying, lx1.ai.Step.Recopying] {
+            // The app answered ⌘C.
+            let s = test_state([])
+            lend(mut s, board, step, std.sys.Clock.now())
+            assert write_board(board, std.bytes.of_str("The meeting are at ten."), false) is .Some(_)
+            end_improve(mut s, board)
+            assert board_words(board) == "the user's own" && s.improve.borrowed.len() == 0 && s.improve.step == lx1.ai.Step.Empty
+            // It never does.
+            let silent = test_state([])
+            let began = std.sys.Clock.now()
+            lend(mut silent, board, step, began)
+            end_improve(mut silent, board)
+            assert std.sys.Clock.now() >= began + COPY_NS
+            assert board_words(board) == "the user's own" && silent.improve.borrowed.len() == 0 && silent.improve.step == lx1.ai.Step.Empty
+        }
+        for copied_since in [false, true] {
+            let s = test_state([])
+            let began = std.sys.Clock.now()
+            lend(mut s, board, lx1.ai.Step.Checking, began)
+            let .Some(change) = write_board(board, std.bytes.of_str(s.improve.new), false) else { assert false; return }
+            own_change(mut s, change)
+            if copied_since { assert write_board(board, std.bytes.of_str("copied since"), false) is .Some(_) }
+            end_improve(mut s, board)
+            // The app had its time to take the paste.
+            assert std.sys.Clock.now() >= began + CHECK_NS
+            assert board_words(board) == (if copied_since { "copied since" } else { "the user's own" })
+            assert s.improve.borrowed.len() == 0 && s.improve.step == lx1.ai.Step.Empty
+        }
+    }
+}
+
+test "quitting leaves a loan that is not Improve's to the one that has it" {
+    provide { Board, Mac, Ax, std.sys.Host } {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        let .Some(board) = test_board("improve-apart") else { assert false; return }
+        defer Board.release_board(board)
+        for step in [lx1.ai.Step.Empty, lx1.ai.Step.Asking, lx1.ai.Step.Ready, lx1.ai.Step.Failed, lx1.ai.Step.Leaving] {
+            let s = test_state([])
+            lend(mut s, board, step, 0)
+            end_improve(mut s, board)
+            assert s.improve.borrowed.len() == 1 && s.improve.step == step
+            drop_borrowed(mut s)
+        }
+    }
+}

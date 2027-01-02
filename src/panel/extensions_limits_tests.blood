@@ -1,0 +1,136 @@
+/// An open extension over its limit, left on every way out, stopped, and answered too late.
+namespace lx1
+
+/// The list of a program in front, with a picture on the GPU, one that came and a question that waits.
+fn full_ext() -> State {
+    let s = listed_ext()
+    s.apps = test_state(["Sample"]).apps
+    s.shown = true
+    s.ext.pics = [lx1.extensions.ExtPicture { file: "a.png", w: 9.0, h: 9.0, image: ui.ImageId { raw: 7u32 }, bytes: 4096 }]
+    s.ext.art = .Some(lx1.extensions.ArtNews { file: "b.png", sharp: false, rgba: Vec.filled<u8>(4096, 0u8) })
+    s.ext.said = "a line of its errors"
+    s.ext.waits = true
+    assert lx1.extensions.held(s.ext, s.store) > 8192
+    s
+}
+
+fn holds_nothing(s: State) -> bool {
+    lx1.extensions.held(s.ext, s.store) == 0 && s.ext.panes.len() == 0 && s.ext.pics.len() == 0 && s.ext.art is .None && !s.ext.waits && s.ext.said == ""
+}
+
+/// Everything that the program of `serial` can still say.
+fn say_late(mut s: State, serial: u64) {
+    hear_extension(mut s, .Heard { serial, line: lx1.extensions.read_ext_line(lx1.extensions.LIST_LINE) })
+    hear_extension(mut s, .Picture { serial, art: lx1.extensions.ArtNews { file: "late.png", sharp: false, rgba: [1u8, 2u8, 3u8, 4u8] } })
+    hear_extension(mut s, .Unknown { serial, hash: "late" })
+    hear_extension(mut s, .Failed { serial, why: "late", said: "late" })
+}
+
+test "an extension holds nothing on every way out, and what comes late changes nothing" {
+    provide { Board, Mac, ui.WindowHost, std.sys.Host } {
+        for way in ["esc", "navigation", "hide", "fault", "off", "crash", "memory"] {
+            let s = full_ext()
+            let serial = s.ext.serial
+            match way {
+                "esc" => { s.ext.waits = false; on(mut s, .Escape, mut ui.Cmds.new<Msg>()) }
+                "navigation" => open_view(mut s, View.Monitor)
+                "hide" => { rest_panel(mut s); s.shown = false }
+                "fault" => halt(mut s, View.Extensions, Fault.Failed)
+                "off" => {
+                    let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+                    defer r.close()
+                    let asks = std.sync.Channel.new<lx1.extensions.ExtAsk>(4)
+                    let wire = lx1.extensions.ext_wire(asks.sink(), std.sync.Channel.new<lx1.extensions.ExtNews>(2))
+                    s.features.retain(|f| f != Feature.Extensions)
+                    let _ = run_extensions(mut s, mut r, wire, MS)
+                    assert asks.try_recv().ok() is .Some(.Leave)
+                    lx1.extensions.close_ext_wire(move wire)
+                    asks.release()
+                }
+                "crash" => {
+                    // Its screens stay with the reason until the user leaves.
+                    hear_extension(mut s, .Failed { serial, why: "it ended", said: "" })
+                    assert s.ext.panes.len() == 1 && s.ext.wrong == "it ended"
+                    open_view(mut s, View.Open)
+                }
+                _ => hear_extension(mut s, .Memory { serial, title: "Pull requests", stopped: true })
+            }
+            let words = s.ext.wrong.clone()
+            s.ext.wrong = ""
+            assert holds_nothing(s) && s.loose.any(|x| x == ui.ImageId { raw: 7u32 })
+            assert (s.ext.open is .Some(_)) == (way == "memory") && (words.len() > 0) == (way == "memory")
+            if way != "memory" && way != "off" { assert s.ext.asks.any(|a| a is .Leave) }
+            let (view, rows, note) = (s.view, s.rows.map(|x| x.target), s.note.clone())
+            say_late(mut s, serial)
+            assert holds_nothing(s) && s.ext.wrong == "" && s.ext.hash == "" && s.view == view && s.rows.map(|x| x.target) == rows && s.note == note
+        }
+    }
+}
+
+test "an answer to an extension that was left changes nothing after the same one opened again" {
+    let s = full_ext()
+    let cmds = ui.Cmds.new<Msg>()
+    let serial = s.ext.serial
+    open_view(mut s, View.Open)
+    open_extension(mut s, 0, mut cmds)
+    assert s.ext.serial != serial && s.ext.open is .Some(_) && s.ext.waits
+    say_late(mut s, serial)
+    assert s.ext.panes.len() == 0 && s.ext.art is .None && s.ext.wrong == "" && s.ext.hash == "" && s.ext.waits
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    assert s.ext.panes.len() == 1 && s.rows.len() == 2 && !s.ext.waits
+}
+
+test "an extension over its memory closes alone, says so once and opens again" {
+    let s = full_ext()
+    let cmds = ui.Cmds.new<Msg>()
+    assert !guard_open(mut s) && s.view == View.Extensions
+    // Rows that a program adds, one large text after the other.
+    let items: Vec<lx1.extensions.ExtItem> = []
+    for i in 0..33 { items.push(lx1.extensions.ExtItem { id: "$i", title: "Row $i", words: std.text.repeat("a", MIB) }) }
+    take_screen(mut s, .List { title: "pulls", id: "all", items })
+    assert guard_open(mut s)
+    assert s.view == View.Open && s.ext.open is .None && holds_nothing(s) && !guard_open(mut s)
+    assert s.note == "extensions took too much memory and was closed"
+    launcher_answers(mut s)
+    open_extension(mut s, 0, mut cmds)
+    assert s.note == "" && !guard_open(mut s)
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    assert s.ext.panes.len() == 1 && !guard_open(mut s)
+}
+
+test "the largest real data of an extension stays under its limit, and above half of it" {
+    let s = full_ext()
+    // A full list with a page beside each row, a page of a megabyte on top of it, and a full canvas on top of that.
+    let items: Vec<lx1.extensions.ExtItem> = []
+    for i in 0..lx1.extensions.MOST_ITEMS {
+        let page = lx1.extensions.ExtAside { text: std.text.repeat("b", 400), facts: [lx1.extensions.ExtFact { name: "Made by", value: "binh" }] }
+        items.push(lx1.extensions.ExtItem { id: "item-$i", title: "Row $i of a long list", note: "an", words: std.text.repeat("a", 200), page: .Some(page) })
+    }
+    take_screen(mut s, .List { title: "pulls", id: "all", items })
+    let list = lx1.extensions.held(s.ext, s.store)
+    s.ext.pushes = true
+    take_screen(mut s, .Page { title: "Log", id: "log", text: std.text.repeat("A line of a log with some words in it, as a tool prints them.\n\n", MIB / 64) })
+    assert lay_ext_page(mut s)
+    let page = lx1.extensions.held(s.ext, s.store)
+    let shapes: Vec<lx1.extensions.ExtShape> = []
+    for i in 0..1000 { shapes.push(lx1.extensions.ExtShape { id: "s$i", x: i.to_f32(), w: 9.0, h: 9.0, fill: "accent", text: "word" }) }
+    s.ext.pushes = true
+    take_screen(mut s, .Page { title: "Board", id: "board", parts: [lx1.extensions.ExtPart { kind: "canvas", id: "c", shapes }] })
+    let board = lx1.extensions.held(s.ext, s.store)
+    assert s.ext.panes.len() == 3 && list > 1_000_000 && page > list + 2 * MIB && board > page + 700_000
+    s.ext.art = .None
+    s.ext.pics = []
+    for i in 0..3 { s.ext.pics.push(lx1.extensions.ExtPicture { file: "$i.png", w: 700.0, h: 700.0, image: ui.ImageId { raw: (i + 1).to_u32() }, bytes: lx1.extensions.MOST_ART_BYTES / 3 }) }
+    let held = lx1.extensions.held(s.ext, s.store)
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("the largest extension: $held of ${lx1.extensions.MOST_EXTENSION} bytes; list $list, with a page $page, with a canvas $board") }
+    assert held < lx1.extensions.MOST_EXTENSION && 2 * held > lx1.extensions.MOST_EXTENSION
+    assert !guard_open(mut s) && s.view == View.Extensions
+}
+
+test "the lists of extensions and offers come in with no program open" {
+    let s = full_ext()
+    open_view(mut s, View.Open)
+    hear_extension(mut s, .Found([lx1.extensions.Extension { id: "ports", title: "Ports", dir: "/dev/null" }]))
+    hear_store(mut s, .Listed { list: lx1.extensions.Catalogue { lx1: 1, serial: 2, list: [lx1.extensions.test_offer("ports", "2.0")] }, fresh: true }, 9)
+    assert s.ext.list.len() == 1 && s.store.list.len() == 1 && s.ext.open is .None && holds_nothing(s)
+}

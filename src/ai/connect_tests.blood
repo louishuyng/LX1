@@ -1,5 +1,5 @@
 /// The sign-in and the answers against a server on this Mac that behaves badly on purpose.
-namespace muoi
+namespace lx1.ai
 
 fn fake_read(fd: std.os.Fd) -> str needs { std.os.Libc, std.sys.Clock } {
     let buffer = std.bytes.Bytes.new()
@@ -60,7 +60,10 @@ fn fake_server(ready: std.sync.Channel<u16>, stop: std.sync.Atomic<bool>, seed: 
             let header = if mode == 1 && responses > 1 { "Authorization: Bearer ${token}new\r\n" }
                 else { "Authorization: Bearer $token\r\n" }
             verified = verified && (std.text.find(request, header) catch { std.NotFound => 0u64 }) > 0
-            if mode == 7 {
+            if mode == 8 {
+                // An answer that never says it is done. Nobody takes its parts here, and the channel has room for 64.
+                fake_reply(fd, 200, std.text.repeat("data: {\"type\":\"response.output_text.delta\",\"delta\":\"${std.text.repeat("and on ", 150)}\"}\n\n", 40))
+            } else if mode == 7 {
                 fake_reply(fd, 200, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\"}\n\n")
             } else if mode == 3 { fake_reply(fd, 200, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n") }
             else { fake_reply(fd, if mode == 1 { 401u64 } else { 503u64 }, "{\"detail\":\"test\"}") }
@@ -83,8 +86,8 @@ fn fake_server(ready: std.sync.Channel<u16>, stop: std.sync.Atomic<bool>, seed: 
     (responses, refreshes, verified)
 }
 
-fn probe_inference(port: u16, token: str, mode: u64) -> (Result<(), Trouble>, str)
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Process, Keychain } fails { std.sync.ChannelClosed } {
+fn probe_inference(port: u16, token: str, mode: u64, cost: lx1.WorkCost) -> (Result<(), Trouble>, str, Option<lx1.Fault>)
+    needs { lx1.WorkHost, std.sys.Stdio, std.sys.Clock, std.sys.Process, lx1.Keychain } fails { std.sync.ChannelClosed } {
     let (wire, launch) = ai_wire("")
     let worker = launch.recv() catch { std.sync.ChannelClosed => {
         close_ai_wire(move wire)
@@ -95,7 +98,7 @@ fn probe_inference(port: u16, token: str, mode: u64) -> (Result<(), Trouble>, st
         expires: if mode >= 4 && mode <= 6 { 0u64 } else { now_seconds() + 3600 }, earliest: 0 }
     let store = Store { mock: true, saved: .Some(c.clone()) }
     let loopback = "http://127.0.0.1:$port"
-    let ctl = Control { routes: Routes { api: "$loopback/v1", issuer: loopback.clone() } }
+    let ctl = Control { routes: Routes { api: "$loopback/v1", issuer: loopback.clone() }, cost, mark: lx1.work_mark() }
     let profile = AiProfile { client_id: "oaiapp_local", sub: "local", email: "" }
     let ask = Ask { rules: "", text: "sample" }
     let work = Work { serial: 0, kind: .Ask(ask.clone()), profile: .Some(profile.clone()), host: "", model: "test", effort: "", need_models: false }
@@ -104,10 +107,10 @@ fn probe_inference(port: u16, token: str, mode: u64) -> (Result<(), Trouble>, st
     close_ai_wire(move wire)
     close_worker(move worker)
     release_ai_worker(move launch)
-    (result, access)
+    (result, access, ctl.fault)
 }
 
-fn check_fake(mode: u64) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Random, Keychain } {
+fn check_fake(mode: u64) needs { lx1.WorkHost, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Random, lx1.Keychain } {
     scope {
         let ready = std.sync.Channel.new<u16>(1)
         let seed = std.sync.Channel.new<str>(1)
@@ -116,15 +119,19 @@ fn check_fake(mode: u64) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc, st
         let _ = seed.send(marker.clone())
         let server = fork { fake_server(ready, stop, seed, mode) }
         let port = ready.recv() catch { std.sync.ChannelClosed => 0u16 }
-        let (result, saved) = if port > 0 {
-            probe_inference(port, marker, mode) catch { std.sync.ChannelClosed => (Result.Err<(), Trouble>(Trouble.Offline), "") }
-        } else { (Result.Err<(), Trouble>(Trouble.Offline), "") }
+        // Less than the answer of mode 8, and more than any other.
+        let cost = lx1.new_work(if mode == 8 { 4096 } else { MOST_WORK })
+        let no_fault: Option<lx1.Fault> = .None
+        let (result, saved, fault) = if port > 0 {
+            probe_inference(port, marker, mode, cost) catch { std.sync.ChannelClosed => (Result.Err<(), Trouble>(Trouble.Offline), "", no_fault) }
+        } else { (Result.Err<(), Trouble>(Trouble.Offline), "", no_fault) }
         stop.store(true, .Release)
         let (responses, refreshes, verified) = server.join_ok()
         ready.release()
         seed.release()
         assert port > 0
         assert verified
+        assert fault == (if mode == 8 { .Some(lx1.Fault.Memory) } else { .None })
         match mode {
             1 => {
                 assert responses == 2 && refreshes == 1
@@ -156,6 +163,12 @@ fn check_fake(mode: u64) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc, st
                 assert result is .Ok(_)
                 assert saved == marker
             }
+            8 => {
+                // It is not asked a second time.
+                assert responses == 1 && refreshes == 0
+                assert result is .Err(_)
+                assert saved == marker
+            }
             _ => {
                 assert responses == 0 && refreshes == 1
                 assert result is .Err(.Busy)
@@ -166,26 +179,29 @@ fn check_fake(mode: u64) needs { std.sys.Stdio, std.tasks.Tasks, std.os.Libc, st
 }
 
 test "loopback retries inference 401 once and only once" {
-    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } { check_fake(1) }
+    provide { lx1.WorkHost, std.sys.Host, std.os.Libc, lx1.Keychain, std.tasks.PoolTasks } { check_fake(1) }
 }
 test "loopback 503 never deletes the credential" {
-    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } { check_fake(2) }
+    provide { lx1.WorkHost, std.sys.Host, std.os.Libc, lx1.Keychain, std.tasks.PoolTasks } { check_fake(2) }
 }
 test "loopback EOF without completion fails the turn" {
-    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } {
+    provide { lx1.WorkHost, std.sys.Host, std.os.Libc, lx1.Keychain, std.tasks.PoolTasks } {
         check_fake(3)
         check_fake(7)
     }
 }
 test "loopback refresh clears only on permanent failure" {
-    provide { std.sys.Host, std.os.Libc, Keychain, std.tasks.PoolTasks } {
+    provide { lx1.WorkHost, std.sys.Host, std.os.Libc, lx1.Keychain, std.tasks.PoolTasks } {
         check_fake(4)
         check_fake(5)
         check_fake(6)
     }
 }
+test "an answer without an end stops the question, and the sign-in stays" {
+    provide { lx1.WorkHost, std.sys.Host, std.os.Libc, lx1.Keychain, std.tasks.PoolTasks } { check_fake(8) }
+}
 test "curl command receives secrets only from stdin" {
-    let cmd = curl_command()
+    let cmd = lx1.curl_command()
     assert cmd.program == "/usr/bin/curl"
     assert cmd.args == ["-q", "-sN", "-K", "-"]
     assert cmd.env is .Some(vars) && vars.len() == 0
@@ -206,7 +222,7 @@ test "drawing tick drains bounded work without waiting" {
         }
         ask(mut ai, Ask { rules: "", text: "sample" })
         let begin = std.sys.Clock.now()
-        let delay = run_ai(mut ai, mut active, begin / 1_000_000)
+        let delay = run_ai(mut ai, mut active, lx1.new_work(MOST_WORK), begin / 1_000_000)
         let elapsed = std.sys.Clock.now() - begin
         let got = take(mut ai)
         match move active {

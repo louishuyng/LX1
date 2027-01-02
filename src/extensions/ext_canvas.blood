@@ -1,0 +1,387 @@
+/// The canvas of an extension: shapes with ids that LX1 draws and moves. The program sends only what changed, and each
+/// shape goes by itself from where it is to where it has to be.
+namespace lx1.extensions
+
+/// `kind`: `box`, `text`, `icon`, `image`, `tick`, `line`, `arc` or `path`. `inside`: the box that it stands in, and then `x` and
+/// `y` start at the corner of that one. `name`: it can be selected. `click`: the action of a click, else the first one. `from`:
+/// where a new one starts. `points`: pairs from 0 to 1 in its box. `start` and `end`: of an arc, in turns from the top.
+/// `width`: of a line or an arc.
+@derive(std.Json) pub struct ExtShape {
+    id: str, kind: str = "box", x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0, radius: f32 = 0.0
+    fill: str = "", edge: str = "", text: str = "", size: f32 = 13.0, bold: bool = false, align: str = "", fit: str = "", opacity: f32 = 1.0
+    inside: str = "", name: str = "", tick: str = "", click: str = "", actions: Option<Vec<str>> = .None, gone: bool = false, from: Vec<f32> = []
+    image: str = "", points: Vec<f32> = [], start: f32 = 0.0, end: f32 = 1.0, width: f32 = 2.0
+}
+
+/// `clear`: what is not in this line goes. `steady`: with the same speed all the way, for what arrives beat by beat.
+/// `box`: the width and height that the numbers are measured in, stretched to the canvas. Without it they are points.
+@derive(std.Json) pub struct ExtDraw { draw: str, shapes: Vec<ExtShape> = [], ms: f32 = 230.0, clear: bool = false, steady: bool = false, box: Vec<f32> = [] }
+
+/// `began`: clock time, 0 until the first frame. `turn`: the line of changes that it came with.
+pub struct DrawnShape { to: ExtShape, from: ui.Rect, dim: f32, was: str, began: u64 = 0, ms: f32 = 0.0, steady: bool = false, turn: u64 = 0 }
+
+/// `kids`: the places of what stands in each shape. `roots`: of what stands in none.
+pub struct ExtScene { part: str, shapes: Vec<DrawnShape> = [], places: Map<str, u64> = Map.new<str, u64>(), kids: Vec<Vec<u64>> = [], roots: Vec<u64> = [], moves: bool = false, box: Vec<f32> = [], turn: u64 = 0, bytes: u64 = 0 }
+
+/// On all canvases of a screen. A frame of them takes up to 3.5 ms of the 5 ms that a turn has.
+const MOST_SHAPES: u64 = 1000
+const LONGEST_MOVE_MS: f32 = 5000.0
+
+fn draw_refusal(d: ExtDraw) -> Option<str> {
+    shapes_refusal(d.shapes)
+}
+
+const MOST_POINTS: u64 = 400
+/// The corners of a filled path, which LX1 cuts into triangles.
+const MOST_CORNERS: u64 = 64
+
+fn too_many_shapes(n: u64) -> str { "it drew $n shapes, and a screen has at most $MOST_SHAPES" }
+
+fn shapes_refusal(shapes: Vec<ExtShape>) -> Option<str> {
+    if shapes.len() > MOST_SHAPES { return .Some(too_many_shapes(shapes.len())) }
+    for x in shapes {
+        if x.id.len() == 0 { return .Some("it drew a shape without an id") }
+        if x.points.len() > 2 * (if x.kind == "path" { MOST_CORNERS } else { MOST_POINTS }) { return .Some("a ${lx1.cut(x.kind, 8)} has at most ${if x.kind == "path" { MOST_CORNERS } else { MOST_POINTS }} points") }
+    }
+    .None
+}
+
+pub fn shape_box(x: ExtShape) -> ui.Rect { ui.Rect { x: x.x, y: x.y, w: std.num.max<f32>(0.0, x.w), h: std.num.max<f32>(0.0, x.h) } }
+
+/// How far a shape is on its way at clock time `now`, from 0 to 1.
+pub fn DrawnShape.way(d: DrawnShape, now: u64) -> f32 {
+    if d.ms <= 0.0 { return 1.0 }
+    if d.began == 0 { return 0.0 }
+    let t = ui.clamp01((now - std.num.min<u64>(now, d.began)).to_f32() / 1_000_000.0 / d.ms)
+    if d.steady { t } else { let u = 1.0 - t; 1.0 - u * u * u }
+}
+
+pub fn DrawnShape.at(d: DrawnShape, q: f32) -> ui.Rect { let b = shape_box(d.to); ui.Rect { x: lx1.between(d.from.x, b.x, q), y: lx1.between(d.from.y, b.y, q), w: lx1.between(d.from.w, b.w, q), h: lx1.between(d.from.h, b.h, q) } }
+
+pub fn DrawnShape.seen(d: DrawnShape, q: f32) -> f32 { lx1.between(d.dim, if d.to.gone { 0.0 } else { ui.clamp01(d.to.opacity) }, q) }
+
+/// Takes a line of changes into the scene. `still`: the user wants no motion. `beside`: the shapes of the screen that are
+/// on its remaining canvases.
+pub fn merge_draw(mut scene: ExtScene, move d: ExtDraw, now: u64, still: bool, beside: u64 = 0) -> Option<str> {
+    let ms = if still { 0.0 } else { std.num.clamp<f32>(d.ms, 0.0, LONGEST_MOVE_MS) }
+    let (steady, clear) = (d.steady, d.clear)
+    // All of the line or nothing of it, so no picture is cut off in silence.
+    let all = scene.shapes.len() + beside
+    for x in d.shapes { if !x.gone && !scene.places.contains(x.id) { all += 1 } }
+    if all > MOST_SHAPES {
+        if !clear || d.shapes.len() + beside > MOST_SHAPES { return .Some(too_many_shapes(if clear { d.shapes.len() + beside } else { all })) }
+        // A whole new picture takes the place of a full one without fading it out.
+        scene = ExtScene { part: scene.part.clone(), box: scene.box.clone(), turn: scene.turn }
+    }
+    // A line of changes speaks in the numbers that the canvas began with.
+    if d.box.len() == 2 && d.box[0] >= 1.0 && d.box[1] >= 1.0 { scene.box = d.box.clone() }
+    scene.turn += 1
+    let turn = scene.turn
+    let stays: Vec<bool> = []
+    if clear { for _ in scene.shapes { stays.push(false) } }
+    for x in d.shapes {
+        let k = scene.places.get(x.id) ?? scene.shapes.len()
+        if k == scene.shapes.len() {
+            if x.gone { continue }
+            let from = if x.from.len() == 4 { ui.Rect { x: x.from[0], y: x.from[1], w: std.num.max<f32>(0.0, x.from[2]), h: std.num.max<f32>(0.0, x.from[3]) } } else { shape_box(x) }
+            scene.places.insert(x.id.clone(), scene.shapes.len())
+            scene.shapes.push(DrawnShape { to: x.clone(), from, dim: 0.0, was: x.fill.clone(), ms, steady, turn })
+            continue
+        }
+        if k < stays.len() { stays[k] = true }
+        let q = scene.shapes[k].way(now)
+        let (from, dim, was) = (scene.shapes[k].at(q), scene.shapes[k].seen(q), scene.shapes[k].to.fill.clone())
+        // What only says that it goes keeps its look on the way.
+        let to = x.clone()
+        if x.gone { to = scene.shapes[k].to.clone(); to.gone = true; if x.w > 0.0 && x.h > 0.0 { to.x = x.x; to.y = x.y; to.w = x.w; to.h = x.h } }
+        scene.shapes[k] = DrawnShape { to, from, dim, was, ms, steady, turn }
+    }
+    for k in 0..stays.len() {
+        if stays[k] || scene.shapes[k].to.gone { continue }
+        let q = scene.shapes[k].way(now)
+        let (from, dim, was, to) = (scene.shapes[k].at(q), scene.shapes[k].seen(q), scene.shapes[k].to.fill.clone(), scene.shapes[k].to.clone())
+        to.gone = true
+        scene.shapes[k] = DrawnShape { to, from, dim, was, ms, steady, turn }
+    }
+    scene.moves = true
+    sort_scene(mut scene)
+    .None
+}
+
+fn sort_scene(mut scene: ExtScene) {
+    scene.kids = []
+    scene.roots = []
+    for _ in scene.shapes { scene.kids.push([]) }
+    for k in 0..scene.shapes.len() {
+        let p = scene.places.get(scene.shapes[k].to.inside) ?? k
+        // One box in another is the most, so nothing can stand in itself.
+        if p != k && scene.shapes[p].to.inside.len() == 0 { scene.kids[p].push(k) } else if scene.shapes[k].to.inside.len() == 0 { scene.roots.push(k) }
+    }
+    scene.bytes = scene_bytes(scene)
+}
+
+/// Moves the scene to clock time `now`. True when it has to be drawn.
+pub fn run_scene(mut scene: ExtScene, now: u64) -> bool {
+    if !scene.moves { return false }
+    let (moves, ends) = (false, false)
+    for k in 0..scene.shapes.len() {
+        if scene.shapes[k].ms > 0.0 && scene.shapes[k].began == 0 { scene.shapes[k].began = now }
+        if scene.shapes[k].way(now) < 1.0 { moves = true } else { scene.shapes[k].ms = 0.0; if scene.shapes[k].to.gone { ends = true } }
+    }
+    scene.moves = moves
+    if ends {
+        scene.shapes.retain(|d| !(d.to.gone && d.ms == 0.0))
+        scene.places = Map.new<str, u64>()
+        for k in 0..scene.shapes.len() { scene.places.insert(scene.shapes[k].to.id.clone(), k) }
+        sort_scene(mut scene)
+    }
+    true
+}
+
+/// What can be selected, in the order of the scene.
+pub fn scene_items(scene: ExtScene) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in scene.roots { if scene.shapes[k].to.name.len() > 0 && !scene.shapes[k].to.gone { out.push(k) } }
+    out
+}
+
+fn series_of(name: str) -> Option<u64> {
+    if name.len() != 7 || !name.starts_with("series") { return .None }
+    let k = std.num.parse_u64(name[6..7].clone()) ?? 0
+    if k == 0 { .None } else { .Some(k - 1) }
+}
+
+/// `accent`, `series2`, `#336699`, `#5eead4/#0f766e` for dark and light, and each with a share over the background, as `accent 27%`.
+pub fn scene_ink(text: str, lk: lx1.Look) -> Option<u32> {
+    if text.len() == 0 { return .None }
+    let space = std.text.find_byte_in(text, 0, text.len(), 32)
+    let (name, share) = (text[0..space].clone(), if space + 1 < text.len() { text[space + 1..text.len()].clone() } else { "" })
+    let rgb = match name {
+        "text" => lk.p.ink, "muted" => lk.p.muted, "accent" => lk.p.accent, "ground" => lk.mid
+        "day" => 0xffd688u32, "night" => 0x234c8eu32
+        "good" => lk.p.success, "warning" | "warn" => lk.p.warning, "bad" => lk.p.danger
+        _ => if series_of(name) is .Some(k) { lk.p.series[k] } else {
+            let cut_at = std.text.find_byte_in(name, 0, name.len(), 47)
+            ext_colour(if cut_at == name.len() { name.clone() } else if lx1.is_light(lk.p) { name[cut_at + 1..name.len()].clone() } else { name[0..cut_at].clone() })?
+        }
+    }
+    if !share.ends_with("%") { return .Some(rgb) }
+    let much = std.num.parse_u64(share[0..share.len() - 1].clone()) ?? 100
+    .Some(lk.mix(rgb, std.num.min<u64>(much, 100).to_f32() / 100.0))
+}
+
+/// An icon by what it means, in the words of an author.
+pub fn scene_icon(name: str) -> Option<lx1.Icon> { for (word, icon) in lx1.APP_SIGNS { if word == name { return .Some(icon) } }; lx1.named_sign(name) }
+
+/// An icon in a box of the author's size.
+pub fn sized_icon(shop: Shop, icons: lx1.Icons, icon: lx1.Icon, size: ui.Size, opacity: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let image = lx1.ready_icon(if lk.desk { shop.art.icons } else { icons }, icon)
+    if image.is_none() { v.spacer("i", .Fixed(size.w), .Fixed(size.h)) } else { v.image_styled("i", size, image, v.style(ui.Style { opacity })) }
+}
+
+pub fn draw_scene(shop: Shop, exts: Extensions, icons: lx1.Icons, scene: ExtScene, area: u64, size: ui.Size, pick: str, pv: PartView, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let look = scene_look(exts, icons, scene, size, pv, lk)
+    v.stack("scene", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: v.style(ui.Style { radius: 8.0, clip_children: true }) }) { mut v =>
+        for k in scene.roots {
+            // A still preview can replace every shape without changing the live scene's revision.
+            if pv.still {
+                v.col("r$k", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_shape(shop, exts, icons, scene, area, k, size, size, pick, pv, lk, mut v) }
+                continue
+            }
+            // What stands still keeps what was drawn last time.
+            let rev = scene_rev(scene, k, pv.clock, look, scene.shapes[k].to.id == pick)
+            v.col_rev("r$k", rev, ui.Box { w: .Fill, h: .Fill }) { mut v => draw_shape(shop, exts, icons, scene, area, k, size, size, pick, pv, lk, mut v) }
+        }
+    }
+}
+
+/// Everything beside the shapes that changes how they are drawn.
+fn scene_look(exts: Extensions, icons: lx1.Icons, scene: ExtScene, size: ui.Size, pv: PartView, lk: lx1.Look) -> u64 {
+    let out: u64 = 7
+    for x in [size.w, size.h, lk.k, lk.glass, if scene.box.len() == 2 { scene.box[0] } else { 0.0 }, if scene.box.len() == 2 { scene.box[1] } else { 0.0 }] { out = stirred(out, (x * 64.0).to_u64()) }
+    for x in [lk.p.ink, lk.p.muted, lk.p.accent, lk.p.success, lk.p.warning, lk.p.danger, lk.p.bg, lk.mid] { out = stirred(out, x.to_u64()) }
+    for colour in lk.p.series { out = stirred(out, colour.to_u64()) }
+    out = stirred(out, icons.visible.len() * 1000 + icons.sides.len())
+    out = stirred(out, if pv.still { 0 } else { exts.pics.len() })
+    stirred(out, (if pv.quiet { 1 } else { 0 }) + (if pv.still { 2 } else { 0 }) + (if lk.desk { 4 } else { 0 }))
+}
+
+@overflow(wrap) fn stirred(a: u64, b: u64) -> u64 { (a ^ b) * 1_099_511_628_211 }
+
+/// A number that changes whenever shape `k`, or one in it, has to be drawn again.
+fn scene_rev(scene: ExtScene, k: u64, clock: u64, look: u64, picked: bool) -> u64 {
+    let out = stirred(stirred(look, scene.shapes[k].turn), if picked { 1 } else { 0 })
+    let moves = scene.shapes[k].ms > 0.0
+    for i in scene.kids[k] { out = stirred(out, scene.shapes[i].turn * 4096 + i); if scene.shapes[i].ms > 0.0 { moves = true } }
+    if moves { stirred(out, clock) } else { out }
+}
+
+fn draw_shape(shop: Shop, exts: Extensions, icons: lx1.Icons, scene: ExtScene, area: u64, k: u64, space: ui.Size, whole: ui.Size, pick: str, pv: PartView, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let d = scene.shapes[k]
+    let q = d.way(pv.clock)
+    let (at, seen) = (d.at(q), d.seen(q))
+    if scene.box.len() == 2 {
+        // Words keep their size. Signs, marks and arcs keep their shape too, and only go where their box goes.
+        let (kx, ky) = (whole.w / scene.box[0], whole.h / scene.box[1])
+        let round = if d.to.kind == "icon" || d.to.kind == "tick" { lk.k } else if d.to.kind == "arc" { std.num.min<f32>(kx, ky) } else { 0.0 }
+        let (w, h) = if round > 0.0 { (at.w * round, at.h * round) } else { (at.w * kx, at.h * ky) }
+        at = ui.Rect { x: at.x * kx + (if round > 0.0 { (at.w * kx - w) / 2.0 } else { 0.0 }), y: at.y * ky + (if round > 0.0 { (at.h * ky - h) / 2.0 } else { 0.0 }), w, h }
+    }
+    // The layout knows no place left of or above its box, so that part is cut off here.
+    let (x, y) = (std.num.max<f32>(0.0, at.x), std.num.max<f32>(0.0, at.y))
+    let (w, h) = (std.num.min<f32>(at.w - (x - at.x), space.w - x), std.num.min<f32>(at.h - (y - at.y), space.h - y))
+    let drawn = d.to.kind == "line" || d.to.kind == "arc" || d.to.kind == "path"
+    if seen < 0.01 || !drawn && (w < 0.5 || h < 0.5) { return }
+    let named = d.to.name.len() > 0
+    let clicks = !pv.still && (named || d.to.click.len() > 0)
+    v.col("s$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if drawn { 0.0 } else { x }, top: if drawn { 0.0 } else { y } } }) { mut v =>
+        match d.to.kind {
+            "text" => { draw_shape_text(d, w, h, seen, scene.box.len() == 2, lk, mut v); if clicks { v.on_click(.Ext(.Tap(area, k))) } }
+            "icon" => if scene_icon(d.to.text) is .Some(icon) { sized_icon(shop, icons, icon, ui.Size { w, h }, seen, lk, mut v) }
+            "image" => draw_shape_image(exts, d, ui.Size { w, h }, seen, pv, lk, mut v)
+            "line" | "arc" | "path" => draw_strokes(d, at, space, seen, lk, mut v)
+            "tick" => v.row("t", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: v.style(ui.Style { opacity: seen }) }) { mut v =>
+                if clicks { v.on_click(.Ext(.Tap(area, k))) }
+                lx1.tick_mark("m", d.to.tick == "yes", d.to.tick == "part", false, lk, mut v)
+            }
+            _ => {
+                let fill = scene_ink(d.to.fill, lk)
+                if q < 1.0 && d.was != d.to.fill && fill is .Some(b) && scene_ink(d.was, lk) is .Some(a) { fill = .Some(lx1.blend(a, b, q)) }
+                let radius = std.num.clamp<f32>(d.to.radius * (if pv.mark { lk.k } else { 1.0 }), 0.0, std.num.min<f32>(w, h) / 2.0)
+                let style = ui.Style { radius, opacity: seen, clip_children: scene.kids[k].len() > 0 }
+                if fill is .Some(rgb) { style.bg = .Some(lx1.c(rgb)) }
+                if scene_ink(d.to.edge, lk) is .Some(rgb) { style.border = .Some(lx1.c(rgb)); style.border_w = 1.0 }
+                let b = ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(style) }
+                if !named && !clicks && scene.kids[k].len() == 0 { v.rect("b", b); return }
+                v.stack("b", b) { mut v =>
+                    if clicks { v.on_click(.Ext(.Tap(area, k))) }
+                    if named { v.describe(if d.to.id == pick { ui.SELECTED } else { ui.SELECTABLE }, d.to.name) }
+                    for i in scene.kids[k] { draw_shape(shop, exts, icons, scene, area, i, ui.Size { w, h }, whole, pick, pv, lk, mut v) }
+                    if named && d.to.id == pick { v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border: .Some(lx1.c(if pv.quiet { lk.p.muted } else { lk.p.ink })), border_w: 1.5, radius }) }) }
+                }
+            }
+        }
+    }
+}
+
+/// A picture keeps its shape. A still shows its place, because the files are not there.
+fn draw_shape_image(exts: Extensions, d: DrawnShape, size: ui.Size, seen: f32, pv: PartView, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let radius = std.num.clamp<f32>(d.to.radius, 0.0, std.num.min<f32>(size.w, size.h) / 2.0)
+    let found: Option<ExtPicture> = if pv.still { .None } else { ext_picture(exts, d.to.image) }
+    let .Some(p) = found else { v.rect("i", ui.Box { style: v.style(ui.Style { bg: .Some(lk.tint(lk.p.ink, 0.08)), radius, opacity: seen }), w: .Fixed(size.w), h: .Fixed(size.h) }); return }
+    let k = std.num.min<f32>(size.w / p.w, size.h / p.h)
+    v.row("i", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), align: .Center, justify: .Center, style: v.style(ui.Style { opacity: seen }) }) { mut v => lx1.rounded("p", ui.Size { w: p.w * k, h: p.h * k }, p.image, radius, mut v) }
+}
+
+/// A line, an arc or a filled path, on a canvas as large as what it stands in.
+fn draw_strokes(d: DrawnShape, at: ui.Rect, space: ui.Size, seen: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let ink = lx1.c(scene_ink(d.to.fill, lk) ?? lk.p.accent).scale_alpha(seen)
+    let width = std.num.clamp<f32>(d.to.width, 0.5, 400.0) * lk.k
+    let points: Vec<ui.canvas.Pt> = []
+    for i in 0..d.to.points.len() / 2 { points.push(ui.canvas.Pt.new(at.x + std.num.clamp<f32>(d.to.points[2 * i], -4.0, 4.0) * at.w, at.y + std.num.clamp<f32>(d.to.points[2 * i + 1], -4.0, 4.0) * at.h)) }
+    if d.to.kind == "arc" {
+        let side = std.num.min<f32>(at.w, at.h)
+        let thick = std.num.min<f32>(width, side / 2.0)
+        let (from, to) = (std.num.clamp<f32>(d.to.start, -2.0, 2.0), std.num.clamp<f32>(d.to.end, -2.0, 2.0))
+        if thick < 0.5 || to <= from { return }
+        let turn: f32 = 6.2831853
+        v.canvas_static("c", space) { mut cx => cx.arc(ui.canvas.Pt.new(at.x + at.w / 2.0, at.y + at.h / 2.0), side / 2.0 - thick / 2.0, from * turn - turn / 4.0, std.num.min<f32>(to, from + 1.0) * turn - turn / 4.0, ui.canvas.StrokeStyle { width: thick, ink }) }
+        return
+    }
+    if points.len() < 2 { return }
+    if d.to.kind == "line" {
+        // One canvas holds 256 strokes.
+        for n in 0..(points.len() - 2) / 200 + 1 {
+            v.canvas_static("c$n", space) { mut cx => for i in n * 200 + 1..std.num.min<u64>(points.len(), n * 200 + 201) { cx.line(points[i - 1], points[i], ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }) } }
+        }
+        return
+    }
+    let ears = cut_ears(points)
+    // Only the polygon outline needs soft edges. A shared diagonal otherwise lets the ground through.
+    let n = points.len()
+    v.canvas_static("c", space) { mut cx =>
+        for (a, b, z) in ears {
+            let sharp = 0u32
+            if (a + 1) % n != b { sharp = sharp | ui.engine.TRI_SHARP_AB }
+            if (b + 1) % n != z { sharp = sharp | ui.engine.TRI_SHARP_BC }
+            if (z + 1) % n != a { sharp = sharp | ui.engine.TRI_SHARP_CA }
+            cx.tri_solid(points[a], points[b], points[z], ink, sharp)
+        }
+    }
+}
+
+/// The triangles of a path that does not cross itself. One that does is filled as far as it goes.
+pub fn cut_ears(points: Vec<ui.canvas.Pt>) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    let left: Vec<u64> = []
+    for i in 0..std.num.min<u64>(points.len(), MOST_CORNERS) { left.push(i) }
+    let area: f32 = 0.0
+    for i in 0..left.len() { let (a, b) = (points[i], points[(i + 1) % left.len()]); area += a.x * b.y - b.x * a.y }
+    let way: f32 = if area < 0.0 { -1.0 } else { 1.0 }
+    let tries: u64 = 0
+    let at: u64 = 0
+    while left.len() > 3 && tries < left.len() {
+        let n = left.len()
+        let (a, b, z) = (left[at % n], left[(at + 1) % n], left[(at + 2) % n])
+        let ear = side_of(points[a], points[b], points[z]) * way > 0.0
+        if ear { for i in left { if i != a && i != b && i != z && in_ear(points[i], points[a], points[b], points[z], way) { ear = false; break } } }
+        if ear {
+            out.push((a, b, z))
+            let _ = left.remove((at + 1) % n) catch { std.NotFound => 0 }
+            tries = 0
+        } else { at += 1; tries += 1 }
+    }
+    if left.len() == 3 { out.push((left[0], left[1], left[2])) }
+    out
+}
+
+pub fn side_of(a: ui.canvas.Pt, b: ui.canvas.Pt, p: ui.canvas.Pt) -> f32 { (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) }
+
+fn in_ear(p: ui.canvas.Pt, a: ui.canvas.Pt, b: ui.canvas.Pt, z: ui.canvas.Pt, way: f32) -> bool { side_of(a, b, p) * way > 0.0 && side_of(b, z, p) * way > 0.0 && side_of(z, a, p) * way > 0.0 }
+
+/// `fit`: `hide` draws no word that has no room, else it is cut.
+fn draw_shape_text(d: DrawnShape, w: f32, h: f32, seen: f32, boxed: bool, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let size = std.num.clamp<f32>(d.to.size, 6.0, 96.0) * lk.k
+    let font = ui.Font.sized(size, if d.to.bold { lx1.HEADING_FACE } else { lx1.FONT })
+    let text = d.to.text[0..lx1.char_before(d.to.text, std.num.min<u64>(d.to.text.len(), 240) + 1)].clone()
+    let wide = v.measure_text(text, font)
+    // Whether it fits is asked of where it goes, so that no word blinks on the way.
+    if wide > (if boxed { w } else { std.num.max<f32>(w, d.to.w) }) + 0.5 {
+        if d.to.fit == "hide" { return }
+        text = lx1.cut_to(text, std.num.max<f32>(1.0, w / wide * lx1.drawn_span(text, lk, mut v).to_f32()).to_u64(), lk, mut v)
+    }
+    let ink = scene_ink(d.to.fill, lk) ?? lk.p.ink
+    v.row("t", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: match d.to.align { "right" => .End, "center" => .Center, _ => .Start } }) { mut v => v.text("w", text, v.style(ui.Style { color: .Some(lx1.c(ink)), font, opacity: seen })) }
+}
+
+/// The icons of a screen that are not there for every screen: each is drawn when something shows it.
+pub fn screen_signs(screen: ExtScreen) -> Vec<lx1.Icon> {
+    let out: Vec<lx1.Icon> = []
+    match screen {
+        .List { items, .. } => item_signs(items, mut out)
+        .Page { parts, .. } => part_signs(parts, mut out)
+        _ => {}
+    }
+    for a in ext_actions(screen) { want_sign(mut out, a.icon) }
+    out
+}
+
+const MOST_SIGNS: u64 = 40
+
+pub fn want_sign(mut out: Vec<lx1.Icon>, name: str, all: bool = false) { if name.len() > 0 && out.len() < MOST_SIGNS && scene_icon(name) is .Some(icon) && !out.contains(icon) && (all || !lx1.base_icons().contains(icon)) { out.push(icon) } }
+
+pub fn item_signs(items: Vec<ExtItem>, mut out: Vec<lx1.Icon>, all: bool = false) {
+    for x in items {
+        want_sign(mut out, x.icon, all)
+        if all && x.page is .Some(page) && passive_part(page.parts, false) is .Some(body) { part_signs(body.parts, mut out, true) }
+    }
+}
+
+fn part_signs(parts: Vec<ExtPart>, mut out: Vec<lx1.Icon>, all: bool = false) {
+    for p in parts {
+        want_sign(mut out, p.icon, all)
+        item_signs(p.items, mut out, all)
+        for x in p.shapes { if x.kind == "icon" { want_sign(mut out, x.text, all) } }
+        part_signs(p.parts, mut out, all)
+    }
+}

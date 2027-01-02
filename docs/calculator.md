@@ -4,7 +4,7 @@ Type a sum or a unit conversion in the main list, such as `12*7` or `5 km in mil
 
 ## Work out a sum
 
-Type `12*7`. The calculator row shows the sum as Muỗi understood it, with `84` below.
+Type `12*7`. The calculator row shows the sum as LX1 understood it, with `84` below.
 
 ![The selected Calculator row shows 84 below 12 times 7.](media/steps/calculator-sum.webp "Type `12*7` to see 84.")
 
@@ -20,7 +20,7 @@ Type `12*7`. The calculator row shows the sum as Muỗi understood it, with `84`
 
 Write `*` or `×` to multiply. The letter `x` does not work, so that you can still search for a name such as `1920x1080`. While you are in the middle of a sum, the row keeps the last part that was complete: `(80+15)/` shows 95.
 
-Muỗi writes decimals as your Mac’s region does, and takes a point or a comma when only one reading is possible. Where both are possible, the region decides. With a decimal point, `1.500 + 1` is 2.5. With a decimal comma, it is 1501. Check the sum in the row when you paste numbers from somewhere else.
+LX1 writes decimals as your Mac’s region does, and takes a point or a comma when only one reading is possible. Where both are possible, the region decides. With a decimal point, `1.500 + 1` is 2.5. With a decimal comma, it is 1501. Check the sum in the row when you paste numbers from somewhere else.
 
 ## Convert a unit
 
@@ -56,8 +56,8 @@ An app, a quick link or a feature whose name starts with what you typed stays ab
 - **Digits:** whole numbers are exact up to 9,999,999,999,999,999,999. Larger numbers and decimal sums are rounded to 12 significant digits. Unit conversions use separate rounding and may appear in scientific notation.
 - **Length:** a sum has at most 64 characters.
 - **Not included:** currencies, functions such as `sqrt(4)`, and sums that contain units.
-- **No row** means that Muỗi could not work it out, for example because it divides by zero or the two units measure different things.
+- **No row** means that LX1 could not work it out, for example because it divides by zero or the two units measure different things.
 
-If the result uses the wrong decimal sign after you changed the region in macOS, quit Muỗi and start it again.
+If the result uses the wrong decimal sign after you changed the region in macOS, quit LX1 and start it again.
 
-The calculator works on your Mac and sends nothing. Muỗi does not save what you work out, and only copying puts the result on the clipboard. To turn it off, open settings with <kbd>⌘,</kbd> and use the switch of *Calculator* under *Features*. See [Privacy](privacy.md) for what Muỗi reads and stores.
+The calculator works on your Mac and sends nothing. LX1 does not save what you work out, and only copying puts the result on the clipboard. To turn it off, open settings with <kbd>⌘,</kbd> and use the switch of *Calculator* under *Features*. See [Privacy](privacy.md) for what LX1 reads and stores.

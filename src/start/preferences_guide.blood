@@ -1,4 +1,4 @@
-namespace muoi
+namespace lx1
 
 fn guide_modifiers(s: State) -> Vec<ui.Mods> {
     // Settings would undo the Caps Lock mapping when switching away from ⌥.
@@ -47,9 +47,9 @@ fn guide_set_suggestions(mut s: State, enabled: bool) {
 
 /// Only the connect button requests sign-in. Never toggle an existing account.
 fn guide_ai(mut s: State) -> bool {
-    if s.improve.account != AccountAsk.None || is_connected(s) || ai_running(s.improve.ai) { return false }
-    if s.improve.ai.account is .SigningIn || s.improve.ai.account is .SigningOut { return false }
-    s.improve.account = AccountAsk.SignIn
+    if s.ai.want != lx1.ai.AccountAsk.None || is_connected(s) || lx1.ai.ai_running(s.ai) { return false }
+    if s.ai.account is .SigningIn || s.ai.account is .SigningOut { return false }
+    s.ai.want = lx1.ai.AccountAsk.SignIn
     true
 }
 
@@ -89,31 +89,31 @@ test "guide suggestions round trip keeps feature order and skips unchanged write
 
 test "guide queues sign-in once and leaves known and busy accounts alone" {
     let s = test_state([])
-    s.improve.ai.defaults.active = "one"
-    assert !guide_ai(mut s) && s.improve.account == AccountAsk.None
-    s.improve.ai.defaults.active = ""
-    s.improve.ai.account = .SigningIn
+    s.ai.defaults.active = "one"
+    assert !guide_ai(mut s) && s.ai.want == lx1.ai.AccountAsk.None
+    s.ai.defaults.active = ""
+    s.ai.account = .SigningIn
     assert !guide_ai(mut s)
-    s.improve.ai.account = .SigningOut
+    s.ai.account = .SigningOut
     assert !guide_ai(mut s)
-    s.improve.ai.account = .Out
-    assert guide_ai(mut s) && s.improve.account == AccountAsk.SignIn
-    assert !guide_ai(mut s) && s.improve.ai.account is .Out
+    s.ai.account = .Out
+    assert guide_ai(mut s) && s.ai.want == lx1.ai.AccountAsk.SignIn
+    assert !guide_ai(mut s) && s.ai.account is .Out
 }
 
 test "a successful connection refreshes the guide instead of opening the panel" {
     let s = new_start([])
     start_to(mut s, StartStep.Ai)
     s.start.setup.ai_shown = true
-    s.improve.ai.account = .SigningIn
+    s.ai.account = .SigningIn
     let waiting = start_words(s).line
     let next = s.next
-    s.improve.ai.account = .In("one@example.com")
+    s.ai.account = .In("one@example.com")
     connected(mut s)
     assert s.start.step == StartStep.Ai && s.start.raise && !s.start.drew
     assert !s.wanted && !s.improve.back && s.next == next
     assert start_words(s).line != waiting && is_connected(s)
-    assert !guide_ai(mut s) && s.improve.account == AccountAsk.None
+    assert !guide_ai(mut s) && s.ai.want == lx1.ai.AccountAsk.None
 }
 
 /// On unless someone said no, here or before.
@@ -148,4 +148,61 @@ test "launch at login is on for a new Mac, also when the rest is skipped, and on
     again.start.step = StartStep.Login
     send_start(mut again, [.Down, .Next])
     assert again.login.ask == LoginAsk.Off
+}
+
+fn guide_notify(s: State) -> u64 { s.start.setup.notify ?? s.choices[NOTIFY] }
+
+fn guide_notify_note(s: State) -> str {
+    if guide_notify(s) != NOTIFY_MACOS { return "You can change this in settings." }
+    match s.background.notices.leave {
+        .Given => "macOS lets $PRODUCT_NAME notify you."
+        .Refused => "macOS does not let $PRODUCT_NAME notify you, so the strip does."
+        .Unknown | .Unasked => if s.start.setup.asked { "Answer macOS at the top right, or go on without." } else { "macOS asks you when you choose Next." }
+    }
+}
+
+/// macOS asks while this step still shows, and its yes goes on by itself.
+fn guide_after_notify(mut s: State) {
+    let way = guide_notify(s)
+    set_choice(mut s, NOTIFY, way)
+    let open = s.background.notices.leave == Leave.Unknown || s.background.notices.leave == Leave.Unasked
+    if way == NOTIFY_MACOS && open && !s.start.setup.asked {
+        s.start.setup.asked = true
+        s.background.notices.asks = true
+        return
+    }
+    s.start.setup.asked = false
+    start_to(mut s, StartStep.Ai)
+}
+
+test "macOS is asked on Next only, its yes goes on by itself and its no says what happens" {
+    for (leave, goes) in [(Leave.Given, true), (Leave.Refused, false)] {
+        let s = new_start([])
+        s.start.step = StartStep.Notify
+        send_start(mut s, [.Pick(NOTIFY_MACOS)])
+        let _ = note_leave(mut s, .Unasked)
+        assert !s.background.notices.asks && s.choices[NOTIFY] == NOTIFY_STRIP && start_words(s).note == "macOS asks you when you choose Next."
+        send_start(mut s, [.Next])
+        assert s.background.notices.asks && s.choices[NOTIFY] == NOTIFY_MACOS && s.start.step == StartStep.Notify
+        assert note_leave(mut s, leave) && (s.start.step == StartStep.Ai) == goes
+        if goes { continue }
+        assert start_words(s).note == "macOS does not let $PRODUCT_NAME notify you, so the strip does."
+        send_start(mut s, [.Next])
+        assert s.start.step == StartStep.Ai
+    }
+    // A yes that comes after the user picked a different row does not choose for them.
+    let late = new_start([])
+    late.start.step = StartStep.Notify
+    send_start(mut late, [.Pick(NOTIFY_MACOS), .Next, .Pick(NOTIFY_STRIP)])
+    let _ = note_leave(mut late, .Given)
+    assert late.start.step == StartStep.Notify && guide_notify(late) == NOTIFY_STRIP
+    send_start(mut late, [.Next])
+    assert late.start.step == StartStep.Ai && late.choices[NOTIFY] == NOTIFY_STRIP
+    // Without an answer a second Next goes on, and a new choice takes the question back.
+    let s = new_start([])
+    s.start.step = StartStep.Notify
+    send_start(mut s, [.Down, .Next, .Next])
+    assert s.start.step == StartStep.Ai && s.choices[NOTIFY] == NOTIFY_MACOS
+    send_start(mut s, [.Back, .Down, .Next])
+    assert s.choices[NOTIFY] == NOTIFY_NEVER && !s.background.notices.asks
 }

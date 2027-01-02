@@ -1,0 +1,90 @@
+/// Answers that come after the question was left, also when the next one is already asked.
+namespace lx1.ai
+
+fn known_ai() -> Ai {
+    Ai { account: Account.In("a@example.com"), defaults: AiDefaults { profiles: [AiProfile { client_id: "a", sub: "1", email: "a@example.com" }], active: "a" } }
+}
+
+fn late_signals(serial: u64) -> Vec<Signal> {
+    [Signal { serial, event: .Text("late") }, Signal { serial, event: .Ended(lx1.Fault.Memory) }, Signal { serial, event: .Error(.Offline) }, Signal { serial, event: .Done }]
+}
+
+test "the answer to a question that was left changes nothing, also after Ask opened again" {
+    let (c, ai) = (Chat {}, known_ai())
+    send_question(mut c, mut ai, "one?")
+    let old = ai.serial
+    leave_ask(mut c, mut ai)
+    for s in late_signals(old) { receive_ai(mut ai, s) }
+    let news = hear_answer(mut c, mut ai)
+    assert !news.fresh && news.fault is .None && c.turns.len() == 0 && held_ask(c) + held_work(ai) == 0
+    send_question(mut c, mut ai, "two?")
+    for s in late_signals(old) { receive_ai(mut ai, s) }
+    assert !hear_answer(mut c, mut ai).fresh && is_answering(c) && c.turns[0].answer == "" && c.turns[0].trouble is .None
+    receive_ai(mut ai, Signal { serial: ai.serial, event: .Text("new") })
+    assert hear_answer(mut c, mut ai).fresh && c.turns[0].answer == "new"
+}
+
+test "the answer to a text that was left changes nothing, also after Improve opened again" {
+    let (i, ai) = (Improve {}, known_ai())
+    begin(mut i, mut ai, "helo")
+    let old = ai.serial
+    cancel(mut ai)
+    leave_improve(mut i)
+    for s in late_signals(old) { receive_ai(mut ai, s) }
+    assert !hear_reply(mut i, mut ai).fresh && held_improve(i).0 + held_work(ai) == 0 && i.step == Step.Empty
+    begin(mut i, mut ai, "tow")
+    for s in late_signals(old) { receive_ai(mut ai, s) }
+    assert !hear_reply(mut i, mut ai).fresh && i.new == "" && i.step == Step.Asking
+}
+
+test "a question refused while ChatGPT signs out leaves no answer for the next one" {
+    let (c, ai) = (Chat {}, known_ai())
+    ai.account = Account.SigningOut
+    send_question(mut c, mut ai, "one?")
+    assert ai.replies.len() == 1
+    leave_ask(mut c, mut ai)
+    assert ai.replies.len() == 0 && ai.account is .SigningOut
+}
+
+test "what was taken but not heard counts as held, and a cancel drops it" {
+    let (c, ai) = (Chat {}, known_ai())
+    send_question(mut c, mut ai, "one?")
+    let asked = held_work(ai)
+    assert asked > HELPER.len()
+    receive_ai(mut ai, Signal { serial: ai.serial, event: .Text(std.text.repeat("x", 1000)) })
+    assert held_work(ai) > asked + 1000
+    leave_ask(mut c, mut ai)
+    assert held_work(ai) == 0 && ai_running(ai)
+}
+
+test "a renewal goes on whatever it takes, and a question does not" {
+    provide { lx1.WorkHost } {
+        for (held, fault) in [(11u64, lx1.Fault.Memory), (0u64, lx1.Fault.Work)] {
+            let ctl = Control { cost: lx1.new_work(10), mark: lx1.work_mark() }
+            if held == 0 { ctl.cost.rest(0) }
+            assert goes_on(mut ctl, held, false) && ctl.fault is .None
+            assert !goes_on(mut ctl, held, true) && ctl.fault == .Some(fault)
+        }
+    }
+}
+
+test "a question that was left ends soon, and the next one has all its time" {
+    provide { lx1.WorkHost, std.sys.Host } {
+        let (wire, launch) = ai_wire("")
+        let current: Option<Task> = .Some(move wire)
+        let (c, ai, cost) = (Chat {}, known_ai(), lx1.new_work(MOST_WORK))
+        send_question(mut c, mut ai, "one?")
+        let _ = run_ai(mut ai, mut current, cost, 0)
+        leave_ask(mut c, mut ai)
+        let _ = run_ai(mut ai, mut current, cost, 0)
+        let mark = lx1.work_mark()
+        let until = std.sys.Clock.now() + 10_000_000_000
+        while cost.goes_on(mut mark, 0) { assert std.sys.Clock.now() < until }
+        assert cost.cost().0 >= LAST_CPU
+        send_question(mut c, mut ai, "two?")
+        let _ = run_ai(mut ai, mut current, cost, 0)
+        assert cost.goes_on(mut mark, 0)
+        if move current is .Some(w) { close_ai_wire(move w) }
+        release_ai_worker(move launch)
+    }
+}

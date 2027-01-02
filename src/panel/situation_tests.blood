@@ -1,0 +1,114 @@
+namespace lx1
+
+const SITUATIONS: [Situation; 11] = [Situation.NotFound, Situation.Nothing, Situation.Access, Situation.Folder, Situation.Delete, Situation.Connect, Situation.Welcome, Situation.Working, Situation.Stopped, Situation.Done, Situation.Restart]
+
+/// The grounds that a picture can stand on: the theme, the glass of each macOS, and the unread part of Storage.
+fn situation_grounds(p: Paint) -> Vec<SituationGround> {
+    let out: Vec<SituationGround> = [solid_ground(p.bg), solid_ground(readable_fill(p.bg, p.ink, p.ink, 4))]
+    for liquid in [true, false] {
+        let pane = pane_of(liquid)
+        out.push(SituationGround { rgb: p.bg, cover: glass_tint(p, pane.list), grey: if p.light { pane.light[1] } else { pane.dark[1] }, low: glass_limit(p.bg, p.light) })
+    }
+    out
+}
+
+test "what a situation picture draws in ink, in a role or as a fine line reads on every theme and on glass" {
+    for theme in 0..THEMES.len() { for side in 1..3u64 {
+        let p = style_paint(theme, side)
+        for g in situation_grounds(p) {
+            let r = situation_roles(p, g)
+            let (line, whole) = tone(g, p.ink, 0.6)
+            assert whole == 1.0
+            for mark in [p.ink, line, r.info, r.success, r.warning, r.danger, r.secondary] { assert contrast(mark, g.low) >= 3.0 }
+            // Each role also on the tint that it stands on.
+            for (mark, tint) in [(r.info, blend(g.low, r.info, 0.17)), (r.secondary, blend(g.low, r.secondary, 0.18)), (r.warning, blend(g.low, r.warning, 0.17)), (r.danger, blend(g.low, p.ink, 0.13))] { assert contrast(mark, tint) >= 3.0 }
+        }
+    } }
+}
+
+test "each situation picture is open around and inside, at both sides and both scales" {
+    let p = style_paint(0, 2)
+    for it in SITUATIONS { for side in [SITUATION_SIDE, SITUATION_SMALL] { for scale in [1.0f32, 2.0] {
+        let px = icon_pixels(side, scale)
+        let rest = situation_picture(it, side, px, p, solid_ground(p.bg))
+        assert rest.len() == px * px * 4
+        let (full, open) = (0u64, 0u64)
+        for i in 0..px * px { if rest[4 * i + 3] == 255u8 { full += 1 } else if rest[4 * i + 3] == 0u8 { open += 1 } }
+        assert full > px * px / 7 && open > px * px / 5
+        // Only Working has no part that comes to rest: its strokes are beside the words.
+        assert (situation_picture(it, side, px, p, solid_ground(p.bg), 0.0) == rest) == (it == Situation.Working)
+    } } }
+}
+
+test "every page that waits, asks or is empty has its picture, whole words and a side that fits" {
+    for name in STATE_PAGES { for size in 0..WINDOWS.len() { for text in 11..19u64 {
+        let s = sized_page(name, size, 0)
+        s.taste.size = text
+        s.worn = worn_look(s.taste)
+        let said = page_says(s)
+        if said is .None && stage_words(s) is .None { assert situation_of(s) is .None; continue }
+        // A function that printed nothing has its own large icon there.
+        assert situation_of(s) is .Some(_) || silent_sign(s) is .Some(_)
+        let side = stage_side(s)
+        assert side == SITUATION_SIDE || side == SITUATION_SMALL || side == 0.0
+        if said is .Some(x) { assert says_words_h(s, x, side) <= says_room(s) - SAYS_FOOT || long_says(s, x) is .Some(_) }
+    } } }
+}
+
+test "a picture comes to rest once in 0.2 seconds, rests at once with Reduce Motion, and stays for another letter" {
+    provide { ui.WindowHost, Mac, std.sys.Host } {
+        let s = state_page("search-none")
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        assert r.next(mut s, shell, draw, on)
+        let (still, began) = (ui.app.DEFAULT_IDLE_WAIT_MS, 1_000 * MS)
+        assert run_mascot(mut s, mut r, SITUATION_SIDE, began, situation_of(s)) == 8 && !s.mascot.image.is_none()
+        assert run_mascot(mut s, mut r, SITUATION_SIDE, began + 199 * MS, situation_of(s)) == 8
+        assert run_mascot(mut s, mut r, SITUATION_SIDE, began + 200 * MS, situation_of(s)) == still && s.mascot.began == 0
+        s.query = "zxqvb"
+        s.rows = list_rows(s)
+        assert run_mascot(mut s, mut r, SITUATION_SIDE, began + 900 * MS, situation_of(s)) == still && s.mascot.began == 0
+        // Less room makes it smaller, and a theme gives it new colours. Neither moves it.
+        assert run_mascot(mut s, mut r, SITUATION_SMALL, began + 901 * MS, situation_of(s)) == still && s.mascot.size == SITUATION_SMALL
+        assert run_mascot(mut s, mut r, SITUATION_SMALL, began + 902 * MS, .Some(.Stopped)) == 8
+        s.reduced = true
+        assert run_mascot(mut s, mut r, SITUATION_SMALL, began + 903 * MS, .Some(.Delete)) == still && s.mascot.began == 0
+        // The one of work stands still from its first frame, as the sign moves beside it.
+        s.reduced = false
+        assert run_mascot(mut s, mut r, SITUATION_SMALL, began + 903 * MS, .Some(.Working)) == still && s.mascot.began == 0
+        // The row of a new version has the logo.
+        assert run_mascot(mut s, mut r, 30.0, began + 904 * MS) == still && s.mascot.art is .None && !s.mascot.image.is_none()
+        assert run_mascot(mut s, mut r, 0.0, began + 905 * MS) == still && s.mascot.image.is_none()
+    }
+}
+
+test "the store has the picture of what it says" {
+    let s = store_state()
+    open_store(mut s)
+    assert shop_situation(s) is .None
+    s.shop.found.list = []
+    assert shop_situation(s) == .Some(.NotFound)
+    s.store.list = []
+    for (looks, wrong, it) in [(true, "", Situation.Working), (false, "no network", Situation.Stopped), (false, "", Situation.Nothing)] {
+        s.store.looks = looks
+        s.store.wants = false
+        s.store.wrong = wrong.clone()
+        assert lx1.extensions.shop_says(s.shop, s.store) is .Some(_) && shop_situation(s) == .Some(it)
+    }
+}
+
+test "a frame of a situation picture takes a fraction of a turn" {
+    let p = style_paint(0, 2)
+    let times: Vec<u64> = []
+    provide { std.sys.Host } {
+        for i in 0..100u64 {
+            let from = std.sys.Clock.now()
+            let rgba = situation_picture(SITUATIONS[i % 10], SITUATION_SIDE, 128, p, solid_ground(p.bg), (i / 10).to_f32() / 10.0)
+            times.push(std.sys.Clock.now() - from)
+            assert rgba.len() == 128 * 128 * 4
+        }
+        times.sort()
+        std.sys.Stdio.eprintln("situation frame: ns p50 ${times[50]} p95 ${times[95]} max ${times[99]}")
+        if std.sys.Env.var("LX1_PERF_GATE") == .Some("1") { assert times[95] < 4_000_000 }
+    }
+}

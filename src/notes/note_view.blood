@@ -1,33 +1,52 @@
-namespace muoi
+namespace lx1.notes
 
 /// Room left of the text for the active line.
-const NOTE_X: f32 = 18.0
-const NOTE_END: f32 = 8.0
+pub const NOTE_X: f32 = 18.0
+
+pub const NOTE_END: f32 = 8.0
 
 /// What a sheet was laid out for.
 @derive(Copy, Eq)
 struct NoteLaid { edits: u64 = 0, caret: u64 = 0, w: f32 = 0.0, h: f32 = 0.0, pt: f32 = 0.0, front: bool = false }
 
-/// `goal` keeps the column across ↑ and ↓. `fell` records the last save, `stirred` the last caret move.
-pub struct SheetView { sp: Spread = Spread {}, laid: NoteLaid = NoteLaid {}, at: f32 = 0.0, turns: u64 = 0, goal: Option<f32> = .None, front: bool = true, held: bool = false, fell: u64 = 0, stirred: u64 = 0, dark: bool = false }
+/// `spread`, `undo` and `step`: the bytes of the rows, of what undo keeps and of its largest step, counted when the sheet is laid out.
+/// `goal` keeps the column across ↑ and ↓. `fell` records the last save, `stirred` the last caret move. `pick`: the template chosen under an empty note.
+/// `aside`: the edits and the caret after something that was not done at the caret, until it is laid out.
+pub struct SheetView { sp: Spread = Spread {}, laid: NoteLaid = NoteLaid {}, at: f32 = 0.0, turns: u64 = 0, goal: Option<f32> = .None, front: bool = true, held: bool = false, fell: u64 = 0, stirred: u64 = 0, dark: bool = false, pick: Option<u64> = .None, offers: lx1.Slide = lx1.Slide {}, spread: u64 = 0, undo: u64 = 0, step: u64 = 0, aside: Option<(u64, u64)> = .None }
 
-/// Lays the sheet out again when something changed, and brings the caret into sight when it moved.
-fn lay_sheet(mut sheet: Sheet, w: f32, h: f32, pt: f32) {
+/// Does something that is not done at the caret, and so leaves the page where it is. A caret that still has to come into sight does.
+fn Sheet.beside_caret(mut sheet: Sheet, act: (mut Sheet) -> ()) {
+    let settled = (sheet.pad.edits, sheet.cursor()) == sheet.view.seen()
+    act(mut sheet)
+    if settled { sheet.view.aside = .Some((sheet.pad.edits, sheet.cursor())) }
+}
+
+/// The edits and the caret that the place of the page already answers to.
+fn SheetView.seen(v: SheetView) -> (u64, u64) { v.aside ?? (v.laid.edits, v.laid.caret) }
+
+/// Lays the sheet out again when something changed, and brings the caret into sight after what was done at it.
+pub fn lay_sheet(mut sheet: Sheet, w: f32, h: f32, pt: f32) {
     let was = sheet.view.laid
+    let seen = sheet.view.seen()
     let want = NoteLaid { edits: sheet.pad.edits, caret: sheet.cursor(), w, h, pt, front: sheet.view.front }
     if want == was { return }
     let room = w - NOTE_X - NOTE_END
-    let set = Setting { cols: std.num.max<f32>(8.0, room / (pt * NOTE_EM)).to_u64(), pt, w: room, caret: if sheet.view.front { .Some(sheet.cursor()) } else { .None } }
-    sheet.view.sp = spread_note(sheet.pad.text, set)
+    let set = Setting { cols: std.num.max<f32>(8.0, room / (pt * lx1.NOTE_EM)).to_u64(), pt, w: room, caret: if sheet.view.front { .Some(sheet.cursor()) } else { .None } }
+    if !renew_sheet(mut sheet, was, set) { sheet.view.sp = spread_note(sheet.pad.text, set) }
+    sheet.pad.kept = .Some((sheet.pad.text.len(), sheet.pad.text.len()))
     sheet.view.laid = want
+    sheet.view.aside = .None
+    sheet.view.spread = sheet.view.sp.held()
+    sheet.view.undo = sheet.pad.held() - sheet.pad.text.len()
+    sheet.view.step = sheet.pad.largest_step()
     // A note opens at its top, with the caret waiting at its end.
-    if was.w > 0.0 && (want.edits != was.edits || want.caret != was.caret) { reveal_caret(mut sheet) }
+    if was.w > 0.0 && (want.edits, want.caret) != seen { reveal_caret(mut sheet) }
     sheet.view.at = std.num.max<f32>(0.0, std.num.min<f32>(sheet.view.at, most_at(sheet)))
 }
 
-fn most_at(sheet: Sheet) -> f32 { std.num.max<f32>(0.0, sheet.view.sp.h - sheet.view.laid.h) }
+pub fn most_at(sheet: Sheet) -> f32 { std.num.max<f32>(0.0, sheet.view.sp.h - sheet.view.laid.h) }
 
-fn turn_sheet(mut sheet: Sheet, by: f32) {
+pub fn turn_sheet(mut sheet: Sheet, by: f32) {
     sheet.view.at = std.num.max<f32>(0.0, std.num.min<f32>(sheet.view.at + by, most_at(sheet)))
     sheet.view.turns += 1
 }
@@ -40,62 +59,73 @@ fn reveal_caret(mut sheet: Sheet) {
     if top < sheet.view.at { sheet.view.at = top } else if end > sheet.view.at + sheet.view.laid.h { sheet.view.at = end - sheet.view.laid.h }
 }
 
-fn note_font(tone: u8, pt: f32) -> ui.Font { ui.Font.sized(pt, NOTE_FACE + (if tone & STRONG != 0u8 { 1u8 } else { 0u8 }) + (if tone & SLANTED != 0u8 { 2u8 } else { 0u8 })) }
+pub fn note_font(tone: u8, pt: f32) -> ui.Font { ui.Font.sized(pt, lx1.NOTE_FACE + (if tone & STRONG != 0u8 { 1u8 } else { 0u8 }) + (if tone & SLANTED != 0u8 { 2u8 } else { 0u8 })) }
 
-/// The part of the note in a box `w` by `h`. `float`: in the window of its own.
-fn draw_sheet(sheet: Sheet, float: bool, w: f32, h: f32, vim: bool, lk: Look, mut v: ui.View<Msg>) {
+/// The part of the note in a box `w` by `h`, without its keys.
+pub fn draw_sheet_lines(sheet: Sheet, w: f32, h: f32, vim: bool, lk: lx1.Look, mut v: ui.View<lx1.Msg>, pictures: Vec<MediaPicture> = [], float: bool = false) {
     let sp = sheet.view.sp
     let em = v.measure_text("0", note_font(0u8, 13.0 * lk.k))
-    let normal = vim && sheet.vim.mode == VimMode.Normal
-    v.stack("pad", strip(h)) { mut v =>
+    v.stack("pad", lx1.strip(h)) { mut v =>
         if sp.rows.len() > 0 {
-            let at = scroll_offset("at${sheet.id}", sheet.view.at, sheet.view.turns, mut v)
+            let at = lx1.scroll_offset("at${sheet.id}", sheet.view.at, sheet.view.turns, mut v)
             let first = sp.row_under(at + 0.01)
             let base = sp.rows[first].y
             let shift = std.num.max<f32>(0.0, at - base)
             let last = first
             while last + 1 < sp.rows.len() && sp.rows[last + 1].y < at + h { last += 1 }
-            v.list("over", strip(h), ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - shift, sticky: .None, count: 1 }) { mut v =>
-                v.stack("in", strip(h + shift)) { mut v =>
+            v.list("over", lx1.strip(h), ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - shift, sticky: .None, count: 1 }) { mut v =>
+                v.stack("in", lx1.strip(h + shift)) { mut v =>
                     draw_grounds(sheet, first, last, base, w, em, lk, mut v)
                     draw_note_rail(sheet, first, last, base, lk, mut v)
-                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v => for i in first..last + 1 { draw_note_row(sheet, i, w, em, lk, mut v) } }
+                    v.col("rows", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                        for i in first..last + 1 {
+                            let cut = if i == first || i == last { lx1.cut_line(sp.rows[i].y - base, sp.rows[i].h, shift, h, lk, mut v) } else { ui.StyleId.none() }
+                            draw_note_row(sheet, float, i, w, em, pictures, cut, lk, mut v)
+                        }
+                    }
                     draw_caret(sheet, base, em, vim, lk, mut v)
                 }
             }
-            if scroll_thumb(h, sp.h, at, w + 4.0) is .Some(rect) { draw_thumb(rect, lk, mut v) }
+            if lk.glass <= 0.0 { lx1.soft_cuts(ui.clamp01(shift / lx1.SOFT_CUT), ui.clamp01((sp.rows[last].y + sp.rows[last].h - at - h) / lx1.SOFT_CUT), h, lk, mut v) }
+            if lx1.scroll_thumb(h, sp.h, at, w + 4.0) is .Some(rect) { lx1.draw_thumb(rect, lk, mut v) }
         }
     }
+}
+
+/// `float`: in the window of its own.
+pub fn draw_sheet(sheet: Sheet, pictures: Vec<MediaPicture>, float: bool, w: f32, h: f32, vim: bool, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let em = v.measure_text("0", note_font(0u8, 13.0 * lk.k))
+    let normal = vim && sheet.vim.mode == VimMode.Normal
+    draw_sheet_lines(sheet, w, h, vim, lk, mut v, pictures, float)
     v.on_input { move ev =>
         match ev.kind {
-            .Down { button, clicks } => if button is .Left { .Send(Msg.Note(.Press(float, (ev.x - NOTE_X) / em, ev.y, clicks, ev.mods))) } else { .Take }
-            .Move => if sheet.view.held { .Send(Msg.Note(.Pull(float, (ev.x - NOTE_X) / em, ev.y))) } else { .Pass }
-            .Up { .. } | .Cancel => .Send(Msg.Note(.Lift(float)))
-            .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(Msg.Note(.Turn(float, dy))) }
-            .Key { key, .. } => if note_takes(Chord { key, mods: ev.mods }) || normal && note_redo(key, ev.mods) { .Send(Msg.Note(.Key(float, Chord { key, mods: ev.mods }))) } else { .Pass }
-            .Text { text } => .Send(Msg.Note(.Write(float, text)))
-            .Composing { text, caret } => .Send(Msg.Note(.Compose(float, text, caret)))
+            .Down { button, clicks } => if button is .Left { .Send(lx1.Msg.Note(.Press(float, (ev.x - NOTE_X) / em, ev.y, clicks, ev.mods))) } else { .Take }
+            .Move => if sheet.view.held { .Send(lx1.Msg.Note(.Pull(float, (ev.x - NOTE_X) / em, ev.y))) } else { .Pass }
+            .Up { .. } | .Cancel => .Send(lx1.Msg.Note(.Lift(float)))
+            .Wheel { dy, .. } => if dy == 0.0 { .Pass } else { .Send(lx1.Msg.Note(.Turn(float, dy))) }
+            .Key { key, .. } => if note_takes(lx1.Chord { key, mods: ev.mods }) || normal && note_redo(key, ev.mods) { .Send(lx1.Msg.Note(.Key(float, lx1.Chord { key, mods: ev.mods }))) } else { .Pass }
+            .Text { text } => .Send(lx1.Msg.Note(.Write(float, text)))
+            .Composing { text, caret } => .Send(lx1.Msg.Note(.Compose(float, text, caret)))
             _ => .Pass
         }
     }
 }
 
 /// What lies under the words: boxes around code, bars beside quotes, and the selection.
-fn draw_grounds(sheet: Sheet, first: u64, last: u64, base: f32, w: f32, em: f32, lk: Look, mut v: ui.View<Msg>) {
+fn draw_grounds(sheet: Sheet, first: u64, last: u64, base: f32, w: f32, em: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let sp = sheet.view.sp
-    let flat = lk.flat()
-    let frame = v.style(ui.Style { bg: .Some(flat.tint(lk.p.ink, 0.045)), border: .Some(flat.tint(lk.p.ink, 0.13)), border_w: 1.0, radius: 4.0 })
+    let frame = lx1.code_box_style(lk, mut v)
     let bar = lk.tint(lk.p.accent, 0.4)
     let i = first
     while i <= last {
         let r = sp.rows[i]
         let y = r.y - base
-        if r.shape is .Quote { block("q$i", ui.Rect { x: NOTE_X, y: y + 2.0, w: 2.0, h: r.h - 4.0 }, bar, 1.0, mut v) }
+        if r.shape is .Quote { lx1.block("q$i", ui.Rect { x: NOTE_X, y: y + 2.0, w: 2.0, h: r.h - 4.0 }, bar, 1.0, mut v) }
         if r.shape is .Code || r.shape is .Fence(_) {
             let from = i
             while i < last && !(sp.rows[i].shape is .Fence(false)) && (sp.rows[i + 1].shape is .Code || sp.rows[i + 1].shape is .Fence(false)) { i += 1 }
             let end = sp.rows[i].y + sp.rows[i].h - base
-            placed("b$from", NOTE_X, y + 2.0, mut v) { mut v => v.rect("r", ui.Box { style: frame, w: .Fixed(w - NOTE_X - NOTE_END), h: .Fixed(end - y - 4.0) }) }
+            lx1.placed("b$from", NOTE_X, y + 2.0, mut v) { mut v => v.rect("r", ui.Box { style: frame, w: .Fixed(w - NOTE_X - NOTE_END), h: .Fixed(end - y - 4.0) }) }
         }
         i += 1
     }
@@ -105,67 +135,91 @@ fn draw_grounds(sheet: Sheet, first: u64, last: u64, base: f32, w: f32, em: f32,
     let ink = lk.tint(lk.p.accent, if sheet.view.front { 0.42 } else { 0.2 })
     for k in first..last + 1 {
         let r = sp.rows[k]
-        if r.to < from || r.from >= to && !(r.from == r.to && r.from == from) || r.shape is .Chart(_) { continue }
+        if r.to < from || r.from >= to && !(r.from == r.to && r.from == from) || r.shape is .Chart(_) || r.shape is .Media(_) { continue }
         let a = row_x(r, text, std.num.max<u64>(from, r.from), em)
         let z = row_x(r, text, std.num.min<u64>(to, r.to), em) + (if to > r.to { 0.6 * em } else { 0.0 })
-        block("s$k", ui.Rect { x: a, y: r.y - base, w: z - a, h: r.h }, ink, 3.0, mut v)
+        lx1.block("s$k", ui.Rect { x: a, y: r.y - base, w: z - a, h: r.h }, ink, 3.0, mut v)
     }
 }
 
 /// Points from the left of the box to byte `at` of the row.
-fn row_x(r: NoteRow, text: str, at: u64, em: f32) -> f32 { NOTE_X + (if r.shape is .Code || r.shape is .Fence(_) { 10.0 } else { 0.0 }) + r.col_of(text, at).to_f32() * em * r.k }
+pub fn row_x(r: NoteRow, text: str, at: u64, em: f32) -> f32 { NOTE_X + (if r.shape is .Code || r.shape is .Fence(_) { 10.0 } else { 0.0 }) + r.col_of(text, at).to_f32() * em * r.k }
 
-fn draw_note_row(sheet: Sheet, i: u64, w: f32, em: f32, lk: Look, mut v: ui.View<Msg>) {
+fn draw_note_row(sheet: Sheet, float: bool, i: u64, w: f32, em: f32, pictures: Vec<MediaPicture>, cut: ui.StyleId, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let r = sheet.view.sp.rows[i]
     let text = sheet.pad.text
-    v.stack("r$i", ui.Box { w: .Fill, h: .Fixed(r.h) }) { mut v =>
-        if r.shape is .Rule { block("rule", ui.Rect { x: NOTE_X, y: r.h / 2.0, w: w - NOTE_X - NOTE_END, h: 1.0 }, lk.tint(lk.p.ink, 0.2), 0.0, mut v) }
+    v.stack("r$i", ui.Box { style: cut, w: .Fill, h: .Fixed(r.h) }) { mut v =>
+        if r.shape is .Rule { lx1.block("rule", ui.Rect { x: NOTE_X, y: r.h / 2.0, w: w - NOTE_X - NOTE_END, h: 1.0 }, lk.tint(lk.p.ink, 0.2), 0.0, mut v) }
+        if r.shape is .Media(at) { draw_media_line(sheet.view.sp.media[at], pictures, w, r.h, lk, mut v); return }
         if r.shape is .Chart(at) { draw_framed_chart(sheet.view.sp.charts[at], w, lk, mut v); return }
         if r.first && r.indent > 0 { draw_sign(text, r, em, lk, mut v) }
+        if !sheet.template && r.code is .Some(code) {
+            let edge = w - NOTE_END - lx1.code_copy_w(lk, mut v)
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("code-clip", ui.Box { w: .Fixed(edge - 6.0), h: .Fixed(r.h), style: clip }) { mut v => draw_note_fence(text, r, edge, em, lk, mut v) }
+            lx1.placed("code-copy", edge, 0.0, mut v) { mut v => lx1.draw_code_copy(lx1.CodePick.Note(float, sheet.id, code), r.h, lk, mut v) }
+            return
+        }
         if r.shape is .Fence(true) && !r.live && r.parts.len() > 0 {
-            let (_, badge, name) = code_language(plain(std.text.trim(text[r.parts[0].from..r.to])))
+            let (_, badge, name) = lx1.code_language(lx1.plain(std.text.trim(text[r.parts[0].from..r.to])))
             if badge.len() > 0 { draw_language(badge, name, r.h, w, lk, mut v); return }
+        }
+        if sheet.template && r.to > r.from {
+            let line = text[r.from..r.to].clone()
+            for (from, to, _) in template_blanks(line) {
+                let x = row_x(r, text, r.from + from, em)
+                lx1.block("fill$from", ui.Rect { x: x - 2.0, y: r.h * 0.14, w: row_x(r, text, r.from + to, em) - x + 4.0, h: r.h * 0.72 }, lk.tint(lk.p.ink, 0.08), 4.0, mut v)
+            }
         }
         for b in r.parts { draw_part(text, r, b, em, lk, mut v) }
         if sheet.pad.mark is .Some(m) && m.0 < r.to && m.1 > r.from {
             let a = row_x(r, text, std.num.max<u64>(m.0, r.from), em)
-            block("mark", ui.Rect { x: a, y: r.h * 0.86, w: row_x(r, text, std.num.min<u64>(m.1, r.to), em) - a, h: 1.0 }, c(lk.p.accent), 0.0, mut v)
+            lx1.block("mark", ui.Rect { x: a, y: r.h * 0.86, w: row_x(r, text, std.num.min<u64>(m.1, r.to), em) - a, h: 1.0 }, lx1.c(lk.p.accent), 0.0, mut v)
         }
     }
 }
 
-fn centred(words: str, h: f32, st: ui.StyleId, mut v: ui.View<Msg>) { v.row("l", ui.Box { w: .Hug, h: .Fixed(h), align: .Center }) { mut v => v.text("t", words, st) } }
+fn draw_note_fence(text: str, r: NoteRow, w: f32, em: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    if !r.live {
+        let (_, badge, name) = if r.parts.len() > 0 { lx1.code_language(lx1.plain(std.text.trim(text[r.parts[0].from..r.to]))) } else { (lx1.Syntax.Plain, "", "") }
+        draw_language(if badge == "" { "⋯" } else { badge }, if name == "" { "Text" } else { name }, r.h, w, lk, mut v)
+        return
+    }
+    for b in r.parts { draw_part(text, r, b, em, lk, mut v) }
+}
 
-fn draw_framed_chart(chart: Chart, w: f32, lk: Look, mut v: ui.View<Msg>) {
+pub fn centred(words: str, h: f32, st: ui.StyleId, mut v: ui.View<lx1.Msg>) { v.row("l", ui.Box { w: .Hug, h: .Fixed(h), align: .Center }) { mut v => v.text("t", words, st) } }
+
+fn draw_framed_chart(chart: Chart, w: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let room = w - NOTE_X - NOTE_END
     let lk = lk.flat()
-    let frame = v.style(ui.Style { bg: if lk.glass > 0.0 { .Some(c(lk.p.bg)) } else { .None }, border: .Some(lk.tint(lk.p.ink, 0.13)), border_w: 1.0, radius: 4.0 })
-    placed("frame", NOTE_X, 4.0, mut v) { mut v => v.rect("r", ui.Box { style: frame, w: .Fixed(room), h: .Fixed(chart.h + 2.0 * CHART_PAD) }) }
-    placed("art", NOTE_X + std.num.max<f32>(CHART_PAD, (room - chart.w) / 2.0), 4.0 + CHART_PAD, mut v) { mut v => draw_chart("chart", chart, lk, mut v) }
+    let frame = v.style(ui.Style { bg: if lk.glass > 0.0 { .Some(lx1.c(lk.p.bg)) } else { .None }, border: .Some(lk.tint(lk.p.ink, 0.13)), border_w: 1.0, radius: 4.0 })
+    lx1.placed("frame", NOTE_X, 4.0, mut v) { mut v => v.rect("r", ui.Box { style: frame, w: .Fixed(room), h: .Fixed(chart.h + 2.0 * CHART_PAD) }) }
+    lx1.placed("art", NOTE_X + std.num.max<f32>(CHART_PAD, (room - chart.w) / 2.0), 4.0 + CHART_PAD, mut v) { mut v => draw_chart("chart", chart, lk, mut v) }
 }
 
 /// Keep the task mark inside the Markdown indent used for hit testing.
-fn draw_sign(text: str, r: NoteRow, em: f32, lk: Look, mut v: ui.View<Msg>) {
-    let head = line_head(text, r.line, line_to(text, r.line))
-    let x = NOTE_X + columns(text[r.line..head.sign]).to_f32() * em
+fn draw_sign(text: str, r: NoteRow, em: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let head = lx1.line_head(text, r.line, lx1.line_to(text, r.line))
+    let x = NOTE_X + lx1.drawn_span(text[r.line..head.sign], lk, mut v).to_f32() * em
     match r.shape {
-        .Item => block("dot", ui.Rect { x: x + 0.5 * em - 2.5 * lk.k, y: r.h / 2.0 - 2.5 * lk.k, w: 5.0 * lk.k, h: 5.0 * lk.k }, c(lk.p.muted), 2.5 * lk.k, mut v)
-        .Task(done) => placed("task", x, (r.h - MARK) / 2.0, mut v) { mut v => tick_mark("check", done, false, false, lk, mut v) }
+        .Item => lx1.block("dot", ui.Rect { x: x + 0.5 * em - 2.5 * lk.k, y: r.h / 2.0 - 2.5 * lk.k, w: 5.0 * lk.k, h: 5.0 * lk.k }, lx1.c(lk.p.muted), 2.5 * lk.k, mut v)
+        .Task(done) => lx1.placed("task", x, (r.h - lx1.MARK) / 2.0, mut v) { mut v => lx1.tick_mark("check", done, false, false, lk, mut v) }
         _ => {}
     }
 }
 
-fn draw_language(badge: str, name: str, h: f32, w: f32, lk: Look, mut v: ui.View<Msg>) {
+fn draw_language(badge: str, name: str, h: f32, w: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let x = NOTE_X + 10.0
     let side = std.f32.round(14.0 * lk.k)
     let width = if badge.len() > 2 { side + 5.0 * lk.k } else { side }
     let gap = 6.0 * lk.k
-    let ink = blend(lk.p.ink, lk.p.accent, 0.43)
-    let badge_st = v.style(ui.Style { bg: .Some(c(ink)), radius: 2.5 * lk.k })
-    let initials = v.style(ui.Style { color: .Some(c(lk.p.bg)), font: note_font(STRONG, 8.5 * lk.k) })
-    let label = v.style(ui.Style { color: .Some(c(blend(lk.p.ink, lk.p.muted, 0.35))), font: note_font(0u8, 10.5 * lk.k) })
+    let ink = lx1.blend(lk.p.ink, lk.p.accent, 0.43)
+    let badge_st = v.style(ui.Style { bg: .Some(lx1.c(ink)), radius: 2.5 * lk.k })
+    let initials = v.style(ui.Style { color: .Some(lx1.c(lk.p.bg)), font: note_font(STRONG, 8.5 * lk.k) })
+    let label = v.style(ui.Style { color: .Some(lx1.c(lx1.blend(lk.p.ink, lk.p.muted, 0.35))), font: note_font(0u8, lx1.small_pt(13.0 * lk.k)) })
     let available = w - x - NOTE_END - width - gap
-    let title = if available >= lk.em { cut(name, (available / (lk.em * 0.82)).to_u64()) } else { "" }
+    let title = if available >= lk.em { lx1.cut_to(name, (available / (lk.em * 0.82)).to_u64(), lk, mut v) } else { "" }
     v.row("language", ui.Box { w: .Fill, h: .Fixed(h), pad: ui.Insets { left: x }, align: .Center, gap }) { mut v =>
         v.decorative()
         v.row("badge", ui.Box { style: badge_st, w: .Fixed(width), h: .Fixed(side), align: .Center, justify: .Center }) { mut v => v.text("icon", badge, initials) }
@@ -173,64 +227,59 @@ fn draw_language(badge: str, name: str, h: f32, w: f32, lk: Look, mut v: ui.View
     }
 }
 
-fn draw_part(text: str, r: NoteRow, b: Stretch, em: f32, lk: Look, mut v: ui.View<Msg>) {
+fn draw_part(text: str, r: NoteRow, b: Stretch, em: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let pt = 13.0 * lk.k * r.k
     let x = NOTE_X + (if r.shape is .Code || r.shape is .Fence(_) { 10.0 } else { 0.0 }) + b.col.to_f32() * em * r.k
     let wide = b.wide.to_f32() * em * r.k
     let words = std.text.replace(text[b.from..b.to].clone(), "\t", "  ")
     let marks = if r.shape is .Code { 0u8 } else { b.tone }
-    let ink = if b.tone == SYNTAX_KEY { lk.p.keyword }
-        else if b.tone == SYNTAX_CALL { lk.p.call_ink }
-        else if b.tone == SYNTAX_TYPE { lk.p.type_ink }
-        else if b.tone == SYNTAX_STRING { lk.p.string_ink }
-        else if b.tone == SYNTAX_NUMBER { lk.p.number_ink }
-        else if b.tone == SYNTAX_COMMENT { lk.p.muted }
-        else if marks & SIGN != 0u8 { blend(mixed(lk.p, lk.p.ink, 0.38), lk.p.muted, lk.glass) }
+    let ink = if r.shape is .Code { lx1.code_ink(lk.p, b.tone) }
+        else if marks & SIGN != 0u8 { lx1.blend(lx1.mixed(lk.p, lk.p.ink, 0.38), lk.p.muted, lk.glass) }
         else if marks & STRUCK != 0u8 { if r.shape is .Task(true) { lk.p.muted } else { lk.p.danger } }
         else if marks & LINKED != 0u8 { lk.p.pop }
         else if r.shape is .Quote { lk.p.muted }
         else { lk.p.ink }
-    if marks & CODED != 0u8 { block("c${b.from}", ui.Rect { x: x - 2.0, y: r.h * 0.5 - pt * 0.78, w: wide + 4.0, h: pt * 1.56 }, lk.tint(lk.p.ink, 0.1), 4.0, mut v) }
-    let st = v.style(ui.Style { color: .Some(c(ink)), font: note_font(marks, pt) })
-    placed("t${b.from}", x, 0.0, mut v) { mut v => centred(words, r.h, st, mut v) }
-    if marks & STRUCK != 0u8 && marks & SIGN == 0u8 { block("x${b.from}", ui.Rect { x, y: r.h * 0.5, w: wide, h: 1.0 }, c(ink), 0.0, mut v) }
-    if marks & LINKED != 0u8 && marks & SIGN == 0u8 { block("u${b.from}", ui.Rect { x, y: r.h * 0.5 + pt * 0.62, w: wide, h: 1.0 }, lk.tint(lk.p.pop, 0.5), 0.0, mut v) }
+    if marks & CODED != 0u8 { lx1.block("c${b.from}", ui.Rect { x: x - 2.0, y: r.h * 0.5 - pt * 0.78, w: wide + 4.0, h: pt * 1.56 }, lk.tint(lk.p.ink, 0.1), 4.0, mut v) }
+    let st = v.style(ui.Style { color: .Some(lx1.c(ink)), font: note_font(marks, pt) })
+    lx1.placed("t${b.from}", x, 0.0, mut v) { mut v => centred(words, r.h, st, mut v) }
+    if marks & STRUCK != 0u8 && marks & SIGN == 0u8 { lx1.block("x${b.from}", ui.Rect { x, y: r.h * 0.5, w: wide, h: 1.0 }, lx1.c(ink), 0.0, mut v) }
+    if marks & LINKED != 0u8 && marks & SIGN == 0u8 { lx1.block("u${b.from}", ui.Rect { x, y: r.h * 0.5 + pt * 0.62, w: wide, h: 1.0 }, lk.tint(lk.p.pop, 0.5), 0.0, mut v) }
 }
 
-fn draw_caret(sheet: Sheet, base: f32, em: f32, vim: bool, lk: Look, mut v: ui.View<Msg>) {
+fn draw_caret(sheet: Sheet, base: f32, em: f32, vim: bool, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let sp = sheet.view.sp
     let at = if vim && (sheet.vim.mode == VimMode.Normal || sheet.vim.mode == VimMode.Visual && !sheet.vim.lines) { vim_at(sheet.pad) } else { sheet.cursor() }
     let r = sp.rows[sp.row_of(at)]
     let tall = std.f32.round(13.0 * lk.k * r.k * 1.42)
-    let x = v.spring("cx${sheet.id}", row_x(r, sheet.pad.text, at, em), CARET)
-    let y = v.spring("cy${sheet.id}", r.y + (r.h - tall) / 2.0, CARET)
+    let x = v.spring("cx${sheet.id}", row_x(r, sheet.pad.text, at, em), lx1.CARET)
+    let y = v.spring("cy${sheet.id}", r.y + (r.h - tall) / 2.0, lx1.CARET)
     if !sheet.view.front || sheet.view.dark || y < base { return }
     let wide = vim && sheet.vim.mode != VimMode.Insert
     // The block sits above the glyph. Look.tint would paint an opaque background over it.
-    let ink = if wide { ui.Color.from_rgb(lk.p.accent, 0.25) } else { c(lk.p.accent) }
-    block("caret", ui.Rect { x: std.f32.round(x) - 1.0, y: y - base, w: if wide { em * r.k } else { 2.0 }, h: tall }, ink, 1.0, mut v)
+    let ink = if wide { ui.Color.from_rgb(lk.p.accent, 0.25) } else { lx1.c(lk.p.accent) }
+    lx1.block("caret", ui.Rect { x: std.f32.round(x) - 1.0, y: y - base, w: if wide { em * r.k } else { 2.0 }, h: tall }, ink, 1.0, mut v)
 }
 
-fn draw_note_rail(sheet: Sheet, first: u64, last: u64, base: f32, lk: Look, mut v: ui.View<Msg>) {
+fn draw_note_rail(sheet: Sheet, first: u64, last: u64, base: f32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let sp = sheet.view.sp
     let line = sp.rows[sp.row_of(sheet.cursor())].line
     let top: Option<f32> = .None
     let end: f32 = 0.0
     for i in first..last + 1 {
-        if sp.rows[i].line != line || sp.rows[i].shape is .Chart(_) { continue }
+        if sp.rows[i].line != line || sp.rows[i].shape is .Chart(_) || sp.rows[i].shape is .Media(_) { continue }
         if top is .None { top = .Some(sp.rows[i].y - base + 5.0) }
         end = sp.rows[i].y + sp.rows[i].h - base - 5.0
     }
     if top is .None || !sheet.view.front { return }
     let from = top ?? 0.0
     let ink = if sheet.due != 0 { lk.p.accent } else { lk.mix(lk.p.accent, 0.32) }
-    block("rail", ui.Rect { x: 5.0, y: from, w: 2.0, h: std.num.max<f32>(2.0, end - from) }, c(ink), 0.0, mut v)
+    lx1.block("rail", ui.Rect { x: 5.0, y: from, w: 2.0, h: std.num.max<f32>(2.0, end - from) }, lx1.c(ink), 0.0, mut v)
 }
 
-fn Sheet.live_to(mut sheet: Sheet, now: u64, reduced: bool) -> bool {
+pub fn Sheet.live_to(mut sheet: Sheet, now: u64, reduced: bool) -> bool {
     let was = sheet.view.dark
     if sheet.view.stirred == 0 { sheet.view.stirred = now }
-    sheet.view.dark = !reduced && blinks(now, sheet.view.stirred)
+    sheet.view.dark = !reduced && lx1.blinks(now, sheet.view.stirred)
     was != sheet.view.dark
 }
 

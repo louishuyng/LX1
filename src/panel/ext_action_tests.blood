@@ -1,0 +1,92 @@
+/// What an action can do: alone, with a question, with ⌘Z, and where it stands in the menu.
+namespace lx1
+
+const FILES_LINE: str = "{\"show\":\"list\",\"id\":\"files\",\"title\":\"files\",\"items\":[{\"id\":\"1\",\"title\":\"Plan.pdf\",\"tag\":\"3 KB\",\"values\":{\"path\":\"/tmp/Plan.pdf\",\"size\":3072}},{\"id\":\"2\",\"title\":\"Old plan.pdf\",\"actions\":[\"trash\",\"copy\"]}],\"actions\":[{\"id\":\"open\",\"title\":\"Open\",\"does\":{\"open\":\"{path}\"}},{\"id\":\"copy\",\"title\":\"Copy the name\",\"icon\":\"clipboard\",\"section\":\"copy\",\"does\":{\"copy\":\"{title}, {size} bytes, {none}\"}},{\"id\":\"find\",\"title\":\"Show in Finder\",\"section\":\"copy\",\"does\":{\"reveal\":\"{path}\"}},{\"id\":\"trash\",\"title\":\"Throw away\",\"section\":\"more\",\"style\":\"danger\",\"sure\":\"Throw it away?\"},{\"id\":\"new\",\"title\":\"New file\",\"section\":\"more\",\"always\":true}]}"
+
+fn files_state() -> State {
+    let s = listed_ext()
+    s.shown = true
+    hear_lines(mut s, [FILES_LINE])
+    s.ext.asks = []
+    s
+}
+
+test "what LX1 does alone takes the values of the row, and asks the program nothing" {
+    let s = files_state()
+    do_action(mut s, 1)
+    assert s.ext.wish is .Some(.Copy { text }) && text == "Plan.pdf, 3072 bytes, {none}"
+    do_action(mut s, 0)
+    assert s.ext.wish is .Some(.Open { link }) && link == "/tmp/Plan.pdf"
+    do_action(mut s, 2)
+    assert s.job is .Reveal(path) && path == "/tmp/Plan.pdf"
+    assert s.ext.asks.len() == 0 && !s.ext.waits
+    // It works while the program is busy with the last press.
+    do_action(mut s, 4)
+    s.ext.wish = .None
+    do_action(mut s, 1)
+    assert s.ext.waits && s.ext.wish is .Some(.Copy { .. }) && s.ext.asks.len() == 1
+    // Only a file, and only a whole path.
+    s.job = Job.None
+    do_alone(mut s, lx1.extensions.ExtDoes { reveal: "-a Terminal" }, .None)
+    assert s.job is .None
+}
+
+test "a row has the actions it names and those of the screen, and a list without rows only these" {
+    let s = files_state()
+    assert deeds(s) == [0u64, 1, 2, 3, 4]
+    select(mut s, 1)
+    assert deeds(s) == [3u64, 1, 4]
+    do_action(mut s, 0)
+    assert s.ext.wish is .None
+    do_action(mut s, 4)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"pick\",\"screen\":\"files\",\"id\":\"\",\"action\":\"new\"}"
+    s.query = "zzz"
+    s.rows = list_rows(s)
+    assert s.rows.len() == 0 && deeds(s) == [4u64] && ext_hints(s).contains("↵ New file")
+}
+
+test "a question is told with its yes, and ⌘Z takes the last one back while its words stand" {
+    let s = files_state()
+    let cmds = ui.Cmds.new<Msg>()
+    select(mut s, 1)
+    on(mut s, .Open, mut cmds)
+    assert page_says(s) is .Some(says) && says.head == "Throw it away?" && s.ext.asks.len() == 0
+    on(mut s, .Open, mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"pick\",\"screen\":\"files\",\"id\":\"2\",\"action\":\"trash\",\"sure\":\"yes\"}"
+    assert !can_undo(s)
+    hear_lines(mut s, ["{\"do\":\"say\",\"text\":\"Thrown away\",\"undo\":\"restore\"}"])
+    assert can_undo(s) && footer_hint(s).starts_with("⌘Z undo") && selected_actions(s)[0] == Action.UndoExt
+    on(mut s, .Act(.UndoExt), mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"pick\",\"screen\":\"files\",\"id\":\"2\",\"action\":\"restore\"}" && !can_undo(s)
+    hear_lines(mut s, ["{\"do\":\"say\",\"text\":\"Thrown away\",\"undo\":\"restore\"}"])
+    on(mut s, .Query("p"), mut cmds)
+    assert !can_undo(s)
+    on(mut s, .Act(.UndoExt), mut cmds)
+    assert lx1.extensions.told_ext(mut s.ext) == ""
+    let _ = move cmds
+}
+
+test "a page names the row it is about, and last words stand before the launcher closes" {
+    let s = files_state()
+    hear_lines(mut s, ["{\"show\":\"page\",\"id\":\"no\",\"title\":\"x\",\"kind\":\"failed\",\"head\":\"It is locked\",\"item\":\"2\",\"actions\":[{\"id\":\"trash\",\"title\":\"Try again\"}]}"])
+    do_action(mut s, 0)
+    assert lx1.extensions.told_ext(mut s.ext).contains("\"id\":\"2\"")
+    hear_lines(mut s, ["{\"do\":\"close\",\"say\":\"Copied\"}"])
+    assert s.ext.wish is .Some(.Close { say }) && say == "Copied" && !s.done
+}
+
+test "the menu groups the actions of an extension, and more than nine have no number" {
+    provide { ui.WindowHost } {
+        let s = files_state()
+        s.menu = Menu { open: true }
+        assert menu_heads(s, menu_rows(s)) == ["", "copy", "", "more", ""]
+        s.menu.typed = "fi"
+        assert !menu_heads(s, menu_rows(s)).any(|h| h.len() > 0)
+        s.menu.typed = ""
+        let sh = ui.Window.headless(.Dark)
+        defer sh.close()
+        let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+        assert lx1.extensions.deed_chord(8).is_some() && lx1.extensions.deed_chord(9) is .None
+    }
+}

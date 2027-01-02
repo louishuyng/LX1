@@ -1,0 +1,43 @@
+namespace lx1
+
+test "Keychain queries explicitly stay local and update a 1.5.1 item" {
+    provide { std.sys.Host, Keychain, ControlMac } {
+        let pool = ControlMac.push_pool()
+        defer ControlMac.pop_pool(pool)
+        let id = std.Uuid.v4()?
+        let service = "sh.lx1.app.test.keychain.$id"
+        let account = "invented-account"
+        let .Ok(query) = keychain_query(service, account) else { assert false; return }
+        defer Keychain.release(query)
+        let dict = Obj { raw: query }
+        let sync_key = keychain_constant(c"kSecAttrSynchronizable")
+        let no = keychain_constant(c"kCFBooleanFalse")
+        let ui_key = keychain_constant(c"kSecUseAuthenticationUI")
+        let ui_fail = keychain_constant(c"kSecUseAuthenticationUIFail")
+        assert sync_key != 0 && no != 0 && ui_key != 0 && ui_fail != 0
+        assert ControlMac.control_field(dict, Obj { raw: sync_key }) is .Some(flag) && flag.raw == no
+        assert ControlMac.control_field(dict, Obj { raw: ui_key }) is .Some(mode) && mode.raw == ui_fail
+
+        // Only the opt-in run touches the Keychain. 1.5.1 omitted the sync attribute.
+        if std.sys.Env.var("LX1_TEST_KEYCHAIN") != .Some("1") { return }
+        Keychain.remove(query, sync_key)
+        assert ControlMac.count(dict) == 4
+        assert ControlMac.control_field(dict, Obj { raw: sync_key }) is .None
+        let value_key = keychain_constant(c"kSecValueData")
+        assert value_key != 0
+        let data = keychain_data("first value")
+        assert data != 0
+        defer Keychain.release(data)
+        if keychain_insert(query, value_key, data) != 0 { assert false; return }
+
+        // Delete with the original query before asserting, even if reading or updating failed.
+        let before = keychain_read(service, account) == .Ok(.Some("first value"))
+        let updated = before && keychain_write(service, account, "second value") is .Ok(_)
+        let after = keychain_read(service, account)
+        let removed = Keychain.delete(query)
+        assert removed == 0
+        assert before
+        assert updated
+        assert after == .Ok(.Some("second value"))
+    }
+}

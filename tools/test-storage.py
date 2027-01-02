@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     def is_whole():
         """Nothing is left in a holding folder."""
-        return not list(home.rglob("Muoi Recovery *"))
+        return not list(home.rglob("LX1 Recovery *"))
 
     sink = home / "sink9"
 
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (cache / "added").unlink()
         assert clear(verb, cache, mode="fail9") == "failed" and (cache / "a/b").exists() and is_whole()
         assert clear(verb, cache, mode="occupied9") == "recovery" and (cache / "new").exists()
-        held, = home.rglob("Muoi Recovery *")
+        held, = home.rglob("LX1 Recovery *")
         assert (held / cache.name / "a/b").exists()
         shutil.rmtree(cache)
         (held / cache.name).rename(cache)
@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # A drive that is pulled out after the thing went to its holding folder leaves it there.
     put("taken/film/a")
     assert clear("move", home / "taken/film", mode="pulled9") == "recovery"
-    held, = (home / "taken").glob("Muoi Recovery *")
+    held, = (home / "taken").glob("LX1 Recovery *")
     assert (held / "film/a").exists()
     shutil.rmtree(home / "taken")
 
@@ -232,14 +232,14 @@ with tempfile.TemporaryDirectory() as tmp:
         inside.wait()
 
     # On a drive that was taken out nothing counts as cleared.
-    assert look("/Volumes/muoi-no-such-drive/films/a.mov")[0][0][0] == "gone"
-    assert clear("move", "/Volumes/muoi-no-such-drive/films/a.mov", reviewed="x") == "gone"
+    assert look("/Volumes/lx1-no-such-drive/films/a.mov")[0][0][0] == "gone"
+    assert clear("move", "/Volumes/lx1-no-such-drive/films/a.mov", reviewed="x") == "gone"
 
     # Killed in the middle, the thing keeps its name in a folder next to its place.
     before = token(one)
     done = subprocess.run([binary, "clear", "move", one, before], cwd=home, env={"SIMULATE": "interrupt9"})
     assert done.returncode == 70 and not one.exists()
-    held, = home.rglob("Muoi Recovery *")
+    held, = home.rglob("LX1 Recovery *")
     assert held.parent == one.parent and (held / "one/big").exists()
 
     many = home / "many/node_modules"

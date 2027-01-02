@@ -1,0 +1,198 @@
+/// Ask in the panel: what a person types, sees and stops.
+namespace lx1
+
+test "an answer grows in the last turn, and the next question carries it along" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    s.ai.replies = [lx1.ai.Reply.Text("two "), lx1.ai.Reply.Text("three"), lx1.ai.Reply.Done]
+    assert hear_answer(mut s) && s.chat.turns[0].answer == "two three" && !is_answering(s)
+    let before = lx1.ai.said_before(s.chat.turns)
+    assert before.len() == 2 && before[0].mine && before[1].text == "two three"
+}
+
+test "stopping keeps what is on show, and gives the question back when nothing is" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    assert escape_chat(mut s) && s.query == "one?" && s.chat.turns.len() == 0
+    send_question(mut s, "one?")
+    s.ai.replies = [lx1.ai.Reply.Text("a long answer")]
+    let _ = hear_answer(mut s)
+    s.chat.typed = 6
+    assert escape_chat(mut s) && s.chat.turns[0].answer == "a long"
+    assert !escape_chat(mut s)
+}
+
+test "a spent plan hands the question to Claude" {
+    let s = chat_state()
+    s.chat.keyed = true
+    send_question(mut s, "one?")
+    s.ai.replies = [lx1.ai.Reply.Failed(.LimitReached)]
+    let _ = hear_answer(mut s)
+    enter_chat(mut s)
+    assert s.chat.claude && s.chat.pending == "one?" && s.chat.turns.len() == 0
+}
+
+test "without a key the question waits until there is one" {
+    let s = chat_state()
+    s.ai.account = lx1.ai.Account.Out
+    next_ai(mut s)
+    assert s.chat.connecting && !s.chat.claude
+    s.chat.pending = "one?"
+    s.chat.key = " sk-x "
+    enter_chat(mut s)
+    assert s.chat.work == lx1.ai.ChatWork.SaveKey
+    s.ai.replies = [lx1.ai.Reply.Failed(.BadKey)]
+    let _ = hear_answer(mut s)
+    assert s.chat.connecting && s.chat.key_wrong.len() > 0 && !s.chat.keyed
+    enter_chat(mut s)
+    s.ai.replies = [lx1.ai.Reply.Done]
+    let _ = hear_answer(mut s)
+    assert s.chat.keyed && s.chat.claude && !s.chat.connecting && s.chat.key == "" && s.chat.pending == "one?" && s.refocus
+}
+
+test "closing forgets everything that was said" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    forget_chat(mut s)
+    assert s.chat.turns.len() == 0 && s.chat.work == lx1.ai.ChatWork.None && s.chat.lines.len() == 0
+}
+
+test "the answer stops animating as soon as the last character appears" {
+    let s = chat_state()
+    send_question(mut s, "one?")
+    s.ai.replies = [lx1.ai.Reply.Text("word"), lx1.ai.Reply.Done]
+    let _ = hear_answer(mut s)
+    let now: u64 = 1_000_000_000
+    while s.chat.typed < 3 { assert write_answer(mut s, now); now += 12_000_000 }
+    assert !write_answer(mut s, now) && s.chat.typed == 4
+    assert s.chat.ended == now && !write_answer(mut s, now + 12_000_000)
+}
+
+test "the search bar's question starts a new talk" {
+    let s = chat_state()
+    s.view = View.Open
+    s.query = " why? "
+    assert offers_ask(s)
+    ask_typed(mut s)
+    assert s.view == View.Ask && s.chat.pending == "why?" && s.query == ""
+}
+
+test "a question that is taken back leaves the screen with its lines" {
+    let s = chat_state()
+    for again in [true, false] {
+        send_question(mut s, "one?")
+        s.chat.work = lx1.ai.ChatWork.None
+        s.chat.turns[0].answer = "yes"
+        send_question(mut s, "two?")
+        assert lay_chat(mut s) && s.chat.lines.any(|l| l.turn == 1)
+        if again { lx1.ai.ask_again(mut s.chat) } else { assert escape_chat(mut s) && s.query == "two?" }
+        assert s.chat.turns.len() == 1 && s.chat.lines.len() > 0
+        for l in s.chat.lines { assert l.turn == 0 }
+        assert lay_chat(mut s)
+        forget_chat(mut s)
+    }
+}
+
+test "Tab sends the follow-up while ChatGPT is the only AI, and never asks for a Claude key" {
+    let s = chat_state()
+    let cmds = ui.Cmds.new<Msg>()
+    s.chat.turns = [lx1.ai.Turn { question: "one?", answer: "yes" }]
+    s.query = " and two? "
+    on(mut s, .Chat(.NextAi), mut cmds)
+    assert !s.chat.connecting && s.chat.pending == "and two?" && s.query == ""
+    s.chat.pending = ""
+    on(mut s, .Chat(.NextAi), mut cmds)
+    assert !s.chat.connecting && s.chat.pending == "" && std.text.contains(s.note, "settings")
+    assert !lx1.ai.switches_ai(s.chat, s.ai)
+    s.chat.keyed = true
+    s.query = "three?"
+    on(mut s, .Chat(.NextAi), mut cmds)
+    assert lx1.ai.switches_ai(s.chat, s.ai) && s.chat.claude && s.query == "three?"
+}
+
+test "an account that cannot be used, or a spent plan, reaches the Claude key page with return" {
+    for trouble in [lx1.ai.Trouble.NotEligible, lx1.ai.Trouble.LimitReached] {
+        let s = chat_state()
+        send_question(mut s, "one?")
+        s.ai.replies = [lx1.ai.Reply.Failed(trouble.clone())]
+        let _ = hear_answer(mut s)
+        assert std.text.contains(lx1.ai.ask_trouble(trouble, false, false).1, "↵ connects Claude")
+        enter_chat(mut s)
+        assert s.chat.connecting && s.chat.pending == "one?"
+    }
+}
+
+test "Ask performance: growing an answer does not copy it for every line" {
+    provide { std.sys.Host } {
+        let s = chat_state()
+        let part = "- Read **this** before you open the next page.\n"
+        s.chat.turns = [lx1.ai.Turn { question: "Where next?", answer: std.text.repeat(part, 480) }]
+        s.chat.work = lx1.ai.ChatWork.Answer
+        let times: Vec<u64> = []
+        let before = std.perf.heap_bytes()
+        for i in 1..21 {
+            s.chat.turns[0].answer.push(part)
+            s.chat.typed = s.chat.turns[0].answer.len()
+            let start = std.sys.Clock.now()
+            assert lay_chat(mut s)
+            times.push(std.sys.Clock.now() - start)
+            assert s.chat.lines.len() >= 481 + i
+        }
+        let bytes = (std.perf.heap_bytes() - before) / times.len()
+        times.sort()
+        std.sys.Stdio.eprintln("Ask layout: ns p50 ${times[10]} p95 ${times[18]} max ${times[19]}, $bytes bytes/turn")
+        assert bytes < 4 * 1024 * 1024
+        if std.sys.Env.var("LX1_PERF_GATE") == .Some("1") { assert times[18] < 5_000_000 }
+    }
+}
+
+test "Ask performance: streaming code keeps complete rows and recolours the tail" {
+    provide { std.sys.Host } {
+        let s = chat_state()
+        let part = "let name: String = run(\"lantern\", 42) // value\n"
+        s.chat.turns = [lx1.ai.Turn { question: "Show a script", answer: "```ts\n${std.text.repeat(part, 480)}/* note\nmore" }]
+        s.chat.work = lx1.ai.ChatWork.Answer
+        s.chat.typed = s.chat.turns[0].answer.len()
+        assert lay_chat(mut s) && s.chat.code.len() == 481
+        let times: Vec<u64> = []
+        for i in 0..20 {
+            s.chat.turns[0].answer.push(if i == 0 { " */\n" } else { part })
+            s.chat.typed = s.chat.turns[0].answer.len()
+            let start = std.sys.Clock.now()
+            assert lay_chat(mut s)
+            times.push(std.sys.Clock.now() - start)
+            assert s.chat.code.len() == 482 + i
+        }
+        let last = s.chat.lines[s.chat.lines.len() - 1]
+        assert last.pieces[0].tone == SYNTAX_KEY
+        assert s.chat.code[481].rows[0][0].tone == SYNTAX_COMMENT
+        times.sort()
+        std.sys.Stdio.eprintln("Ask fenced layout: ns p50 ${times[10]} p95 ${times[18]} max ${times[19]}")
+        if std.sys.Env.var("LX1_PERF_GATE") == .Some("1") { assert times[18] < 5_000_000 }
+        forget_chat(mut s)
+        assert s.chat.code.len() == 0
+    }
+}
+
+test "the page stays at its end while the answer grows, until the user scrolls up" {
+    let s = chat_state()
+    send_question(mut s, "why?")
+    for i in 0..60u64 { s.chat.turns[0].answer.push("line $i\n") }
+    s.chat.typed = s.chat.turns[0].answer.len()
+    assert lay_chat(mut s) && s.chat.slide.at == chat_lay(s).last_stop() && s.chat.slide.at > 0.0
+    turn_chat(mut s, -40.0, ScrollStep.Wheel)
+    let was = s.chat.slide.at
+    s.chat.turns[0].answer.push("more\n")
+    s.chat.typed = s.chat.turns[0].answer.len()
+    assert !s.chat.sticks && lay_chat(mut s) && s.chat.slide.at == was
+}
+
+test "a connection outside the guide returns to Ask or Improve" {
+    for waiting in [false, true] {
+        let s = test_state([])
+        s.chat.waiting = waiting
+        connected(mut s)
+        assert s.wanted && s.improve.back
+        assert s.next == (if waiting { View.Ask } else { View.Improve })
+    }
+}

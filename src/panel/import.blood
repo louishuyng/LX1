@@ -1,5 +1,5 @@
 /// The visit ends when the user leaves the result. Until then its rows are also its undo record.
-namespace muoi
+namespace lx1
 
 const BRING_KINDS: [Bring; 3] = [Bring.Links, Bring.Snippets, Bring.Scripts]
 
@@ -11,8 +11,7 @@ pub struct ImportPage {
     apply: bool = false
     busy: bool = false
     copy: str = ""
-    began: u64 = 0
-    flow: f32 = 0.0
+    preview: Slide = Slide {}
 }
 
 fn send_link_file(wire: FnWire, list: Vec<QuickLink>, path: str, saves: bool) -> bool {
@@ -20,6 +19,7 @@ fn send_link_file(wire: FnWire, list: Vec<QuickLink>, path: str, saves: bool) ->
 }
 
 fn hear_link_file(mut s: State, move list: Vec<QuickLink>, before: u64, note: str) {
+    if !s.bring.busy { return }
     s.bring.busy = false
     s.links.say = note.clone()
     if list.len() > before {
@@ -58,16 +58,18 @@ fn import_rows(b: Batch) -> Vec<Row> {
 
 fn bring_index(s: State, i: u64) -> u64 { if i < s.rows.len() && s.rows[i].target is .Item(k) { k } else { 0 } }
 
+fn reset_import_preview(mut s: State) { s.bring.preview = new_slide(s.bring.preview) }
+
 fn show_import(mut s: State) {
     s.menu = Menu {}
     s.rows = import_rows(s.bring.batch)
-    s.sel = if s.bring.batch.items.len() == 0 { s.bring.row } else { 0 }
-    s.slide = new_slide(s.slide)
+    start_list(mut s)
+    reset_import_preview(mut s)
     count_to(mut s, coming(s.bring.batch), true)
 }
 
 fn bring_chord(a: BringAction) -> Option<Chord> {
-    if a == BringAction.Enter { return .None }
+    if a is .Enter || a is .Scroll(_, _, _) { return .None }
     if a == BringAction.Tick { return .Some(Chord { key: ui.KeyIn.Space, mods: NO_KEYS }) }
     .Some(Chord { key: char_key(if a == BringAction.All { 97u32 } else if a == BringAction.Undo { 122u32 } else { 99u32 }), mods: ui.Mods { cmd: true, shift: a == BringAction.Copy } })
 }
@@ -93,6 +95,7 @@ fn bring_text(s: State, a: BringAction) -> str {
         .All => if coming(s.bring.batch) > 0 { "untick all" } else { "tick all" }
         .Undo => "undo"
         .Copy => "copy the line"
+        .Scroll(_, _, _) => "scroll preview"
     }
 }
 
@@ -106,7 +109,7 @@ fn bring_action(mut s: State, a: BringAction) {
     s.note = ""
     if s.bring.batch.items.len() == 0 {
         if a != BringAction.Enter { return }
-        if s.sel == 1 && s.snips.off != "" { s.note = s.snips.off.clone(); return }
+        if s.sel == 1 && s.snips.off != "" { let why = s.snips.off.clone(); say_fault(mut s, why); return }
         s.bring.row = s.sel
         s.bring.batch = Batch { kind: BRING_KINDS[s.sel] }
         s.bring.ask = true
@@ -127,20 +130,31 @@ fn bring_action(mut s: State, a: BringAction) {
         let tick = coming(s.bring.batch) == 0
         for k in 0..s.bring.batch.items.len() { if !s.bring.batch.items[k].no { s.bring.batch.items[k].tick = tick } }
     }
-    count_to(mut s, coming(s.bring.batch), s.reduced)
+    count_to(mut s, coming(s.bring.batch), true)
 }
 
 fn on_import(mut s: State, msg: Msg) -> bool {
+    if msg is .Act(.Bring(.Scroll(by, end, key))) {
+        if s.view == View.Import && import_can_scroll(s) {
+            let at = std.num.min<f32>(s.bring.preview.at, end)
+            s.bring.preview.at = std.num.max<f32>(0.0, std.num.min<f32>(end, at + by))
+            if !key { s.bring.preview.turns += 1 }
+        }
+        return true
+    }
+    if s.view == View.Import && msg is .Select(i) && i != s.sel && i < s.rows.len() { reset_import_preview(mut s) }
     if s.view != View.Import || s.menu.open { return false }
     if s.bring.busy && !s.bring.apply && msg is .Escape { return false }
     if s.bring.apply || s.bring.busy { return !(msg is .Tick || msg is .Boot || msg is .Focus(_) || msg is .Signal) }
     if msg is .Escape && s.bring.batch.items.len() > 0 { s.note = ""; leave_import_list(mut s); return true }
     if msg is .Open { bring_action(mut s, .Enter); return true }
     if msg is .OpenNth(i) && i < s.rows.len() {
+        if i != s.sel { reset_import_preview(mut s) }
         select(mut s, i)
         bring_action(mut s, if s.bring.batch.items.len() == 0 { BringAction.Enter } else { BringAction.Tick })
         return true
     }
+    if msg is .Down && s.sel + 1 < s.rows.len() || msg is .Up && s.sel > 0 { reset_import_preview(mut s) }
     if msg is .Down || msg is .Up || msg is .Select(_) || msg is .Menu { s.note = "" }
     msg is .Query(_) || msg is .Complete
 }
@@ -151,7 +165,7 @@ fn work_on_import(move work: ImportWork, home: str) -> ImportWork needs { std.sy
     move work
 }
 
-fn hear_import(mut s: State, move w: ImportWork, now: u64) {
+fn hear_import(mut s: State, move w: ImportWork) {
     let apply = s.bring.apply
     s.bring.busy = false
     s.bring.apply = false
@@ -167,7 +181,7 @@ fn hear_import(mut s: State, move w: ImportWork, now: u64) {
                 }
                 s.fns.allowed_changed = true
             }
-            if s.features.contains(Feature.Functions) { s.fns.asks.push(FnAsk.Look) }
+            if s.features.contains(Feature.Functions) { s.fns.asks.push(lx1.functions.FnAsk.Look) }
         }
         let row = s.bring.row
         if w.batch.done { s.bring.came[row] += coming(w.batch) } else {
@@ -175,7 +189,6 @@ fn hear_import(mut s: State, move w: ImportWork, now: u64) {
             s.bring.came[row] -= std.num.min<u64>(removed, s.bring.came[row])
             s.note = if removed == coming(s.bring.batch) { "undone" } else { "kept what changed" }
         }
-        if !s.reduced { s.bring.began = now; s.bring.flow = 0.0 }
     }
     if s.view != View.Import { s.bring = ImportPage {}; return }
     s.bring.batch = move w.batch
@@ -193,7 +206,7 @@ fn import_work(s: State, links: str, snips: str) -> ImportWork {
 }
 
 /// The native picker opens after the panel has been hidden for two turns.
-fn run_import(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, links: str, snips: str, mut turns: u64) -> u64 needs { Board, Mac, std.sys.Clock, ui.WindowHost } {
+fn run_import(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, links: str, snips: str, mut turns: u64) -> u64 needs { Board, Mac, ui.WindowHost } {
     if s.bring.busy { return 12 }
     if s.bring.copy != "" {
         let ok = write_board(Board.general(Board.class()), std.bytes.of_str(s.bring.copy), false) is .Some(_)
@@ -201,12 +214,7 @@ fn run_import(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: FnWire, links:
         s.bring.copy = ""
         r.invalidate(Win.Panel)
     }
-    if s.bring.began != 0 {
-        s.bring.flow = (std.sys.Clock.now() - s.bring.began).to_f32() / 760_000_000.0
-        if s.bring.flow >= 1.0 || s.reduced { s.bring.began = 0 }
-        r.invalidate(Win.Panel)
-    }
-    if !s.bring.ask && !s.bring.apply { return if s.bring.began == 0 { ui.app.DEFAULT_IDLE_WAIT_MS } else { 8 } }
+    if !s.bring.ask && !s.bring.apply { return ui.app.DEFAULT_IDLE_WAIT_MS }
     let kind = s.bring.batch.kind
     if kind == Bring.Snippets && (s.snips.busy || s.snips.changed && !s.snips.failed) { return 12 }
     if s.bring.ask {

@@ -1,6 +1,6 @@
 /// An answer in Markdown as lines that fit the panel. Every piece is a place in the text itself, so a
 /// line can be drawn while the text still grows.
-namespace muoi
+namespace lx1
 
 @derive(Copy, Eq)
 pub enum Ink { Plain, Strong, Code, Quiet }
@@ -10,11 +10,13 @@ pub enum LineKind { Text, Title, Code, Rule, Question, Trouble, Blank }
 
 /// Bytes `from` to `to` in one ink. `gap`: a space goes before it.
 @derive(Copy, Eq)
-pub struct Bit { from: u64, to: u64, ink: Ink, gap: bool = false }
+pub struct Bit { from: u64, to: u64, ink: Ink, gap: bool = false, tone: u8 = 0u8 }
 
 /// `indent`: columns before the text, where `mark`, a list's dot or number, ends. `apart`: a little
-/// room goes over it. `first` and `last`: of a block of code.
-pub struct Line { kind: LineKind, pieces: Vec<Bit>, turn: u64 = 0, indent: u64 = 0, mark: str = "", apart: bool = false, first: bool = false, last: bool = false }
+/// room goes over it. `first` and `last`: of a block of code. A rail joins a paragraph to numbered lines at each joint.
+pub struct Line { kind: LineKind, pieces: Vec<Bit>, turn: u64 = 0, indent: u64 = 0, mark: str = "", apart: bool = false, first: bool = false, last: bool = false, language: str = "", code: Option<CodeBlock> = .None, rail: str = "", joint: bool = false }
+
+struct CodeRows { rows: Vec<Vec<Bit>>, after: CodeState }
 
 struct Filler { cols: u64, lines: Vec<Vec<Bit>> = [], line: Vec<Bit> = [], col: u64 = 0, word: Vec<Bit> = [], wide: u64 = 0, gap: bool = false }
 
@@ -158,9 +160,21 @@ fn is_rule(line: str) -> bool {
 
 /// `text` in lines of at most `cols` columns. `live`: it is still being written.
 fn markdown(text: str, cols: u64, live: bool) -> Vec<Line> {
+    let cache: Vec<CodeRows> = []
+    markdown_cached(text, cols, live, mut cache)
+}
+
+/// The caller may reuse completed code rows while appending at the same width.
+fn markdown_cached(text: str, cols: u64, live: bool, mut cache: Vec<CodeRows>) -> Vec<Line> {
     let out: Vec<Line> = []
     let at: u64 = 0
     let coded = false
+    let syntax = Syntax.Plain
+    let state = CodeState.Normal
+    let saved: u64 = 0
+    let head: u64 = 0
+    let fence: u64 = 0
+    let body: u64 = 0
     let fresh = false
     let apart = false
     let kept: u64 = 0
@@ -174,17 +188,43 @@ fn markdown(text: str, cols: u64, live: bool) -> Vec<Line> {
         let line = text[from..end].clone()
         let is_last = end >= text.len()
         if line.starts_with("```") {
-            if coded && out.len() > 0 && !fresh { out[out.len() - 1].last = true }
+            if coded && out.len() > 0 && !fresh {
+                out[out.len() - 1].last = true
+                if !live || !is_last { out[head].code = closed_code(text, fence, body, raw, end) }
+            }
             coded = !coded
             fresh = coded
             apart = true
             kept = 0
+            if coded {
+                let (lang, badge, name) = code_language(std.text.lower(std.text.trim(line[3..line.len()])))
+                syntax = lang
+                state = CodeState.Normal
+                if !live || !is_last {
+                    head = out.len()
+                    fence = raw
+                    body = at
+                    out.push(Line { kind: LineKind.Code, pieces: [], mark: badge, language: if name == "" { "Text" } else { name }, apart: true, first: true })
+                    fresh = false
+                }
+            }
             continue
         }
         // A fence that is not whole yet.
         if live && is_last && (line == "`" || line == "``") { break }
         if coded {
-            let rows = coded_rows(text, raw, end, cols)
+            let rows = if syntax == Syntax.Plain { coded_rows(text, raw, end, cols, []) }
+                else if saved < cache.len() {
+                    let have = cache[saved]
+                    state = have.after
+                    have.rows
+                } else {
+                    let tones = code_tones(text, raw, end, syntax, mut state)
+                    let made = coded_rows(text, raw, end, cols, tones)
+                    if !is_last { cache.push(CodeRows { rows: made.clone(), after: state }) }
+                    made
+                }
+            if syntax != Syntax.Plain { saved += 1 }
             for i in 0..rows.len() { out.push(Line { kind: LineKind.Code, pieces: rows[i].clone(), apart: fresh && i == 0, first: fresh && i == 0 }) }
             fresh = false
             continue
@@ -203,7 +243,7 @@ fn markdown(text: str, cols: u64, live: bool) -> Vec<Line> {
             continue
         }
         if line.starts_with("|") {
-            for row in coded_rows(text, from, end, cols) { out.push(Line { kind: LineKind.Text, pieces: row.clone(), apart }); apart = false }
+            for row in coded_rows(text, from, end, cols, []) { out.push(Line { kind: LineKind.Text, pieces: row.clone(), apart }); apart = false }
             continue
         }
         let quoted = line.starts_with(">")
@@ -225,22 +265,32 @@ fn markdown(text: str, cols: u64, live: bool) -> Vec<Line> {
 }
 
 /// A line of code as it is, cut where the panel ends.
-fn coded_rows(text: str, from: u64, to: u64, cols: u64) -> Vec<Vec<Bit>> {
+fn coded_rows(text: str, from: u64, to: u64, cols: u64, tones: Vec<u8>) -> Vec<Vec<Bit>> {
     let out: Vec<Vec<Bit>> = []
+    let row: Vec<Bit> = []
     let start = from
+    let tone = 0u8
     let used: u64 = 0
     let at = from
     while at < to {
         let wide = if std.text.byte(text, at) == 9u8 { 2u64 } else { char_cols(text, at) }
-        if used + wide > std.num.max<u64>(cols, 6) - 3 {
-            out.push([Bit { from: start, to: at, ink: Ink.Plain }])
+        let next = if tones.len() > 0 { tones[at - from] } else { 0u8 }
+        let wraps = used + wide > std.num.max<u64>(cols, 6) - 3
+        if wraps || next != tone {
+            if at > start { row.push(Bit { from: start, to: at, ink: Ink.Plain, tone }) }
             start = at
+            tone = next
+        }
+        if wraps {
+            out.push(row.clone())
+            row = []
             used = 0
         }
         used += wide
         at = char_end(text, at)
     }
-    out.push(if to > start { [Bit { from: start, to, ink: Ink.Plain }] } else { [] })
+    if to > start { row.push(Bit { from: start, to, ink: Ink.Plain, tone }) }
+    out.push(row)
     out
 }
 
@@ -269,10 +319,30 @@ test "marks become ink and are not shown" {
 test "code keeps its spaces, and its block knows its ends" {
     let text = "Run:\n```sh\ngit push\n\n  ls -la\n```\ndone"
     let lines = markdown(text, 40, false)
-    assert lines.len() == 5
-    assert lines[1].kind == LineKind.Code && lines[1].first && !lines[1].last && said(text, lines[1]) == "git push"
-    assert said(text, lines[2]) == "" && lines[3].last && said(text, lines[3]) == "  ls -la"
-    assert lines[4].kind == LineKind.Text && lines[4].apart
+    assert lines.len() == 6
+    assert lines[1].kind == LineKind.Code && lines[1].first && lines[1].language == "Shell"
+    assert !lines[2].last && said(text, lines[2]) == "git push"
+    assert said(text, lines[3]) == "" && lines[4].last && said(text, lines[4]) == "  ls -la"
+    assert lines[5].kind == LineKind.Text && lines[5].apart
+}
+
+test "fenced prose uses language tones across wrapped and continued lines" {
+    let text = "```TS\n  let đầu = 2 /* note\nmore */ return \"ok\"\n```\n```unknown\nlet x\n```"
+    let lines = markdown(text, 15, false)
+    assert lines[0].language == "TypeScript" && lines[0].first
+    let seen: Vec<u8> = []
+    let code = ""
+    for row in lines {
+        for bit in row.pieces {
+            seen.push(bit.tone)
+            code.push(text[bit.from..bit.to])
+            assert !splits_char(text, bit.from) && !splits_char(text, bit.to)
+        }
+    }
+    assert code == "  let đầu = 2 /* notemore */ return \"ok\"let x"
+    assert seen.contains(SYNTAX_KEY) && seen.contains(SYNTAX_STRING)
+    assert seen.contains(SYNTAX_COMMENT) && seen.contains(SYNTAX_NUMBER)
+    assert lines[lines.len() - 1].pieces[0].tone == 0u8
 }
 
 test "a list keeps its marks, and its long items hang" {

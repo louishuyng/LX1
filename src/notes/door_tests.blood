@@ -1,0 +1,75 @@
+/// What an open note holds, and the desk when it may not hold a picture.
+namespace lx1.notes
+
+test "an open note counts its words, rows, undo, pictures and registers, and closing it lets all of them go" {
+    let n = Notes {}
+    n.page = sheet_with(mut n.shelf, "hello")
+    lay_sheet(mut n.page, 400.0, 300.0, 13.0)
+    let rows = n.page.view.sp.rows.len() * 160 + n.page.view.sp.rows[0].parts.len() * 40
+    // Undo keeps the typed word too, in one step with one edit.
+    let (bytes, most) = held(n)
+    assert rows > 0 && bytes == 5 + rows + 5 + 72 + 56 && most == bytes + NOTE_SPARE
+    n.page.base = "hell"
+    n.page.vim.yank = "abc"
+    n.media_view.page.push(MediaPicture { file: "lake.png", image: ui.ImageId { raw: 1u32 }, w: 10, h: 20 })
+    n.media_view.page.push(MediaPicture { file: "gone.png", image: ui.ImageId.none(), w: 10, h: 20 })
+    assert held(n) == (bytes + 4 + 3 + 800, most + 4 + 3 + 800)
+    n.page.vim.yank = std.text.repeat("a", 200)
+    assert held(n) == (bytes + 4 + 200 + 800, most + 4 + n.page.view.step + 800) && n.page.view.step == 5 + 72 + 56
+    let pictures = close_page(mut n)
+    assert pictures.contains(ui.ImageId { raw: 1u32 })
+    assert held(n) == (0, NOTE_SPARE)
+    assert n.shelf.closed.len() == 1 && n.shelf.closed[0].pad.text == "hello"
+}
+
+test "no length of a note closes it, nor its undo under the limit" {
+    let n = Notes {}
+    n.page = sheet_with(mut n.shelf, std.text.repeat("x", NOTE_LIMIT))
+    n.page.view.spread = 512 * 1024 * 1024
+    n.page.view.undo = lx1.MOST_UNDO
+    assert held(n).0 <= held(n).1
+    n.page.view.undo = lx1.MOST_UNDO + NOTE_SPARE + 1
+    assert held(n).0 > held(n).1
+    // The newest step stays at any size, so it closes no note either.
+    n.page.view.step = n.page.view.undo
+    assert held(n).0 <= held(n).1
+}
+
+test "a picture over the limit of the desk ends alone, and the desk does its next job" {
+    provide { std.sys.Host, std.tasks.PoolTasks, lx1.WorkHost, MediaHost, Paper } {
+        let tmp = std.test.TempDir.with_prefix("lx1-desk")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        std.sys.Fs.write("${tmp.path()}/standup.md", std.bytes.of_str("# Standup"))?
+        let dir = tmp.path().clone()
+        let work = lx1.new_work(PREVIEW_BYTES - 1)
+        let asks = std.sync.Channel.new<DeskAsk>(1)
+        let news = std.sync.Channel.new<DeskNews>(1)
+        let ask = asks.sink()
+        let tell = news.sink()
+        scope {
+            let worker = fork { work_at_desk(work, asks, tell) }
+            let _ = ask.send(.Media(MediaMail { dir: dir.clone(), file: "lake.png", round: 3, float: false }))
+            let first = news.recv() catch { std.sync.ChannelClosed => DeskNews.Cleaned }
+            assert first is .Media(mail) && mail.fault == .Some(lx1.Fault.Memory) && mail.round == 3 && mail.rgba.len() == 0
+            assert work.cost().1 == 0
+            let _ = ask.send(.Templates { round: 1, shelf: Shelf { dir: dir.clone(), ids: OWN_TEMPLATE, templates: true } })
+            let next = news.recv() catch { std.sync.ChannelClosed => DeskNews.Cleaned }
+            assert next is .Templates { round, list } && round == 1 && list is .Some(found) && found.len() == 1 && found[0].text == "# Standup"
+            ask.close()
+            worker.join_ok()
+        }
+        ask.release()
+        tell.release()
+        asks.release()
+        news.release()
+    }
+}
+
+test "the shelf holds the words of 2,000 notes about twice, once as written and once to search in" {
+    let n = Shelf {}
+    let words = "Tea\n${std.text.repeat("Milk and eggs. ", 64)}"
+    for i in 0..2000u64 { n.list.push(made_note(i + 1, "note-$i.md", words, 0, words.len())) }
+    let bytes: u64 = 0
+    for note in n.list { bytes += note.file.len() + note.text.len() + note.title.len() + note.flat.len() }
+    assert bytes >= 2 * 2000 * words.len() && bytes < 2 * 2000 * (words.len() + 32)
+}

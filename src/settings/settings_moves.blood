@@ -1,5 +1,5 @@
 /// The settings are a window of macOS with tabs, beside the launcher. What its keys and clicks do.
-namespace muoi
+namespace lx1
 
 const TABS: [str; 6] = ["general", "look", "features", "shortcuts", "extensions", "AI account"]
 const TAB_LOOK: u64 = 1
@@ -11,8 +11,8 @@ const STORE_ROWS: u64 = 1000
 
 /// `Seen`: the size of the window, and whether it has the keyboard. `Key`: records the shortcut of a row in a table.
 /// `Choose`: gives a choice the value at a place.
-@derive(Copy, Eq)
-pub enum SettingsMsg { Boot, Seen(f32, f32, bool), Close, Tab(u64), Find, Hit(u64), Key(u64), Disclosure, Command(SystemRow), CommandKey(SystemRow), CommandSwitch(SystemRow), Choose(u64, u64) }
+@derive(Eq)
+pub enum SettingsMsg { ThemeField(u64), ThemeText(u64, str), ThemeSave, ThemeDiscard, Boot, Seen(f32, f32, bool), Close, Tab(u64), Find, Hit(u64), Key(u64), Disclosure, Command(SystemRow), CommandKey(SystemRow), CommandSwitch(SystemRow), Choose(u64, u64) }
 
 fn page_tab(page: Page) -> u64 {
     match page {
@@ -75,14 +75,15 @@ fn open_settings(mut s: State) {
     s.snips.sure = ""
     s.store.sure = ""
     s.cue = .Some(Cue.Turn)
-    if s.shown { s.done = true }
+    open_desk(mut s, Desk.Settings)
 }
 
 /// The launcher shows what the settings sent it for.
 fn land_from_settings(mut s: State) {
     let .Some(item) = s.settings.then else { return }
     s.settings.then = .None
-    if item is .ApiKey { open_key_page(mut s) }
+    if item is .ApiKey { lx1.ai.open_key_page(mut s.chat) }
+    if item is .ExtSettings { land_ext_settings(mut s) }
     if item is .FnNew { new_function(mut s) }
     if item == Item.Taste(WINDOW) { open_size_editor(mut s) }
 }
@@ -93,9 +94,8 @@ fn size_launcher(mut s: State) { if in_settings(s) { leave_for(mut s, View.Open,
 /// From the launcher back to the settings that sent it, if they are still open.
 fn back_to_settings(mut s: State) {
     if !s.settings.open { return }
-    s.settings.front = true
-    s.settings.raise = true
     s.done = true
+    raise_desk(mut s, Desk.Settings)
 }
 
 /// Straight to System Settings: the window stays, so there is nothing to explain in the launcher.
@@ -197,6 +197,10 @@ fn show_setting_page(mut s: State, i: u64) {
 fn on_settings(mut s: State, msg: SettingsMsg, mut cmds: ui.Cmds<Msg>) {
     if !s.settings.open { return }
     match msg {
+        .ThemeField(at) => change_draft(mut s, at, .None)
+        .ThemeText(at, value) => { change_draft(mut s, at, .Some(value.clone())); return }
+        .ThemeSave => save_draft(mut s)
+        .ThemeDiscard => if s.themes.editor is .Some(d) && d.asking && !s.themes.saving { s.themes.editor = .None; s.note = "" }
         .Boot => {}
         .Seen(w, h, front) => {
             let resized = s.settings.w != w || s.settings.h != h
@@ -204,8 +208,8 @@ fn on_settings(mut s: State, msg: SettingsMsg, mut cmds: ui.Cmds<Msg>) {
             s.settings.h = h
             if resized { reveal_setting(mut s) }
             if !front && s.settings.front { s.settings.recording = false; if s.menu.open { s.menu = Menu {} } }
-            s.settings.front = front
-            if !front { return }
+            if !front { s.settings.front = false; return }
+            bring_front(mut s, Desk.Settings)
         }
         .Close => { close_settings(mut s); return }
         .Tab(tab) => { end_search(mut s); if s.fonts.picking { close_fonts(mut s, true) }; open_tab(mut s, tab) }
@@ -225,7 +229,7 @@ fn on_settings(mut s: State, msg: SettingsMsg, mut cmds: ui.Cmds<Msg>) {
         .Choose(i, at) => {
             end_search(mut s)
             enter_page(mut s, true)
-            s.settings.sel = open_items(s).find_index(|item| item == Item.Choice(i)) ?? 0
+            s.settings.sel = open_items(s).find_index(|item| item == choice_item(i)) ?? 0
             set_choice(mut s, i, choice_values(i)[at])
         }
         .Key(i) => {
@@ -249,6 +253,14 @@ fn on_settings(mut s: State, msg: SettingsMsg, mut cmds: ui.Cmds<Msg>) {
 
 /// The message of a key or a click in the window. False for what is not its own.
 fn act_settings(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
+    if s.themes.editor.is_some() {
+        match msg {
+            .Escape => { cancel_draft(mut s); focus_view(s, mut cmds) }
+            .Press(key) => if press_of(s, key) is .Some(m) { act(mut s, m.clone(), mut cmds) }
+            _ => return false
+        }
+        return true
+    }
     match msg {
         .Query(q) => { if s.fonts.picking { search_font(mut s, q.clone()) } else { find_setting(mut s, q.clone()) }; return true }
         .Up | .Down => {
@@ -302,7 +314,12 @@ fn act_settings(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
         }
         .PickFont(i) => if i == s.fonts.sel { close_fonts(mut s, true) } else { select_font(mut s, i) }
         .Press(key) => if press_of(s, key) is .Some(m) { act(mut s, m.clone(), mut cmds) }
-        .OpenNth(_) | .Menu => {}
+        .Menu => if theme_menu_key(s) { toggle_menu(mut s) }
+        .Act(.Theme(a)) => if theme_row(s) {
+            if a == ThemeAction.Trash { let _ = arm_menu(mut s, .Theme(a), mut cmds) }
+            else { s.menu = Menu {}; do_theme(mut s, a) }
+        }
+        .OpenNth(_) => {}
         // A click on this window while the launcher was over it.
         .Focus(false) => if s.shown { s.done = true }
         _ => return false
@@ -317,7 +334,7 @@ fn wheel_settings(mut s: State, x: f32, by: f32, notched: bool, mut cmds: ui.Cmd
     if s.menu.open { turn(mut s.menu.slide, menu_lay(s), by, notched); s.menu.sel = row_in_sight(s.menu.slide, menu_lay(s), s.menu.sel) }
     else if s.fonts.picking { turn(mut s.fonts.slide, font_lay(s), by, notched) }
     else if s.settings.found.len() > 0 { turn(mut s.settings.hits, hit_lay(s), by, notched); s.settings.hit = row_in_sight(s.settings.hits, hit_lay(s), s.settings.hit) }
-    else if table_pages(s).len() > 0 && (if is_narrow(s) { !s.settings.pane } else { x < table_w(s) }) { turn(mut s.settings.pages, page_lay(s), by, notched) }
+    else if table_pages(s).len() > 0 && (if is_narrow(s) { !s.settings.pane } else { x < EDGE + table_w(s) }) { turn(mut s.settings.pages, page_lay(s), by, notched) }
     else {
         let l = item_lay(s)
         turn(mut s.settings.items, l, by, notched)

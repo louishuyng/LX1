@@ -4,12 +4,12 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const make = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const base = document.documentElement.dataset.base;
+document.documentElement.classList.add('js');
 const wide = matchMedia('(min-width: 900px)');
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
-const DROP = '<svg class="drop" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3H11V21H6Z"/></svg>';
 const CROSS = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1 1 9"/></svg>';
 
-// Small letters without accents, one for one, so that "muoi" finds "Muỗi" and the marks land on the right letters.
+// Small letters without accents, one for one, so that "lx1" finds "LX1" and the marks land on the right letters.
 const fold = s => [...s].map(c => c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[đĐ]/, 'd').toLowerCase()[0] ?? c).join('');
 const split = s => fold(s).split(/\s+/).filter(Boolean);
 /** Where a word of `text` starts with `w`, or -1. */
@@ -17,26 +17,19 @@ const starts = (text, w) => {
   for (let i = text.indexOf(w); i >= 0; i = text.indexOf(w, i + 1)) if (!i || /[^a-z0-9]/.test(text[i - 1])) return i;
   return -1;
 };
+const capital = s => s[0].toUpperCase() + s.slice(1);
 const tell = text => { id('told').textContent = text; };
 
 // ---- Dialogs. The browser keeps the focus inside and gives it back.
 const shut = () => $$('dialog[open]').forEach(d => d.close());
 /** Shows a part of the page in a dialog, and puts it back when the dialog closes. */
 function lend(dialog, part, before = null) {
-  const home = part.parentNode;
-  dialog.insertBefore(part, before);
+  const home = part.parentNode, parts = [part, part.nextElementSibling].filter(p => p?.matches('.rail') || p === part);
+  for (const p of parts) dialog.insertBefore(p, before);
   dialog.showModal();
-  dialog.addEventListener('close', () => home.append(part), { once: true });
+  dialog.addEventListener('close', () => home.append(...parts), { once: true });
 }
 document.addEventListener('click', e => { if (e.target.matches('dialog') || e.target.closest('[data-close]')) shut(); });
-
-// ---- The mosquito
-function play(box, frames, duration) {
-  const img = box.lastElementChild;
-  if (calm.matches || img.getAnimations().length) return;
-  img.animate(frames.map(([offset, angle]) => ({ offset, transform: `rotate(${angle}deg)` })), duration);
-}
-const glance = box => play(box, [[0, 0], [.18, 0], [.32, -9], [.5, -9], [.64, 8], [.9, 8], [1, 0]], 1970);
 
 // ---- Docs
 const pages = id('pages');
@@ -59,7 +52,6 @@ if (pages) {
       group.hidden = !$('li:not([hidden])', group);
       if (query) group.open = !group.hidden;
     }
-    id('asleep').hidden = Boolean(query);
     $('[role=status]', pages).textContent = groups.every(g => g.hidden) ? 'No guides found.' : '';
   };
   filter.onkeydown = e => {
@@ -72,7 +64,7 @@ if (pages) {
   if (wide.matches) centre();
 
   const drawer = make('dialog', { id: 'x-drawer', ariaLabel: 'All pages' });
-  drawer.innerHTML = '<div class="dh"><b>All pages</b><button type="button" data-close>close</button></div>';
+  drawer.innerHTML = '<div class="dh"><b>All pages</b><button type="button" data-close>Close</button></div>';
   document.body.append(drawer);
   const menu = id('menu');
   menu.setAttribute('role', 'button');
@@ -84,13 +76,6 @@ if (pages) {
   };
   menu.onkeydown = e => { if (e.key === ' ') { e.preventDefault(); menu.click(); } };
   wide.addEventListener('change', () => drawer.close());
-
-  const asleep = id('asleep');
-  new IntersectionObserver(([e], me) => {
-    if (!e.isIntersecting) return;
-    me.disconnect();
-    play(asleep, [[0, 0], [.38, 0], [.45, -8], [.92, -8], [1, 0]], 1800);
-  }, { threshold: .9 }).observe(asleep);
 }
 
 if ($('.page')) {
@@ -142,21 +127,21 @@ if ($('.page')) {
 
 const article = $('article.page, article.item');
 if (article) {
-  for (const caption of $$('figcaption, .pf > span:last-child', article)) {
+  for (const caption of $$('figcaption', article)) {
     for (const node of [...caption.childNodes]) {
       if (node.nodeType !== Node.TEXT_NODE) continue;
       const parts = node.data.split(/(\b(?:Return|Esc|esc|Tab)\b|[⌘⌥⇧⌃]+[A-Z0-9↵]|↵)/gu);
       if (parts.length > 1) node.replaceWith(...parts.map((text, i) => i % 2 ? make('kbd', { textContent: text }) : text));
     }
   }
-  const shortcuts = $$('kbd', article);
+  const shortcuts = $$('kbd', article).filter(k => !k.closest('.sci, .lx'));  // a drawing stays as it is
   if (shortcuts.length) {
     const names = { '⌘': 'Command', '⌥': 'Option', '⇧': 'Shift', '⌃': 'Control', '↵': 'Return', '⇥': 'Tab', '⌫': 'Delete',
       '←': 'Left', '→': 'Right', '↑': 'Up', '↓': 'Down', '.': 'Period', ',': 'Comma', esc: 'Escape', Esc: 'Escape' };
     for (const key of shortcuts) {
       const chord = make('span', { className: 'chord' });
-      const label = key.textContent.replace(/^Return$/, '↵').replace(/^(esc|Escape)$/, 'Esc');
-      for (const symbol of label.match(/[⌘⌥⇧⌃]|[^⌘⌥⇧⌃]+/gu) || []) {
+      const text = key.textContent.replace(/^Return$/, '↵'), label = key.closest('.pf') ? text : text.replace(/^(esc|Escape)$/, 'Esc');
+      for (const symbol of label.match(/[⌘⌥⇧⌃↑↓←→]|[^⌘⌥⇧⌃↑↓←→]+/gu) || []) {
         const title = Object.hasOwn(names, symbol) ? names[symbol] : symbol;
         const cap = make('kbd', { title, textContent: symbol });
         cap.dataset.symbol = symbol;
@@ -227,13 +212,57 @@ function storeClip(video) {
   preferSize();
 }
 
+// ---- What runs over: macOS and iOS hide the bar of a box until it moves, so a box that scrolls gets one that stays
+const rails = [
+  ...$$('.reel ul, .code pre, #x-chips, .capture, .screens').map(box => rail(box)),
+  ...$$('.results, .pages, .toc ul, #x-hits, .filters, .catalogue nav, .samples pre').map(box => rail(box, true)),
+];
+function rail(box, down) {
+  const [pos, view, all, side, at, near, axis] = down ? ['scrollTop', 'clientHeight', 'scrollHeight', 'height', 'clientY', 'top', 'Y']
+    : ['scrollLeft', 'clientWidth', 'scrollWidth', 'width', 'clientX', 'left', 'X'];
+  const thumb = make('i'), line = make('div', { className: down ? 'rail down' : 'rail', ariaHidden: 'true', hidden: true }, thumb);
+  const place = () => {
+    const end = box[all] - box[view];
+    line.hidden = end < 2;
+    if (line.hidden) return;
+    if (down) {
+      line.style.setProperty('--at', box.offsetTop + 4 + 'px');
+      line.style.setProperty('--long', box.offsetHeight - 8 + 'px');
+    }
+    const long = Math.max(24, line[view] * box[view] / box[all]);
+    thumb.style[side] = long + 'px';
+    thumb.style.transform = `translate${axis}(${(line[view] - long) * Math.min(1, Math.max(0, box[pos] / end))}px)`;
+  };
+  line.onpointerdown = e => {
+    if (e.button) return;
+    e.preventDefault();
+    const long = thumb.getBoundingClientRect()[side], hold = e.target === thumb ? e[at] - thumb.getBoundingClientRect()[near] : long / 2;
+    const drag = m => { box[pos] = (m[at] - line.getBoundingClientRect()[near] - hold) / (line[view] - long) * (box[all] - box[view]); };
+    box.style.scrollSnapType = 'none';
+    line.setPointerCapture(e.pointerId);
+    line.onpointermove = drag;
+    drag(e);
+  };
+  line.onlostpointercapture = () => { line.onpointermove = null; box.style.scrollSnapType = ''; };
+  box.after(line);
+  box.addEventListener('scroll', place, { passive: true });
+  const sizes = new ResizeObserver(place);
+  sizes.observe(box);
+  const watch = () => { for (const kid of box.children) sizes.observe(kid); place(); };
+  watch();
+  new MutationObserver(watch).observe(box, { childList: true });
+  return place;
+}
+
 // ---- Code: copy, and wrap when a line is longer than the box
 function fit() {
   for (const box of $$('.code')) {
     const pre = $('pre', box), over = pre.scrollWidth > pre.clientWidth + 1;
     $('.wrap', box).hidden = !over && !box.classList.contains('wraps');
-    over ? pre.tabIndex = 0 : pre.removeAttribute('tabindex');
+    if (over || pre.scrollHeight > pre.clientHeight + 1) pre.tabIndex = 0;
+    else pre.removeAttribute('tabindex');
   }
+  rails.forEach(place => place());
 }
 fit();
 document.fonts.ready.then(fit);
@@ -248,7 +277,7 @@ async function copy(button, text) {
     else await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then(t => new Blob([t], { type: 'text/plain' })) })]);
   } catch { ok = false; }
   button.style.minWidth = button.offsetWidth + 'px';
-  button.textContent = ok ? 'copied' : 'not copied';
+  button.textContent = ok ? 'Copied' : 'Not copied';
   tell(ok ? 'Copied' : 'Not copied');
   clearTimeout(button.timer);
   button.timer = setTimeout(() => { button.textContent = button.dataset.word; tell(''); }, 1800);
@@ -269,7 +298,7 @@ async function load() {
   // A browser may still keep a list from before `more` and `about` were in it.
   entries = index.flatMap(([at, title, asks, group, heads, more = '', about = '']) => [
     { to: at, title, sub: asks, group, T: fold(title), S: fold(asks + ' ' + group), W: fold(more), D: fold(about) },
-    ...heads.map(([part, text]) => ({ to: `${at}#${part}`, title: text, sub: 'in ' + title, head: true, T: fold(text), S: fold(title), W: '', D: '' })),
+    ...heads.map(([part, text]) => ({ to: `${at}#${part}`, title: text, sub: 'In ' + title, head: true, T: fold(text), S: fold(title), W: '', D: '' })),
   ]);
 }
 function look() {
@@ -310,13 +339,11 @@ function find() {
     : entries.filter(e => !e.head && e.group !== 'Store');
   hits.replaceChildren(...found.map((e, i) => {
     const li = make('li', { role: 'option', id: 'x-hit-' + i });
-    li.innerHTML = DROP;
     li.append(lit(e.title, words), make('small', { textContent: e.sub }));
     return li;
   }));
-  const none = !found.length, nohit = id('nohit');
-  if (none && nohit.hidden) glance($('.fly', nohit));
-  nohit.hidden = !none;
+  const none = !found.length;
+  id('nohit').hidden = !none;
   hits.hidden = none;
   id('said').textContent = !words.length ? '' : none ? 'No matching pages' : found.length + (found.length === 1 ? ' result' : ' results');
   aim(0);
@@ -331,21 +358,36 @@ function aim(i) {
   li.scrollIntoView({ block: 'nearest' });
 }
 const open = i => { const to = base + found[i].to.slice(1); shut(); location.href = to; };
-id('find').onclick = look;
-q.oninput = find;
-q.onkeydown = e => {
-  const step = { ArrowDown: 1, ArrowUp: found.length - 1 }[e.key];
-  if (step !== undefined) { e.preventDefault(); if (found.length) aim((pick + step) % found.length); }
-  if (e.key === 'Enter' && found.length && !e.isComposing) { e.preventDefault(); open(pick); }
-};
-hits.onclick = e => { const li = e.target.closest('li'); if (li) open([...hits.children].indexOf(li)); };
-document.addEventListener('keydown', e => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return seek.open ? seek.close() : look(); }
-  if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.target.matches('input[type=search]') && !$('dialog[open]')) { e.preventDefault(); id('sq') ? id('sq').focus() : look(); }
-});
+if (seek) {  // home has no search
+  id('find').onclick = look;
+  q.oninput = find;
+  q.onkeydown = e => {
+    const step = { ArrowDown: 1, ArrowUp: found.length - 1 }[e.key];
+    if (step !== undefined) { e.preventDefault(); if (found.length) aim((pick + step) % found.length); }
+    if (e.key === 'Enter' && found.length && !e.isComposing) { e.preventDefault(); open(pick); }
+  };
+  hits.onclick = e => { const li = e.target.closest('li'); if (li) open([...hits.children].indexOf(li)); };
+  document.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); return seek.open ? seek.close() : look(); }
+    if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.target.matches('input[type=search]') && !$('dialog[open]')) { e.preventDefault(); id('sq') ? id('sq').focus() : look(); }
+  });
+}
 
-// ---- Store. What is chosen stands in the address: /store/?category=fun&touches=network&sort=name&q=type
-const SHELF = 'muoi-shelf', shelf = id('shelf');
+// ---- The page that is not there: the keys of the launcher work in its rows
+const places = $$('.lost .rw');
+if (places.length) {
+  const on = i => places.forEach((a, k) => a.classList.toggle('on', k === i));
+  places.forEach((a, k) => { a.onpointerenter = a.onfocus = () => on(k); });
+  document.addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || $('dialog[open]') || e.target.closest('a, button') && e.key === 'Enter') return;
+    const step = { ArrowDown: 1, ArrowUp: places.length - 1 }[e.key], i = places.findIndex(a => a.matches('.on'));
+    if (step) { e.preventDefault(); on((i + step) % places.length); if (places.includes(document.activeElement)) $('.lost .on').focus(); }
+    if (e.key === 'Enter') places[i].click();
+  });
+}
+
+// ---- Store. What is chosen stands in the address: /store/?category=fun&touches=network&sort=name&q=type&ext=ports
+const SHELF = 'lx1-shelf', shelf = id('shelf');
 try { if (id('back')) id('back').search = sessionStorage.getItem(SHELF) ?? ''; } catch {}
 if (shelf) {
   const PART = 48;
@@ -353,7 +395,7 @@ if (shelf) {
   const cards = id('cards'), yours = $('.yours', cards), sq = id('sq'), filter = id('filter'), sheet = id('sheet');
   const all = $$('li[data-title]', cards).map(li => {
     const { title, category, uses, words, author, added, updated } = li.dataset;
-    return { li, title, category, uses: uses.split(' ').filter(Boolean), added, updated, text: fold([title, $('.line', li).textContent, author, category, words].join(' ')) };
+    return { li, id: $('a', li).pathname.split('/').at(-2), title, category, uses: uses.split(' ').filter(Boolean), added, updated, text: fold([title, $('.line', li).textContent, author, category, words].join(' ')) };
   });
   const day = s => { const [y, m, d] = s.split('-'); return `${+d} ${'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[m - 1]} ${y}`; };
   const fits = {
@@ -364,13 +406,14 @@ if (shelf) {
 
   const read = () => {
     const p = new URLSearchParams(location.search), one = k => LISTS[k].includes(p.get(k)) ? p.get(k) : '';
-    return { category: one('category'), touches: one('touches'), sort: one('sort') || 'newest', q: p.get('q') ?? '' };
+    return { category: one('category'), touches: one('touches'), sort: one('sort') || 'newest', q: p.get('q') ?? '', ext: all.some(d => d.id === p.get('ext')) ? p.get('ext') : '' };
   };
   const write = s => {
     const p = new URLSearchParams();
     for (const k of ['category', 'touches']) if (s[k]) p.set(k, s[k]);
     if (s.sort !== 'newest') p.set('sort', s.sort);
     if (s.q.trim()) p.set('q', s.q.trim());
+    if (s.ext) p.set('ext', s.ext);
     return p.size ?? [...p].length ? '?' + p : '';
   };
 
@@ -378,8 +421,7 @@ if (shelf) {
     const k = set.dataset.of;
     set.append(...['', ...LISTS[k]].map(v => {
       const label = make('label');
-      label.innerHTML = DROP;
-      label.append(make('input', { type: 'radio', name: k, value: v }), make('span', { textContent: v || (k === 'category' ? 'all' : 'anything') }), make('b'));
+      label.append(make('input', { type: 'radio', name: k, value: v }), make('span', { textContent: capital(v || (k === 'category' ? 'all' : 'anything')) }), make('b'));
       return label;
     }));
   }
@@ -410,26 +452,59 @@ if (shelf) {
     id('count').textContent = chosen.length || words.length ? `${some.length} of ${total}` : total;
     id('done').textContent = `Show ${some.length} result${some.length === 1 ? '' : 's'}`;
     id('chips').replaceChildren(...chosen.map(k => {
-      const text = (k === 'touches' ? 'touches ' : '') + now[k], b = make('button', { type: 'button', textContent: text, ariaLabel: `Remove ${text}` });
+      const text = capital((k === 'touches' ? 'touches ' : '') + now[k]), b = make('button', { type: 'button', textContent: text, ariaLabel: `Remove “${text}”` });
       b.insertAdjacentHTML('beforeend', CROSS);
       b.onclick = () => { change({ [k]: '' }); ($('button', id('chips')) ?? filter).focus(); };
       return b;
     }));
+    fit();
 
     const part = some.slice(0, shown), left = some.length - part.length, none = id('none');
-    part.forEach(d => { $('.when', d.li).textContent = now.sort === 'updated' ? 'updated ' + day(d.updated) : 'added ' + day(d.added); });
+    part.forEach(d => { $('.when', d.li).textContent = now.sort === 'updated' ? 'Updated ' + day(d.updated) : 'Added ' + day(d.added); });
     cards.replaceChildren(...part.map(d => d.li), ...(left ? [] : [yours]));
     cards.hidden = !some.length;
     id('more').hidden = !left;
     id('more').textContent = `Show ${Math.min(PART, left)} more (${left} remaining)`;
-    if (!some.length && none.hidden) glance($('.fly', none));
     none.hidden = !!some.length;
+    side(some);
     try { sessionStorage.setItem(SHELF, location.search); } catch {}
   }
 
+  // On a desk an extension opens beside the list. Its page keeps its address, and a phone goes there.
+  const detail = id('detail'), got = {};
+  function side(some) {
+    const one = some.find(d => d.id === now.ext) ?? some[0];
+    for (const d of all) $('a', d.li).toggleAttribute('aria-current', wide.matches && d === one);
+    detail.hidden = !one || !wide.matches;
+    if (detail.hidden || detail.dataset.id === one.id) return;
+    detail.dataset.id = one.id;
+    const at = $('a', one.li).href;
+    got[at] ??= fetch(at).then(r => r.ok ? r.text() : Promise.reject(r.status)).then(t => new DOMParser().parseFromString(t, 'text/html'));
+    got[at].then(page => {
+      if (detail.dataset.id !== one.id) return;
+      const part = s => document.importNode($('.item ' + s, page), true), head = part('> header'), reel = part('.reel');
+      $('.button', head).remove();
+      const name = make('h2', { textContent: one.title });
+      $('h1', head).replaceWith(name);
+      const words = ['.does', '.touches'].flatMap(s => [...part(s).children]);
+      words.forEach((e, i) => { if (e.matches('h2')) words[i] = make('h3', { textContent: e.textContent }); });
+      detail.replaceChildren(head, part('> .asks'), reel, ...words, make('a', { className: 'button', href: at, textContent: `Open the page of ${one.title}` }));
+      rails.push(rail($('ul', reel)));
+      fit();
+    }, () => { delete got[at]; delete detail.dataset.id; detail.hidden = true; });
+  }
+  cards.addEventListener('click', e => {
+    const link = e.target.closest('a'), one = link && all.find(d => d.li.contains(link));
+    if (!one || detail.hidden || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    history.replaceState(history.state, '', location.pathname + write({ ...now, ext: one.id }));
+    draw();
+  });
+  wide.addEventListener('change', () => draw());
+
   /** A choice is a step that Back undoes. Typing a word is one step, not one for each letter. */
   function change(what, typing) {
-    const to = write({ ...now, q: sq.value, ...what });
+    const to = write({ ...now, q: sq.value, ext: '', ...what });
     if (to === write(now)) return;
     const same = typing && Date.now() - typed < 1500;
     typed = typing ? Date.now() : 0;

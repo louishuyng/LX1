@@ -6,7 +6,7 @@ import tempfile
 
 source = (Path(__file__).resolve().parents[1] / "app/Translate.swift").read_text()
 # Compile the shipping service up to the SwiftUI entry.
-start = source.index("@MainActor\n@objc(MuoiTranslation)")
+start = source.index("@MainActor\n@objc(LX1Translation)")
 end = source.index("    // The first translation of a process", start)
 # Exercise both completion paths with a session that returns before the next panel turn.
 begin = source.index("                        guard panel.attachedSheet", end)
@@ -54,7 +54,7 @@ struct NSView { let window: NSWindow; func removeFromSuperview() {} }
 tests = r"""
 @main struct Regression {
     @MainActor static func main() async {
-        let service = MuoiTranslation.shared()
+        let service = LX1Translation.shared()
         for fails in [false, true] {
             for observed in [false, true] {
                 let panel = NSPanel(), sheet = NSWindow()

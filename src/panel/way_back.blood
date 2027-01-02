@@ -1,0 +1,120 @@
+/// Closing a window shows what it was opened from, by one rule for Settings and the store: the windows lie in a
+/// stack with the one in front on top, and the launcher waits in it, hidden, under the window that it opened.
+namespace lx1
+
+@derive(Copy, Eq) pub enum Desk { Panel, Settings, Store }
+
+/// What the launcher showed when a window needed it for something else meanwhile.
+@derive(Eq)
+pub struct Waited { view: View, query: str, sel: u64 }
+
+/// `waited`: None while the launcher still holds its page. `calls`: the window that asks for the launcher, and `called`
+/// the one that it came for. `front`: the window in front at the end of the last turn. `come`: the launcher gets the
+/// keyboard once the window is gone.
+pub struct WayBack { stack: Vec<Desk> = [], waited: Option<Waited> = .None, calls: Option<Desk> = .None, called: Option<Desk> = .None, front: Option<Desk> = .None, come: bool = false }
+
+fn has_desk(s: State) -> bool { s.settings.open || s.shop.open }
+
+fn waits_under(s: State) -> bool { s.way.stack.contains(Desk.Panel) }
+
+/// Hidden, with its page as it was.
+fn is_paused(s: State) -> bool { !s.shown && waits_under(s) && s.way.waited is .None }
+
+/// The window in front is on top, and each is there once, so no way back goes around.
+fn bring_front(mut s: State, desk: Desk) {
+    s.way.stack.retain(|d| d != desk)
+    s.way.stack.push(desk)
+    s.settings.front = desk == Desk.Settings
+    s.shop.front = desk == Desk.Store
+}
+
+fn raise_desk(mut s: State, desk: Desk) {
+    bring_front(mut s, desk)
+    if desk == Desk.Settings { s.settings.raise = true }
+    if desk == Desk.Store { s.shop.raise = true }
+}
+
+/// A window opens, or comes forward when it is open. The launcher it is opened from waits under it.
+fn open_desk(mut s: State, desk: Desk) {
+    if s.shown && !s.done {
+        s.way.stack.retain(|d| d != Desk.Panel)
+        s.way.stack.push(Desk.Panel)
+        s.way.waited = .None
+        s.way.called = .None
+    }
+    raise_desk(mut s, desk)
+    if s.shown { s.done = true }
+}
+
+/// Only the window in front goes back. One that closes behind a different app, or under a second window, just goes.
+fn close_desk(mut s: State, desk: Desk) {
+    let was_front = s.way.front == .Some(desk) || (if desk == Desk.Settings { s.settings.front } else { s.shop.front })
+    s.way.stack.retain(|d| d != desk)
+    if desk == Desk.Settings { s.settings.front = false; s.settings.raise = false } else { s.shop.front = false; s.shop.raise = false }
+    if s.way.front == .Some(desk) { s.way.front = .None }
+    if s.wanted { return }
+    let n = s.way.stack.len()
+    if n == 0 { return }
+    let under = s.way.stack[n - 1]
+    if under != Desk.Panel { if was_front { raise_desk(mut s, under) }; return }
+    if was_front && !s.shown { show_waiting(mut s) } else if n == 1 { drop_waiting(mut s) }
+}
+
+fn show_waiting(mut s: State) {
+    s.way.stack.retain(|d| d != Desk.Panel)
+    let waited = std.mem.take<Option<Waited>>(mut s.way.waited)
+    if waited is .Some(old) {
+        open_view(mut s, old.view)
+        s.query = old.query.clone()
+        s.rows = list_rows(s)
+        count_to(mut s, counted(s), true)
+        select(mut s, old.sel)
+        roll(mut s)
+    }
+    s.shown = true
+    s.done = false
+    s.way.come = true
+}
+
+fn drop_waiting(mut s: State) {
+    let paused = is_paused(s)
+    s.way.stack.retain(|d| d != Desk.Panel)
+    s.way.waited = .None
+    if paused { rest_panel(mut s) }
+}
+
+/// The launcher is about to come. For a window it does that one thing, and what it showed comes back later. Called by a
+/// key or from the menu bar it starts anew.
+fn land_panel(mut s: State) {
+    let by = s.way.calls
+    s.way.calls = .None
+    if s.shown { return }
+    if by is .None { drop_waiting(mut s) } else if is_paused(s) {
+        let keeps = s.view == View.Open || s.view == View.Extensions || s.view == View.Functions || s.view == View.Links || s.view == View.Snippets || s.view == View.Notes || s.view == View.Clipboard
+        let waited = if keeps && !holds_note(s) { Waited { view: s.view, query: s.query.clone(), sel: s.sel } } else { Waited { view: View.Open, query: "", sel: 0 } }
+        rest_panel(mut s)
+        s.way.waited = .Some(waited)
+    }
+    s.way.called = by
+    s.settings.front = false
+    s.shop.front = false
+}
+
+/// Esc left what a window had called the launcher for, so that window comes back.
+fn return_to_desk(mut s: State, desk: Desk) {
+    s.way.called = .None
+    if !s.way.stack.contains(desk) { return }
+    s.done = true
+    raise_desk(mut s, desk)
+}
+
+/// The launcher gets the keyboard after the window is gone, not before: macOS would take it away again.
+fn run_way_back(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { ui.WindowHost } {
+    // A click on the red button can take the keyboard from a window in the turn that closes it.
+    s.way.front = if in_settings(s) { .Some(Desk.Settings) } else if lx1.extensions.in_shop(s.shop) { .Some(Desk.Store) } else { .None }
+    if !s.way.come { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    if !s.settings.open && r.is_open(Win.Settings) || !s.shop.open && r.is_open(Win.Store) { return 0 }
+    s.way.come = false
+    if s.shown { let _ = r.send(mut s, Win.Panel, .Boot, on) }
+    ui.app.DEFAULT_IDLE_WAIT_MS
+}

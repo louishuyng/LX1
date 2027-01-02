@@ -1,6 +1,6 @@
-/// The sounds of Muỗi, played by the sound server of macOS: Muỗi never holds the speaker, and other
+/// The sounds of LX1, played by the sound server of macOS: LX1 never holds the speaker, and other
 /// sound goes on.
-namespace muoi
+namespace lx1
 
 /// One sound for each kind of thing that happens, not for each action.
 @derive(Copy, Eq)
@@ -88,8 +88,14 @@ fn cue_of(s: State, was: Stand, stepped: bool) -> Option<Cue> {
     if is_now.view != was.view || is_now.menu != was.menu || is_now.fonts != was.fonts || is_now.pane != was.pane || is_now.note != was.note || is_now.armed && !was.armed { .Some(Cue.Turn) } else { .None }
 }
 
-fn refuse(mut s: State, why: str) {
+/// Says what failed, without a sound: nobody may have pressed a key for it.
+fn say_fault(mut s: State, why: str) {
     s.note = why.clone()
+    s.judged = Judged { words: why.clone(), fault: true }
+}
+
+fn refuse(mut s: State, why: str) {
+    say_fault(mut s, why)
     s.cue = .Some(Cue.No)
 }
 
@@ -97,6 +103,7 @@ fn refuse(mut s: State, why: str) {
 fn tell(mut s: State, went_well: bool, good: str, bad: str, cue: Cue) {
     if !went_well { refuse(mut s, bad); return }
     s.note = good.clone()
+    s.judged = Judged { words: good.clone() }
     s.cue = .Some(cue)
 }
 
@@ -137,4 +144,49 @@ test "an action sounds once, by what it changed" {
     assert s.cue is .None
     on(mut s, .Go(View.Settings), mut cmds)
     assert s.cue == .Some(Cue.Turn)
+}
+
+/// How loud the loudest sample is, and how many ms pass before the first one that can be heard.
+fn heard_in(wav: [u8]) -> (i32, u64) {
+    let peak: i32 = 0
+    let first: u64 = wav.len()
+    let at: u64 = 44
+    while at + 1 < wav.len() {
+        let raw = wav[at].to_i32() + wav[at + 1].to_i32() * 256
+        let level = if raw >= 32_768 { 65_536 - raw } else { raw }
+        if level > 32 && first == wav.len() { first = at }
+        peak = std.num.max<i32>(peak, level)
+        at += 2
+    }
+    (peak, (first - 44) / 2 * 1000 / rate_of(wav))
+}
+
+fn rate_of(wav: [u8]) -> u64 { wav[24].to_u64() + wav[25].to_u64() * 256 + wav[26].to_u64() * 65_536 }
+
+test "every sound has its file, starts at once and never clicks or shouts" {
+    provide { std.sys.Host } {
+        let faults: Vec<str> = []
+        let quiet: i32 = 0
+        for i in 0..SOUND_FILES.len() {
+            let name = SOUND_FILES[i].clone()
+            let file = std.sys.Fs.read_regular_bounded("app/sounds/$name.wav", 400_000)?
+            let wav = file.view_of()
+            let end = wav.len()
+            let (peak, wait) = heard_in(wav)
+            let ms = (end - 44) / 2 * 1000 / rate_of(wav)
+            if wav[22] != 1u8 || wav[34] != 16u8 { faults.push("$name is not mono with 16 bits") }
+            if wav[end - 1] != 0u8 || wav[end - 2] != 0u8 { faults.push("$name clicks at its end") }
+            if peak <= 2000 || peak >= 16_384 { faults.push("$name has a peak of $peak") }
+            if wait >= 10 { faults.push("$name starts after $wait ms") }
+            if i < 3 {
+                if ms >= 60 { faults.push("$name takes $ms ms") }
+                quiet = std.num.max<i32>(quiet, peak)
+            }
+            // A held key sounds again after PACE_NS, so one sound ends before the next starts.
+            if i == 3 && (ms * 1_000_000 >= PACE_NS || peak >= quiet) { faults.push("$name is too long or too loud") }
+            // The sound of the intro follows its picture, so the two change together.
+            if i == 10 && (ms.to_f32() - ONE_KEY_END * 1000.0).abs() >= 2.0 { faults.push("$name takes $ms ms and the opening does not") }
+        }
+        assert faults == []
+    }
 }

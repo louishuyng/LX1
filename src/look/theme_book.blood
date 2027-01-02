@@ -1,0 +1,135 @@
+/// Theme files are read off the UI thread. Keep just the selected file when Settings closes.
+namespace lx1
+
+pub struct ThemeBook {
+    system_light: bool = false
+    choices: Vec<UserTheme> = []
+    chosen: Option<UserTheme> = .None
+    inspecting: Option<u64> = .None
+    warned: str = ""
+    settings: bool = false
+    asked: bool = false
+    reload: bool = false
+    saving: bool = false
+    task: Option<ThemeTask> = .None
+    editor: Option<ThemeDraft> = .None
+}
+
+fn theme_worker(home: str, asks: std.sync.Channel<ThemeTask>, replies: std.sync.Sink<ThemeResult>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    loop {
+        let task = asks.recv() catch { std.sync.ChannelClosed => return }
+        let _ = replies.try_send(process_theme(home, task))
+    }
+}
+
+fn theme_appearance(t: Taste, book: ThemeBook) -> u64 {
+    if t.appearance != 0 { t.appearance } else if book.system_light { 1 } else { 2 }
+}
+
+fn theme_side_for(t: Taste, book: ThemeBook) -> ThemeSide {
+    let light = theme_appearance(t, book) == 1
+    if t.user_theme.len() > 0 && book.chosen is .Some(file) && file.id == t.user_theme {
+        if light && file.light is .Some(side) { return side }
+        if file.dark is .Some(side) { return side }
+        if file.light is .Some(side) { return side }
+    }
+    let pair = PAIRS[if t.theme < PAIRS.len() && t.user_theme.len() == 0 { t.theme } else { 0 }]
+    if light { pair.0 } else { pair.1 }
+}
+
+fn refresh_themes(mut s: State, move files: Vec<UserTheme>) {
+    s.themes.inspecting = .None
+    s.themes.chosen = .None
+    if s.taste.user_theme != "" {
+        for file in files {
+            if file.id == s.taste.user_theme { s.themes.chosen = .Some(file.clone()); break }
+        }
+        if s.themes.chosen is .Some(file) && file.error == "" {
+            s.themes.warned = ""
+        } else if s.themes.warned != s.taste.user_theme {
+            s.themes.warned = s.taste.user_theme.clone()
+            s.note = "Theme unavailable. Using Silver. Check Settings → Look."
+        }
+    }
+    if s.settings.open { s.themes.choices = move files }
+}
+
+fn theme_caption(s: State) -> str {
+    if s.themes.inspecting is .Some(i) && i < s.themes.choices.len() { return s.themes.choices[i].name.clone() }
+    if s.taste.user_theme != "" {
+        if s.themes.chosen is .Some(file) { return file.name.clone() }
+        return "Silver"
+    }
+    THEMES[s.taste.theme].clone()
+}
+
+fn theme_detail(s: State, id: u64) -> str {
+    if id == THEME && s.themes.inspecting is .Some(i) && i < s.themes.choices.len() { return s.themes.choices[i].error.clone() }
+    if s.taste.user_theme == "" { return "" }
+    let .Some(file) = s.themes.chosen else { return if id == THEME { "File unavailable. Using Silver." } else { "" } }
+    if id == THEME { return if file.error == "" { file.warning.clone() } else { file.error.clone() } }
+    if file.error != "" { return "" }
+    if file.dark.is_none() { return "This theme has only a light side." }
+    if file.light.is_none() { return "This theme has only a dark side." }
+    ""
+}
+
+/// The preview is a draft. Only the worker's successful reply changes the saved choice.
+pub struct ThemeDraft {
+    id: str = ""
+    source: str = ""
+    fields: Vec<str> = []
+    original: Vec<str> = []
+    at: u64 = 0
+    asking: bool = false
+}
+
+fn theme_extras(root: std.json.Value, edited: Vec<str>) -> str {
+    let keep = ""
+    if root is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !edited.contains(keys[i]) { keep.push(",${std.json.encode(keys[i])}:${values[i]}") }
+        }
+    }
+    keep
+}
+
+fn theme_document(d: ThemeDraft) -> str {
+    let root = json_value(d.source)
+    let out = "{\"name\":${std.json.encode(d.fields[0])}"
+    for (key, i) in [("light", 1u64), ("dark", 4u64)] {
+        if d.fields[i] == "" && d.fields[i+1] == "" && d.fields[i+2] == "" { continue }
+        out.push(",\"$key\":{\"surface\":${std.json.encode(d.fields[i])},\"ink\":${std.json.encode(d.fields[i+1])},\"accent\":${std.json.encode(d.fields[i+2])}")
+        out.push(theme_extras(json_get(root, key), ["surface", "ink", "accent"]))
+        out.push("}")
+    }
+    out.push(theme_extras(root, ["name", "light", "dark"]))
+    out.push("}")
+    out
+}
+
+fn request_theme(mut s: State, move task: ThemeTask) {
+    s.themes.task = .Some(move task)
+    s.themes.saving = true
+}
+
+fn receive_themes(mut s: State, move result: ThemeResult) {
+    if s.themes.task.is_some() { return }
+    s.themes.saving = false
+    if result.chosen != "" {
+        s.taste.theme = 0
+        s.taste.user_theme = result.chosen.clone()
+        s.taste_changed = true
+        s.themes.editor = .None
+        s.note = ""
+    } else if result.deleted != "" && s.taste.user_theme == result.deleted {
+        set_taste(mut s.taste, THEME, 0)
+        s.taste_changed = true
+        s.note = "Theme moved to Trash. Using Silver."
+    }
+    refresh_themes(mut s, move result.files)
+    if result.error != "" {
+        s.note = result.error.clone()
+        s.judged = Judged { words: result.error.clone(), fault: true }
+    }
+}

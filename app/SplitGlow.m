@@ -1,46 +1,45 @@
 #import <QuartzCore/QuartzCore.h>
-#include "MaskWindow.m"
 #include "PermissionFocus.m"
 
 // Each explicit launcher reveal owns at most one more main-queue turn.
-static NSUInteger muoiFocusEpoch;
+static NSUInteger lx1FocusEpoch;
 
 // Arriving on a Space, macOS activates the app that was last used there, which takes the key from the launcher
 // 10 to 25 ms after the change. When a person picks an app on another Space, it takes the key before the change.
-static const CFTimeInterval MuoiSpaceSettles = 0.25;
-static CFTimeInterval muoiSpaceChanged = -1;
+static const CFTimeInterval LX1SpaceSettles = 0.25;
+static CFTimeInterval lx1SpaceChanged = -1;
 
-static void MuoiWatchSpaces(void) {
+static void LX1WatchSpaces(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
-            object:nil queue:nil usingBlock:^(NSNotification *note) { muoiSpaceChanged = CACurrentMediaTime(); }];
+            object:nil queue:nil usingBlock:^(NSNotification *note) { lx1SpaceChanged = CACurrentMediaTime(); }];
     });
 }
 
-static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
+static void LX1RevealPanel(NSWindow *panel, NSView *view) {
     [panel orderFrontRegardless];
-    if (!view || ![panel.title isEqualToString:@"Muỗi"]) {
+    if (!view || ![panel.title isEqualToString:@"LX1"]) {
         [panel makeKeyWindow];
         if (view) [panel makeFirstResponder:view];
         return;
     }
 
-    MuoiWatchSpaces();
-    NSUInteger epoch = ++muoiFocusEpoch;
+    LX1WatchSpaces();
+    NSUInteger epoch = ++lx1FocusEpoch;
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     NSRunningApplication *front = workspace.frontmostApplication;
-    muoiLoss = nil;
-    muoiPrevious = front.processIdentifier;
+    lx1Loss = nil;
+    lx1Previous = front.processIdentifier;
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     id resigned = [center addObserverForName:NSWindowDidResignKeyNotification object:panel
-        queue:nil usingBlock:^(NSNotification *note) { ++muoiFocusEpoch; }];
+        queue:nil usingBlock:^(NSNotification *note) { ++lx1FocusEpoch; }];
     id became = [center addObserverForName:NSWindowDidBecomeKeyNotification object:nil
         queue:nil usingBlock:^(NSNotification *note) {
-            if (note.object != panel) ++muoiFocusEpoch;
+            if (note.object != panel) ++lx1FocusEpoch;
         }];
     id switched = [workspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
-        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { ++muoiFocusEpoch; }];
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { ++lx1FocusEpoch; }];
     void (^finish)(void) = ^{
         [center removeObserver:resigned];
         [center removeObserver:became];
@@ -55,7 +54,7 @@ static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         finish();
-        if (epoch != muoiFocusEpoch || !panel.visible || view.window != panel ||
+        if (epoch != lx1FocusEpoch || !panel.visible || view.window != panel ||
             ![front isEqual:workspace.frontmostApplication] ||
             (NSApp.keyWindow && NSApp.keyWindow != panel)) return;
         if (!panel.keyWindow) [panel makeKeyWindow];
@@ -63,28 +62,28 @@ static void MuoiRevealPanel(NSWindow *panel, NSView *view) {
     });
 }
 
-static void MuoiPanelResigned(NSWindow *panel, NSView *view, void (^blur)(void)) {
-    if (!panel.visible || !view || ![panel.title isEqualToString:@"Muỗi"] || panel.attachedSheet) {
+static void LX1PanelResigned(NSWindow *panel, NSView *view, void (^blur)(void)) {
+    if (!panel.visible || !view || ![panel.title isEqualToString:@"LX1"] || panel.attachedSheet) {
         blur();
         return;
     }
-    BOOL space = muoiSpaceChanged >= 0 && CACurrentMediaTime() - muoiSpaceChanged < MuoiSpaceSettles;
-    muoiSpaceChanged = -1;
+    BOOL space = lx1SpaceChanged >= 0 && CACurrentMediaTime() - lx1SpaceChanged < LX1SpaceSettles;
+    lx1SpaceChanged = -1;
     if (!space && NSEvent.pressedMouseButtons) {
         blur();
         return;
     }
-    MuoiWatchKeyLoss(panel, view, blur, space, MuoiReadFront);
+    LX1WatchKeyLoss(panel, view, blur, space, LX1ReadFront);
 }
 
-static const CGFloat MuoiGlowMargin = 16;
-static NSPanel *muoiGlow;
-static __weak NSWindow *muoiGlowOwner;
+static const CGFloat LX1GlowMargin = 16;
+static NSPanel *lx1Glow;
+static __weak NSWindow *lx1GlowOwner;
 
 // Stretch only the straight parts. The rounded cutout and falloff stay in points
 // even when the panel collapses to the search bar.
-static CGImageRef MuoiGlowMask(void) {
-    const CGFloat half = MuoiGlowMargin + 6;
+static CGImageRef LX1GlowMask(void) {
+    const CGFloat half = LX1GlowMargin + 6;
     const size_t side = 4 * half;
     CGContextRef ctx = CGBitmapContextCreate(NULL, side, side, 8, side, NULL, (CGBitmapInfo)kCGImageAlphaOnly);
     if (!ctx) return NULL;
@@ -94,7 +93,7 @@ static CGImageRef MuoiGlowMask(void) {
             CGFloat dx = fabs((x + 0.5) / 2 - half) - 2;
             CGFloat dy = fabs((y + 0.5) / 2 - half) - 2;
             CGFloat distance = hypot(MAX(dx, 0), MAX(dy, 0)) - 4;
-            CGFloat t = MIN(1, MAX(0, distance / MuoiGlowMargin));
+            CGFloat t = MIN(1, MAX(0, distance / LX1GlowMargin));
             pixels[y * side + x] =
                 distance < 0 ? 0 : round(115 * (1 - t) * (1 - t) * (1 + t));
         }
@@ -104,24 +103,23 @@ static CGImageRef MuoiGlowMask(void) {
     return image;
 }
 
-static void MuoiSyncGlow(NSWindow *panel) {
-    MuoiSyncMask(panel);
-    if (!muoiGlow || muoiGlowOwner != panel) return;
+static void LX1SyncGlow(NSWindow *panel) {
+    if (!lx1Glow || lx1GlowOwner != panel) return;
     if (!panel.visible) {
-        if (muoiGlow.visible) [muoiGlow orderOut:nil];
+        if (lx1Glow.visible) [lx1Glow orderOut:nil];
         return;
     }
-    NSRect frame = NSInsetRect(panel.frame, -MuoiGlowMargin, -MuoiGlowMargin);
-    if (!NSEqualRects(frame, muoiGlow.frame)) [muoiGlow setFrame:frame display:NO];
+    NSRect frame = NSInsetRect(panel.frame, -LX1GlowMargin, -LX1GlowMargin);
+    if (!NSEqualRects(frame, lx1Glow.frame)) [lx1Glow setFrame:frame display:NO];
     // AppKit detaches a child when it is ordered out.
-    if (!muoiGlow.parentWindow) [panel addChildWindow:muoiGlow ordered:NSWindowBelow];
-    if (!muoiGlow.visible) [muoiGlow orderWindow:NSWindowBelow relativeTo:panel.windowNumber];
+    if (!lx1Glow.parentWindow) [panel addChildWindow:lx1Glow ordered:NSWindowBelow];
+    if (!lx1Glow.visible) [lx1Glow orderWindow:NSWindowBelow relativeTo:panel.windowNumber];
 }
 
-@interface MuoiSplitGlow : NSPanel
+@interface LX1SplitGlow : NSPanel
 @end
 
-@implementation MuoiSplitGlow
+@implementation LX1SplitGlow
 
 - (BOOL)canBecomeKeyWindow { return NO; }
 - (BOOL)canBecomeMainWindow { return NO; }
@@ -131,27 +129,27 @@ static void MuoiSyncGlow(NSWindow *panel) {
 }
 
 + (void)setHidden:(BOOL)hidden {
-    if (!hidden || !muoiGlow) return;
-    [muoiGlow.parentWindow removeChildWindow:muoiGlow];
-    [muoiGlow orderOut:nil];
-    muoiGlow = nil;
-    muoiGlowOwner = nil;
+    if (!hidden || !lx1Glow) return;
+    [lx1Glow.parentWindow removeChildWindow:lx1Glow];
+    [lx1Glow orderOut:nil];
+    lx1Glow = nil;
+    lx1GlowOwner = nil;
 }
 
 + (void)setFloat:(float)value forKey:(NSString *)key {
     if (![key isEqualToString:@"accent"]) return;
-    NSWindow *panel = muoiGlowOwner;
+    NSWindow *panel = lx1GlowOwner;
     if (!panel) {
         for (NSWindow *candidate in NSApp.windows) {
-            if ([candidate isKindOfClass:UiPanel.class] && [candidate.title isEqualToString:@"Muỗi"]) {
+            if ([candidate isKindOfClass:UiPanel.class] && [candidate.title isEqualToString:@"LX1"]) {
                 panel = candidate;
                 break;
             }
         }
         if (!panel) return;
-        CGImageRef image = MuoiGlowMask();
+        CGImageRef image = LX1GlowMask();
         if (!image) return;
-        NSPanel *glow = [[self alloc] initWithContentRect:NSInsetRect(panel.frame, -MuoiGlowMargin, -MuoiGlowMargin)
+        NSPanel *glow = [[self alloc] initWithContentRect:NSInsetRect(panel.frame, -LX1GlowMargin, -LX1GlowMargin)
                                                styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                  backing:NSBackingStoreBuffered defer:NO];
         glow.opaque = NO;
@@ -170,7 +168,7 @@ static void MuoiSyncGlow(NSWindow *panel) {
         mask.contents = (__bridge id)image;
         CGImageRelease(image);
         mask.contentsScale = 2;
-        CGFloat inset = 1.0 / (MuoiGlowMargin + 6);
+        CGFloat inset = 1.0 / (LX1GlowMargin + 6);
         mask.contentsCenter = CGRectMake((1 - inset) / 2, (1 - inset) / 2, inset, inset);
         light.frame = glow.contentView.bounds;
         mask.frame = light.bounds;
@@ -178,16 +176,16 @@ static void MuoiSyncGlow(NSWindow *panel) {
         light.mask = mask;
         glow.contentView.layer = light;
         glow.contentView.wantsLayer = YES;
-        muoiGlow = glow;
-        muoiGlowOwner = panel;
+        lx1Glow = glow;
+        lx1GlowOwner = panel;
     }
     uint32_t rgb = (uint32_t)value;
     NSColor *accent = [NSColor colorWithSRGBRed:(rgb >> 16)/255.0 green:((rgb >> 8) & 255)/255.0
                                           blue:(rgb & 255)/255.0 alpha:1];
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    muoiGlow.contentView.layer.backgroundColor = accent.CGColor;
+    lx1Glow.contentView.layer.backgroundColor = accent.CGColor;
     [CATransaction commit];
-    MuoiSyncGlow(panel);
+    LX1SyncGlow(panel);
 }
 @end

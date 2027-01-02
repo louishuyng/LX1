@@ -1,0 +1,59 @@
+/// A paste belongs to the selection that requested it. Keep polling a cancelled job until
+/// all files it published have been handed to the same cleanup as an undone paste.
+namespace lx1.notes
+
+pub struct MediaPaste {
+    job: u64 = 0
+    cancelled: bool = false
+    float: bool = false
+    dir: str = ""
+    id: u64 = 0
+    edits: u64 = 0
+    caret: u64 = 0
+    anchor: u64 = 0
+}
+
+pub extern service PasteHost {
+    @objc("keep:source:bytes:") fn keep(class: lx1.Obj, dir: lx1.Obj, source: Option<lx1.Obj>, bytes: Option<lx1.Obj>) -> lx1.Obj
+    fn paste_class(name: std.ffi.CStr) -> Option<lx1.Obj> = "objc_getClass"
+    @objc("paste:into:") fn begin(class: lx1.Obj, board: lx1.Obj, dir: lx1.Obj) -> u64
+    @objc("poll:cancel:") fn poll(class: lx1.Obj, job: u64, cancel: bool) -> Option<lx1.Obj>
+}
+
+pub fn media_pasting(s: Notes) -> bool { s.media_paste.job != 0 && !s.media_paste.cancelled }
+
+pub fn media_target(s: Notes, float: bool) -> bool { media_pasting(s) && s.media_paste.float == float }
+
+pub fn cancel_media_paste(mut s: Notes) { if media_pasting(s) { s.media_paste.cancelled = true } }
+
+pub fn paste_matches(p: MediaPaste, sheet: Sheet, dir: str) -> bool {
+    !p.cancelled && p.dir == dir && !sheet.template && sheet.id == p.id && sheet.pad.edits == p.edits &&
+    sheet.pad.caret == p.caret && sheet.pad.anchor == p.anchor && sheet.pad.mark is .None
+}
+
+pub fn begin_media_paste(mut s: Notes, float: bool, board: lx1.Obj) -> bool needs { lx1.Board, PasteHost } {
+    let sheet = if float { s.float } else { s.page }
+    if sheet.id == 0 || sheet.template { return false }
+    let .Some(dir) = lx1.board_string(s.shelf.dir) else { return false }
+    defer lx1.Board.cf_release(dir)
+    let .Some(class) = PasteHost.paste_class(c"LX1Paste") else { return false }
+    let job = PasteHost.begin(class, board, dir)
+    if job == 0 { return false }
+    if s.media_paste.job != 0 { s.later = "wait for the last paste to finish"; return true }
+    s.media_paste = MediaPaste { job, float, dir: s.shelf.dir.clone(), id: sheet.id, edits: sheet.pad.edits, caret: sheet.pad.caret, anchor: sheet.pad.anchor }
+    true
+}
+
+test "a paste never follows a changed selection, note or folder" {
+    let p = MediaPaste { job: 1, dir: "/notes", id: 2 }
+    let sheet = Sheet { id: 2 }
+    assert paste_matches(p, sheet, "/notes")
+    assert !paste_matches(p, sheet, "/elsewhere")
+    assert !paste_matches(p, Sheet { id: 3 }, "/notes")
+    sheet.pad.write("x")
+    sheet.pad.undo()
+    assert !paste_matches(p, sheet, "/notes")
+    p.edits = sheet.pad.edits
+    p.anchor = 1
+    assert !paste_matches(p, sheet, "/notes")
+}

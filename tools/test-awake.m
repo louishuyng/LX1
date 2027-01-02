@@ -22,21 +22,21 @@ static IOReturn releaseAssertion(IOPMAssertionID identifier) {
 #define IOPMAssertionCreateWithDescription(type,name,details,reason,bundle,time,action,id) createAssertion(type,time,action,id)
 #define IOPMAssertionRelease releaseAssertion
 #define IOPMAssertionCopyProperties(id) (held && (id) == 17 ? CFBridgingRetain(@{}) : NULL)
-#import "../app/MuoiAwake.m"
+#import "../app/LX1Awake.m"
 
 int main(void) {
     @autoreleasepool {
         for (NSString *duration in @[@"15", @"30", @"60", @"120", @"0"]) {
-            NSDictionary *start = [MuoiAwake perform:@"keep-awake" operation:@"apply" token:duration];
+            NSDictionary *start = [LX1Awake perform:@"keep-awake" operation:@"apply" token:duration];
             assert([start[@"token"] isEqual:duration] && seconds == duration.integerValue * 60);
-            assert([MuoiAwake perform:@"keep-awake" operation:@"apply" token:@"15"][@"error"]);
+            assert([LX1Awake perform:@"keep-awake" operation:@"apply" token:@"15"][@"error"]);
             failRelease = YES;
-            assert([MuoiAwake perform:@"keep-awake" operation:@"apply" token:@"stop"][@"error"] && held);
+            assert([LX1Awake perform:@"keep-awake" operation:@"apply" token:@"stop"][@"error"] && held);
             failRelease = NO;
             if (seconds) held = NO; // Simulate macOS expiring the assertion first.
-            assert([[MuoiAwake perform:@"keep-awake" operation:@"apply" token:@"stop"][@"value"] isEqual:@"Off"]);
+            assert([[LX1Awake perform:@"keep-awake" operation:@"apply" token:@"stop"][@"value"] isEqual:@"Off"]);
             assert(!held);
         }
-        assert([MuoiAwake perform:@"keep-awake" operation:@"apply" token:@"-1"][@"error"] && !held);
+        assert([LX1Awake perform:@"keep-awake" operation:@"apply" token:@"-1"][@"error"] && !held);
     }
 }

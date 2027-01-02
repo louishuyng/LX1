@@ -1,0 +1,547 @@
+/// What Ask, Improve and their account need of the panel: its state, the main loop, the clipboard and the app in front.
+/// The features themselves are in `src/ai/` and take none of them.
+namespace lx1
+
+/// How long an app may take to answer ⌘C, to come to the front, and to show a paste.
+const COPY_NS: u64 = 400_000_000
+const FRONT_NS: u64 = 700_000_000
+const CHECK_NS: u64 = 800_000_000
+
+// The account.
+
+fn is_connected(s: State) -> bool { lx1.ai.is_connected(s.ai) }
+
+/// Return to the guide or the panel once ChatGPT says yes.
+fn connected(mut s: State) {
+    s.ai.other = false
+    if starts(s) {
+        s.start.raise = true
+        s.start.drew = false
+        return
+    }
+    s.improve.back = true
+    s.improve.back_note = ""
+    s.next = if s.chat.waiting { View.Ask } else { View.Improve }
+    s.wanted = true
+}
+
+/// Passes work to the thread that talks to ChatGPT, and what it answers to the panel. Returns the
+/// milliseconds until it wants another turn.
+fn run_account(mut s: State, mut wire: Option<lx1.ai.Task>, cost: WorkCost, now: u64) -> u64 needs { Board, Mac, std.sys.Random } {
+    match s.ai.want {
+        .None => {}
+        .SignIn => {
+            s.ai.newcomer = s.ai.defaults.profiles.len() == 0
+            lx1.ai.start_sign_in(mut s.ai)
+        }
+        .Usage => { open_link(lx1.ai.USAGE_PAGE); s.done = true }
+    }
+    if s.ai.want == lx1.ai.AccountAsk.None && !lx1.ai.ai_running(s.ai) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    s.ai.want = lx1.ai.AccountAsk.None
+    let waiting = s.ai.account is .SigningIn
+    let wait = lx1.ai.run_ai(mut s.ai, mut wire, cost, now / 1_000_000)
+    let saved = lx1.ai.write_ai_defaults(s.ai)
+    // Before the browser opens: the sign-in belongs to the host ID in it.
+    if saved != s.ai.saved {
+        s.ai.saved = saved.clone()
+        write_list("chatgpt", [saved])
+    }
+    let link = lx1.ai.take_authorize_url(mut s.ai)
+    if link.len() > 0 {
+        s.done = true
+        open_link(link)
+    }
+    if waiting && s.ai.account is .In(_) { connected(mut s) }
+    std.num.min<u64>(wait, ui.app.DEFAULT_IDLE_WAIT_MS)
+}
+
+fn connect_says(s: State) -> Says { lx1.ai.connect_says(s.ai, s.view == View.Ask) }
+
+fn welcome_says(s: State) -> Says { lx1.ai.welcome_says(s.view == View.Ask) }
+
+/// Ends Ask or Improve after a fault, also when it is not the open view. What it holds goes.
+fn drop_ai(mut s: State, view: View) {
+    if view == View.Ask { lx1.ai.leave_ask(mut s.chat, mut s.ai) }
+    if view == View.Improve && !improve_busy(s) { end_rewrite(mut s) }
+}
+
+// Ask.
+
+fn shows_chat(s: State) -> bool { s.view == View.Ask && !is_slash(s.query) }
+
+fn is_answering(s: State) -> bool { lx1.ai.is_answering(s.chat) }
+
+fn offers_ask(s: State) -> bool { s.view == View.Open && s.features.contains(Feature.Ask) && std.text.trim(s.query).len() > 0 && !is_slash(s.query) }
+
+fn has_ai(s: State) -> bool { lx1.ai.has_ai(s.chat, s.ai) }
+
+fn wants_account(s: State) -> bool { lx1.ai.wants_account(s.chat, s.ai) }
+
+/// Asks what is typed in the search bar.
+fn ask_typed(mut s: State) {
+    if !offers_ask(s) { return }
+    let text = std.text.trim(s.query).clone()
+    forget_chat(mut s)
+    open_view(mut s, View.Ask)
+    s.chat.pending = text
+}
+
+fn send_question(mut s: State, text: str) {
+    lx1.ai.send_question(mut s.chat, mut s.ai, text)
+    s.note = ""
+}
+
+/// ↵ in this view.
+fn enter_chat(mut s: State) {
+    let typed = s.query.clone()
+    if lx1.ai.enter_chat(mut s.chat, mut s.ai, typed) { s.query = "" }
+}
+
+fn next_ai(mut s: State) {
+    let typed = s.query.clone()
+    match lx1.ai.next_ai(mut s.chat, mut s.ai, typed) {
+        .Done => {}
+        .Enter => enter_chat(mut s)
+        .Tell => s.note = "to add Claude: settings, AI account"
+    }
+}
+
+fn on_chat(mut s: State, msg: lx1.ai.ChatMsg) {
+    match msg {
+        .This => ask_typed(mut s)
+        .NextAi => next_ai(mut s)
+        .Copy => s.chat.copies = s.chat.turns.len() > 0 && !is_answering(s)
+        .New => if !is_answering(s) { forget_chat(mut s); s.note = "" }
+        .Key(text) => { s.chat.key = text.clone(); s.chat.key_wrong = "" }
+    }
+}
+
+/// Escape: true when there was something to stop or leave before the view itself.
+fn escape_chat(mut s: State) -> bool {
+    if s.chat.connecting { lx1.ai.leave_key_page(mut s.chat, mut s.ai); return true }
+    if !is_answering(s) { return false }
+    if lx1.ai.stop_answer(mut s.chat, mut s.ai) is .Some(question) { s.query = question }
+    s.note = "stopped"
+    true
+}
+
+/// Closing the panel ends the talk. The browser only covers it while the user signs in.
+fn forget_chat(mut s: State) {
+    if s.chat.waiting && s.ai.account is .SigningIn { return }
+    lx1.ai.leave_ask(mut s.chat, mut s.ai)
+}
+
+fn hear_answer(mut s: State) -> bool {
+    let news = lx1.ai.hear_answer(mut s.chat, mut s.ai)
+    if news.refocus { s.refocus = true }
+    if news.failed { say_fault(mut s, news.note) } else if news.note.len() > 0 { s.note = news.note.clone() }
+    if news.fault is .Some(fault) { halt(mut s, View.Ask, fault) }
+    news.fresh
+}
+
+/// Moves the answer on to clock time `now`. True while the page changes by itself.
+fn write_answer(mut s: State, now: u64) -> bool {
+    let (moving, whole) = lx1.ai.write_answer(mut s.chat, now, s.reduced)
+    if whole { s.cue = .Some(Cue.Done) }
+    moving
+}
+
+/// Lays the talk out again when it grew or the panel's look changed.
+fn lay_chat(mut s: State) -> bool {
+    let cols = prose_cols(s)
+    if !lx1.ai.lay_chat(mut s.chat, cols) { return false }
+    if s.chat.sticks { let end = chat_lay(s).last_stop(); s.chat.slide.at = end }
+    true
+}
+
+fn chat_frame(s: State) -> lx1.ai.ChatFrame {
+    lx1.ai.ChatFrame {
+        room: room(s), inner_w: inner_w(s), pt: text_pt(s), line_h: prose_line_h(s), zoom: zoom(s)
+        shows: shows_seat(s, Win.Panel, .Words) || shows_seat(s, Win.Panel, .Talk), sign: sign_since(s, .Running, 0)
+    }
+}
+
+fn chat_lay(s: State) -> Lay { lx1.ai.chat_lay(s.chat, chat_frame(s)) }
+
+fn turn_chat(mut s: State, by: f32, step: ScrollStep) {
+    let l = chat_lay(s)
+    scroll_step(mut s.chat.slide, l, by, step)
+    s.chat.sticks = s.chat.slide.at >= l.last_stop() - 0.5
+}
+
+fn chat_note(s: State) -> str { if s.chat.connecting { "Claude" } else if s.chat.claude { "your Claude API key" } else if is_connected(s) { "your ChatGPT plan" } else { "" } }
+
+fn chat_hints(s: State) -> str {
+    if s.chat.connecting { return if s.chat.work == lx1.ai.ChatWork.SaveKey { "esc stop" } else { "↵ connect · esc back" } }
+    if is_answering(s) { return "esc stop" }
+    if s.ai.account is .SigningIn { return "esc close · ↵ open the browser again" }
+    if !has_ai(s) { return "esc close · ↵ continue with ChatGPT" }
+    if std.text.trim(s.query).len() > 0 { return "↵ ask" }
+    if s.chat.turns.len() == 0 { return "esc close" }
+    if s.chat.turns[s.chat.turns.len() - 1].trouble is .Some(_) { return "${hint(s, NEW_CHAT, "new")}esc close" }
+    "${hint(s, COPY_ANSWER, "copy")}${hint(s, NEW_CHAT, "new")}esc close"
+}
+
+fn draw_chat(s: State, lk: Look, mut v: ui.View<Msg>) {
+    if s.chat.connecting { lx1.ai.draw_key_page(s.chat, chat_frame(s), lk, mut v) } else if page_says(s) is .Some(_) { draw_says(s, lk, mut v) } else { lx1.ai.draw_talk(s.chat, chat_frame(s), lk, mut v) }
+}
+
+fn key_field_id() -> ui.Id { ui.key("root").child("main").child("in").child("keypage").child("box").child("key") }
+
+/// Listens to the AI and moves the page. Returns the milliseconds until it wants another turn.
+fn run_chat(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, std.sys.Clock, ui.WindowHost } {
+    if s.chat.copies {
+        s.chat.copies = false
+        let n = s.chat.turns.len()
+        let text = if n > 0 { s.chat.turns[n - 1].answer.clone() } else { "" }
+        if text.len() > 0 && write_board(Board.general(Board.class()), std.bytes.of_str(text), false) is .Some(change) {
+            own_change(mut s, change)
+            tell(mut s, true, "copied", "", Cue.Done)
+            r.invalidate(Win.Panel)
+        }
+    }
+    if hear_answer(mut s) { r.invalidate(Win.Panel) }
+    if s.view == View.Ask && s.shown && s.chat.pending.len() > 0 && s.chat.work == lx1.ai.ChatWork.None && !s.chat.connecting && has_ai(s) && (s.chat.claude || !s.ai.newcomer) {
+        let text = s.chat.pending.clone()
+        send_question(mut s, text)
+        r.invalidate(Win.Panel)
+    }
+    let saved = lx1.ai.chat_saved(s.chat)
+    if saved != s.chat.saved { write_list("ask", saved); s.chat.saved = saved }
+    if s.view != View.Ask || !s.shown { return if s.chat.work == lx1.ai.ChatWork.None { ui.app.DEFAULT_IDLE_WAIT_MS } else { 30 } }
+    let moving = write_answer(mut s, std.sys.Clock.now())
+    if lay_chat(mut s) || moving { r.invalidate(Win.Panel) }
+    if moving { 12 } else if s.chat.work != lx1.ai.ChatWork.None { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
+fn chat_state() -> State {
+    let s = State { apps: [], rows: [], odo: ui.kit.Odometer.new(0, 3, 0.45), features: all_features(), choices: default_choices(), monitor: new_monitor(), keys: default_chords() }
+    s.ai.account = lx1.ai.Account.In("a@example.com")
+    s.ai.defaults = lx1.ai.AiDefaults { profiles: [lx1.ai.AiProfile { client_id: "a", sub: "1", email: "a@example.com" }], active: "a" }
+    s.view = View.Ask
+    s
+}
+
+// Improve: what its box takes from the panel.
+
+fn shows_improve(s: State) -> bool { s.view == View.Improve && !is_slash(s.query) }
+
+fn improve_busy(s: State) -> bool { lx1.ai.improve_busy(s.improve) }
+
+/// The rest of improve text, such as signing in, uses the whole panel.
+fn is_box(s: State) -> bool { s.view == View.Improve && is_connected(s) && !s.ai.newcomer && s.access.step != AccessStep.Asking }
+
+/// There is a text to change.
+fn has_rewrite(s: State) -> bool { is_box(s) && s.improve.old.len() > 0 }
+
+/// Enough to measure the box. The width of the panel follows from it, so it is not in here.
+fn box_frame(s: State) -> lx1.ai.BoxFrame { lx1.ai.BoxFrame { pt: text_pt(s), zoom: zoom(s), bare: hides_logo(s) } }
+
+fn box_scene(s: State, p: Paint) -> lx1.ai.BoxFrame {
+    let sign: Option<WorkSign> = if shows_seat(s, Win.Panel, .Lane) { .Some(sign_since(s, .Running, 0)) } else { .None }
+    lx1.ai.BoxFrame { win_w: win_w(s), low: page_ground(s, p).low, sign, now: s.signs.now, ..box_frame(s) }
+}
+
+fn box_text_h(s: State) -> f32 { lx1.ai.box_text_h(s.improve, box_frame(s)) }
+
+fn box_size(s: State) -> (f32, f32) { (lx1.ai.box_w(box_frame(s)), std.f32.round(box_text_h(s) + head_h(s) + foot_h(s) + 21.0)) }
+
+/// Where the panel goes: the box beside its text, everything else at `center`.
+fn place(s: State, center: ui.app.Point) -> ui.app.Point needs { Mac } {
+    if !is_box(s) { return origin_at(s, center) }
+    let at = s.improve.spot.at
+    let (_, vis) = screen_at(at.x + at.w / 2.0, at.y + at.h / 2.0)
+    lx1.ai.beside(at, vis, win_w(s), win_h(s))
+}
+
+fn improve_waits(s: State) -> bool { lx1.ai.improve_waits(s.improve, has_rewrite(s)) }
+
+/// Advance the visible reply by whole characters. `now`: the clock, as each step ends a wait.
+fn write_rewrite(mut s: State, now: u64 = 0) -> bool {
+    if !has_rewrite(s) { return false }
+    let strokes = improve_waits(s) && shows_seat(s, Win.Panel, .Lane)
+    lx1.ai.write_rewrite(mut s.improve, strokes, s.reduced, now)
+}
+
+/// Follows the wait at clock time `now`. Returns whether the box is to be drawn again, and whether something moves on.
+fn move_lane(mut s: State, now: u64) -> (bool, bool) {
+    let open = has_rewrite(s)
+    let seconds = lx1.ai.count_wait(mut s.improve, open, now)
+    let (f, waits) = (box_frame(s), shows_seat(s, Win.Panel, .Lane))
+    let (fresh, turns) = lx1.ai.turn_lane(mut s.improve, f, waits, s.reduced, now)
+    (seconds || fresh, turns)
+}
+
+fn improve_offset(s: State) -> f32 { lx1.ai.improve_offset(s.improve, box_frame(s)) }
+
+fn turn_improve(mut s: State, by: f32) {
+    let f = box_frame(s)
+    lx1.ai.turn_improve(mut s.improve, f, by)
+}
+
+fn scroll_improve(mut s: State, down: bool) {
+    let line = lx1.ai.box_line_h(box_frame(s))
+    turn_improve(mut s, if down { line } else { 0.0 - line })
+}
+
+fn draw_improve(s: State, lk: Look, mut v: ui.View<Msg>) { draw_says(s, lk, mut v) }
+
+fn draw_box(s: State, lk: Look, mut v: ui.View<Msg>) {
+    lx1.ai.draw_words(s.improve, box_scene(s, lk.p), shown_chord(s.keys, IMPROVE, s.leader), lk, mut v)
+    v.spacer("h1", .Fill, .Fixed(1.0))
+    header(s, lk, mut v)
+    footer(s, lk, mut v)
+}
+
+fn draw_lane(s: State, lk: Look, mut v: ui.View<Msg>) { if has_rewrite(s) { lx1.ai.draw_lane(s.improve, box_scene(s, lk.p), lk, mut v) } }
+
+fn improve_label(s: State) -> str { lx1.ai.improve_label(s.improve, s.ai) }
+
+fn improve_hints(s: State) -> str {
+    if s.ai.account is .SigningIn { return "esc close · ↵ open the browser again" }
+    if !is_connected(s) { return "${if s.ai.defaults.profiles.len() > 0 { hint(s, WAY, if s.ai.other { "known account" } else { "new account" }) } else { "" }}esc not now · ↵ continue with ChatGPT" }
+    if s.ai.newcomer { return if s.improve.old.len() > 0 { "↵ got it, improve my text" } else { "↵ got it" } }
+    if s.improve.old.len() == 0 { return "${if s.improve.last is .Some(_) { hint(s, COPY_TEXT, "copy original") } else { "" }}esc close" }
+    if s.improve.step == lx1.ai.Step.Asking { return "esc stop" }
+    if std.text.trim(s.query).len() > 0 { return "↵ change it" }
+    if s.improve.step == lx1.ai.Step.Failed { return if s.ai.problem is .Some(.LimitReached) { "↵ manage usage" } else if s.ai.problem is .Some(.NoConsent) { "↵ allow it" } else { "↵ try again" } }
+    if s.improve.new.len() == 0 { return "↵ improve it" }
+    "${hint(s, COPY_TEXT, "copy")}↵ ${if s.clip.trusted { "replace in ${cut(s.improve.app, 18)}" } else { "copy" }}"
+}
+
+fn on_improve(mut s: State, msg: lx1.ai.ImproveMsg) { lx1.ai.on_improve(mut s.improve, mut s.ai, msg) }
+
+/// ↵ in this view.
+fn enter_improve(mut s: State) {
+    let typed = s.query.clone()
+    match lx1.ai.enter_improve(mut s.improve, mut s.ai, typed, s.clip.trusted) {
+        .None => {}
+        .Sent => s.query = ""
+        .Close => s.done = true
+    }
+}
+
+fn begin(mut s: State, old: str) { lx1.ai.begin(mut s.improve, mut s.ai, old) }
+
+fn hear_reply(mut s: State) -> bool {
+    if s.chat.work != lx1.ai.ChatWork.None { return false }
+    let news = lx1.ai.hear_reply(mut s.improve, mut s.ai)
+    if news.whole { count_to(mut s, counted(s), true) }
+    if news.fault is .Some(fault) { halt(mut s, View.Improve, fault) }
+    news.fresh
+}
+
+/// The text goes with the box, but not while a paste is on its way or the browser covers the box for a sign-in.
+fn let_go_rewrite(mut s: State) {
+    if improve_busy(s) || !is_connected(s) || s.ai.newcomer { return }
+    end_rewrite(mut s)
+}
+
+fn end_rewrite(mut s: State) {
+    if s.improve.step == lx1.ai.Step.Asking { lx1.ai.cancel(mut s.ai) }
+    lx1.ai.leave_improve(mut s.improve)
+}
+
+// Improve: the text in the app behind, and the clipboard on loan for it. Links, Snippets and Translate borrow it here too.
+
+fn own_change(mut s: State, change: i64) {
+    s.improve.change = change
+    s.clip.clips.last_change = .Some(change)
+}
+
+fn return_board(mut s: State) needs { Board, Mac } { return_to(mut s, Board.general(Board.class())) }
+
+fn return_to(mut s: State, board: Obj) needs { Board, Mac } {
+    let before = s.improve.change
+    let restored = give_back(board, s.improve.borrowed)
+    s.clip.recent.refresh(before, restored)
+    own_change(mut s, restored)
+    s.improve.borrowed = []
+}
+
+fn drop_borrowed(mut s: State) needs { Board } {
+    for item in s.improve.borrowed { Board.release(item) }
+    s.improve.borrowed = []
+}
+
+fn press_copy(mut s: State, step: lx1.ai.Step, now: u64) needs { Board } {
+    let board = Board.general(Board.class())
+    s.improve.borrowed = borrow_board(board)
+    s.improve.change = Board.change(board)
+    if s.clip.recent.count.is_some() { s.clip.recent.observe(s.improve.change, s.clip.polled_at) }
+    s.improve.step = step
+    s.improve.since = now
+    press_cmd(KEY_C)
+}
+
+fn copied(mut s: State, now: u64) -> Option<str> needs { Board, Mac } { copied_on(mut s, Board.general(Board.class()), now) }
+
+/// What ⌘C brought to `board`: nothing yet, or the text. Empty after `COPY_NS`, and for a copy the app marks as secret. The clipboard is back by then.
+fn copied_on(mut s: State, board: Obj, now: u64) -> Option<str> needs { Board, Mac } {
+    let changed = Board.change(board) != s.improve.change
+    let text = if changed { copied_words(board) ?? "" } else { "" }
+    if text.len() == 0 && now < s.improve.since + COPY_NS { return .None }
+    if changed { return_to(mut s, board) } else { drop_borrowed(mut s) }
+    .Some(text)
+}
+
+/// What is selected in the app behind, asked before the panel covers it; none while it needs another turn.
+/// `Hidden`: LX1 may not press ⌘C there.
+fn lift(mut s: State, now: u64) -> Option<Selected> needs { Board, Mac, Ax } {
+    // A paste that is not done still holds the user's clipboard.
+    if s.snips.lends || improve_busy(s) && s.improve.step != lx1.ai.Step.Copying { return .None }
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    if s.improve.step == lx1.ai.Step.Copying {
+        let .Some(text) = copied(mut s, now) else { return .None }
+        s.improve.by_key = true
+        return .Some(.Text(text))
+    }
+    // The panel was just in front; the app behind it needs a moment.
+    if front_pid() == Ax.own_pid() {
+        if s.improve.since == 0 { s.improve.since = now }
+        if now < s.improve.since + FRONT_NS { return .None }
+        s.improve.since = 0
+        return .Some(.Text(""))
+    }
+    s.improve.since = 0
+    if s.improve.step == lx1.ai.Step.Asking { lx1.ai.cancel(mut s.ai) }
+    leave(s.improve.spot)
+    s.improve.spot = find_spot()
+    s.improve.bite = lx1.ai.Bite {}
+    s.improve.app = board_frontmost()
+    s.improve.by_key = false
+    s.improve.wrong = ""
+    let found = selected_in(s.improve.spot)
+    if found is .Hidden && can_paste() { press_copy(mut s, lx1.ai.Step.Copying, now); return .None }
+    .Some(found)
+}
+
+/// Starts on the selection before the panel covers the app; false while it needs another turn.
+fn lift_text(mut s: State, now: u64) -> bool needs { Board, Mac, Ax } {
+    let .Some(found) = lift(mut s, now) else { return false }
+    match found {
+        .Text(text) => begin(mut s, text)
+        .Secret => {
+            begin(mut s, "")
+            s.improve.wrong = "a password field stays private"
+        }
+        .Hidden => {
+            begin(mut s, "")
+            s.improve.wrong = "LX1 needs Accessibility to read a selection"
+            if is_connected(s) { need_access(mut s, View.Improve, .None) }
+        }
+    }
+    true
+}
+
+/// Shows the panel again: the original is still in its app, and the new text is on the clipboard.
+fn not_replaced(mut s: State) needs { Board } {
+    drop_borrowed(mut s)
+    s.improve.before = .None
+    if write_board(Board.general(Board.class()), std.bytes.of_str(s.improve.new), false) is .Some(change) { own_change(mut s, change) }
+    s.improve.step = lx1.ai.Step.Ready
+    s.improve.back = true
+    s.improve.back_note = "not replaced, your text is unchanged. ⌘V pastes the new one"
+    s.next = View.Improve
+    s.wanted = true
+}
+
+fn paste_new(mut s: State, now: u64) needs { Board, Ax } {
+    s.improve.before = field_text(s.improve.spot)
+    s.improve.borrowed = borrow_board(Board.general(Board.class()))
+    let .Some(change) = write_board(Board.general(Board.class()), std.bytes.of_str(s.improve.new), false) else { not_replaced(mut s); return }
+    own_change(mut s, change)
+    press_cmd(KEY_V)
+    s.improve.step = lx1.ai.Step.Checking
+    s.improve.since = now
+}
+
+fn do_improve(mut s: State, now: u64) needs { Board, std.sys.Fs } {
+    let what = s.improve.ask
+    s.improve.ask = lx1.ai.ImproveAsk.None
+    match what {
+        .None => {}
+        .Replace => {
+            let rewrite = lx1.ai.Rewrite { app: s.improve.app.clone(), old: s.improve.old.clone(), new: s.improve.new.clone() }
+            if !lx1.ai.keep_last(s.improve.dir, rewrite) { refuse(mut s, "could not save a copy of your text, so nothing was replaced"); return }
+            s.improve.last = .Some(rewrite)
+            s.improve.step = lx1.ai.Step.Leaving
+            s.improve.since = now
+            s.done = true
+        }
+        .CopyNew | .CopyOld => {
+            let text = lx1.ai.copy_text(s.improve, what)
+            if text.len() == 0 { return }
+            if write_board(Board.general(Board.class()), std.bytes.of_str(text), false) is .Some(change) {
+                own_change(mut s, change)
+                tell(mut s, true, if what == lx1.ai.ImproveAsk.CopyNew { "copied" } else { "copied the original" }, "", Cue.Done)
+            }
+        }
+    }
+}
+
+/// ⌘C is on its way for a view that is no longer wanted. Its copy still has to give the clipboard back.
+fn copy_abandoned(s: State) -> bool {
+    s.improve.step == lx1.ai.Step.Copying && !s.links.copying && !(s.wanted && (s.next == View.Improve || s.next == View.Translate))
+}
+
+/// Listens to ChatGPT and follows a paste. Returns the milliseconds until it wants another turn.
+fn run_improve(mut s: State, mut r: ui.app.Runner<Win, Msg>) -> u64 needs { Board, Mac, Ax, std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    if s.improve.ask != lx1.ai.ImproveAsk.None { do_improve(mut s, now); r.invalidate(Win.Panel) }
+    if copy_abandoned(s) {
+        let pool = Board.push_pool()
+        defer Board.pop_pool(pool)
+        if copied(mut s, now) is .Some(_) { s.improve.step = lx1.ai.Step.Empty }
+    }
+    if hear_reply(mut s) { r.invalidate(Win.Panel) }
+    let moving = s.shown && write_rewrite(mut s, now)
+    let (fresh, turns) = move_lane(mut s, now)
+    if moving || fresh { r.invalidate(Win.Panel) }
+    for words in std.mem.take<Vec<str>>(mut s.improve.says) { let _ = r.with_window(Win.Panel) { mut sh => let _ = sh.a11y_announce(words, true) } }
+    if s.improve.step == lx1.ai.Step.Copying || s.wanted && !improve_busy(s) { return 4 }
+    if moving || turns { return 12 }
+    if s.improve.step == lx1.ai.Step.Asking { return 30 }
+    if !improve_busy(s) { return ui.app.DEFAULT_IDLE_WAIT_MS }
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    match s.improve.step {
+        .Leaving => {
+            let ready = !s.shown && now >= s.improve.since + PASTE_NS && front_pid() == s.improve.spot.pid
+            if ready && s.improve.by_key { press_copy(mut s, lx1.ai.Step.Recopying, now) } else if ready {
+                if selected_in(s.improve.spot) is .Text(text) && text == s.improve.old { paste_new(mut s, now) } else { not_replaced(mut s) }
+            } else if now >= s.improve.since + FRONT_NS { not_replaced(mut s) }
+        }
+        .Recopying => if copied(mut s, now) is .Some(text) { if text == s.improve.old { paste_new(mut s, now) } else { not_replaced(mut s) } }
+        _ => match lx1.ai.landed(s.improve.before, field_text(s.improve.spot), s.improve.new) {
+            .Yes => {
+                // Someone may have copied something in the meantime.
+                give_typed_back(mut s, Board.general(Board.class()))
+                lx1.ai.drop_last(s.improve.dir)
+                lx1.ai.leave_improve(mut s.improve)
+            }
+            .No => if now >= s.improve.since + CHECK_NS { not_replaced(mut s) }
+            // The copy of the original stays on disk, and the new text on the clipboard.
+            .Unknown => if now >= s.improve.since + CHECK_NS { drop_borrowed(mut s); lx1.ai.leave_improve(mut s.improve) }
+        }
+    }
+    if improve_busy(s) || s.wanted { 4 } else { ui.app.DEFAULT_IDLE_WAIT_MS }
+}
+
+/// LX1 quits: the clipboard on loan comes back to `board` once the app has answered ⌘C or taken the paste, or had its
+/// time for it. The copy of the original stays on disk unless the paste was seen to arrive.
+fn end_improve(mut s: State, board: Obj) needs { Board, Mac, Ax, std.sys.Fs, std.sys.Clock } {
+    let pool = Board.push_pool()
+    defer Board.pop_pool(pool)
+    while s.improve.step == lx1.ai.Step.Copying || s.improve.step == lx1.ai.Step.Recopying {
+        if copied_on(mut s, board, std.sys.Clock.now()) is .Some(_) { s.improve.step = lx1.ai.Step.Empty } else { std.sys.Clock.sleep(std.time.millis(4)) }
+    }
+    while s.improve.step == lx1.ai.Step.Checking {
+        let arrived = lx1.ai.landed(s.improve.before, field_text(s.improve.spot), s.improve.new) == lx1.ai.Landed.Yes
+        if !arrived && std.sys.Clock.now() < s.improve.since + CHECK_NS { std.sys.Clock.sleep(std.time.millis(4)); continue }
+        give_typed_back(mut s, board)
+        if arrived { lx1.ai.drop_last(s.improve.dir) }
+        s.improve.step = lx1.ai.Step.Empty
+    }
+}

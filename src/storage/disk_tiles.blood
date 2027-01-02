@@ -1,79 +1,153 @@
-/// How the tiles of Storage look. Each has one order of words: its picture and name at the top, and how much it is at the
-/// bottom. In a smaller one only the picture and the share are left, then the picture, then nothing. No word is cut.
-namespace muoi
+/// Storage tiles show the folder, its size and its two largest folders. Smaller tiles keep the sign and share.
+namespace lx1.storage
 
-/// On dark and on light. A folder keeps its colour wherever its tile goes, and what is in it has the same.
-const MAP_INKS: [(u32, u32); 9] = [(0xffbd89u32, 0x843405u32), (0xf4c776u32, 0x713c00u32), (0xcdb6ffu32, 0x63227au32), (0x88dbb2u32, 0x105637u32), (0xe8e2a0u32, 0x5b5200u32), (0x90d4deu32, 0x064959u32), (0xa8caffu32, 0x123d90u32), (0xa6abb6u32, 0x444957u32), (0xff9292u32, 0x931732u32)]
+pub fn map_ink(ink: Option<u64>, p: lx1.Paint) -> u32 {
+    let seeds = lx1.icon_ink(lx1.light_ground(p.bg))
+    let series: [u32; 6] = [seeds.info, seeds.secondary, seeds.success, seeds.warning, seeds.danger, p.ink]
+    series[ink ?? 5]
+}
 
-fn map_ink(ink: Option<u64>, lk: Look) -> u32 { let .Some(k) = ink else { return lk.p.muted }; if is_light(lk.p) { MAP_INKS[k].1 } else { MAP_INKS[k].0 } }
-
-/// Which of `MAP_INKS` a spot has: that of the folder in home, or beside it, that it lies in.
-fn spot_ink(s: State, spot: DiskSpot) -> Option<u64> {
+pub fn spot_ink(disk: Storage, spot: DiskSpot) -> Option<u64> {
     match spot {
-        .Node(r, _) | .Small(r, _) => {
-            let root = s.disk.roots[top_root(s, r).to_u64()]
-            if root.dots || root.loose { return .None }
-            if root.path == "${s.home}/Library" { return .Some(1) }
-            if root.path == "${s.home}/Pictures" { return .Some(8) }
-            if root.path == "${s.home}/Music" { return .Some(0) }
-            .Some(match root.place { .Logs => 0, .Caches => 1, .Developer => 2, .Downloads => 3, .Papers => 4, .Media => 5, .Apps => 6, .Kept => 7, .Drives => 8 })
+        .Node(r, i) => {
+            let place = place_of_root(disk, r)
+            if i == 0u32 {
+                return match place {
+                    .Caches | .Downloads => .Some(DISK_INFO)
+                    .Developer => .Some(DISK_SECONDARY)
+                    .Logs => .Some(DISK_WARNING)
+                    _ => .None
+                }
+            }
+            let (root, k) = (r.to_u64(), i.to_u64())
+            if group_of(disk.trees[root], k, place) is .Some(g) { return .Some(DISK_GROUPS[g].ink) }
+            let kind = disk.trees[root].kind[k]
+            if kind == DiskKind.Code { return .Some(DISK_SECONDARY) }
+            if kind == DiskKind.Installer || place == DiskPlace.Downloads { return .Some(DISK_INFO) }
+            .None
         }
         .Group(g) => .Some(DISK_GROUPS[g].ink)
         _ => .None
     }
 }
 
-fn draw_map(s: State, lk: Look, mut v: ui.View<Msg>) {
-    v.stack("map", ui.Box { w: .Fixed(disk_left_w(s)), h: .Fixed(map_h(s)), style: v.style(ui.Style { radius: 8.0, clip_children: true }) }) { mut v =>
-        let frame = disk_frame(s)
-        for k in 0..frame.len() { draw_tile(s, k, frame[k], lk, mut v) }
+pub fn disk_tile_selected(disk: Storage, lent: Lent, i: u64, smaller: bool = false) -> bool {
+    disk_row(disk, lent) is .None && (i == disk.sel || smaller && disk.sel >= i)
+}
+
+fn disk_tile_hue(p: lx1.Paint, ink: Option<u64>, id: u64) -> u32 {
+    if ink == .Some(DISK_INFO) { return p.roles.info }
+    if ink == .Some(DISK_SECONDARY) { return p.roles.secondary }
+    if ink == .Some(DISK_WARNING) { return p.roles.warning }
+    // An unclassified folder keeps its colour when a scan changes its position.
+    let roles: [u32; 3] = [p.roles.info, p.roles.secondary, p.roles.warning]
+    roles[id % 3]
+}
+
+fn disk_tile_face(p: lx1.Paint, hue: u32, percent: u64) -> u32 {
+    lx1.readable_fill(p.bg, hue, p.ink, percent)
+}
+
+pub fn draw_map(disk: Storage, lent: Lent, icons: lx1.Icons, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    v.stack("map", ui.Box { w: .Fixed(disk_left_w(disk, lent)), h: .Fixed(map_h(lent)), style: v.style(ui.Style { radius: 8.0, clip_children: true }) }) { mut v =>
+        let frame = disk_frame(disk, lent)
+        for k in 0..frame.len() { draw_tile(disk, lent, icons, k, frame[k], lk, mut v) }
     }
 }
 
-fn draw_tile(s: State, k: u64, f: TileFrame, lk: Look, mut v: ui.View<Msg>) {
+fn draw_tile(disk: Storage, lent: Lent, icons: lx1.Icons, k: u64, f: TileFrame, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let (i, x) = (f.tile.i, f.tile.item)
     let on = !f.bare && !f.old && !(f.under && f.words < 0.02)
-    let sel = on && (!s.disk.list || !at_disk(s)) && (i == s.disk.sel || x.spot == DiskSpot.Disk && s.disk.sel >= i)
+    let sel = on && disk_tile_selected(disk, lent, i, x.spot == DiskSpot.Disk)
     let shut = !f.bare && x.spot == DiskSpot.Closed
-    let hue = map_ink(if f.bare { f.ink } else { spot_ink(s, x.spot) }, lk)
-    let much = if f.bare { 0.3 } else if sel { 0.42 } else { 0.27 - 0.13 * std.num.min<f32>(1.0, f.tile.dim) }
-    let face = if shut { lk.mix(lk.p.ink, 0.04) } else { lk.mix(hue, much) }
-    let lip = if f.down || shut { 0.0 } else { TILE_LIP }
-    let radius = std.num.min<f32>(6.0, std.num.min<f32>(f.at.w, f.at.h) / 3.0)
-    v.col("tile$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: f.at.x, top: f.at.y } }) { mut v =>
-        v.stack("t", ui.Box { w: .Fixed(f.at.w), h: .Fixed(f.at.h), style: v.style(ui.Style { bg: .Some(c(if lip > 0.0 { lk.mix(hue, if sel { 0.75 } else { 0.62 }) } else { face })), radius, clip_children: true }) }) { mut v =>
+    let hue = disk_tile_hue(lk.p, if f.bare { f.ink } else { spot_ink(disk, x.spot) }, x.id)
+    let face = if shut { disk_tile_face(lk.p, lk.p.ink, 4) } else { disk_tile_face(lk.p, hue, 12) }
+    let accent = lx1.readable_ink(lk.p.accent, face, face, lk.p.ink, 3.0)
+    let radius = std.num.min<f32>(6.0, std.num.min<f32>(f.at.w, f.at.h) / 2.0)
+    v.col("tile$k", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: f.at.x - TILE_GAP, top: f.at.y - TILE_GAP } }) { mut v =>
+        v.stack("t", ui.Box { w: .Fixed(f.at.w), h: .Fixed(f.at.h), style: v.style(ui.Style { bg: .Some(lx1.c(face)), radius, clip_children: true }) }) { mut v =>
             if on { v.on_click(.Disk(.Pick(i, false))) }
             // How much of it is ticked, along the lower edge.
-            if lip > 0.0 && x.ticked > 0 { v.col("ticked", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { w: .Fixed(f.at.w * std.num.clamp<f32>(x.ticked.to_f32() / std.num.max<u64>(1, x.bytes).to_f32(), 0.04, 1.0)), h: .Fixed(TILE_LIP), style: v.style(ui.Style { bg: .Some(c(lk.p.accent)) }) }) } }
-            if lip > 0.0 && f.at.h > lip + 1.0 { v.rect("face", ui.Box { w: .Fill, h: .Fixed(f.at.h - lip), style: v.style(ui.Style { bg: .Some(c(face)), radius }) }) }
-            if shut { unread_lines(f.at.w, f.at.h, c(lk.mix(lk.p.muted, 0.3)), mut v) }
-            if !f.bare && f.words > 0.02 { tile_words(s, f, sel, lip, lk, mut v) }
-            if sel { v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border: .Some(c(lk.p.ink)), border_w: 1.5, radius }) }) }
+            if !shut && !f.bare && x.ticked > 0 { v.col("ticked", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.rect("line", ui.Box { w: .Fixed(f.at.w * std.num.clamp<f32>(x.ticked.to_f32() / std.num.max<u64>(1, x.bytes).to_f32(), 0.04, 1.0)), h: .Fixed(3.0), style: v.style(ui.Style { bg: .Some(lx1.c(accent)) }) }) } }
+            if !f.bare && f.words > 0.02 {
+                let tile = lk
+                tile.p.accent = accent
+                tile.p.muted = if sel { lk.p.ink } else { lx1.readable_ink(lk.p.pop, face, face, lk.p.ink) }
+                tile_words(disk, lent, icons, f, sel, hue, tile, mut v)
+                // The corner around the tick takes its click, and the rest of the tile opens it.
+                if on && words_on(disk, lent, f, sel, tile, mut v).tick {
+                    v.row("tick-place", ui.Box { w: .Fill, h: .Fixed(std.num.min<f32>(lx1.CLICK, f.fit.h)), justify: .End }) { mut v =>
+                        v.row("tick", ui.Box { w: .Fixed(std.num.clamp<f32>(f.fit.w / 2.0, lx1.CLICK_NEAR, lx1.CLICK)), h: .Fill }) { mut v => v.on_click(.Disk(.Tick(i, false))) }
+                    }
+                }
+            }
+            if sel { v.rect("edge", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { border: .Some(lx1.c(lk.p.ink)), border_w: 1.5, radius }) }) }
         }
     }
 }
 
-/// What is not read is a pattern and no colour, so that it is never taken for something that can go.
-fn unread_lines(w: f32, h: f32, ink: ui.Color, mut v: ui.View<Msg>) {
-    v.canvas_static("lines", ui.Size { w, h }) { mut cx =>
-        for n in 1..((w + h) / 9.9).to_u64() + 1 {
-            let x = n.to_f32() * 9.9
-            cx.line(if x > w { ui.canvas.Pt.new(w, x - w) } else { ui.canvas.Pt.new(x, 0.0) }, if x > h { ui.canvas.Pt.new(x - h, h) } else { ui.canvas.Pt.new(0.0, x) }, ui.canvas.StrokeStyle { width: 1.0, ink })
+/// Skip whole subtrees. Bound work on the drawing thread even for a directory with
+/// millions of siblings. This is only the preview; opening the folder lists them all.
+pub fn tile_folders(t: DiskTree, i: u64) -> (u64, u64) {
+    let (first, second) = (nodes(t), nodes(t))
+    let k = i + 1
+    for _ in 0..256u64 {
+        if k >= t.end[i].to_u64() { break }
+        if has(t, k, IS_FOLDER) && !has(t, k, IS_GONE) && t.bytes[k] > 0 {
+            if first == nodes(t) || t.bytes[k] > t.bytes[first] { second = first; first = k }
+            else if second == nodes(t) || t.bytes[k] > t.bytes[second] { second = k }
+        }
+        k = t.end[k].to_u64()
+    }
+    (first, second)
+}
+
+fn tile_children(disk: Storage, lent: Lent, spot: DiskSpot, w: f32, hue: u32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    let .Node(r, i) = spot else { return }
+    if r.to_u64() >= disk.trees.len() { return }
+    let t = disk.trees[r.to_u64()]
+    if i.to_u64() >= nodes(t) { return }
+    let (a, b) = tile_folders(t, i.to_u64())
+    let folders: Vec<DiskItem> = []
+    for k in [a, b] {
+        if k < nodes(t) { folders.push(DiskItem { spot: .Node(r, k.to_u32()), bytes: t.bytes[k] }) }
+    }
+    // Some folders, such as Caches in Library, were measured as separate roots.
+    if i == 0u32 {
+        for q in roots_in(disk, r) {
+            if q != r && root_bytes(disk, q.to_u64()) > 0 { folders.push(DiskItem { spot: .Node(q, 0u32), bytes: root_bytes(disk, q.to_u64()) }) }
+        }
+        by_size(mut folders)
+    }
+    if folders.len() == 0 { return }
+    let first = folders[0].bytes.to_f32()
+    let left = if folders.len() == 1 { w } else { std.f32.round((w - TILE_GAP) * first / (first + folders[1].bytes.to_f32())) }
+    let font = ui.Font.sized(std.f32.round(11.0 * lk.k), lx1.FONT)
+    v.row("children", ui.Box { w: .Fill, h: .Fill, gap: TILE_GAP }) { mut v =>
+        v.decorative()
+        for j in 0..std.num.min<u64>(2, folders.len()) {
+            let width = if j == 0 { left } else { w - TILE_GAP - left }
+            if width < 1.0 { continue }
+            let face = disk_tile_face(lk.p, hue, if j == 0 { 18 } else { 8 })
+            v.col("folder$j", ui.Box { w: .Fixed(width), h: .Fill, pad: ui.Insets.xy(std.num.min<f32>(4.0, width / 2.0), 4.0), style: v.style(ui.Style { bg: .Some(lx1.c(face)), radius: 4.0 }) }) { mut v =>
+                let name = spot_title(disk, lent, folders[j].spot)
+                if v.measure_text(name, font) <= width - 8.0 { v.text("name", name, v.style(ui.Style { color: .Some(lx1.c(lk.p.ink)), font })) }
+            }
         }
     }
 }
 
-fn spot_icon(s: State, spot: DiskSpot) -> Icon {
+pub fn spot_icon(disk: Storage, spot: DiskSpot) -> lx1.Icon {
     match spot {
-        .Disk | .Few(_) | .Small(_, _) => Icon.Files
+        .Disk | .Few(_) | .Small(_, _) => lx1.Icon.Files
         .Group(g) => DISK_GROUPS[g].icon
-        .Closed | .Access => Icon.LockScreen
-        .Bin => Icon.Trash
+        .Closed | .Access => lx1.Icon.LockScreen
+        .Bin => lx1.Icon.Trash
         .Node(r, i) => {
-            let root = s.disk.roots[r.to_u64()]
-            if i > 0u32 { return if is_system(s, r, i) { Icon.General } else { kind_icon(s.disk.trees[r.to_u64()].kind[i.to_u64()]) } }
-            if root.path.ends_with("/.Trash") { return Icon.Trash }
-            match root.place { .Media => Icon.DiskMedia, .Developer => Icon.Functions, .Apps => Icon.DiskApps, .Downloads => Icon.DiskDown, .Caches => Icon.DiskCache, .Logs => Icon.DiskLog, .Drives => Icon.Storage, .Papers | .Kept => Icon.Files }
+            let root = disk.roots[r.to_u64()]
+            if i > 0u32 { return if is_system(disk, r, i) { lx1.Icon.General } else { kind_icon(disk.trees[r.to_u64()].kind[i.to_u64()]) } }
+            if root.path.ends_with("/.Trash") { return lx1.Icon.Trash }
+            match root.place { .Media => lx1.Icon.DiskMedia, .Developer => lx1.Icon.Functions, .Apps => lx1.Icon.DiskApps, .Downloads => lx1.Icon.DiskDown, .Caches => lx1.Icon.DiskCache, .Logs => lx1.Icon.DiskLog, .Drives => lx1.Icon.Storage, .Papers | .Kept => lx1.Icon.Files }
         }
     }
 }
@@ -81,8 +155,8 @@ fn spot_icon(s: State, spot: DiskSpot) -> Icon {
 /// What stands on a tile, and from where. `side`: at each side. Without a name or share there is no room for it.
 struct TileWords { pic: bool = false, name: str = "", part: str = "", size: str = "", tick: bool = false, tall: bool = false, side: f32 = 0.0 }
 
-fn words_on(s: State, f: TileFrame, sel: bool, lip: f32, lk: Look, mut v: ui.View<Msg>) -> TileWords {
-    let (x, k, w, h) = (f.tile.item, lk.k, f.fit.w, f.fit.h - lip)
+fn words_on(disk: Storage, lent: Lent, f: TileFrame, sel: bool, lk: lx1.Look, mut v: ui.View<lx1.Msg>) -> TileWords {
+    let (x, k, w, h) = (f.tile.item, lk.k, f.fit.w, f.fit.h)
     let pic = std.f32.round(TILE_PIC * k)
     let out = TileWords { side: tile_pad(w, k) }
     if w < pic + 4.0 || h < pic + 3.0 { return out }
@@ -95,53 +169,91 @@ fn words_on(s: State, f: TileFrame, sel: bool, lip: f32, lk: Look, mut v: ui.Vie
     out.part = part
     let used = if out.tall { pic } else { pic + 6.0 + part_w }
     if out.tall {
-        let name = if f.old && x.spot == DiskSpot.Disk { "smaller" } else { tile_name(s, x) }
-        let font = ui.Font.sized(TILE_NAME * k, if sel { HEADING_FACE } else { FONT })
+        let name = if f.old && x.spot == DiskSpot.Disk { "smaller" } else { tile_name(disk, lent, x) }
+        let font = ui.Font.sized(TILE_NAME * k, if sel { lx1.HEADING_FACE } else { lx1.FONT })
         if x.spot is .Few(n) && pic + 6.0 + v.measure_text(name, font) > inner { name = "${grouped_n(n.to_u64())} small" }
         let name_w = pic + 6.0 + v.measure_text(name, font)
         if name_w <= inner { out.name = move name; used = name_w }
         let size = disk_text(x.bytes)
-        if out.name.len() > 0 && x.bytes > 0 && part_w + 8.0 + v.measure_text(size, ui.Font.sized(std.f32.round(11.0 * k), FONT)) <= inner { out.size = size }
+        if out.name.len() > 0 && x.bytes > 0 && part_w + 8.0 + v.measure_text(size, ui.Font.sized(std.f32.round(11.0 * k), lx1.FONT)) <= inner { out.size = size }
     }
-    out.tick = used + 13.0 + MARK <= inner && x.spot != DiskSpot.Disk && spot_state(s, x.spot) != Ticked.Never && spot_ready(s, x.spot)
+    out.tick = used + 13.0 + lx1.MARK <= inner && x.spot != DiskSpot.Disk && spot_state(disk, x.spot) != Ticked.Never && spot_ready(disk, lent, x.spot)
     out
 }
 
-fn part_font(k: f32) -> ui.Font { ui.Font.sized(std.f32.round(17.0 * k), HEADING_FACE) }
+fn part_font(k: f32) -> ui.Font { ui.Font.sized(std.f32.round(17.0 * k), lx1.HEADING_FACE) }
 
-fn tile_words(s: State, f: TileFrame, sel: bool, lip: f32, lk: Look, mut v: ui.View<Msg>) {
+fn tile_words(disk: Storage, lent: Lent, icons: lx1.Icons, f: TileFrame, sel: bool, hue: u32, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
     let (x, k) = (f.tile.item, lk.k)
-    let t = words_on(s, f, sel, lip, lk, mut v)
+    let t = words_on(disk, lent, f, sel, lk, mut v)
     if !t.pic { return }
     let pic = std.f32.round(TILE_PIC * k)
     let fade = v.style(ui.Style { opacity: f.words })
-    let strong = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: part_font(k) })
-    let image = icon_in(if lk.desk { s.art.icons } else { s.icons }, spot_icon(s, x.spot), false)
-    let roomy = f.fit.h - lip > 64.0 * k
-    let pad = if t.tall { ui.Insets { left: t.side, right: t.side, top: if roomy { 7.0 } else { 5.0 }, bottom: lip + (if roomy { 6.0 } else { 3.0 }) } } else { ui.Insets { left: if t.part.len() > 0 { t.side } else { 0.0 }, right: if t.part.len() > 0 { t.side } else { 0.0 }, bottom: lip } }
+    let strong = v.style(ui.Style { color: .Some(lx1.c(lk.p.ink)), font: part_font(k) })
+    let inner = f.fit.w - 2.0 * t.side
+    let roomy = t.tall && f.fit.h >= 20.0 + 40.0 * k
+    if roomy && x.spot is .Node(_, _) && x.bytes > 0 {
+        let name = tile_name(disk, lent, x)
+        let size = disk_text(x.bytes)
+        let available = inner - if t.tick { lx1.MARK + 13.0 } else { 0.0 }
+        if v.measure_text(name, part_font(k)) <= available && v.measure_text(size, ui.Font.sized(lent.text_pt, lx1.FONT)) <= inner {
+            t.name = move name
+            t.size = move size
+        } else { roomy = false }
+    } else { roomy = false }
+    let side = if t.part.len() > 0 || roomy { t.side } else { 0.0 }
+    let pad = ui.Insets.xy(side, if roomy { 10.0 } else if t.tall { 4.0 } else { 0.0 })
     v.col("words", ui.Box { w: .Fill, h: .Fill, pad, justify: if t.tall { .Start } else { .Center }, style: fade }) { mut v =>
-        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: if t.part.len() > 0 { .Start } else { .Center }, gap: 6.0 }) { mut v =>
-            if !image.is_none() { v.image("pic", ui.Size { w: pic, h: pic }, image) } else { v.spacer("pic", .Fixed(pic), .Fixed(pic)) }
-            if t.name.len() > 0 { v.text("name", t.name, v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(TILE_NAME * k, if sel { HEADING_FACE } else { FONT }) })) }
-            if !t.tall && t.part.len() > 0 { v.text("part", t.part, strong) }
-            if t.tick { v.spacer("fill", .Fill, .Fixed(1.0)); v.row("tick", ui.Box { w: .Hug, h: .Hug }) { mut v => if !f.old { v.on_click(.Disk(.Tick(f.tile.i, false))) }; disk_mark(spot_state(s, x.spot), lk, mut v) } }
+        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: if t.part.len() > 0 || roomy { .Start } else { .Center }, gap: 6.0 }) { mut v =>
+            if roomy { v.text("name", t.name, strong) } else {
+                let image = lx1.icon_in(icons, spot_icon(disk, x.spot), false)
+                if !image.is_none() { v.image("pic", ui.Size { w: pic, h: pic }, image) } else { v.spacer("pic", .Fixed(pic), .Fixed(pic)) }
+                if t.name.len() > 0 { v.text("name", t.name, v.style(ui.Style { color: .Some(lx1.c(lk.p.ink)), font: ui.Font.sized(TILE_NAME * k, if sel { lx1.HEADING_FACE } else { lx1.FONT }) })) }
+                if !t.tall && t.part.len() > 0 { v.text("part", t.part, strong) }
+            }
+            if t.tick { v.spacer("fill", .Fill, .Fixed(1.0)); disk_mark(spot_state(disk, x.spot), lk, mut v) }
         }
         if !t.tall { return }
+        if roomy {
+            v.spacer("gap", .Fixed(1.0), .Fixed(4.0))
+            v.text("size", t.size, lk.text)
+            if f.fit.h >= 32.0 + 60.0 * k {
+                v.spacer("space", .Fixed(1.0), .Fixed(4.0))
+                tile_children(disk, lent, x.spot, std.f32.round(f.at.w) - 2.0 * side, hue, lk, mut v)
+            }
+            return
+        }
         v.spacer("down", .Fixed(1.0), .Fill)
         v.row("low", ui.Box { w: .Fill, h: .Hug, align: .End, gap: 7.0 }) { mut v =>
             v.text("part", t.part, strong)
             // On the line that the share stands on.
-            if t.size.len() > 0 { v.col("size", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 2.0 * k } }) { mut v => v.text("text", t.size, v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.sized(std.f32.round(11.0 * k), FONT) })) } }
+            if t.size.len() > 0 { v.col("size", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { bottom: 2.0 * k } }) { mut v => v.text("text", t.size, v.style(ui.Style { color: .Some(lx1.c(lk.p.muted)), font: ui.Font.sized(std.f32.round(11.0 * k), lx1.FONT) })) } }
         }
     }
 }
 
 /// `text` cut to `w` points.
-fn fitted(text: str, w: f32, face: u8, lk: Look, mut v: ui.View<Msg>) -> str {
+fn fitted(text: str, w: f32, face: u8, lk: lx1.Look, mut v: ui.View<lx1.Msg>) -> str {
     let font = ui.Font.sized(13.0 * lk.k, face)
     if v.measure_text(text, font) <= w { return text.clone() }
-    cut(text, std.num.max<f32>(1.0, w / lk.em).to_u64())
+    lx1.cut_to(text, std.num.max<f32>(1.0, w / lk.em).to_u64(), lk, mut v, face == lx1.HEADING_FACE)
 }
 
 /// A tick, a dash for a part of it, and nothing in the box of what may go but was not ticked.
-fn disk_mark(state: Ticked, lk: Look, mut v: ui.View<Msg>) { tick_mark("mark", state == Ticked.Yes, state == Ticked.Part, false, lk, mut v) }
+fn disk_mark(state: Ticked, lk: lx1.Look, mut v: ui.View<lx1.Msg>) { lx1.tick_mark("mark", state == Ticked.Yes, state == Ticked.Part, false, lk, mut v) }
+
+test "Storage keeps readable ink on parent and child tiles" {
+    for pair in lx1.PAIRS {
+        for side in [pair.0, pair.1] {
+            let p = lx1.palette(side, false)
+            for hue in [p.roles.info, p.roles.secondary, p.roles.warning] {
+                for percent in [12u64, 18, 8] {
+                    let face = disk_tile_face(p, hue, percent)
+                    assert lx1.contrast(p.ink, face) >= 4.5
+                    let expected = lx1.blend(p.bg, hue, percent.to_f32() / 100.0)
+                    if lx1.contrast(p.ink, expected) >= 4.5 { assert face == expected }
+                }
+            }
+        }
+    }
+}

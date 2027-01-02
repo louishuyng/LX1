@@ -1,9 +1,9 @@
-/// Keeps Muỗi new: when to look for a version, when to trade the apps, and what the settings say of it.
-namespace muoi
+/// Keeps LX1 new: when to look for a version, when to trade the apps, and what the settings say of it.
+namespace lx1.update
 
 pub enum UpdateStage { Rest, Looking, Newest, Getting { version: str, part: f32 }, Checking(str), Ready(str), Failed(str) }
 
-/// `own`: Muỗi's own signed app, the only one that updates. `told`: the user has seen that it does.
+/// `own`: LX1's own signed app, the only one that updates. `told`: the user has seen that it does.
 /// `looked`: last check in seconds, shifted forward after a failure to delay the retry. `skip`: a version that did not start here.
 /// `from`: the version that this start replaced, until the panel has shown it. `report_start`: the
 /// process that traded the apps still needs an acknowledgement. `idle_since`: when the
@@ -12,21 +12,20 @@ pub struct Update { stage: UpdateStage = UpdateStage.Rest, own: bool = false, ap
 
 pub linear struct UpdateWire { ask: std.sync.Sink<UpdateAsk>, news: std.sync.Channel<UpdateNews> }
 
-const DAY_S: u64 = 86_400
-const HOUR_S: u64 = 3_600
 const UPDATE_INTERVAL_S: u64 = 15 * 60
-const QUIET_FOR_NS: u64 = 180_000_000_000
+/// A saved time past this one is from a damaged file, and adding to it would end the app.
+const LATEST_LOOK: u64 = 0xffff_ffff_ffff_ffff - UPDATE_INTERVAL_S
 
-fn read_updates(mut u: Update, saved: Vec<str>) {
+pub fn read_updates(mut u: Update, saved: Vec<str>) {
     for line in saved {
         if line == "told=on" { u.told = true }
         if line == "unread=on" { u.unread = true }
-        if line.starts_with("looked=") { u.looked = std.num.parse_u64(line[7..line.len()]) ?? 0 }
+        if line.starts_with("looked=") { u.looked = std.num.min<u64>(std.num.parse_u64(line[7..line.len()]) ?? 0, LATEST_LOOK) }
         if line.starts_with("skip=") { u.skip = line[5..line.len()].clone() }
     }
 }
 
-fn update_lines(u: Update) -> Vec<str> {
+pub fn update_lines(u: Update) -> Vec<str> {
     let out: Vec<str> = ["looked=${u.looked}"]
     if u.told { out.push("told=on") }
     if u.unread { out.push("unread=on") }
@@ -35,17 +34,17 @@ fn update_lines(u: Update) -> Vec<str> {
 }
 
 /// What `open` said about this start: after an update, or after one that did not work.
-fn read_start(mut u: Update, flag: str, version: str) {
+pub fn read_start(mut u: Update, flag: str, version: str) {
     if flag == UPDATED_FLAG { u.from = version.clone(); u.report_start = true; u.unread = u.unread || !knew_news(version); u.changed = true }
     if flag == RETURNED_FLAG {
         u.skip = version.clone()
         u.returned_note = "$version did not start, so ${u.version} is back"
-        u.stage = .Failed(u.returned_note.clone())
+        u.stage = .Failed("${u.returned_note}. Press Check to try again")
         u.changed = true
     }
     if flag == LATE_FLAG {
-        u.returned_note = "Muỗi did not quit in time, so ${u.version} stays"
-        u.stage = .Failed(u.returned_note.clone())
+        u.returned_note = "LX1 did not quit in time, so ${u.version} stays"
+        u.stage = .Failed("${u.returned_note}. Press Check to try again")
     }
 }
 
@@ -53,111 +52,85 @@ fn is_working(stage: UpdateStage) -> bool {
     match stage { .Looking | .Getting { .. } | .Checking(_) => true, _ => false }
 }
 
-/// Never before the user has read that Muỗi does this. Allow for the retry delay when detecting a clock set back.
-fn is_due(u: Update, on: bool, wall: u64) -> bool {
-    on && u.own && u.told && !is_working(u.stage) && !(u.stage is .Ready(_)) && (wall >= u.looked + UPDATE_INTERVAL_S || wall + HOUR_S < u.looked)
+/// Never before the user has read that LX1 does this. Allow for the retry delay when detecting a clock set back.
+pub fn is_due(u: Update, on: bool, wall: u64) -> bool {
+    on && u.own && u.told && !is_working(u.stage) && !(u.stage is .Ready(_)) && (wall >= u.looked + UPDATE_INTERVAL_S || wall + lx1.HOUR_S < u.looked)
 }
 
-/// Nothing on show or at work that a restart would take from the user.
-fn is_quiet(s: State, now: u64) -> bool {
-    !s.shown && !s.settings.open && !s.wanted && !floats(s) && s.chat.work == ChatWork.None && !s.dragging && now >= s.update.idle_since + QUIET_FOR_NS
-}
-
-fn hear_update(mut s: State, news: UpdateNews, wall: u64) {
+pub fn hear_update(mut u: Update, news: UpdateNews, wall: u64) {
     match news {
-        .Own(own) => s.update.own = own
-        .Newest => s.update.stage = .Newest
-        .Getting { version, part } => s.update.stage = .Getting { version: version.clone(), part }
-        .Checking(version) => s.update.stage = .Checking(version.clone())
-        .Ready(version) => s.update.stage = .Ready(version.clone())
+        .Own(own) => u.own = own
+        .Newest => u.stage = .Newest
+        .Getting { version, part } => u.stage = .Getting { version: version.clone(), part }
+        .Checking(version) => u.stage = .Checking(version.clone())
+        .Ready(version) => u.stage = .Ready(version.clone())
         .Failed(why) => {
             // Without a network, once more in an hour. Only who asked is told.
-            s.update.looked = wall + (HOUR_S - UPDATE_INTERVAL_S)
-            s.update.changed = true
-            s.update.stage = if s.update.asked { .Failed(why.clone()) } else { .Rest }
+            u.looked = wall + (lx1.HOUR_S - UPDATE_INTERVAL_S)
+            u.changed = true
+            u.stage = if u.asked { .Failed(why.clone()) } else { .Rest }
         }
     }
 }
 
-/// Runs what is due. True when the apps are to trade places, for which this process has to end.
-fn run_update(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: UpdateWire, now: u64, wall: u64) -> bool needs { Mac, Ax, Board, std.sys.Process, ui.WindowHost } {
-    if s.shown || s.settings.open || s.update.idle_since == 0 { s.update.idle_since = now }
-    for _ in 0..8 {
-        let next = wire.news.try_recv()
-        let .Some(news) = move next.ok() else { break }
-        hear_update(mut s, news, wall)
-        r.invalidate(Win.Panel)
+/// What the panel says once when it opens next. `on`: updates on its own. `free`: nothing else is said there.
+pub fn greeting(mut u: Update, on: bool, free: bool) -> Option<str> {
+    if u.from.len() > 0 {
+        u.from = ""
+        return .Some("updated to ${u.version}")
     }
-    let due = is_due(s.update, s.choices[UPDATES] == 1, wall)
-    if due || s.update.wants {
-        s.update.asked = s.update.wants
-        s.update.wants = false
-        s.update.stage = .Looking
-        s.update.looked = wall
-        s.update.changed = true
-        let _ = wire.ask.try_send(.Look { asked: s.update.asked, skip: s.update.skip.clone() })
-        r.invalidate(Win.Panel)
-    }
-    if s.update.news { s.update.news = false; open_link(RELEASES); s.done = true }
-    if s.update.changed { s.update.changed = false; write_list("updates", update_lines(s.update)) }
-    let .Ready(version) = s.update.stage else { return false }
-    if !s.update.now && !(s.choices[UPDATES] == 1 && version != s.update.skip && is_quiet(s, now)) { return false }
-    let shows = s.update.now
-    s.update.now = false
-    if start_trade(s.update.app, s.update.version, version, shows, Ax.own_pid()) { return true }
-    s.update.stage = .Failed("the update could not start")
-    false
-}
-
-fn greet(mut s: State, _now: u64) {
-    if s.update.from.len() > 0 {
-        s.note = "updated to ${s.update.version}"
-        s.update.from = ""
-    } else if s.update.returned_note.len() > 0 {
-        s.note = std.mem.take(mut s.update.returned_note)
-    } else if s.update.own && !s.update.told && s.choices[UPDATES] == 1 && s.note.len() == 0 {
-        s.note = "Muỗi will update on its own · settings can stop it"
-        s.update.told = true
-        s.update.changed = true
-    }
+    if u.returned_note.len() > 0 { return .Some(std.mem.take(mut u.returned_note)) }
+    if !u.own || u.told || !on || !free { return .None }
+    u.told = true
+    u.changed = true
+    .Some("LX1 will update on its own · settings can stop it")
 }
 
 /// Tells the process that traded the apps that this one works. The panel need not show for it.
-fn say_it_runs(mut u: Update) needs { std.sys.Fs } {
+pub fn say_it_runs(mut u: Update) needs { std.sys.Fs } {
     if !u.report_start { return }
     u.report_start = false
     std.sys.Fs.write("${update_dir(u.app)}/runs", []) catch { std.sys.IoError { .. } => {} }
 }
 
-fn press_update(mut s: State) {
-    if !s.update.own || is_working(s.update.stage) { return }
-    if s.update.stage is .Ready(_) { s.update.now = true } else { s.update.wants = true }
+pub fn press_update(mut u: Update) {
+    if !u.own || is_working(u.stage) { return }
+    if u.stage is .Ready(_) { u.now = true } else { u.wants = true }
 }
 
-fn update_about(s: State) -> str {
-    if !s.update.own { return "this build does not update" }
-    match s.update.stage {
-        .Rest => if s.choices[UPDATES] == 1 { "looks for a new version every 15 minutes" } else { "looks for a new version when you ask" }
+/// How the update goes, or none while there is nothing to tell.
+pub fn version_sign(u: Update) -> Option<lx1.Sign> {
+    if is_working(u.stage) { return .Some(lx1.Sign.Running) }
+    match u.stage { .Ready(_) => .Some(lx1.Sign.Ready), .Newest => .Some(lx1.Sign.Done), .Failed(_) => .Some(lx1.Sign.Failed), _ => .None }
+}
+
+/// `on`: updates on its own.
+pub fn update_about(u: Update, on: bool) -> str {
+    if !u.own { return "this build does not update" }
+    match u.stage {
+        .Rest => if on { "looks for a new version every 15 minutes" } else { "looks for a new version when you ask" }
         .Looking => "looking for a new version"
         .Newest => "the newest version"
         .Getting { version, .. } => "getting $version"
         .Checking(version) => "checking $version"
-        .Ready(version) => "$version is ready. Muỗi closes and comes back"
+        .Ready(version) => "$version is ready. LX1 closes and comes back"
         .Failed(why) => why.clone()
     }
 }
 
 /// The button of the version. Blood rises in it as the download comes in.
-fn update_control(s: State, lk: Look, mut v: ui.View<Msg>) {
-    if !s.update.own { return }
-    match s.update.stage {
-        .Getting { part, .. } => busy_button("btn", "${(part * 100.0).to_u64()} %", "check", part, lk, mut v)
-        .Looking => busy_button("btn", "…", "check", 0.0, lk, mut v)
-        .Checking(_) => busy_button("btn", "…", "check", 1.0, lk, mut v)
-        .Ready(_) => button("btn", "update", Cap.Main, lk, mut v)
-        .Rest | .Newest | .Failed(_) => button("btn", "check", Cap.Main, lk, mut v)
+pub fn update_control(u: Update, lk: lx1.Look, mut v: ui.View<lx1.Msg>) {
+    if !u.own { return }
+    match u.stage {
+        .Getting { part, .. } => lx1.busy_button("btn", "${(part * 100.0).to_u64()} %", "check", part, lk, mut v)
+        .Looking => lx1.busy_button("btn", "…", "check", 0.0, lk, mut v)
+        .Checking(_) => lx1.busy_button("btn", "…", "check", 1.0, lk, mut v)
+        .Ready(_) => lx1.button("btn", "update", lx1.Cap.Main, lk, mut v)
+        .Rest | .Newest | .Failed(_) => lx1.button("btn", "check", lx1.Cap.Main, lk, mut v)
     }
 }
+
+pub fn new_update_wire(move ask: std.sync.Sink<UpdateAsk>, move news: std.sync.Channel<UpdateNews>) -> UpdateWire { UpdateWire { ask: move ask, news: move news } }
 
 pub fn close_update_wire(move wire: UpdateWire) {
     let UpdateWire { ask, news } = move wire
@@ -167,7 +140,7 @@ pub fn close_update_wire(move wire: UpdateWire) {
     news.release()
 }
 
-test "Muỗi looks every 15 minutes, and never before the user was told" {
+test "LX1 looks every 15 minutes, and never before the user was told" {
     let u = Update { own: true, version: "1.0" }
     assert !is_due(u, true, 900_000)
     u.told = true
@@ -186,74 +159,22 @@ test "Muỗi looks every 15 minutes, and never before the user was told" {
 }
 
 test "a failed look is silent unless asked for, and comes again within the hour" {
-    let s = chat_state()
-    s.update.own = true
-    s.update.told = true
-    hear_update(mut s, .Failed("GitHub gave no answer"), 900_000)
-    assert s.update.stage is .Rest && !is_due(s.update, true, 900_000) && is_due(s.update, true, 900_000 + HOUR_S)
+    let u = Update { own: true, told: true }
+    hear_update(mut u, .Failed("GitHub gave no answer"), 900_000)
+    assert u.stage is .Rest && !is_due(u, true, 900_000) && is_due(u, true, 900_000 + lx1.HOUR_S)
     let back = Update { own: true }
-    read_updates(mut back, update_lines(s.update))
+    read_updates(mut back, update_lines(u))
     assert !is_due(back, true, 903_599) && is_due(back, true, 903_600)
-    s.update.asked = true
-    hear_update(mut s, .Failed("GitHub gave no answer"), 900_000)
-    assert update_about(s) == "GitHub gave no answer"
-}
-
-test "an update waits until nobody uses Muỗi" {
-    let s = chat_state()
-    s.wanted = false
-    s.shown = false
-    s.update.idle_since = 5
-    assert !is_quiet(s, 6) && is_quiet(s, 5 + QUIET_FOR_NS)
-    s.shown = true
-    assert !is_quiet(s, 5 + QUIET_FOR_NS)
-}
-
-test "the first open after an update says so once, and a version that did not start is not tried again" {
-    let s = chat_state()
-    s.update.version = "1.1"
-    read_start(mut s.update, UPDATED_FLAG, "1.0")
-    greet(mut s, 1_000_000_000)
-    assert s.note.starts_with("updated to 1.1") && s.update.from == ""
-    s.note = ""
-    greet(mut s, 1_000_000_000)
-    assert s.note == ""
-    read_start(mut s.update, RETURNED_FLAG, "1.2")
-    s.update.own = true
-    assert s.update.skip == "1.2" && update_about(s) == "1.2 did not start, so 1.1 is back"
-    greet(mut s, 1_000_000_000)
-    assert s.note == "1.2 did not start, so 1.1 is back" && s.update.returned_note == ""
-    s.note = "kept"
-    greet(mut s, 1_000_000_000)
-    assert s.note == "kept" && update_about(s) == "1.2 did not start, so 1.1 is back"
-}
-
-test "an updated app reports that it runs after its greeting" {
-    provide { std.sys.Host } {
-        let tmp = std.test.TempDir.with_prefix("muoi-update-greeting")?
-        defer std.test.TempDir.close_quiet(move tmp)
-        let s = chat_state()
-        s.update.app = "${tmp.path()}/Muoi.app"
-        s.update.version = "$NEWS_OF.1"
-        let dir = update_dir(s.update.app)
-        std.sys.Fs.create_dir(dir)?
-        read_start(mut s.update, UPDATED_FLAG, "1.0.0")
-        greet(mut s, 1_000_000_000)
-        assert s.note == "updated to $NEWS_OF.1"
-        say_it_runs(mut s.update)
-        assert std.sys.Fs.exists("$dir/runs")?
-        assert news_waits(s)
-        s.note = ""
-        greet(mut s, 1_000_000_000)
-        assert s.note == ""
-    }
+    u.asked = true
+    hear_update(mut u, .Failed("GitHub gave no answer"), 900_000)
+    assert update_about(u, true) == "GitHub gave no answer"
 }
 
 test "only an updated app reports startup, once, even without its greeting" {
     provide { std.sys.Host } {
-        let tmp = std.test.TempDir.with_prefix("muoi-update-start")?
+        let tmp = std.test.TempDir.with_prefix("lx1-update-start")?
         defer std.test.TempDir.close_quiet(move tmp)
-        let app = "${tmp.path()}/Muoi.app"
+        let app = "${tmp.path()}/LX1.app"
         let dir = update_dir(app)
         let marker = "$dir/runs"
         std.sys.Fs.create_dir(dir)?

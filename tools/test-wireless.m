@@ -1,5 +1,5 @@
 // Synthetic interfaces only. No calls to a radio or a permission manager.
-#import "../app/MuoiWireless.m"
+#import "../app/LX1Wireless.m"
 #include <assert.h>
 
 @interface TestRadio : NSObject
@@ -14,6 +14,8 @@
 @property NSInteger writes;
 @property NSString *bssid, *addressString, *name;
 @property NSData *ssidData;
+@property BluetoothDeviceClassMajor deviceClassMajor;
+@property BluetoothDeviceClassMinor deviceClassMinor;
 @end
 
 @implementation TestRadio
@@ -69,7 +71,7 @@
 }
 @end
 
-@interface TestAccess : MuoiWireless
+@interface TestAccess : LX1Wireless
 @property NSInteger prompts;
 @end
 
@@ -94,7 +96,7 @@ static void permissionLifetime(void) {
 }
 
 // Answers as slowly as a scan for networks.
-@interface SlowWireless : MuoiWireless
+@interface SlowWireless : LX1Wireless
 @end
 
 @implementation SlowWireless
@@ -111,7 +113,7 @@ static void quitWhileItWaits(void) {
         dispatch_semaphore_signal(done);
     });
     [NSThread sleepForTimeInterval:0.2];
-    MuoiQuits = YES;
+    LX1Quits = YES;
     assert(!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)));
 }
 
@@ -120,7 +122,7 @@ static void errorOnly(NSDictionary *answer) {
 }
 
 static void securedRow(TestRadio *radio, NSSet *scan) {
-    NSDictionary *row = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
+    NSDictionary *row = LX1Networks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
     assert([row[@"action"] isEqual:@"Secured"] && [row[@"detail"] isEqual:@"Secured · Join in Wi-Fi settings"]);
     assert(!row[@"confirm"] && !row[@"settings"] && !row[@"token"]);
 }
@@ -128,42 +130,42 @@ static void securedRow(TestRadio *radio, NSSet *scan) {
 int main(void) {
     @autoreleasepool {
         permissionLifetime();
-        assert([MuoiLocationError(kCLAuthorizationStatusDenied)[@"settings"] isEqual:@"location"]);
-        assert([MuoiLocationError(kCLAuthorizationStatusRestricted)[@"settings"] isEqual:@"location"]);
-        errorOnly(MuoiLocationError(kCLAuthorizationStatusNotDetermined));
+        assert([LX1LocationError(kCLAuthorizationStatusDenied)[@"settings"] isEqual:@"location"]);
+        assert([LX1LocationError(kCLAuthorizationStatusRestricted)[@"settings"] isEqual:@"location"]);
+        errorOnly(LX1LocationError(kCLAuthorizationStatusNotDetermined));
         for (NSString *op in @[@"read", @"apply"]) {
-            NSDictionary *removed = [MuoiWireless perform:@"bluetooth-power" operation:op token:@"On"];
+            NSDictionary *removed = [LX1Wireless perform:@"bluetooth-power" operation:op token:@"On"];
             errorOnly(removed);
             assert([removed[@"error"] isEqual:@"This action is unavailable."]);
         }
         for (NSString *picker in @[@"wifi-networks", @"bluetooth-devices"]) {
-            assert(![MuoiWireless perform:picker operation:@"read" token:nil].count);
-            assert([MuoiWireless perform:picker operation:@"apply" token:@""][@"error"]);
+            assert(![LX1Wireless perform:picker operation:@"read" token:nil].count);
+            assert([LX1Wireless perform:picker operation:@"apply" token:@""][@"error"]);
         }
         TestRadio *radio = [TestRadio new];
-        assert([MuoiWiFiPower((id)radio, NO, nil, INFINITY)[@"value"] isEqual:@"Off"]);
-        assert(MuoiWiFiPower((id)radio, YES, @"On", INFINITY)[@"error"]);
+        assert([LX1WiFiPower((id)radio, NO, nil, INFINITY)[@"value"] isEqual:@"Off"]);
+        assert(LX1WiFiPower((id)radio, YES, @"On", INFINITY)[@"error"]);
         radio.requireAdministratorForPower = YES;
-        NSDictionary *policy = MuoiWiFiPower((id)radio, YES, @"Off", INFINITY);
+        NSDictionary *policy = LX1WiFiPower((id)radio, YES, @"Off", INFINITY);
         assert([policy[@"error"] containsString:@"administrator"] && [policy[@"settings"] isEqual:@"wifi"]);
         assert(!radio.writes);
         radio.requireAdministratorForPower = NO;
-        assert([MuoiWiFiPower((id)radio, YES, @"Off", INFINITY)[@"value"] isEqual:@"On"]);
+        assert([LX1WiFiPower((id)radio, YES, @"Off", INFINITY)[@"value"] isEqual:@"On"]);
         assert(radio.writes == 1);
 
         // CoreWLAN also says no when it could not ask. Only with its settings at hand is that an answer.
         TestRadio *lost = [TestRadio new];
         lost.silent = YES;
-        assert(!MuoiWiFiPower((id)lost, NO, nil, INFINITY)[@"value"]);
-        assert([MuoiWiFiPower((id)lost, NO, nil, INFINITY)[@"error"] containsString:@"Could not read"]);
-        assert(MuoiWiFiPower((id)lost, YES, @"Off", INFINITY)[@"error"] && !lost.writes);
+        assert(!LX1WiFiPower((id)lost, NO, nil, INFINITY)[@"value"]);
+        assert([LX1WiFiPower((id)lost, NO, nil, INFINITY)[@"error"] containsString:@"Could not read"]);
+        assert(LX1WiFiPower((id)lost, YES, @"Off", INFINITY)[@"error"] && !lost.writes);
         lost.powerOn = YES;
-        assert([MuoiWiFiPower((id)lost, NO, nil, INFINITY)[@"value"] isEqual:@"On"]);
-        errorOnly(MuoiWiFiPower((id)lost, YES, @"On", INFINITY));
+        assert([LX1WiFiPower((id)lost, NO, nil, INFINITY)[@"value"] isEqual:@"On"]);
+        errorOnly(LX1WiFiPower((id)lost, YES, @"On", INFINITY));
         assert(!lost.writes);
         lost.silent = NO;
         lost.failWrite = YES;
-        errorOnly(MuoiWiFiPower((id)lost, YES, @"On", INFINITY));
+        errorOnly(LX1WiFiPower((id)lost, YES, @"On", INFINITY));
         assert(lost.writes == 1);
 
         // A radio that says something else each time. One answer decides, and a change counts only when it can be read.
@@ -174,7 +176,7 @@ int main(void) {
         for (size_t i = 0; i < sizeof asks / sizeof *asks; i++) {
             TestRadio *moody = [TestRadio new];
             moody.moods = [@[@(asks[i].first), @(asks[i].next)] mutableCopy];
-            NSDictionary *said = MuoiWiFiPower((id)moody, asks[i].token != nil, asks[i].token, INFINITY);
+            NSDictionary *said = LX1WiFiPower((id)moody, asks[i].token != nil, asks[i].token, INFINITY);
             assert(!said[@"settings"]);
             assert(moody.writes == asks[i].writes && (asks[i].value ? [said[@"value"] isEqual:asks[i].value] : !said[@"value"] && [said[@"error"] length]));
         }
@@ -184,64 +186,64 @@ int main(void) {
         ap.bssid = @"02:00:00:00:00:01";
         ap.rssiValue = -46;
         NSSet *scan = [NSSet setWithObject:ap];
-        NSDictionary *open = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
+        NSDictionary *open = LX1Networks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
         assert([open[@"action"] isEqual:@"Join"] && [open[@"confirm"] length]);
         assert([open[@"title"] isEqual:ap.ssid] && [open[@"detail"] containsString:@"Open"]);
         ap.transition = YES;
         securedRow(radio, scan);
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY));
         ap.transition = NO;
         ap.owe = YES;
         securedRow(radio, scan);
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY));
         ap.owe = NO;
         ap.work = YES;
         securedRow(radio, scan);
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], @"invented words", INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, open[@"token"], @"invented words", INFINITY));
         ap.work = NO;
         ap.secure = YES;
-        NSDictionary *keyed = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
+        NSDictionary *keyed = LX1Networks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
         assert([keyed[@"action"] isEqual:@"Connect"] && [keyed[@"detail"] isEqual:@"Secured"] && [keyed[@"token"] length]);
         assert(!keyed[@"confirm"] && ![keyed[@"token"] containsString:@"\n"]);
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY));
         // Without a password nothing is asked of the radio, and a wrong one joins nothing.
-        errorOnly(MuoiNetworks((id)radio, scan, keyed[@"token"], nil, INFINITY));
-        errorOnly(MuoiNetworks((id)radio, scan, keyed[@"token"], @"", INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, keyed[@"token"], nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, keyed[@"token"], @"", INFINITY));
         radio.wanted = @"invented words";
-        NSDictionary *wrong = MuoiNetworks((id)radio, scan, keyed[@"token"], @"more words", INFINITY);
+        NSDictionary *wrong = LX1Networks((id)radio, scan, keyed[@"token"], @"more words", INFINITY);
         errorOnly(wrong);
         assert([wrong[@"error"] containsString:@"password"] && !radio.joined);
         TestRadio *home = [TestRadio new];
         home.wanted = @"invented words";
-        assert([MuoiNetworks((id)home, scan, keyed[@"token"], @"invented words", INFINITY)[@"value"] isEqual:@"Connected"]);
+        assert([LX1Networks((id)home, scan, keyed[@"token"], @"invented words", INFINITY)[@"value"] isEqual:@"Connected"]);
         assert(home.joined);
         radio.wanted = nil;
-        NSString *old = MuoiWirelessToken(ap.bssid, ap.ssidData, @"Open settings");
-        errorOnly(MuoiNetworks((id)radio, scan, old, nil, INFINITY));
+        NSString *old = LX1WirelessToken(ap.bssid, ap.ssidData, @"Open settings");
+        errorOnly(LX1Networks((id)radio, scan, old, nil, INFINITY));
         ap.secure = NO;
-        errorOnly(MuoiNetworks((id)radio, scan, old, nil, INFINITY));
-        errorOnly(MuoiNetworks((id)radio, [NSSet setWithObject:[TestNetwork new]], nil, nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, old, nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, [NSSet setWithObject:[TestNetwork new]], nil, nil, INFINITY));
         radio.requireAdministratorForAssociation = YES;
-        policy = MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY);
+        policy = LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY);
         assert([policy[@"error"] containsString:@"administrator"] && [policy[@"settings"] isEqual:@"wifi"]);
         radio.requireAdministratorForAssociation = NO;
         radio.silent = YES;
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY));
         radio.silent = NO;
-        assert(MuoiNetworks((id)radio, scan, open[@"token"], nil, 0)[@"error"]);
+        assert(LX1Networks((id)radio, scan, open[@"token"], nil, 0)[@"error"]);
         assert(!radio.joined);
         radio.failWrite = YES;
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY));
         radio.failWrite = NO;
         radio.skipReadback = YES;
-        errorOnly(MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY));
+        errorOnly(LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY));
         radio.skipReadback = NO;
-        assert([MuoiNetworks((id)radio, scan, open[@"token"], nil, INFINITY)[@"value"] isEqual:@"Connected"]);
+        assert([LX1Networks((id)radio, scan, open[@"token"], nil, INFINITY)[@"value"] isEqual:@"Connected"]);
         assert(radio.joined);
-        NSDictionary *current = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
+        NSDictionary *current = LX1Networks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
         assert([current[@"action"] isEqual:@"Current"] && !current[@"confirm"]);
         ap.secure = YES;
-        current = MuoiNetworks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
+        current = LX1Networks((id)radio, scan, nil, nil, INFINITY)[@"items"][0];
         assert([current[@"action"] isEqual:@"Current"] && [current[@"detail"] isEqual:@"Secured"]);
         ap.secure = NO;
         TestNetwork *stronger = [TestNetwork new];
@@ -249,31 +251,49 @@ int main(void) {
         stronger.bssid = @"02:00:00:00:00:03";
         stronger.rssiValue = -30;
         NSSet *mixed = [NSSet setWithObjects:ap, stronger, [TestNetwork new], nil];
-        NSArray *rows = MuoiNetworks((id)radio, mixed, nil, nil, INFINITY)[@"items"];
+        NSArray *rows = LX1Networks((id)radio, mixed, nil, nil, INFINITY)[@"items"];
         assert(rows.count == 1 && [rows[0][@"action"] isEqual:@"Current"]);
-        assert(MuoiNetworks((id)radio, mixed, open[@"token"], nil, INFINITY)[@"error"]);
+        assert(LX1Networks((id)radio, mixed, open[@"token"], nil, INFINITY)[@"error"]);
         stronger.secure = YES;
-        assert([MuoiNetworks((id)radio, mixed, nil, nil, INFINITY)[@"items"] count] == 2);
+        assert([LX1Networks((id)radio, mixed, nil, nil, INFINITY)[@"items"] count] == 2);
 
         radio.name = @"Headphones";
         radio.addressString = @"02-00-00-00-00-02";
         radio.paired = YES;
-        NSDictionary *device = MuoiDevices(@[radio], nil, INFINITY)[@"items"][0];
+        NSDictionary *device = LX1Devices(@[radio], nil, INFINITY)[@"items"][0];
         assert([device[@"action"] isEqual:@"Connect"]);
+        // A device without a class has no kind, and its row gets the plain Bluetooth sign.
+        assert([device[@"kind"] isEqual:@""]);
+        struct { BluetoothDeviceClassMajor major; BluetoothDeviceClassMinor minor; __unsafe_unretained NSString *kind; } kinds[] = {
+            {kBluetoothDeviceClassMajorComputer, kBluetoothDeviceClassMinorComputerLaptop, @"laptop"},
+            {kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioHeadphones, @"headphones"},
+            {kBluetoothDeviceClassMajorAudio, kBluetoothDeviceClassMinorAudioLoudspeaker, @"speaker"},
+            {kBluetoothDeviceClassMajorPeripheral, kBluetoothDeviceClassMinorPeripheral1Keyboard, @"keyboard"},
+            {kBluetoothDeviceClassMajorPeripheral, kBluetoothDeviceClassMinorPeripheral1Combo, @"keyboard"},
+            {kBluetoothDeviceClassMajorPeripheral, kBluetoothDeviceClassMinorPeripheral1Pointing, @"mouse"},
+            {kBluetoothDeviceClassMajorPeripheral, kBluetoothDeviceClassMinorPeripheral2Gamepad, @"gamepad"},
+            {kBluetoothDeviceClassMajorImaging, 0x30, @"printer"},
+            {kBluetoothDeviceClassMajorUnclassified, 0, @""},
+        };
+        for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+            radio.deviceClassMajor = kinds[i].major;
+            radio.deviceClassMinor = kinds[i].minor;
+            assert([LX1Devices(@[radio], nil, INFINITY)[@"items"][0][@"kind"] isEqual:kinds[i].kind]);
+        }
         radio.paired = NO;
-        assert(MuoiDevices(@[radio], device[@"token"], INFINITY)[@"error"]);
+        assert(LX1Devices(@[radio], device[@"token"], INFINITY)[@"error"]);
         radio.paired = YES;
         radio.connected = YES;
-        assert(MuoiDevices(@[radio], device[@"token"], INFINITY)[@"error"]);
+        assert(LX1Devices(@[radio], device[@"token"], INFINITY)[@"error"]);
         assert(radio.writes == 1);
         radio.connected = NO;
         radio.failWrite = YES;
-        errorOnly(MuoiDevices(@[radio], device[@"token"], INFINITY));
+        errorOnly(LX1Devices(@[radio], device[@"token"], INFINITY));
         radio.failWrite = NO;
         radio.skipReadback = YES;
-        errorOnly(MuoiDevices(@[radio], device[@"token"], INFINITY));
+        errorOnly(LX1Devices(@[radio], device[@"token"], INFINITY));
         radio.skipReadback = NO;
-        assert(MuoiDevices(@[radio], device[@"token"], INFINITY)[@"value"]);
+        assert(LX1Devices(@[radio], device[@"token"], INFINITY)[@"value"]);
         assert(radio.connected && radio.writes == 4);
         quitWhileItWaits();
     }

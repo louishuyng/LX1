@@ -5,10 +5,10 @@ import Translation
 
 // macOS 15 supplies a session only through a mounted SwiftUI view.
 @MainActor
-@objc(MuoiTranslation)
-final class MuoiTranslation: NSObject {
-    private static let instance = MuoiTranslation()
-    @objc static func shared() -> MuoiTranslation { instance }
+@objc(LX1Translation)
+final class LX1Translation: NSObject {
+    private static let instance = LX1Translation()
+    @objc static func shared() -> LX1Translation { instance }
 
     private var generation = 0
     private var catalog: String?
@@ -73,7 +73,7 @@ final class MuoiTranslation: NSObject {
             window.contentView = NSHostingView(rootView: Color.clear.frame(width: 1, height: 1)
                 .translationTask(source: a, target: b) { session in
                     _ = try? await session.translate("OK")
-                    MuoiTranslation.shared().warmer?.contentView = nil
+                    LX1Translation.shared().warmer?.contentView = nil
                 })
         }
     }
@@ -91,7 +91,7 @@ final class MuoiTranslation: NSObject {
         cancelWork()
         let id = generation
         // A note or permission panel can become key while the language check is pending.
-        guard let panel = NSApp?.keyWindow as? NSPanel, panel.isVisible, panel.title == "Muỗi",
+        guard let panel = NSApp?.keyWindow as? NSPanel, panel.isVisible, panel.title == "LX1",
               let parent = panel.contentView else { reply = "!return to Translate and try again"; return }
         if preparing { preparingPanel = panel }
         task = Task { [self, weak panel, weak parent] in

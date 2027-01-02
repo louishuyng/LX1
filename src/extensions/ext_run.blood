@@ -1,29 +1,40 @@
 /// Runs one extension at a time on a thread of its own: starts its program, hears it, and ends it
 /// when the user leaves or it stops answering.
-namespace muoi
+namespace lx1.extensions
 
-/// `line` waits for an answer. `known`: the hash of the files the user said yes to.
-pub enum ExtAsk { Look, Open { serial: u64, ext: Extension, known: str, line: str }, Tell { serial: u64, line: str, waits: bool }, Leave }
+/// `n`: the number of a line that waits for an answer, or 0. `acts`: it may change something, so it never runs twice.
+/// `Keep` puts a secret in the Keychain and `Forget` takes some out.
+/// `known`: the hash of the files the user said yes to.
+pub enum ExtAsk { Look, Retry(Vec<str>), Open { serial: u64, ext: Extension, known: str, line: str, n: u64 = 0, settings: Vec<(str, str)> = [], secrets: Vec<str> = [] }, Keep { id: str, field: str, text: str }, Forget { id: str, fields: Vec<str> }, Tell { serial: u64, line: str, n: u64 = 0, acts: bool = false }, Picture { serial: u64, want: ArtWant }, Stop { serial: u64 }, Leave }
 
-pub enum ExtNews { Found(Vec<Extension>), Unknown { serial: u64, hash: str }, Heard { serial: u64, line: ExtLine }, Failed { serial: u64, why: str, said: str } }
+/// `Unsure`: the program read line `n` and ended without an answer. `Over`: how an action went that the user left.
+pub enum ExtNews { Removal { key: str, done: bool }, Found(Vec<Extension>), Unknown { serial: u64, hash: str }, Heard { serial: u64, line: ExtLine, n: u64 = 0 }, Unsure { serial: u64, n: u64, said: str }, Picture { serial: u64, art: ArtNews }, Failed { serial: u64, why: str, said: str }, Memory { serial: u64, title: str, stopped: bool }, Over { title: str, text: str, good: bool }, Unkept { id: str, field: str } }
 
-const ANSWER_S: u64 = 5
-const HEAR_NS: u64 = 4_000_000
+/// After this long without an answer a program that has ended is over, also when something it started goes on.
+const ANSWER_NS: u64 = 5_000_000_000
+/// How long an action goes on after the user left it, and how long its program may still speak after its answer.
+const LEFT_NS: u64 = 60_000_000_000
+const LAST_WORDS_NS: u64 = 1_000_000_000
+pub const HEAR_NS: u64 = 4_000_000
 const QUIET_NS: u64 = 60_000_000
 /// What a program writes to stderr is kept up to here, for its last line.
 const MOST_SAID: u64 = 4096
-const ALONE_FLAG: str = "--run-extension"
+pub const ALONE_FLAG: str = "--run-extension"
 
-/// `late`: a line sent while it ran and not yet answered, because it may have been ending just then.
-linear struct Program { child: std.sys.IoChild, tail: Vec<u8> = [], said: Vec<u8> = [], due: Option<u64> = .None, ended: bool = false, late: str = "" }
+/// A line that waits for an answer. `at`: where it starts in all that was sent. `first`: the program started for it.
+pub struct Awaited { n: u64, line: str, acts: bool, at: u64, since: u64, first: bool = false, heard: bool = false }
 
-extern service Alone {
+/// `waiting`: what its full pipe did not take yet. `sent`: all it was ever told, in bytes. `over`: why it is ended.
+/// `until`, `text`, `good`: for one that the user left.
+pub linear struct Program { pipes: Pipes, limit: u64 = EXT_MEMORY_BYTES, sample_at: u64 = 0, members: Vec<ExtProcess> = [], serial: u64 = 0, title: str = "", tail: Vec<u8> = [], said: Vec<u8> = [], waiting: Vec<u8> = [], sent: u64 = 0, asked: Vec<Awaited> = [], ended: bool = false, over: str = "", until: u64 = 0, text: str = "", good: bool = true, settings: str = "", secrets: Vec<str> = [] }
+
+pub extern service Alone {
     fn disclaim(mut attrs: std.sys.SpawnAttrs, on: i32) -> i32 = "responsibility_spawnattrs_setdisclaim"
 }
 
-/// Muỗi started as the launcher of an extension: becomes its program, but one that answers to macOS
-/// for itself, so it has none of Muỗi's permissions.
-fn run_alone() -> u8 needs { Alone, std.sys.ProcSys, std.sys.Env } {
+/// LX1 started as the launcher of an extension: becomes its program, but one that answers to macOS
+/// for itself, so it has none of LX1's permissions.
+pub fn run_alone() -> u8 needs { Alone, std.sys.ProcSys, std.sys.Env } {
     let argv: Vec<str> = []
     let i: u64 = 1
     while std.sys.Env.arg(i) is .Some(a) { argv.push(a); i += 1 }
@@ -41,7 +52,7 @@ fn run_alone() -> u8 needs { Alone, std.sys.ProcSys, std.sys.Env } {
 
 const SPAWN_SETEXEC: i16 = 0x40i16
 
-fn extension_env(home: str) -> Vec<str> needs { std.sys.Env } {
+pub fn extension_env(home: str) -> Vec<str> needs { std.sys.Env } {
     let out = ["HOME=$home", "PATH=/opt/homebrew/bin:/usr/local/bin:$home/.local/bin:$home/.local/share/mise/shims:/usr/bin:/bin:/usr/sbin:/sbin", "PYTHONDONTWRITEBYTECODE=1", "PYTHONUNBUFFERED=1"]
     out.push("LANG=${std.sys.Env.var_non_empty("LANG") ?? "en_US.UTF-8"}")
     for name in ["USER", "LOGNAME", "TMPDIR"] { if std.sys.Env.var_non_empty(name) is .Some(value) { out.push("$name=$value") } }
@@ -54,150 +65,300 @@ fn has_folder(dir: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The app supplies its launcher path. Only fixtures and the standalone store tool launch directly.
-fn start_program(ext: Extension, env: Vec<str>, me: Option<str>) -> Option<Program> needs { std.sys.Process } {
+fn launch_words(run: Vec<str>, me: Option<str>) -> Option<Vec<str>> {
     let argv: Vec<str> = if me is .Some(path) {
         if path.len() == 0 { return .None }
         [path.clone(), ALONE_FLAG]
     } else { [] }
-    for a in ext.run { argv.push(a.clone()) }
-    let cmd = std.sys.argv_command(argv)
-    cmd.cwd = ext.dir.clone()
-    cmd.env = .Some(env.clone())
-    let how = std.sys.SpawnOptions.piped()
-    how.own_group = true
-    let child = std.sys.spawn_io(cmd, how) catch { std.sys.IoError { .. } => return .None }
-    .Some(Program { child: move child })
+    for a in run { argv.push(a.clone()) }
+    .Some(argv)
+}
+
+pub fn start_program(ext: Extension, env: Vec<str>, me: Option<str>) -> Option<Program> needs { std.sys.ProcSys, std.os.Libc } {
+    let .Some(argv) = launch_words(ext.run, me) else { return .None }
+    let .Some(pipes) = start_pipes(argv, ext.dir, env) else { return .None }
+    .Some(Program { pipes: move pipes, title: ext.title.clone() })
 }
 
 /// Ends the program and all it started.
-fn end_program(move p: Program) needs { std.sys.Process } {
-    let Program { child, .. } = move p
-    child.abort()
+pub fn end_program(move p: Program) -> bool needs { lx1.ProgramSys, std.sys.ProcSys, std.os.Libc, std.sys.Clock } {
+    let Program { pipes, members, .. } = move p
+    let (_, stopped) = finish_pipes(move pipes, members)
+    stopped
 }
 
-fn Program.tell(mut p: Program, line: str, waits: bool, now: u64) -> bool {
-    p.child.write_all(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => return false }
-    if waits { p.due = .Some(now + ANSWER_S * 1_000_000_000) }
-    true
+/// Ends one that is over, and says what it left open. Returns the lines that it never read, for a new one to answer.
+fn settle_program(move p: Program, out: std.sync.Sink<ExtNews>) -> Vec<Awaited> needs { lx1.ProgramSys, std.sys.Clock, std.sys.ProcSys, std.os.Libc } {
+    let Program { pipes, members, serial, said, waiting, sent, asked, over, secrets, .. } = move p
+    let (bytes, _) = finish_pipes(move pipes, members)
+    let unread = bytes.len() + waiting.len()
+    let again: Vec<Awaited> = []
+    if over.len() > 0 { return again }
+    for a in asked {
+        // A line that came only in part counts as read.
+        let was_read = a.at + unread < sent
+        if !was_read && !a.first { again.push(a.clone()); continue }
+        if a.heard { continue }
+        let _ = out.send(if a.acts && was_read { ExtNews.Unsure { serial, n: a.n, said: last_said(said, secrets) } } else { ExtNews.Failed { serial, why: "it ended without an answer", said: last_said(said, secrets) } })
+    }
+    again
 }
+
+pub fn Program.tell(mut p: Program, line: str, now: u64, n: u64 = 0, acts: bool = false, first: bool = false) needs { std.os.Libc } {
+    if n > 0 { p.asked.push(Awaited { n, line: line.clone(), acts, at: p.sent, since: now, first }) }
+    // Only what nobody answered since matters, and the oldest matter least.
+    if p.asked.len() > MOST_AWAITED { p.asked = p.asked[1..p.asked.len()].to_vec() }
+    let full = with_settings(line, p.settings)
+    p.sent += full.len()
+    p.waiting.append_copy(std.bytes.of_str(full))
+    p.push_on()
+}
+
+const MOST_AWAITED: u64 = 32
+
+/// Puts in the pipe what fits.
+fn Program.push_on(mut p: Program) needs { std.os.Libc } {
+    if p.waiting.len() == 0 { return }
+    let n = p.pipes.write(p.waiting)
+    p.waiting = p.waiting[n..p.waiting.len()].to_vec()
+}
+
+/// An answer. Without a number it answers all that waits.
+pub fn Program.answer(mut p: Program, n: u64) { for i in 0..p.asked.len() { if n == 0 || p.asked[i].n == n { p.asked[i].heard = true } } }
+
+fn Program.waits(p: Program) -> bool { p.asked.any(|a| !a.heard) }
 
 /// The whole lines that came since the last call.
-fn Program.hear(mut p: Program) -> Vec<str> {
+pub fn Program.hear(mut p: Program) -> Vec<str> needs { std.os.Libc } {
     let lines: Vec<str> = []
-    let err = std.bytes.Bytes.new()
-    let _ = p.child.read_stderr_within(mut err, 0) catch { std.sys.IoError { .. } => 0u64 }
-    for b in err.view_of() { p.said.push(b) }
+    let _ = read_pipe(p.pipes.errors, mut p.said)
     if p.said.len() > MOST_SAID { p.said = p.said[p.said.len() - MOST_SAID..p.said.len()].to_vec() }
-    let chunk = std.bytes.Bytes.new()
-    let n = p.child.read_stdout_within(mut chunk, 0) catch {
-        std.sys.IoError { kind, .. } => {
-            if !(kind is .TimedOut) { p.ended = true }
-            return lines
-        }
-    }
-    for b in chunk.view_of() {
+    let chunk: Vec<u8> = []
+    if !read_pipe(p.pipes.output, mut chunk) { p.ended = true }
+    for b in chunk {
         if b == 10u8 {
             lines.push(std.text.from_utf8_lossy(p.tail))
             p.tail.clear()
         } else { p.tail.push(b) }
     }
-    if n == 0 { p.ended = true }
     lines
 }
 
-/// The last line of what the program complained about.
-fn last_said(said: [u8]) -> str {
+/// The stderr buffer can start halfway through a token. Never display it for a program given secrets.
+pub fn last_said(said: [u8], secrets: Vec<str>) -> str {
+    if secrets.len() > 0 { return "" }
     let out = ""
     for line in std.text.split(std.text.from_utf8_lossy(said), "\n") { if std.text.trim(line).len() > 0 { out = std.text.trim(line).clone() } }
-    cut(out, 120)
+    lx1.cut(out, 120)
 }
 
 /// The hash is taken right before the program starts, so what runs is what the user said yes to.
-fn open_program(ext: Extension, known: str, serial: u64, home: str, env: Vec<str>, me: Option<str>, out: std.sync.Sink<ExtNews>) -> Option<Program> needs { std.sys.Fs, std.sys.Process } {
+fn open_program(ext: Extension, known: str, serial: u64, home: str, env: Vec<str>, me: Option<str>, out: std.sync.Sink<ExtNews>) -> Option<Program> needs { std.sys.Fs, std.sys.ProcSys, std.os.Libc } {
     let .Some(hash) = hash_extension(ext.dir) else {
         let _ = out.send(.Failed { serial, why: "its folder has too much in it, or cannot be read", said: "" })
         return .None
     }
     if hash != known { let _ = out.send(.Unknown { serial, hash }); return .None }
     let data = data_dir(home, ext.id)
-    if !make_private_dir(data) && !has_folder(data) {
-        let _ = out.send(.Failed { serial, why: "Muỗi could not make a folder for its data", said: "" })
+    if !lx1.make_private_dir(data) && !has_folder(data) {
+        let _ = out.send(.Failed { serial, why: "LX1 could not make a folder for its data", said: "" })
         return .None
     }
     let all = env.clone()
-    all.push("MUOI_DATA=$data")
-    let program = start_program(ext, all, me)
-    if program is .None { let _ = out.send(.Failed { serial, why: "it could not start", said: "" }) }
-    program
+    all.push("LX1_DATA=$data")
+    let .Some(p) = start_program(ext, all, me) else { let _ = out.send(.Failed { serial, why: "it could not start", said: "" }); return .None }
+    p.serial = serial
+    .Some(move p)
 }
 
-pub fn run_programs(home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+/// All writes and retries run on this same worker. Recheck the live list, not the startup snapshot.
+pub fn try_removal(mut removing: Vec<str>, key: str, erase: |str| -> bool) -> Option<ExtNews> {
+    if !removing.contains(key) { return .None }
+    let ok = erase(key)
+    .Some(removal_result(mut removing, key, ok))
+}
+
+fn remove_pending(mut removing: Vec<str>, key: str, out: std.sync.Sink<ExtNews>) needs { lx1.Keychain } {
+    let news = try_removal(mut removing, key) { account => lx1.keychain_delete(KEYCHAIN_EXT, account) is .Ok(_) }
+    if news is .Some(result) { let _ = out.send(result.clone()) }
+}
+
+pub fn removal_result(mut removing: Vec<str>, key: str, done: bool) -> ExtNews {
+    if done { removing.retain(|x| x != key) }
+    .Removal { key: key.clone(), done }
+}
+
+/// Open can be waiting behind a failed write before the panel hears its result.
+pub fn remember_write(mut failed: Vec<str>, key: str, ok: bool) {
+    if ok { failed.retain(|x| x != key) } else if !failed.contains(key) { failed.push(key.clone()) }
+}
+
+pub fn blocked_secret(id: str, names: Vec<str>, removing: Vec<str>, failed: Vec<str>) -> bool {
+    names.any(|name| removing.contains("$id/$name") || failed.contains("$id/$name"))
+}
+
+pub fn run_programs(home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>, limit: u64 = EXT_MEMORY_BYTES) needs { lx1.ProgramSys, std.sys.Fs, std.sys.ProcSys, std.os.Libc, std.sys.Clock, lx1.Brush, lx1.Shrinker, lx1.Keychain } {
+    let removing: Vec<str> = []
+    let failed_writes: Vec<str> = []
     let at: Option<Opened> = .None
     let next: Option<ExtAsk> = .None
+    // The programs that still work on an action after the user left them.
+    let left = Vec.new_linear<Program>()
     while true {
-        let ask = if move next is .Some(ask) { ask } else { inbox.recv() catch { std.sync.ChannelClosed => return } }
+        if next is .None && !left.is_empty_linear() {
+            attend_left(mut left, out, std.sys.Clock.now())
+            let heard = inbox.recv_timeout(QUIET_NS)
+            match move heard {
+                .Ok(ask) => next = .Some(ask.clone())
+                .Err(.Closed) => break
+                .Err(_) => continue
+            }
+        }
+        let ask = if move next is .Some(ask) { ask } else { inbox.recv() catch { std.sync.ChannelClosed => break } }
         next = .None
         match move ask {
             .Look => { let _ = out.send(.Found(scan_extensions(extensions_dir(home)))) }
             .Leave => at = .None
-            .Open { serial, ext, known, line } => {
-                let opened = Opened { serial, ext, known }
+            .Stop { .. } => {}
+            .Picture { serial, want } => send_art(at, serial, want, home, out)
+            .Retry(keys) => {
+                removing = keys.clone()
+                for key in keys { remove_pending(mut removing, key, out) }
+            }
+            .Keep { id, field, text } => {
+                let key = "$id/$field"
+                let ok = lx1.keychain_write(KEYCHAIN_EXT, key, text) is .Ok(_)
+                remember_write(mut failed_writes, key, ok)
+                if !ok { let _ = out.send(.Unkept { id, field }) }
+                else if removing.contains(key) { let _ = out.send(removal_result(mut removing, key, true)) }
+            }
+            .Forget { id, fields } => for name in fields {
+                let key = "$id/$name"
+                if !removing.contains(key) { removing.push(key.clone()) }
+                remove_pending(mut removing, key, out)
+            }
+            .Open { serial, ext, known, line, n, settings, secrets } => {
+                if blocked_secret(ext.id, secrets, removing, failed_writes) { let _ = out.send(.Failed { serial, why: "the Keychain did not save the new token", said: "" }); continue }
+                let .Some(hidden) = read_secrets(ext.id, secrets) else { let _ = out.send(.Failed { serial, why: "the Keychain did not give one of its secrets. Set it again in Settings", said: "" }); continue }
+                let opened = Opened { serial, ext, known, settings: all_settings(settings, hidden), secrets: hidden.map(|x| x.1.clone()) }
                 at = .Some(opened.clone())
-                next = serve(opened, line, home, env, me, inbox, out)
+                next = serve(opened, [Awaited { n, line, acts: false, at: 0, since: 0 }], home, env, me, inbox, out, mut left, limit)
             }
             // The program ended after its last screen, which it may.
-            .Tell { serial, line, waits } => if waits && at is .Some(opened) && opened.serial == serial { next = serve(opened, line, home, env, me, inbox, out) }
+            .Tell { serial, line, n, acts } => if n > 0 && at is .Some(opened) && opened.serial == serial { next = serve(opened, [Awaited { n, line, acts, at: 0, since: 0 }], home, env, me, inbox, out, mut left, limit) }
         }
     }
+    Vec.drain_with(move left) { move p => let _ = end_program(move p) }
 }
 
-struct Opened { serial: u64, ext: Extension, known: str }
+fn send_art(at: Option<Opened>, serial: u64, want: ArtWant, home: str, out: std.sync.Sink<ExtNews>) needs { std.sys.Fs, lx1.Brush, lx1.Shrinker } {
+    let roots: Vec<str> = if at is .Some(opened) && opened.serial == serial { [opened.ext.dir.clone(), data_dir(home, opened.ext.id)] } else { [] }
+    let _ = out.send(.Picture { serial, art: read_art(roots, want) })
+}
 
-/// Runs the program until it ends or something else is asked for, which it returns.
-fn serve(opened: Opened, line: str, home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>) -> Option<ExtAsk> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+struct Opened { serial: u64, ext: Extension, known: str, settings: str, secrets: Vec<str> }
+
+/// Runs the program until it ends or something else is asked for, which it returns. Lines that it did not read before it
+/// ended start it again, once.
+fn serve(opened: Opened, first: Vec<Awaited>, home: str, env: Vec<str>, me: Option<str>, inbox: std.sync.Channel<ExtAsk>, out: std.sync.Sink<ExtNews>, mut left: Vec<Program>, limit: u64) -> Option<ExtAsk> needs { lx1.ProgramSys, std.sys.Fs, std.sys.ProcSys, std.os.Libc, std.sys.Clock, lx1.Brush, lx1.Shrinker } {
     let serial = opened.serial
-    let .Some(p) = open_program(opened.ext, opened.known, serial, home, env, me, out) else { return .None }
-    let _ = p.tell(line, true, std.sys.Clock.now())
+    let asked = first.clone()
     let after: Option<ExtAsk> = .None
-    while !attend(mut p, serial, out, std.sys.Clock.now()) {
-        let next = inbox.recv_timeout(if p.due is .Some(_) { HEAR_NS } else { QUIET_NS })
-        match move next {
-            .Err(.Closed) => break
-            .Err(_) => {}
-            .Ok(.Look) => { let _ = out.send(.Found(scan_extensions(extensions_dir(home)))) }
-            .Ok(.Tell { serial: to, line: said, waits }) => if to == serial {
-                if waits { p.late = said.clone() }
-                if !p.tell(said, waits, std.sys.Clock.now()) { p.ended = true; break }
+    while asked.len() > 0 && after is .None {
+        let .Some(p) = open_program(opened.ext, opened.known, serial, home, env, me, out) else { return .None }
+        p.limit = limit
+        p.sample_at = std.sys.Clock.now() + EXT_SAMPLE_NS
+        p.settings = opened.settings.clone()
+        p.secrets = opened.secrets.clone()
+        for a in asked { p.tell(a.line, std.sys.Clock.now(), a.n, a.acts, true) }
+        while true {
+            let now = std.sys.Clock.now()
+            if over_memory(mut p, now) { stop_for_memory(move p, out); return .Some(.Leave) }
+            if attend(mut p, out, now) { break }
+            attend_left(mut left, out, now)
+            let next = inbox.recv_timeout(if p.waits() || p.waiting.len() > 0 { HEAR_NS } else { QUIET_NS })
+            match move next {
+                .Err(.Closed) => { let _ = end_program(move p); return .None }
+                .Err(_) => {}
+                .Ok(.Look) => { let _ = out.send(.Found(scan_extensions(extensions_dir(home)))) }
+                .Ok(.Tell { serial: to, line, n, acts }) => if to == serial { p.tell(line, std.sys.Clock.now(), n, acts) }
+                .Ok(.Picture { serial: to, want }) => send_art(.Some(opened.clone()), to, want, home, out)
+                .Ok(.Stop { serial: to }) => if to == serial { p.over = "stopped"; break }
+                .Ok(ask) => { after = .Some(move ask); break }
             }
-            .Ok(ask) => { after = .Some(move ask); break }
         }
+        // Nothing that the user stopped or left starts again.
+        if after is .Some(_) { leave_program(move p, mut left, std.sys.Clock.now()); return after }
+        asked = settle_program(move p, out)
     }
-    if after is .None && p.ended && p.late.len() > 0 { after = .Some(ExtAsk.Tell { serial, line: p.late.clone(), waits: true }) }
-    end_program(move p)
     after
 }
 
-/// Passes on what the program says. True when it is over.
-fn attend(mut p: Program, serial: u64, out: std.sync.Sink<ExtNews>, now: u64) -> bool {
-    for line in p.hear() {
-        let heard = read_ext_line(line)
-        if heard is .Noise { continue }
-        p.due = .None
-        p.late = ""
-        let _ = out.send(.Heard { serial, line: move heard })
-    }
-    if p.tail.len() > LONGEST_LINE { let _ = out.send(.Failed { serial, why: "it sent more than 1 MB at once", said: "" }); return true }
-    if p.ended {
-        if p.due is .Some(_) && p.late.len() == 0 { let _ = out.send(.Failed { serial, why: "it ended without an answer", said: last_said(p.said) }) }
-        return true
-    }
-    if p.due is .Some(due) && now >= due { let _ = out.send(.Failed { serial, why: "no answer in $ANSWER_S seconds, so Muỗi ended it", said: last_said(p.said) }); return true }
-    false
+/// The user left. An action that runs goes on without a screen, and everything else ends.
+fn leave_program(move p: Program, mut left: Vec<Program>, now: u64) needs { lx1.ProgramSys, std.sys.Clock, std.sys.ProcSys, std.os.Libc } {
+    if !p.asked.any(|a| a.acts && !a.heard) { let _ = end_program(move p); return }
+    p.until = now + LEFT_NS
+    left.push_linear(move p)
 }
 
-/// What a shell script says as an extension that the user allowed, `most` things of it.
-fn heard_from(script: str, asks: Vec<str>, most: u64) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
-    let tmp = std.test.TempDir.with_prefix("muoi-run")?
+/// Hears the programs that the user left until their action is done, and says how each one went.
+fn attend_left(mut left: Vec<Program>, out: std.sync.Sink<ExtNews>, now: u64) needs { lx1.ProgramSys, std.sys.Clock, std.sys.ProcSys, std.os.Libc } {
+    let stay = Vec.new_linear<Program>()
+    while !left.is_empty_linear() {
+        let p = left.pop_linear() catch { std.NotFound => break }
+        if over_memory(mut p, now) { stop_for_memory(move p, out); continue }
+        for line in p.hear() { hear_left(mut p, line, now) }
+        p.push_on()
+        if !p.ended && now < p.until && p.tail.len() <= LONGEST_LINE { stay.push_linear(move p); continue }
+        if p.asked.any(|a| a.acts && !a.heard) { p.good = false; p.text = if p.ended { "it ended without an answer" } else { "it took more than a minute, so LX1 ended it" } }
+        let result = ExtNews.Over { title: p.title.clone(), text: p.text.clone(), good: p.good }
+        let _ = end_program(move p)
+        let _ = out.send(move result)
+    }
+    while !stay.is_empty_linear() { left.push_linear(stay.pop_linear() catch { std.NotFound => break }) }
+    Vec.drain_with(move stay) { move p => let _ = end_program(move p) }
+}
+
+fn hear_left(mut p: Program, line: str, now: u64) {
+    let (n, heard) = hear_line(line, p.secrets)
+    if heard is .Noise || n == 0 && heard is .Draw(_) || is_busy(heard) { return }
+    match heard {
+        .Wish(.Say { text, tone, .. }) => { p.text = text.clone(); p.good = tone != "bad" }
+        .Show(.Page { kind, head, title, .. }) => if kind == "failed" { p.text = if head.len() > 0 { head.clone() } else { title.clone() }; p.good = false }
+        .Refused(why) => { p.text = why.clone(); p.good = false }
+        _ => {}
+    }
+    p.answer(n)
+    p.until = std.num.min<u64>(p.until, now + LAST_WORDS_NS)
+}
+
+/// A screen that says more is to come.
+pub fn is_busy(line: ExtLine) -> bool { match line { .Show(.List { busy, .. }) => busy, .Show(.Page { busy, kind, .. }) => busy || kind == "busy", _ => false } }
+
+/// Passes on what the program says. True when it is over.
+fn attend(mut p: Program, out: std.sync.Sink<ExtNews>, now: u64) -> bool needs { lx1.ProgramSys, std.os.Libc } {
+    let serial = p.serial
+    p.push_on()
+    for line in p.hear() {
+        let (n, heard) = hear_line(line, p.secrets)
+        if heard is .Noise { continue }
+        // Shapes and changed rows can come at any time, so they answer only the press that they name.
+        if n > 0 || !(heard is .Draw(_)) && !(heard is .Show(x) && adds(x)) { p.answer(n) }
+        let _ = out.send(.Heard { serial, n, line: move heard })
+    }
+    if p.tail.len() > LONGEST_LINE {
+        p.over = "it sent more than 1 MB at once"
+        let _ = out.send(.Failed { serial, why: p.over.clone(), said: "" })
+        return true
+    }
+    p.ended || p.asked.any(|a| !a.heard && now > a.since + ANSWER_NS) && leader_exited(p.pipes.pid) == .Some(true)
+}
+
+/// What a shell script says as an extension that the user allowed, `most` things of it. After each it hears the next of
+/// `asks`; `(leave)` behind one leaves at once, and `(stop)` stops it. What it wrote to `ran` in its
+/// own folder comes last.
+pub fn heard_from(script: str, asks: Vec<str>, most: u64, limit: u64 = EXT_MEMORY_BYTES) -> Vec<str> needs { lx1.ProgramSys, lx1.Brush, lx1.Shrinker, std.sys.Fs, std.sys.ProcSys, std.os.Libc, std.sys.Env, std.sys.Clock, std.tasks.Tasks, lx1.Keychain } fails { std.sys.IoError } {
+    let tmp = std.test.TempDir.with_prefix("lx1-run")?
     defer std.test.TempDir.close_quiet(move tmp)
     let home = tmp.path()
     let dir = "$home/a"
@@ -213,18 +374,28 @@ fn heard_from(script: str, asks: Vec<str>, most: u64) -> Vec<str> needs { std.sy
         let ask = inbox.sink()
         let tell = news.sink()
         let fixture: Option<str> = .None
-        let job = fork { run_programs(home, env, fixture, inbox, tell) }
-        let _ = ask.send(.Open { serial: 1, ext, known, line: "open\n" })
+        let job = fork { run_programs(home, env, fixture, inbox, tell, limit) }
+        let _ = ask.send(.Open { serial: 1, ext, known, line: "open\n", n: 1 })
         for i in 0..most {
             let next = news.recv_timeout(9_000_000_000)
             match move next {
-                .Ok(.Heard { line, .. }) => out.push(match line { .Show(x) => ext_title(x), .Wish(.Say { text }) => "say $text", .Refused(why) => why.clone(), _ => "?" })
+                .Ok(.Heard { line, .. }) => out.push(match line { .Show(x) => ext_title(x), .Wish(.Say { text, .. }) => "say $text", .Refused(why) => why.clone(), _ => "?" })
                 .Ok(.Failed { why, said, .. }) => out.push("$why|$said")
                 .Ok(.Unknown { .. }) => out.push("unknown")
                 .Ok(.Found(_)) => out.push("found")
+                .Ok(.Picture { .. }) => out.push("picture")
+                .Ok(.Unsure { n, said, .. }) => out.push("unsure $n|$said")
+                .Ok(.Over { title, text, good }) => out.push("over $title|$text|$good")
+                .Ok(.Memory { title, stopped, .. }) => out.push("memory $title|$stopped")
+                .Ok(.Unkept { field, .. }) => out.push("unkept $field")
+                .Ok(.Removal { .. }) => out.push("removal")
                 .Err(_) => out.push("nothing")
             }
-            if i < asks.len() { let _ = ask.send(.Tell { serial: 1, line: "${asks[i]}\n", waits: true }) }
+            if i >= asks.len() { continue }
+            let word = std.text.replace(asks[i], " (leave)", "")
+            if word == "(stop)" { let _ = ask.send(.Stop { serial: 1 }); continue }
+            let _ = ask.send(.Tell { serial: 1, line: "$word\n", n: i + 2, acts: true })
+            if word != asks[i] { let _ = ask.send(.Leave) }
         }
         ask.close()
         inbox.close()
@@ -234,13 +405,15 @@ fn heard_from(script: str, asks: Vec<str>, most: u64) -> Vec<str> needs { std.sy
         inbox.release()
         news.release()
     }
+    let ran = std.sys.Fs.read_text("${data_dir(home, "a")}/ran") catch { _ => return out }
+    for line in std.text.split(std.text.trim(ran), "\n") { out.push("ran $line") }
     out
 }
 
-const TEST_SCREEN: str = "echo '{\"show\":\"page\",\"title\":\"'$$1'\"}'"
+pub const TEST_SCREEN: str = "echo '{\"show\":\"page\",\"title\":\"'$$1'\"}'"
 
 test "a program shows a screen for each line, and starts again after it ended" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, lx1.Brush, lx1.Shrinker, lx1.Keychain, lx1.ProgramSys } {
         let stays = "say() { $TEST_SCREEN; }\nwhile read line; do say $$line; done"
         assert heard_from(stays, ["one", "two"], 3)? == ["open", "one", "two"]
         let ends = "say() { $TEST_SCREEN; }\nread line; say $$line"
@@ -249,18 +422,18 @@ test "a program shows a screen for each line, and starts again after it ended" {
 }
 
 test "a program has a folder of its own for what it keeps, and may write to it" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let keeps = "say() { $TEST_SCREEN; }\nread line; echo $$line >> \"$$MUOI_DATA/kept\"; say \"$$(wc -l < \"$$MUOI_DATA/kept\" | tr -d ' ') $$(basename \"$$MUOI_DATA\") $$(stat -f %Lp \"$$MUOI_DATA\")\""
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, lx1.Brush, lx1.Shrinker, lx1.Keychain, lx1.ProgramSys } {
+        let keeps = "say() { $TEST_SCREEN; }\nread line; echo $$line >> \"$$LX1_DATA/kept\"; say \"$$(wc -l < \"$$LX1_DATA/kept\" | tr -d ' ') $$(basename \"$$LX1_DATA\") $$(stat -f %Lp \"$$LX1_DATA\")\""
         assert heard_from(keeps, ["one"], 2)? == ["1 a 700", "2 a 700"]
     }
 }
 
-test "a program that fails says why, and one that hangs is ended with all it started" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+test "a program that fails says why, and one that the user stops ends with all it started" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.sys.ProcSys, std.os.Libc, lx1.Brush, lx1.Shrinker, lx1.Keychain, lx1.ProgramSys } {
         assert heard_from("read line; echo 'no such module' >&2; exit 1", [], 1)? == ["it ended without an answer|no such module"]
         assert heard_from("echo hello; echo '{\"show\":7}'; read line", [], 1)?[0].starts_with("it sent a")
         let mark = "4${std.sys.Clock.now() % 100_000_000}"
-        assert heard_from("sleep $mark & read line; sleep $mark", [], 1)?[0] == "no answer in 5 seconds, so Muỗi ended it|"
+        assert heard_from("say() { $TEST_SCREEN; }\nsleep $mark & read line; say up; sleep $mark", ["(stop)"], 1)? == ["up"]
         let cmd = std.sys.command("/usr/bin/pgrep")
         cmd.args = ["-f", "sleep $mark"]
         let out = std.sys.Process.run_status(cmd)?
@@ -269,9 +442,9 @@ test "a program that fails says why, and one that hangs is ended with all it sta
 }
 
 test "launcher refuses a missing self path for both launch routes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, lx1.ProgramSys } {
         let ext = Extension { id: "fixture", title: "Fixture", run: ["/usr/bin/true"], dir: "/private/tmp" }
-        if move start_program(ext, [], .Some("")) is .Some(p) { end_program(move p); assert false }
+        if move start_program(ext, [], .Some("")) is .Some(p) { let _ = end_program(move p); assert false }
         if move start_alone(["/usr/bin/true"], "/private/tmp", [], .Some("")) is .Some(child) { child.abort(); assert false }
     }
 }

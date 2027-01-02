@@ -1,8 +1,11 @@
 /// The editing core of a note and of a snippet: text, caret, selection, composition and undo.
 /// Nothing here draws or calls macOS.
-namespace muoi
+namespace lx1
 
 const MOST_STEPS: u64 = 400
+
+/// The bytes that undo keeps. Typing never gets here, only long texts put in place of each other.
+const MOST_UNDO: u64 = 64 * 1024 * 1024
 
 @derive(Copy, Eq)
 pub enum Unit { Char, Word, Line, All }
@@ -17,11 +20,13 @@ enum UndoGroup { Off, Start, Joined }
 struct PadEdit { at: u64, removed: str, inserted: str }
 
 /// `before` and `after`: caret and anchor. `reworks`: it erases right behind what the step before typed.
-struct PadStep { edits: Vec<PadEdit> = [], before: (u64, u64), after: (u64, u64), reworks: bool = false }
+/// `held`: its bytes when it was last closed, so that no edit has to count every step again.
+struct PadStep { edits: Vec<PadEdit> = [], before: (u64, u64), after: (u64, u64), reworks: bool = false, held: u64 = 0 }
 
 /// `mark`: the bytes of `text` an input method is still composing. `edits` grows with every change of the text.
 /// `broke`: something else than the input method ended the composition. `exact`: a list means nothing in it.
-pub struct Pad { text: str = "", caret: u64 = 0, anchor: u64 = 0, mark: Option<(u64, u64)> = .None, edits: u64 = 0, past: Vec<PadStep> = [], future: Vec<PadStep> = [], hand: Hand = Hand.None, broke: bool = false, exact: bool = false, group: UndoGroup = UndoGroup.Off }
+/// `kept`: how many bytes at its start and at its end are as they were when it was last laid out, if it was.
+pub struct Pad { text: str = "", caret: u64 = 0, anchor: u64 = 0, mark: Option<(u64, u64)> = .None, edits: u64 = 0, past: Vec<PadStep> = [], future: Vec<PadStep> = [], hand: Hand = Hand.None, broke: bool = false, exact: bool = false, group: UndoGroup = UndoGroup.Off, kept: Option<(u64, u64)> = .None }
 
 /// What a line starts with: blanks up to `sign`, the sign up to `box`, a task box up to `body`.
 @derive(Copy, Eq)
@@ -35,6 +40,32 @@ fn new_pad(text: str, caret: u64) -> Pad {
     let p = Pad { text: unix_text(text) }
     p.go(caret, false)
     p
+}
+
+/// What an editor holds: its text and every step that undo keeps.
+pub fn Pad.held(p: Pad) -> u64 {
+    p.text.len() + steps_held(p.past) + steps_held(p.future)
+}
+
+fn steps_held(steps: Vec<PadStep>) -> u64 {
+    let n: u64 = 0
+    for step in steps { n += step.held }
+    n
+}
+
+/// Sizes of Blood 0.0.22 and the words themselves.
+fn PadStep.size(step: PadStep) -> u64 {
+    let n: u64 = 72
+    for e in step.edits { n += 56 + e.removed.len() + e.inserted.len() }
+    n
+}
+
+/// The largest step. It may pass `MOST_UNDO` on its own, as the newest always stays.
+pub fn Pad.largest_step(p: Pad) -> u64 {
+    let n: u64 = 0
+    for step in p.past { n = std.num.max<u64>(n, step.held) }
+    for step in p.future { n = std.num.max<u64>(n, step.held) }
+    n
 }
 
 fn char_before(text: str, at: u64) -> u64 { if at == 0 { 0 } else { ui.doc.boundary(text, at - 1, ui.doc.Edge.Before) } }
@@ -203,6 +234,7 @@ fn Pad.selected(p: Pad) -> str {
 /// Changes the text and nothing else.
 fn Pad.splice(mut p: Pad, from: u64, to: u64, with: str) {
     if p.text[from..to] == with { return }
+    if p.kept is .Some((head, tail)) { p.kept = .Some((std.num.min<u64>(head, from), std.num.min<u64>(tail, p.text.len() - to))) }
     p.text = "${p.text[0..from]}$with${p.text[to..p.text.len()]}"
     p.edits += 1
 }
@@ -210,7 +242,9 @@ fn Pad.splice(mut p: Pad, from: u64, to: u64, with: str) {
 /// Starts an undo step, or goes on with the last one when `hand` does the same thing again.
 fn Pad.open(mut p: Pad, hand: Hand) {
     let still = p.caret == p.anchor
-    let joins = p.past.len() > 0 && (p.group == UndoGroup.Joined || (p.group == UndoGroup.Off && hand != Hand.None && p.hand == hand && still))
+    // One insert of Vim is one step, until it holds so much that it would be all that undo keeps.
+    let grouped = p.group == UndoGroup.Joined && p.past.len() > 0 && p.past[p.past.len() - 1].held <= MOST_UNDO / 2
+    let joins = p.past.len() > 0 && (grouped || (p.group == UndoGroup.Off && hand != Hand.None && p.hand == hand && still))
     if !joins { p.past.push(PadStep { before: (p.caret, p.anchor), after: (p.caret, p.anchor), reworks: still && p.hand == Hand.Types && hand == Hand.Erases }) }
     p.hand = hand
 }
@@ -222,7 +256,24 @@ fn Pad.close(mut p: Pad) {
     if p.past[last].edits.len() == 0 { p.past.truncate(last); p.hand = Hand.None; return }
     p.past[last].after = (p.caret, p.anchor)
     if p.group == UndoGroup.Start { p.group = UndoGroup.Joined }
-    if p.past.len() > MOST_STEPS { let _ = p.past.remove(0) catch { std.NotFound { .. } => return } }
+    p.past[last].held = p.past[last].size()
+    p.forget()
+}
+
+/// Drops the oldest steps past `MOST_STEPS` or `MOST_UNDO`, all in one go. An edit just emptied `future`.
+fn Pad.forget(mut p: Pad) {
+    let first = p.past.len() - 1
+    let held = p.past[first].held
+    while first > 0 && p.past.len() - first < MOST_STEPS && held + p.past[first - 1].held <= MOST_UNDO {
+        first -= 1
+        held += p.past[first].held
+    }
+    if first == 0 { return }
+    let i: u64 = 0
+    for step in move std.mem.take<Vec<PadStep>>(mut p.past) {
+        if i >= first { p.past.push(move step) }
+        i += 1
+    }
 }
 
 /// Changes the text within the open step; caret and anchor stay with the text around them.
@@ -329,6 +380,7 @@ fn Pad.take_as_typing(mut p: Pad) {
     let edits = p.past[last].edits.clone()
     p.past.truncate(last)
     for e in edits { p.past[last - 1].edits.push(e.clone()) }
+    p.past[last - 1].held = p.past[last - 1].size()
 }
 
 fn Pad.ends_word(p: Pad) -> bool {
@@ -801,6 +853,34 @@ test "undo keeps the last 400 steps" {
     for _ in 0..450 { p.write("ab") }
     for _ in 0..450 { p.undo() }
     assert p.text.len() == 100
+}
+
+test "a step larger than all of undo stays while it is the newest, and the small ones before it go" {
+    let p = pad_from("|")
+    for _ in 0..MOST_STEPS { p.write("ab") }
+    let was = p.text.clone()
+    let large = std.text.repeat("x", MOST_UNDO)
+    p.paste(large)
+    assert p.past.len() == 1 && p.largest_step() > MOST_UNDO && p.held() == p.text.len() + p.largest_step()
+    p.undo()
+    assert p.text == was && p.past.len() == 0
+    p.redo()
+    assert p.text.len() == was.len() + large.len()
+    p.write("a")
+    assert p.past.len() == 1 && p.held() - p.text.len() == 72 + 56 + 1
+    p.undo()
+    assert p.text.len() == was.len() + large.len()
+}
+
+test "one insert of Vim starts a new step before it is all that undo keeps" {
+    let p = pad_from("|")
+    let large = std.text.repeat("x", MOST_UNDO / 16)
+    p.group = UndoGroup.Start
+    for _ in 0..42 { p.write(large); p.delete(Unit.Line, false) }
+    assert p.text == "" && p.past.len() > 1 && p.held() <= MOST_UNDO
+    while p.past.len() > 0 { p.undo() }
+    while p.future.len() > 0 { p.redo() }
+    assert p.text == "" && p.held() <= MOST_UNDO
 }
 
 test "a new line goes on with the list, and an item without text ends it" {

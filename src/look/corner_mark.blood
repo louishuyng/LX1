@@ -1,0 +1,157 @@
+/// The mark in the corner of a large icon, and what is cut out of the icon for it. All on a grid of 64 units.
+namespace lx1
+
+/// `Ask`: it waits for the user.
+@derive(Copy, Eq) pub enum Corner { Free, Run, Done, Failed, Ready, Ask }
+
+/// What is left of the icon. `Gone`: its outline. `Half`: the left half, and the outline of the right one. `Filled`:
+/// whole up to a slanted edge at this part of it, and grey after that.
+@derive(Copy, Eq) pub enum IconCut { Whole, Gone, Half, Filled(f32) }
+
+/// The middle of the mark, and its size.
+@derive(Copy) struct CornerSeat { x: f32, y: f32, k: f32 }
+
+const UNINSTALL_CORNER: CornerSeat = CornerSeat { x: 50.0, y: 49.0, k: 2.5 }
+const STORE_CORNER: CornerSeat = CornerSeat { x: 50.0, y: 50.0, k: 2.3 }
+
+/// The width of a stroke of a mark, and what stays free of the icon around it.
+const MARK_WIDE: f32 = 2.2
+const MARK_FREE: f32 = 5.94
+
+fn corner_sign(c: Corner) -> Option<Sign> {
+    match c { .Run => .Some(Sign.Running), .Done => .Some(Sign.Done), .Failed => .Some(Sign.Failed), .Ready => .Some(Sign.Ready), _ => .None }
+}
+
+/// One hole serves the whole loop of a running mark, so that only its strokes move. `px`: the side of the icon. It
+/// reaches past the strokes at both ends of their way, and by what the edge of a large pixel would leave of the icon.
+fn corner_hole(c: Corner, at: CornerSeat, px: u64) -> str {
+    let shape = ""
+    let wide = MARK_WIDE + 0.44 + 2.0 * (1.0 + 0.75 * 64.0 / px.to_f32()) / at.k
+    if c == Corner.Run { shape = "<path d=\"M-1.802 -4.4L5.198 -4.4L1.802 4.4L-5.198 4.4Z\" fill=\"black\" stroke=\"black\" stroke-width=\"$wide\" stroke-linejoin=\"round\"/>" } else if c == Corner.Ask { shape = "<path d=\"M1.3 -4.3L-.5 1.2\" fill=\"none\" stroke=\"black\" stroke-width=\"6\" stroke-linecap=\"round\"/><circle cx=\"-1.6\" cy=\"4\" r=\"3.2\" fill=\"black\"/>" } else if corner_sign(c) is .Some(sign) {
+        for (_, _, points) in end_strokes(sign) {
+            let d = ""
+            for i in 0..points.len() { d.push("${if i == 0 { "M" } else { "L" }}${points[i].0} ${points[i].1}") }
+            shape.push("<path d=\"$d\" fill=\"none\" stroke=\"black\" stroke-width=\"$MARK_FREE\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+        }
+    }
+    if shape.len() == 0 { "" } else { "<g transform=\"translate(${at.x} ${at.y}) scale(${at.k})\">$shape</g>" }
+}
+
+/// How much of each pixel the white parts of a drawing cover. Empty when it cannot be drawn.
+fn coverage(art: str, px: u64) -> Vec<u8> {
+    let file = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">$art</svg>"
+    let drawn = svg.render(std.bytes.of_str(file), px, px) catch { _ => return [] }
+    let rgba = move drawn.pixels
+    let out: Vec<u8> = []
+    for i in 0..px * px { out.push((rgba[4 * i].to_u32() * rgba[4 * i + 3].to_u32() / 255u32).to_u8()) }
+    out
+}
+
+/// The pixels of an icon with the place for its mark left free. `line`: the colour of an outline.
+fn cut_icon(rgba: Vec<u8>, px: u64, c: Corner, at: CornerSeat, cut: IconCut, line: u32) -> Vec<u8> {
+    let out = rgba.clone()
+    if out.len() != px * px * 4 || c == Corner.Free && cut == IconCut.Whole { return out }
+    let hole = corner_hole(c, at, px)
+    let whole = "<path d=\"M0 0H64V64H0Z\" fill=\"white\"/>"
+    let kept = coverage("${match cut { .Gone => "", .Half => "<path d=\"M0 0H42L22 64H0Z\" fill=\"white\"/>", _ => whole.clone() }}$hole", px)
+    if kept.len() == 0 { return out }
+    let edge: Vec<u8> = []
+    let filled: Vec<u8> = []
+    if cut == IconCut.Gone || cut == IconCut.Half {
+        // Beside a tick the outline is open, so that no crumb of it is left in the corner.
+        let d = if c == Corner.Done { "M60.5 31V17.5A14 14 0 0 0 46.5 3.5H17.5A14 14 0 0 0 3.5 17.5V46.5A14 14 0 0 0 17.5 60.5H38" } else { "M60.5 46.5V17.5A14 14 0 0 0 46.5 3.5H17.5A14 14 0 0 0 3.5 17.5V46.5A14 14 0 0 0 17.5 60.5H46.5A14 14 0 0 0 60.5 46.5Z" }
+        edge = coverage("<path d=\"$d\" fill=\"none\" stroke=\"white\" stroke-width=\"1.5\"/>$hole", px)
+        if cut == IconCut.Half {
+            let side = coverage("<path d=\"M46 0H64V64H26Z\" fill=\"white\"/>", px)
+            for i in 0..std.num.min<u64>(edge.len(), side.len()) { edge[i] = (edge[i].to_u32() * side[i].to_u32() / 255u32).to_u8() }
+        }
+    }
+    if cut is .Filled(part) {
+        let x = 88.0 * ui.clamp01(part) - 12.0
+        filled = coverage("<path d=\"M-30 0H${x + 12.0}L${x - 12.0} 64H-30Z\" fill=\"white\"/>", px)
+    }
+    for i in 0..px * px {
+        let n = 4 * i
+        let alpha = out[n + 3].to_u32() * kept[i].to_u32() / 255u32
+        if i < filled.len() {
+            let on = filled[i].to_f32() / 255.0
+            let grey = 0.299 * out[n].to_f32() + 0.587 * out[n + 1].to_f32() + 0.114 * out[n + 2].to_f32()
+            for k in 0..3u64 { out[n + k] = std.f32.round(grey + (out[n + k].to_f32() - grey) * on).to_u8() }
+            alpha = std.f32.round(alpha.to_f32() * (0.3 + 0.7 * on)).to_u32()
+        }
+        if i < edge.len() && edge[i].to_u32() > alpha {
+            for (k, shift) in [(0u64, 16u32), (1, 8), (2, 0)] { out[n + k] = channel(line, shift).to_u8() }
+            alpha = edge[i].to_u32()
+        }
+        out[n + 3] = alpha.to_u8()
+    }
+    out
+}
+
+/// The outline of an icon that is gone.
+fn gone_ink(p: Paint) -> u32 { blend(p.bg, p.muted, 0.55) }
+
+/// The strokes of a mark that stands still, or of a result that is being drawn.
+fn corner_lines(c: Corner, at: CornerSeat, w: WorkSign, p: Paint) -> Vec<SignLine> {
+    let wide = MARK_WIDE * at.k
+    if c == Corner.Ask {
+        let ink = p.roles.warning
+        return [SignLine { x: at.x + 1.3 * at.k, y: at.y - 4.3 * at.k, to_x: at.x - 0.5 * at.k, to_y: at.y + 1.2 * at.k, wide, ink }, SignLine { x: at.x - 1.6 * at.k, y: at.y + 4.0 * at.k, to_x: at.x - 1.6 * at.k + 0.01, to_y: at.y + 4.0 * at.k, wide: 2.7 * at.k, ink }]
+    }
+    let .Some(sign) = corner_sign(c) else { return [] }
+    sign_lines(WorkSign { sign, ..w }, SignSeat { x: at.x, y: at.y, run: wide, end: wide, run_k: at.k, end_k: at.k }, p)
+}
+
+/// The mark over an icon of `side` points, which `cut_icon` made room for.
+fn draw_corner(c: Corner, at: CornerSeat, side: f32, w: WorkSign, p: Paint, mut v: ui.View<Msg>) {
+    if c == Corner.Free { return }
+    let k = side / 64.0
+    if c == Corner.Run && !w.rests {
+        let wide = MARK_WIDE * at.k
+        placed("runs", (at.x - 6.0 * at.k) * k, (at.y - 6.0 * at.k) * k, mut v) { mut v => running_strokes("s", 12.0 * at.k * k, k, w, SignSeat { x: at.x, y: at.y, run: wide, end: wide, run_k: at.k, end_k: at.k }, p, mut v) }
+        return
+    }
+    let lines = corner_lines(c, at, w, p)
+    v.canvas_static("mark", ui.Size { w: side, h: side }) { mut cx => sign_strokes(mut cx, lines, k) }
+}
+
+test "an icon keeps clear of every mark in its corner, at each size and on both displays" {
+    let p = paint_of(0)
+    for at in [UNINSTALL_CORNER, STORE_CORNER] { for px in [48u64, 52, 64, 96, 104, 112, 128] {
+        let full = Vec.filled<u8>(px * px * 4, 255)
+        let unit = px.to_f32() / 64.0
+        for c in [Corner.Run, Corner.Done, Corner.Failed, Corner.Ready, Corner.Ask] {
+            let cut = cut_icon(full, px, c, at, .Whole, 0)
+            assert cut.len() == full.len() && cut[3] == 255u8
+            let lines: Vec<SignLine> = []
+            // Every place of the running strokes, not only where they are at first.
+            if c == Corner.Run { for ms in 0..30u64 { for l in corner_lines(c, at, WorkSign { sign: .Running, at: ms * 100 }, p) { if l.alpha > 0.05 { lines.push(l) } } } } else { lines = corner_lines(c, at, WorkSign { sign: .Done }, p) }
+            for y in 0..px { for x in 0..px {
+                let (px_x, px_y) = ((x.to_f32() + 0.5) / unit, (y.to_f32() + 0.5) / unit)
+                if lines.any(|l| off_line(px_x, px_y, l) < l.wide / 2.0 + 1.0) { assert cut[4 * (y * px + x) + 3] == 0u8 }
+            } }
+        }
+        assert cut_icon(full, px, .Free, at, .Whole, 0) == full
+    } }
+}
+
+test "an icon that is gone leaves its outline, and one that comes fills along a slanted edge" {
+    let px = 128u64
+    let red: Vec<u8> = []
+    for _ in 0..px * px { red.push(200u8); red.push(20u8); red.push(20u8); red.push(255u8) }
+    let gone = cut_icon(red, px, .Done, UNINSTALL_CORNER, .Gone, 0x6c6c75)
+    let seen = 0u64
+    for i in 0..px * px { if gone[4 * i + 3] > 0u8 { seen += 1; assert gone[4 * i] == 0x6cu8 && gone[4 * i + 2] == 0x75u8 } }
+    assert seen > 300 && seen < px * px / 10
+    let half = cut_icon(red, px, .Ask, UNINSTALL_CORNER, .Half, 0x6c6c75)
+    let middle = px / 2 * px
+    assert half[4 * (middle + 20)] == 200u8 && half[4 * (middle + 20) + 3] == 255u8 && half[4 * (middle + 90) + 3] == 0u8
+    let before = 0u64
+    for part in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        let now = cut_icon(red, px, .Free, STORE_CORNER, .Filled(part), 0)
+        let whole = 0u64
+        for i in 0..px * px { if now[4 * i + 3] == 255u8 && now[4 * i] == 200u8 { whole += 1 } else if now[4 * i + 3] == 77u8 { assert now[4 * i] == now[4 * i + 1] } }
+        assert if part == 0.0 { whole == 0 } else if part == 1.0 { whole == px * px } else { whole > before }
+        before = whole
+    }
+}

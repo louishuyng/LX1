@@ -1,0 +1,93 @@
+/// The memory limit ends one run, not the user's search.
+namespace lx1
+
+test "after the memory limit Return opens a fresh program and searches without repeating the action" {
+    let s = found_state(["a"], ",\"filter\":\"program\"")
+    let cmds = ui.Cmds.new<Msg>()
+    let serial = s.ext.serial
+    on(mut s, .Query("tea"), mut cmds)
+    let _ = run_rows(mut s, MS)
+    let _ = run_rows(mut s, 200 * MS)
+    on(mut s, .Open, mut cmds)
+    assert s.ext.rows.waits && s.ext.waits && s.ext.asks.any(|a| a is .Tell { acts: true, .. })
+    s.ext.slow = true
+    s.ext.late = true
+    s.ext.running_since = MS
+    s.ext.art_waits = true
+    s.ext.undo = .Some(lx1.extensions.ExtUndo { action: "undo", words: "done", about: s.ext.press.clone() })
+    s.ext.wish = .Some(.Close { say: "done" })
+    s.menu.open = true
+    hear_extension(mut s, .Memory { serial, title: "Pull requests", stopped: true })
+    assert page_says(s) is .Some(x) && x.lines[0] == "Pull requests used more than 1 GB of memory, so LX1 stopped it."
+    assert bar_text(s) == "tea" && footer_hint(s) == "esc back · ↵ try again"
+    assert !s.ext.waits && !s.ext.rows.waits && !s.ext.slow && !s.ext.late && !s.ext.art_waits && s.ext.running_since == 0
+    assert !s.menu.open && s.rows.len() == 0 && s.ext.panes.len() == 0 && deeds(s).len() == 0
+    assert s.ext.undo is .None && s.ext.wish is .None && s.ext.press == lx1.extensions.ExtPress {} && s.ext.asks.len() == 0
+    hear_extension(mut s, .Heard { serial, line: lx1.extensions.read_ext_line(lx1.extensions.LIST_LINE) })
+    on(mut s, .Ext(.Do(0)), mut cmds)
+    assert s.rows.len() == 0 && s.ext.asks.len() == 0
+    on(mut s, .Open, mut cmds)
+    assert s.ext.asks.len() == 1 && s.ext.asks[0] is .Open { line, .. } && line.contains("\"on\":\"open\"")
+    assert s.ext.serial != serial && s.ext.waits && bar_text(s) == "tea"
+    hear_lines(mut s, [rows_line(["a"], ",\"filter\":\"program\"")])
+    assert bar_text(s) == "tea"
+    let _ = run_rows(mut s, 500 * MS)
+    let _ = run_rows(mut s, 700 * MS)
+    assert s.ext.asks.len() == 2 && lx1.extensions.told_ext(mut s.ext) == "{\"on\":\"search\",\"screen\":\"found\",\"text\":\"tea\"}"
+}
+
+test "an unconfirmed stop makes no claim of success and retry keeps a local filter" {
+    let s = listed_ext()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Query("binh"), mut cmds)
+    on(mut s, .Open, mut cmds)
+    hear_lines(mut s, ["{\"show\":\"page\",\"title\":\"Reading\",\"busy\":true}"])
+    assert s.query == "" && s.ext.panes.len() == 2
+    hear_extension(mut s, .Memory { serial: s.ext.serial, title: "Pull requests", stopped: false })
+    assert page_says(s) is .Some(x) && !x.head.contains("stopped") && x.lines[0].contains("LX1 could not confirm it stopped.")
+    assert bar_text(s) == "binh"
+    on(mut s, .Open, mut cmds)
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    assert s.query == "binh" && s.rows.len() == 1 && s.rows[0].target == Target.Item(1)
+}
+
+test "a memory failure after leaving follows the notification choice and never runs the extension" {
+    for way in choice_values(NOTIFY) {
+        let s = listed_ext()
+        let serial = s.ext.serial
+        rest_panel(mut s)
+        s.shown = false
+        s.ext.asks = []
+        s.choices[NOTIFY] = way
+        hear_extension(mut s, .Memory { serial, title: "Pull requests", stopped: false })
+        assert (s.background.strip is .Some(_)) == (way == NOTIFY_STRIP)
+        assert s.background.notices.news.len() == (if way == NOTIFY_MACOS { 1 } else { 0 })
+        assert !s.wanted && s.ext.open is .None && s.ext.asks.len() == 0
+        let id = ChoreId.Extension(serial)
+        assert chores(s).any(|c| c.id == id && c.title == "Pull requests" && c.said.contains("1 GB") && c.said.contains("could not confirm"))
+        if way == NOTIFY_STRIP { click_strip(mut s) }
+        if way == NOTIFY_MACOS {
+            s.background.notices.sent.push((id, true))
+            hear_click(mut s, chore_key(id), MS)
+        }
+        s.shown = true
+        if way == NOTIFY_NEVER { open_chore(mut s, id) } else { let _ = land_chore(mut s) }
+        assert !chores(s).any(|c| c.id == id) && s.view == View.Open && s.ext.open is .None && s.ext.asks.len() == 0
+    }
+}
+
+test "a late memory failure leaves the next extension and its search alone" {
+    let s = listed_ext()
+    let cmds = ui.Cmds.new<Msg>()
+    let serial = s.ext.serial
+    open_extension(mut s, 0, mut cmds)
+    hear_lines(mut s, [lx1.extensions.LIST_LINE])
+    s.shown = true
+    on(mut s, .Query("binh"), mut cmds)
+    s.note = "copied"
+    let before = s.ext.asks.len()
+    hear_extension(mut s, .Memory { serial, title: "Pull requests", stopped: true })
+    assert s.query == "binh" && s.note == "copied" && s.rows.len() == 1 && ext_pane(s) is .Some(_)
+    assert s.ext.asks.len() == before && s.ext.wrong == "" && s.ext.over.len() == 0
+    assert chores(s).any(|c| c.id == ChoreId.Extension(serial) && c.said.contains("LX1 stopped it"))
+}

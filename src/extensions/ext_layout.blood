@@ -1,0 +1,280 @@
+/// A screen that the author puts together from rows, columns and parts. LX1 computes where each part is, and the keys go
+/// to one area at a time: a list or a canvas.
+namespace lx1.extensions
+
+/// What the user did in one list or canvas. `pick`: the id that is selected.
+pub struct ExtSpot { part: str, pick: str = "", slide: lx1.Slide = lx1.Slide {}, told: str = "" }
+
+@derive(Copy, Eq) pub enum AreaKind { List, Canvas, Scroll }
+
+/// `over`: the scrolling area that it stands in, and then `at` is where it is before that one moved.
+pub struct ExtArea { id: str, kind: AreaKind, at: ui.Rect, over: Option<u64> = .None }
+
+/// What parts are drawn with beside the look. `still`: a picture of a screen, so nothing of a program that runs goes in.
+pub struct PartView { clock: u64, row: f32, side: f32, quiet: bool, still: bool = false, tile: str = "", mark: bool = false }
+
+const MOST_PARTS: u64 = 200
+const DEEPEST_PART: u64 = 8
+pub const MOST_CANVASES: u64 = 8
+
+fn count_parts(parts: Vec<ExtPart>, deep: u64) -> u64 {
+    if deep > DEEPEST_PART { return MOST_PARTS + 1 }
+    let n = parts.len()
+    for p in parts { n += count_parts(p.parts, deep + 1) }
+    n
+}
+
+fn count_items(parts: Vec<ExtPart>) -> u64 { let n: u64 = 0; for p in parts { n += p.items.len() + count_items(p.parts) }; n }
+
+fn layout_refusal(parts: Vec<ExtPart>) -> Option<str> {
+    if count_parts(parts, 1) > MOST_PARTS { return .Some("$MOST_PARTS parts, $DEEPEST_PART deep, is the most") }
+    if count_items(parts) > MOST_ITEMS { return .Some("$MOST_ITEMS rows is the most") }
+    if count_shapes(parts) > MOST_SHAPES { return .Some(too_many_shapes(count_shapes(parts))) }
+    parts_refusal(parts, false)
+}
+
+fn count_shapes(parts: Vec<ExtPart>) -> u64 { let n: u64 = 0; for p in parts { n += p.shapes.len() + count_shapes(p.parts) }; n }
+
+/// The program is told at once what would be drawn in a way its author did not want.
+fn parts_refusal(parts: Vec<ExtPart>, scrolls: bool) -> Option<str> {
+    for p in parts {
+        if (p.kind == "list" || p.kind == "canvas") && p.id.len() == 0 { return .Some("a ${p.kind} needs an id") }
+        if scrolls && (p.kind == "list" || p.kind == "scroll") { return .Some("a ${p.kind} in a scroll part cannot scroll, so put it beside") }
+        if shapes_refusal(p.shapes) is .Some(why) { return .Some(why) }
+        if parts_refusal(p.parts, scrolls || p.kind == "scroll") is .Some(why) { return .Some(why) }
+    }
+    .None
+}
+
+/// Store checks catch a misplaced inset without changing how older replies are read.
+fn misplaced_inset(parts: Vec<ExtPart>, row: bool) -> bool {
+    for p in parts {
+        if (p.h.as_str() ?? "") == "inset" || (p.w.as_str() ?? "") == "inset" && (!row || p.kind != "space") { return true }
+        if misplaced_inset(p.parts, p.kind == "row") { return true }
+    }
+    false
+}
+
+// --- where each part is ---
+
+/// The points a part takes along its row or column, and its share of what is left. `k`: the zoom.
+fn part_takes(k: f32, p: ExtPart, along: std.json.Value, in_row: bool) -> (f32, f32) {
+    if along.as_f64() is .Some(n) { return (std.num.clamp<f32>(n.to_f32(), 0.0, 4000.0) * k, 0.0) }
+    if in_row && p.kind == "space" && (along.as_str() ?? "") == "inset" { return (lx1.ROW_LEFT, 0.0) }
+    if along.as_str() is .Some(t) && t.ends_with("fr") { return (0.0, std.num.clamp<f32>((std.num.parse_f64(t[0..t.len() - 2].clone()) ?? 1.0).to_f32(), 0.01, 100.0)) }
+    match p.kind {
+        "text" => (if in_row { std.f32.ceil((lx1.columns(p.text) + 1).to_f32() * part_pt(p) * k * 0.605) } else { std.f32.round(part_pt(p) * 1.5 * k) }, 0.0)
+        "icon" => (std.f32.round(part_pt(p) * k), 0.0)
+        "facts" if !in_row => (facts_take(k, p.facts.len()), 0.0)
+        "bar" => if in_row { (0.0, 1.0) } else { (std.f32.round(8.0 * k), 0.0) }
+        "row" | "column" if !in_row => (parts_take(k, p), 0.0)
+        _ => (0.0, 1.0)
+    }
+}
+
+/// The points of its words or its icon.
+pub fn part_pt(p: ExtPart) -> f32 { if p.kind == "icon" { if p.size > 0.0 { std.num.clamp<f32>(p.size, 12.0, 128.0) } else { 24.0 } } else if p.size > 0.0 { std.num.clamp<f32>(p.size, 9.0, 48.0) } else { 13.0 } }
+
+fn facts_take(k: f32, n: u64) -> f32 { n.to_f32() * lx1.FACT_H * k }
+
+/// How high a row, a column or what scrolls is when all in it has a height of its own.
+pub fn parts_take(k: f32, p: ExtPart) -> f32 {
+    let (sum, most): (f32, f32) = (0.0, 0.0)
+    for x in p.parts { let (h, _) = part_takes(k, x, x.h, false); sum += h; most = std.num.max<f32>(most, h) }
+    (if p.kind == "row" { most } else { sum + p.gap * k * (std.num.max<u64>(1, p.parts.len()) - 1).to_f32() }) + 2.0 * p.pad * k
+}
+
+/// A flexible list or canvas still needs room for a target beside fixed parts.
+fn part_min_w(k: f32, p: ExtPart, share: f32) -> f32 {
+    if p.parts.len() > 0 { return parts_width(k, p.parts, p.kind == "row", p.gap) + 2.0 * p.pad * k + (if p.kind == "scroll" { lx1.GRIP_W } else { 0.0 }) }
+    if share > 0.0 && (p.kind == "list" || p.kind == "canvas") { 120.0 * k } else { 0.0 }
+}
+
+pub fn parts_width(k: f32, parts: Vec<ExtPart>, row: bool, gap: f32) -> f32 {
+    let width: f32 = 0.0
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let (own, share): (f32, f32) = if row { part_takes(k, p, p.w, true) } else { (0.0, 1.0) }
+        let w = std.num.max<f32>(own, part_min_w(k, p, share))
+        if row { width += w + (if i > 0 { gap * k } else { 0.0 }) } else { width = std.num.max<f32>(width, w) }
+    }
+    width
+}
+
+pub fn place_parts(k: f32, parts: Vec<ExtPart>, at: ui.Rect, in_row: bool, gap: f32) -> Vec<ui.Rect> {
+    let takes: Vec<(f32, f32)> = []
+    let (fixed, shares): (f32, f32) = (gap * k * (std.num.max<u64>(1, parts.len()) - 1).to_f32(), 0.0)
+    for p in parts { let t = part_takes(k, p, if in_row { p.w } else { p.h }, in_row); takes.push(t); fixed += t.0; shares += t.1 }
+    let left = std.num.max<f32>(0.0, (if in_row { at.w } else { at.h }) - fixed)
+    if in_row {
+        let floors: Vec<f32> = []
+        let constrained = false
+        for i in 0..parts.len() {
+            let p = parts[i]
+            let (own, share) = takes[i]
+            let need = part_min_w(k, p, share)
+            if need > own + (if share > 0.0 { left * share / shares } else { 0.0 }) { constrained = true }
+            floors.push(std.num.max<f32>(own, need))
+        }
+        if constrained {
+            for i in 0..takes.len() {
+                left = std.num.max<f32>(0.0, left - (floors[i] - takes[i].0))
+                takes[i] = (floors[i], takes[i].1)
+            }
+        }
+    }
+    let end = if in_row { at.x + at.w } else { at.y + at.h }
+    let out: Vec<ui.Rect> = []
+    let to = if in_row { at.x } else { at.y }
+    for (own, share) in takes {
+        let long = if share > 0.0 { own + std.f32.round(left * share / shares) } else { own }
+        let from = std.num.min<f32>(to, end)
+        long = std.num.min<f32>(long, end - from)
+        out.push(if in_row { ui.Rect { x: from, y: at.y, w: long, h: at.h } } else { ui.Rect { x: at.x, y: from, w: at.w, h: long } })
+        to += long + gap * k
+    }
+    out
+}
+
+pub fn padded(r: ui.Rect, by: f32) -> ui.Rect { ui.Rect { x: r.x + by, y: r.y + by, w: std.num.max<f32>(0.0, r.w - 2.0 * by), h: std.num.max<f32>(0.0, r.h - 2.0 * by) } }
+
+fn find_areas(k: f32, parts: Vec<ExtPart>, at: ui.Rect, in_row: bool, gap: f32, over: Option<u64>, mut out: Vec<ExtArea>) {
+    let boxes = place_parts(k, parts, at, in_row, gap)
+    for i in 0..parts.len() {
+        let (kind, r, above) = (parts[i].kind.clone(), boxes[i], over)
+        if kind == "list" || kind == "canvas" { out.push(ExtArea { id: parts[i].id.clone(), kind: if kind == "list" { .List } else { .Canvas }, at: r, over }) }
+        if kind == "scroll" {
+            above = .Some(out.len())
+            out.push(ExtArea { id: if parts[i].id.len() > 0 { parts[i].id.clone() } else { "scroll ${out.len()}" }, kind: .Scroll, at: r })
+            r.h = std.num.max<f32>(r.h, parts_take(k, parts[i]))
+            r.w = std.num.max<f32>(0.0, r.w - lx1.GRIP_W)
+        }
+        if parts[i].parts.len() > 0 { find_areas(k, parts[i].parts, padded(r, parts[i].pad * k), kind == "row", parts[i].gap, above, mut out) }
+    }
+}
+
+pub fn areas_in(pane: ExtPane, space: ui.Rect, k: f32) -> Vec<ExtArea> {
+    let out: Vec<ExtArea> = []
+    if pane.screen is .Page { parts, .. } { find_areas(k, parts, space, false, 0.0, .None, mut out) }
+    out
+}
+
+/// The lines that a scrolling area moves by.
+pub fn scroll_lay(tall: f32, h: f32, k: f32) -> lx1.Lay { let line = std.f32.round(22.0 * k); plain_rows((tall / line).to_u64() + (if tall > (tall / line).to_u64().to_f32() * line + 0.5 { 1 } else { 0 }), line, h) }
+
+fn plain_rows(n: u64, row: f32, h: f32) -> lx1.Lay {
+    let heads: Vec<str> = []
+    for _ in 0..n { heads.push("") }
+    lx1.lay_out(heads, row, 0.0, 0.0, h)
+}
+
+fn scroll_tall(parts: Vec<ExtPart>, id: str, k: f32, mut n: u64) -> Option<f32> {
+    for p in parts {
+        if p.kind == "list" || p.kind == "canvas" { n += 1 }
+        if p.kind == "scroll" { let own = if p.id.len() > 0 { p.id.clone() } else { "scroll $n" }; n += 1; if own == id { return .Some(parts_take(k, p)) } }
+        if scroll_tall(p.parts, id, k, mut n) is .Some(h) { return .Some(h) }
+    }
+    .None
+}
+
+/// How high everything in a scrolling area is.
+pub fn area_tall(pane: ExtPane, a: ExtArea, k: f32) -> f32 { let n: u64 = 0; if pane.screen is .Page { parts, .. } { scroll_tall(parts, a.id, k, mut n) ?? 0.0 } else { 0.0 } }
+
+fn part_items(parts: Vec<ExtPart>, id: str) -> Option<Vec<ExtItem>> {
+    for p in parts { if p.kind == "list" && p.id == id { return .Some(p.items.clone()) }; if part_items(p.parts, id) is .Some(x) { return .Some(x) } }
+    .None
+}
+
+pub fn layout_items(pane: ExtPane, id: str) -> Vec<ExtItem> { if pane.screen is .Page { parts, .. } { part_items(parts, id) ?? [] } else { [] } }
+
+// --- what is selected ---
+
+pub fn part_spot(pane: ExtPane, id: str) -> Option<u64> { pane.spots.find_index(|x| x.part == id) }
+
+pub fn scene_at(pane: ExtPane, id: str) -> Option<u64> { pane.scenes.find_index(|x| x.part == id) }
+
+/// The ids that can be selected in an area, each with the actions that fit it.
+pub fn area_ids(pane: ExtPane, a: ExtArea) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.kind == .List { for x in layout_items(pane, a.id) { out.push(x.id.clone()) }; return out }
+    if scene_at(pane, a.id) is .Some(k) { for i in scene_items(pane.scenes[k]) { out.push(pane.scenes[k].shapes[i].to.id.clone()) } }
+    out
+}
+
+/// Which of `ids` is selected: the first one when what was is gone.
+pub fn picked_in(pane: ExtPane, id: str, ids: Vec<str>) -> u64 { if part_spot(pane, id) is .Some(k) && ids.find_index(|x| x == pane.spots[k].pick) is .Some(i) { i } else { 0 } }
+
+/// Whether something in an area can be selected. Asked several times a frame, so it copies nothing.
+pub fn area_holds(pane: ExtPane, a: ExtArea) -> bool {
+    if a.kind == .List { return if pane.screen is .Page { parts, .. } { holds_items(parts, a.id) } else { false } }
+    if scene_at(pane, a.id) is .Some(k) { for i in pane.scenes[k].roots { if pane.scenes[k].shapes[i].to.name.len() > 0 && !pane.scenes[k].shapes[i].to.gone { return true } } }
+    false
+}
+
+fn holds_items(parts: Vec<ExtPart>, id: str) -> bool { parts.any(|p| p.kind == "list" && p.id == id && p.items.len() > 0 || holds_items(p.parts, id)) }
+
+/// The area with the keys: the chosen one, or the first that has something to select.
+pub fn area_in_hand(pane: ExtPane, areas: Vec<ExtArea>) -> Option<u64> {
+    if areas.find_index(|a| a.id == pane.area) is .Some(i) && area_holds(pane, areas[i]) { return .Some(i) }
+    for i in 0..areas.len() { if area_holds(pane, areas[i]) { return .Some(i) } }
+    .None
+}
+
+/// The place in `spots` of a part of the screen on top.
+pub fn spot_of(mut exts: Extensions, id: str) -> u64 {
+    let n = exts.panes.len() - 1
+    if part_spot(exts.panes[n], id) is .Some(k) { return k }
+    exts.panes[n].spots.push(ExtSpot { part: id.clone() })
+    exts.panes[n].spots.len() - 1
+}
+
+/// Puts the shapes that came with a page on its canvases. They are there at once, as in a picture of it.
+pub fn fill_scenes(mut pane: ExtPane, now: u64) {
+    let found: Vec<ExtDraw> = []
+    if pane.screen is .Page { parts, .. } { first_shapes(parts, mut found) }
+    for d in found {
+        let k = if scene_at(pane, d.draw) is .Some(k) { k } else { pane.scenes.push(ExtScene { part: d.draw.clone() }); pane.scenes.len() - 1 }
+        // The refusal of the screen has counted them.
+        let _ = merge_draw(mut pane.scenes[k], d.clone(), now, true)
+    }
+}
+
+fn first_shapes(parts: Vec<ExtPart>, mut out: Vec<ExtDraw>) {
+    for p in parts {
+        if p.kind == "canvas" && p.shapes.len() > 0 && out.len() < MOST_CANVASES { out.push(ExtDraw { draw: p.id.clone(), shapes: p.shapes.clone(), clear: true, box: p.box.clone() }) }
+        first_shapes(p.parts, mut out)
+    }
+}
+
+pub fn items_lay(items: Vec<ExtItem>, h: f32, row: f32, k: f32) -> lx1.Lay {
+    let heads: Vec<str> = []
+    for x in items { heads.push(x.section.clone()) }
+    lx1.lay_out(lx1.first_titles(heads), row, lx1.SECTION_H * k, 0.0, h)
+}
+
+/// Matching rows echo the selected tile. Keys and actions stay with the canvas.
+pub fn selected_tile(pane: ExtPane, areas: Vec<ExtArea>, hand: Option<u64>) -> str {
+    let .Some(i) = hand else { return "" }
+    if areas[i].kind != .Canvas { return "" }
+    let ids = area_ids(pane, areas[i])
+    if ids.len() == 0 { "" } else { ids[picked_in(pane, areas[i].id, ids)].clone() }
+}
+
+pub fn part_ground(p: ExtPart, r: ui.Rect, lk: lx1.Look, mut v: ui.View<lx1.Msg>) { if scene_ink(p.fill, lk) is .Some(rgb) { lx1.block("ground", r, lx1.c(rgb), std.num.clamp<f32>(p.radius, 0.0, 40.0), mut v) } }
+
+pub const ROW_BAR: f32 = 64.0
+
+pub fn has_face(x: ExtItem) -> bool { !(x.mark is .Null) || scene_icon(x.icon) is .Some(_) || x.color.len() > 0 || x.image.len() > 0 }
+
+test "an inset spacer lines up with facts at every text size" {
+    let line = "{\"show\":\"page\",\"title\":\"Sync\",\"parts\":[{\"kind\":\"row\",\"parts\":[{\"kind\":\"space\",\"w\":\"inset\"},{\"kind\":\"text\",\"text\":\"Information\"}]}]}"
+    let .Show(.Page { parts, .. }) = hear_line(line, [], true).1 else { assert false; return }
+    for size in 11..19u64 {
+        let k = size.to_f32() / 13.0
+        let boxes = place_parts(k, parts[0].parts, ui.Rect { x: 0.0, y: 0.0, w: 400.0, h: 26.0 * k }, true, 0.0)
+        assert boxes[1].x == lx1.ROW_LEFT
+    }
+    assert hear_line(std.text.replace(line, "\"row\"", "\"column\""), [], true).1 is .Refused(_)
+    assert hear_line(std.text.replace(line, "\"space\"", "\"text\""), [], true).1 is .Refused(_)
+    assert hear_line(std.text.replace(line, "\"w\"", "\"h\""), [], true).1 is .Refused(_)
+}

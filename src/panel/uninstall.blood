@@ -1,5 +1,5 @@
 /// A scan is read-only until the user confirms the reviewed selection.
-namespace muoi
+namespace lx1
 
 pub struct Uninstall {
     open: bool = false
@@ -134,7 +134,7 @@ fn act_uninstall(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
                 }
                 .Back => uninstall_back(mut s.uninstall)
                 .Quit | .Again | .Finder => {
-                    if !(uninstall_says(u) is .Some(say) && say.key != "" && say.action == m.action) { return true }
+                    if !(uninstall_says(u, u.name) is .Some(say) && say.key != "" && say.action == m.action) { return true }
                     match m.action {
                         .Quit => {
                             // The next scan may find less, so what was chosen before is chosen again.
@@ -210,28 +210,130 @@ fn uninstall_end(path: str, start: u64, width: f32, lk: Look, mut v: ui.View<Msg
     lo
 }
 
-fn uninstall_label(path: str, width: f32, lk: Look, mut v: ui.View<Msg>) -> str {
-    if v.measure_text(path, ui.Font.sized(13.0 * lk.k, FONT)) <= width { return path.clone() }
-    let end = uninstall_end(path, 0, width - 16.0 * lk.k, lk, mut v)
-    "${path[0..end]}…"
-}
+fn uninstall_label(path: str, width: f32, lk: Look, mut v: ui.View<Msg>) -> str { cut_to(path, std.num.max<f32>(1.0, width / lk.em).to_u64(), lk, mut v) }
 
-fn uninstall_lines(s: State, bits: u64, lk: Look, mut v: ui.View<Msg>) -> Vec<str> {
+/// One line of a path under review. `item`: 0 for the app, then the related files. `first`: where its path starts.
+pub struct PathLine { item: u64, text: str, first: bool }
+
+fn uninstall_lines(s: State, bits: u64, lk: Look, mut v: ui.View<Msg>) -> Vec<PathLine> {
     let u = s.uninstall
-    if u.path == "" || win_w(s) < 480.0 || win_h(s) < 440.0 { return [] }
-    let lines: Vec<str> = []
-    for row in 0..6 {
+    if u.path == "" || win_w(s) < 480.0 || win_h(s) < 440.0 || uninstall_room(s) < path_item_h(s, 1) { return [] }
+    let lines: Vec<PathLine> = []
+    for row in 0..6u64 {
         if row > 0 && bits & (1 << (row - 1)) == 0 { continue }
         let path = if row == 0 { u.path.clone() } else { uninstall_path(u, row - 1) }
         let start = 0u64
         while start < path.len() {
-            let end = uninstall_end(path, start, inner_w(s) - 12.0, lk, mut v)
+            let end = uninstall_end(path, start, inner_w(s) - 2.0 * ROW_LEFT, lk, mut v)
             if end == start { return [] }
-            lines.push(path[start..end].clone())
+            lines.push(PathLine { item: row, text: path[start..end].clone(), first: start == 0 })
             start = end
         }
     }
     lines
+}
+
+const SIZE_BAR: f32 = 14.0
+/// The icon and the name of the app over the paths, lower in a low window.
+fn uninstall_face_h(s: State) -> f32 { if room(s) < FACE_ROOM * zoom(s) { 36.0 } else { 60.0 } }
+
+/// What is left for the paths between the size bar and the two lines under them.
+fn uninstall_room(s: State) -> f32 { room(s) - 3.0 * line_h(s) - uninstall_face_h(s) - SIZE_BAR - 48.0 }
+
+/// A name with `lines` lines of its path.
+fn path_item_h(s: State, lines: u64) -> f32 { (lines + 1).to_f32() * line_h(s) + 12.0 }
+
+/// Where each page starts and ends. A path that goes on over the next page has its name there again.
+fn uninstall_pages(s: State, lines: Vec<PathLine>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let room = uninstall_room(s)
+    let from = 0u64
+    let used = 0.0f32
+    for i in 0..lines.len() {
+        let apart = i == from || lines[i].item != lines[i - 1].item
+        let needs = if apart { path_item_h(s, 1) } else { line_h(s) }
+        if i > from && used + needs > room {
+            out.push((from, i))
+            from = i
+            used = 0.0
+            needs = path_item_h(s, 1)
+        }
+        used += needs
+    }
+    if lines.len() > 0 { out.push((from, lines.len())) }
+    out
+}
+
+/// The same colour for a file in the bar and beside its name.
+fn size_ink(p: Paint, item: u64) -> u32 {
+    match item { 0 => p.roles.info, 1 => p.roles.secondary, 2 => p.roles.warning, 3 => p.roles.success, 4 => p.accent, _ => p.roles.danger }
+}
+
+/// How wide each file's part of the bar is, in whole points. The last one takes what rounding leaves.
+fn size_parts(sizes: Vec<(u64, u64)>, w: f32) -> Vec<(u64, f32)> {
+    let out: Vec<(u64, f32)> = []
+    if sizes.len() == 0 { return out }
+    let all = 0u64
+    for (_, n) in sizes { all += n }
+    let free = w - 2.0 * (sizes.len() - 1).to_f32()
+    let left = free
+    for i in 0..sizes.len() {
+        let (item, n) = sizes[i]
+        // A file that is next to nothing still has a part to point at.
+        let part = if i + 1 == sizes.len() { left } else { std.num.min<f32>(std.num.max<f32>(2.0, std.f32.floor(free * (n.to_f64() / std.num.max<u64>(all, 1).to_f64()).to_f32())), left - 2.0 * (sizes.len() - 1 - i).to_f32()) }
+        out.push((item, part))
+        left -= part
+    }
+    out
+}
+
+fn draw_size_bar(s: State, bits: u64, lk: Look, mut v: ui.View<Msg>) {
+    let sizes: Vec<(u64, u64)> = []
+    for item in 0..6u64 { if item == 0 || bits & (1 << (item - 1)) != 0 { if s.uninstall.sizes[item] >= 0 { sizes.push((item, s.uninstall.sizes[item].to_u64())) } } }
+    let w = inner_w(s) - 2.0 * ROW_LEFT
+    let whole = 0.7 + 0.3 * s.settle.part
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed(SIZE_BAR), pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
+        v.decorative()
+        v.row("parts", ui.Box { style: v.style(ui.Style { radius: 4.0, clip_children: true }), w: .Fixed(w * whole), h: .Fill, gap: 2.0 }) { mut v =>
+            for (item, part) in size_parts(sizes, w) { v.rect("p$item", ui.Box { style: v.style(ui.Style { bg: .Some(c(size_ink(lk.p, item))) }), w: .Fixed(part * whole), h: .Fill }) }
+        }
+    }
+}
+
+/// What goes: the app and its size, the bar, and every path in full with its name and size.
+fn draw_uninstall_paths(s: State, lines: Vec<PathLine>, span: (u64, u64), bits: u64, lk: Look, mut v: ui.View<Msg>) {
+    let u = s.uninstall
+    let font = ui.Font.sized(std.f32.round(PAGE_PT * lk.k), FONT)
+    let big = v.style(ui.Style { color: .Some(c(lk.p.ink)), font })
+    let side = std.num.min<f32>(UNINSTALL_FACE, uninstall_face_h(s) - 4.0)
+    v.row("app", ui.Box { w: .Fill, h: .Fixed(uninstall_face_h(s)), align: .Center, gap: 8.0, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
+        if !s.uninstall_icon.image.is_none() { v.image("i", ui.Size { w: side, h: side }, s.uninstall_icon.image) }
+        let size = if u.sizes[0] >= 0 { size_text(u.sizes[0].to_u64()) } else { "" }
+        let room = inner_w(s) - 2.0 * ROW_LEFT - (if s.uninstall_icon.image.is_none() { 0.0 } else { side + 8.0 }) - 18.0 - v.measure_text(size, font)
+        v.text("path", cut_to(u.name, std.num.max<f32>(4.0, room / v.measure_text("0", font)).to_u64(), lk, mut v, false), big)
+        v.spacer("gap", .Fill, .Fixed(1.0))
+        if size != "" { v.text("size", size, big) }
+    }
+    draw_size_bar(s, bits, lk, mut v)
+    v.col("paths", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        let i = span.0
+        while i < span.1 {
+            let item = lines[i].item
+            let end = i + 1
+            while end < span.1 && lines[end].item == item { end += 1 }
+            v.col("item$item", ui.Box { w: .Fill, h: .Fixed(path_item_h(s, end - i)), pad: ui.Insets.xy(ROW_LEFT, 6.0) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Fixed(line_h(s)), align: .Center, gap: 8.0 }) { mut v =>
+                    v.rect("mark", ui.Box { style: v.style(ui.Style { bg: .Some(c(size_ink(lk.p, item))), radius: 1.0 }), w: .Fixed(8.0), h: .Fixed(8.0) })
+                    let told = if lines[i].first && u.sizes[item] >= 0 { size_text(u.sizes[item].to_u64()) } else { "" }
+                    v.text("name", if item == 0 { cut_to(u.name, ((inner_w(s) - 2.0 * ROW_LEFT - 26.0) / lk.em - drawn_span(told, lk, mut v).to_f32()).to_u64(), lk, mut v) } else { uninstall_folder(item - 1) }, lk.heading)
+                    // Its size stands once, where the path starts.
+                    if told != "" { v.text("size", told, lk.text) }
+                }
+                for k in i..end { v.row("line$k", ui.Box { w: .Fill, h: .Fixed(line_h(s)), align: .Center }) { mut v => v.text("t", lines[k].text, lk.text) } }
+            }
+            i = end
+        }
+    }
 }
 
 fn uninstall_choice(s: State, row: u64, bits: u64, tall: bool, lk: Look, mut v: ui.View<Msg>) {
@@ -241,53 +343,58 @@ fn uninstall_choice(s: State, row: u64, bits: u64, tall: bool, lk: Look, mut v: 
     let checked = if all { eligible != 0 && u.picked == eligible } else { u.picked & (1 << (row - 1)) != 0 }
     let mark = if checked { "[✓]" } else if all && u.picked != 0 { "[−]" } else { "[ ]" }
     let focus = row == u.row
-    v.stack("row$row", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    let size = if all { "${uninstall_count(u.picked)} / ${uninstall_count(eligible)}" } else { size_text(u.sizes[row].to_u64()) }
+    let most = tall_row_h(lk.k) + if !all && tall { second_line_h(lk.k) } else { 0.0 }
+    v.stack("row$row", ui.Box { w: .Fill, h: .Fill, max_h: most }) { mut v =>
         if focus { row_ground("ground", .Fill, .Fill, row_corner(lk.row), false, lk, mut v) }
         v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(ROW_LEFT, 0.0) }) { mut v =>
             let lk = lk.on_row(focus)
-            v.text("box", mark, if checked || focus { lk.accent } else { lk.muted })
+            v.row("box", ui.Box { w: .Fixed(MARK_COL - 8.0), h: .Hug }) { mut v => tick_mark("tick", checked, !checked && all && u.picked != 0, false, lk, mut v) }
             v.col("label", ui.Box { w: .Fill, h: .Hug }) { mut v =>
                 v.text("name", if all { "Select All" } else { uninstall_folder(row - 1) }, lk.text)
                 if !all && tall {
-                    let label = uninstall_label(uninstall_path(u, row - 1), inner_w(s) - 164.0 * lk.k - 2.0 * ROW_LEFT + lk.em, lk, mut v)
+                    let label = uninstall_label(uninstall_path(u, row - 1), inner_w(s) - 2.0 * ROW_LEFT - MARK_COL - 8.0 - v.measure_text(size, ui.Font.sized(text_pt(s), FONT)), lk, mut v)
                     v.text("path", label, lk.muted)
                 }
             }
-            v.text("size", if all { "${uninstall_count(u.picked)} / ${uninstall_count(eligible)}" } else { size_text(u.sizes[row].to_u64()) }, lk.muted)
+            v.text("size", size, lk.muted)
         }
+        v.on_click(uninstall_action(s, .Check(row)))
+        // The box is drawn, so these words say whether it is ticked.
+        let place = if all || !tall { "" } else { " ${uninstall_path(u, row - 1)}" }
+        v.describe(0u8, "$mark ${if all { "Select All" } else { uninstall_folder(row - 1) }}$place $size")
     }
-    v.on_click(uninstall_action(s, .Check(row)))
 }
 
-/// A message in the middle of the page. `key` is what ↵ does, in the words of the footer, or empty.
-struct UninstallSay { title: str, line: str, mark: str = "–", key: str = "", action: UninstallAction = UninstallAction.Back }
+/// A message beside the icon of the app. `key` is what ↵ does, in the words of the footer, or empty.
+struct UninstallSay { title: str, line: str, mark: Corner = Corner.Free, key: str = "", action: UninstallAction = UninstallAction.Back }
 
-fn uninstall_says(u: Uninstall) -> Option<UninstallSay> {
-    let name = cut(u.name, 28)
+/// `name`: the name of the app as it fits in the title.
+fn uninstall_says(u: Uninstall, name: str) -> Option<UninstallSay> {
     let kept = if u.wipe { "Nothing was deleted." } else { "Nothing was moved." }
     let again = "try again"
     let finder = "show in Finder"
     .Some(match u.status {
         "ready" | "confirm" => return .None
-        "scan" | "scanning" => UninstallSay { title: "Looking for the files of $name…", line: "Nothing moves before you have seen every path.", mark: "…" }
-        "quit" | "quitting" => UninstallSay { title: "Waiting for $name to quit…", line: "It may ask you to save your work.", mark: "…" }
-        "sure" => UninstallSay { title: "Delete $name for good?", line: uninstall_warns(u, name), mark: "!" }
-        "move" | "moving" if u.wipe => UninstallSay { title: "Deleting $name…", line: "It skips the Trash.", mark: "…" }
-        "ok" if u.wipe => UninstallSay { title: "$name is deleted", line: "It is not in the Trash, and its space is free now.", mark: "✓" }
-        "partial" if u.wipe => UninstallSay { title: "$name is only partly deleted", line: uninstall_left(u, name), mark: "!", key: if u.torn & 1 != 0 { "review again" } else { "" }, action: .Again }
-        "recovery" if u.wipe => UninstallSay { title: if u.path == "" { u.name.clone() } else { "The uninstall stopped early" }, line: "Some files may be deleted for good. Look for a Muoi Recovery folder next to the app for what is left.", mark: "!" }
-        "move" | "moving" => UninstallSay { title: "Moving $name to the Trash…", line: "macOS may ask for your password.", mark: "…" }
-        "ok" => UninstallSay { title: "$name is in the Trash", line: "It stays there until you empty the Trash.", mark: "✓" }
-        "running" => UninstallSay { title: "$name is open", line: "Quit it, and Muỗi can move it to the Trash.", mark: "!", key: "quit and go on", action: .Quit }
-        "stuck" => UninstallSay { title: "$name is still open", line: "It may be waiting for you to save your work.", mark: "!", key: again, action: .Quit }
-        "changed" => UninstallSay { title: "$name has changed", line: "$kept Review it again before you remove it.", mark: "!", key: "review again", action: .Again }
+        "scan" | "scanning" => UninstallSay { title: "Looking for the files of $name…", line: "Nothing moves before you have seen every path.", mark: .Run }
+        "quit" | "quitting" => UninstallSay { title: "Waiting for $name to quit…", line: "It may ask you to save your work.", mark: .Run }
+        "sure" => UninstallSay { title: "Delete $name for good?", line: uninstall_warns(u, name), mark: .Ask }
+        "move" | "moving" if u.wipe => UninstallSay { title: "Deleting $name…", line: "It skips the Trash.", mark: .Run }
+        "ok" if u.wipe => UninstallSay { title: "$name is deleted", line: "It is not in the Trash, and its space is free now.", mark: .Done }
+        "partial" if u.wipe => UninstallSay { title: "$name is only partly deleted", line: uninstall_left(u, name), mark: .Ask, key: if u.torn & 1 != 0 { "review again" } else { "" }, action: .Again }
+        "recovery" if u.wipe => UninstallSay { title: if u.path == "" { u.name.clone() } else { "The uninstall stopped early" }, line: "Some files may be deleted for good. Look for an LX1 Recovery folder next to the app for what is left.", mark: .Ask }
+        "move" | "moving" => UninstallSay { title: "Moving $name to the Trash…", line: "macOS may ask for your password.", mark: .Run }
+        "ok" => UninstallSay { title: "$name is in the Trash", line: "It stays there until you empty the Trash.", mark: .Done }
+        "running" => UninstallSay { title: "$name is open", line: "Quit it, and LX1 can move it to the Trash.", mark: .Ask, key: "quit and go on", action: .Quit }
+        "stuck" => UninstallSay { title: "$name is still open", line: "It may be waiting for you to save your work.", mark: .Ask, key: again, action: .Quit }
+        "changed" => UninstallSay { title: "$name has changed", line: "$kept Review it again before you remove it.", mark: .Ask, key: "review again", action: .Again }
         "cancelled" => UninstallSay { title: "Nothing was moved", line: "You closed the password window. $name is still on your Mac.", key: again, action: .Again }
-        "blocked" => UninstallSay { title: "macOS did not allow this", line: "$kept Remove it in Finder instead.", mark: "!", key: finder, action: .Finder }
+        "blocked" => UninstallSay { title: "macOS did not allow this", line: "$kept Remove it in Finder instead.", mark: .Failed, key: finder, action: .Finder }
         "protected" => UninstallSay { title: "$name stays on your Mac", line: "It is a part of macOS, and macOS protects it." }
-        "denied" => UninstallSay { title: "Muỗi cannot remove $name", line: "$kept Remove it in Finder instead.", key: finder, action: .Finder }
-        "partial" => UninstallSay { title: "$name is only partly removed", line: "Look in the Trash to see what was moved.", mark: "!" }
-        "recovery" => UninstallSay { title: if u.path == "" { u.name.clone() } else { "The uninstall stopped early" }, line: "Look for a Muoi Recovery folder next to the app. Your files may be in it.", mark: "!" }
-        _ => UninstallSay { title: "Could not remove $name", line: kept, mark: "!", key: again, action: .Again }
+        "denied" => UninstallSay { title: "LX1 cannot remove $name", line: "$kept Remove it in Finder instead.", key: finder, action: .Finder }
+        "partial" => UninstallSay { title: "$name is only partly removed", line: "Look in the Trash to see what was moved.", mark: .Ask }
+        "recovery" => UninstallSay { title: if u.path == "" { u.name.clone() } else { "The uninstall stopped early" }, line: "Look for an LX1 Recovery folder next to the app. Your files may be in it.", mark: .Ask }
+        _ => UninstallSay { title: "Could not remove $name", line: kept, mark: .Failed, key: again, action: .Again }
     })
 }
 
@@ -317,31 +424,62 @@ fn uninstall_warns(u: Uninstall, name: str) -> str {
     if own == "" { what } else { "$what What you made in $name may be in $own." }
 }
 
-const UNINSTALL_ICON: f32 = 64.0
+/// Beside its name over the paths.
+const UNINSTALL_FACE: f32 = 48.0
 
-fn draw_uninstall_mark(mark: str, lk: Look, mut v: ui.View<Msg>) {
-    let ring = v.style(ui.Style { bg: .Some(if lk.glass > 0.0 { ui.Color.clear() } else { c(lk.p.bg) }), radius: 14.0 })
-    let ink = v.style(ui.Style { bg: .Some(c(if mark == "!" { lk.p.warning } else { lk.p.muted })), radius: 11.0 })
-    let sign = v.style(ui.Style { color: .Some(c(lk.p.bg)), font: ui.Font.aligned(14.0, HEADING_FACE, ui.TextAlign.Center) })
-    v.row("ring", ui.Box { style: ring, w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v =>
-        v.row("in", ui.Box { style: ink, w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center }) { mut v => v.text("t", mark, sign) }
-    }
+/// Another window or text size since the paths were shown, so they have to be read again.
+fn uninstall_moved(s: State) -> bool {
+    let u = s.uninstall
+    (u.status == "sure" || (u.status == "ready" || u.status == "confirm") && u.page != 0) && u.layout != uninstall_layout(s)
+}
+
+fn uninstall_message(s: State) -> Option<UninstallSay> {
+    if uninstall_moved(s) { .Some(UninstallSay { title: "The window or text changed size", line: "Go back and review the paths again.", mark: .Ask }) } else { uninstall_says(s.uninstall, title_cut(s, s.uninstall.name, "is only partly deleted")) }
+}
+
+/// The height of a message, between the title of the page and its footer.
+fn uninstall_say_h(s: State) -> f32 { room(s) - 10.0 }
+
+fn uninstall_side(s: State, say: UninstallSay) -> f32 { picture_side(s, Says { head: say.title.clone(), lines: [say.line.clone()] }, uninstall_say_h(s)) }
+
+/// How large the icon stands on the page in sight, the mark in its corner, and what is left of it.
+fn uninstall_art(s: State) -> (f32, Corner, IconCut) {
+    let .Some(say) = uninstall_message(s) else { return (std.num.min<f32>(UNINSTALL_FACE, uninstall_face_h(s) - 4.0), .Free, .Whole) }
+    let status = s.uninstall.status.clone()
+    // The icon is whole until its sign is due.
+    let mark = if say.mark == Corner.Run && !shows_seat(s, Win.Panel, .Art) { Corner.Free } else { say.mark }
+    (uninstall_side(s, say), mark, if status == "ok" { .Gone } else if status == "partial" { .Half } else { .Whole })
 }
 
 fn draw_uninstall_say(s: State, say: UninstallSay, lk: Look, mut v: ui.View<Msg>) {
-    let head = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.aligned(text_pt(s) + 3.0, HEADING_FACE, ui.TextAlign.Center) })
-    let line = v.style(ui.Style { color: .Some(c(lk.p.muted)), font: ui.Font.aligned(text_pt(s), FONT, ui.TextAlign.Center) })
-    v.col("say", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
-        if !s.uninstall_icon.image.is_none() {
-            v.stack("icon", ui.Box { w: .Fixed(UNINSTALL_ICON + 8.0), h: .Fixed(UNINSTALL_ICON + 12.0) }) { mut v =>
-                v.decorative()
-                placed("app", 4.0, 0.0, mut v) { mut v => v.image("i", ui.Size { w: UNINSTALL_ICON, h: UNINSTALL_ICON }, s.uninstall_icon.image) }
-                placed("mark", UNINSTALL_ICON - 20.0, UNINSTALL_ICON - 20.0, mut v) { mut v => draw_uninstall_mark(say.mark, lk, mut v) }
-            }
-        } else { draw_icon(s, Icon.Trash, true, false, lk, mut v) }
-        v.text_box("title", say.title, .Fill, .Hug, head)
-        v.text_box("line", say.line, .Fixed(std.num.min<f32>(inner_w(s), 48.0 * lk.em)), .Hug, line)
+    let head = v.style(ui.Style { color: .Some(c(lk.p.ink)), font: ui.Font.sized(says_head_pt(s), HEADING_FACE) })
+    let (side, h) = (uninstall_side(s, say), uninstall_say_h(s))
+    let w = says_words_w(s, side)
+    // Without the logo the word over it starts where words start, and so does the picture.
+    let left = if side > 0.0 && hides_logo(s) { ROW_LEFT } else { 0.0 }
+    let tall = lines_h(say.title, w - left, says_head_pt(s), HEADING_FACE, mut v) + 6.0 + lines_h(say.line, w - left, text_pt(s), FONT, mut v)
+    v.stack("say", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        words_beside(side, SAYS_GAP, w - left, left, mut v) { mut v =>
+            v.text_box("title", say.title, .Fill, .Hug, head)
+            v.text_box("line", say.line, .Fill, .Hug, lk.muted)
+        }
+        if side > 0.0 {
+            placed("picture", left, picture_y(h, side, tall), mut v) { mut v => draw_uninstall_icon(s, side, lk.p, mut v) }
+        }
     }
+}
+
+fn draw_uninstall_icon(s: State, side: f32, p: Paint, mut v: ui.View<Msg>) {
+    let icon = s.uninstall_icon
+    v.stack("app", ui.Box { w: .Fixed(side), h: .Fixed(side) }) { mut v =>
+        if !icon.image.is_none() { v.image("i", ui.Size { w: side, h: side }, icon.image) }
+        draw_corner(icon.mark, UNINSTALL_CORNER, side, corner_work(s, icon.mark, icon.since), p, mut v)
+    }
+}
+
+/// How far the mark in a corner is drawn, which came at clock time `since`.
+fn corner_work(s: State, mark: Corner, since: u64) -> WorkSign {
+    match mark { .Run => sign_since(s, .Running, 0), .Done | .Failed => sign_since(s, .Done, since), _ => WorkSign { sign: .Ready } }
 }
 
 /// The footer of these pages. A click on a hint sends what its key sends, which a page drawn since then refuses.
@@ -363,6 +501,12 @@ fn uninstall_foot(s: State, move hints: Vec<(str, str, Msg)>, lk: Look, mut v: u
     }
 }
 
+fn uninstall_words(key: str, words: str, ink: ui.StyleId, mut v: ui.View<Msg>) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: ROW_LEFT } }) { mut v =>
+        v.text_box("t", words, .Fill, .Hug, ink)
+    }
+}
+
 fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
     let u = s.uninstall
     let sure = u.status == "sure"
@@ -370,9 +514,11 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
     let ready = u.status == "ready" && !paths
     let confirm = u.status == "confirm"
     let bits = uninstall_available(u)
-    let lines = if ready || paths { uninstall_lines(s, if ready || confirm { u.picked } else { bits }, lk, mut v) } else { [] }
-    let pages = (lines.len() + 4) / 5
-    let preview = if ready && bits != u.picked { (uninstall_lines(s, bits, lk, mut v).len() + 4) / 5 } else { pages }
+    let shown = if ready || confirm { u.picked } else { bits }
+    let lines = if ready || paths { uninstall_lines(s, shown, lk, mut v) } else { [] }
+    let spans = uninstall_pages(s, lines)
+    let pages = spans.len()
+    let preview = if ready && bits != u.picked { uninstall_pages(s, uninstall_lines(s, bits, lk, mut v)).len() } else { pages }
     let page = u.page
     let blocked = (ready && pages == 0) || (paths && (pages != u.pages || page > pages || u.layout != uninstall_layout(s))) || (sure && u.layout != uninstall_layout(s))
     let next = uninstall_action(s, if ready { UninstallAction.Preview(preview) } else { UninstallAction.Paths(page + 1) })
@@ -385,9 +531,9 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
     let wipe = uninstall_action(s, .Wipe(u.pages))
     // Both ways to remove it need the full review. The second one also needs its own question.
     let leaves = final_page || (sure && !blocked)
-    let says = if !blocked { uninstall_says(u) }
-        else if ready { Option<UninstallSay>.Some(UninstallSay { title: "This window is too small", line: "Make it larger to see every path before you remove the app.", mark: "!" }) }
-        else { Option<UninstallSay>.Some(UninstallSay { title: "The window or text changed size", line: "Go back and review the paths again.", mark: "!" }) }
+    let says = if !blocked { uninstall_says(u, title_cut(s, u.name, "is only partly deleted")) }
+        else if ready { Option<UninstallSay>.Some(UninstallSay { title: "This window is too small", line: "Make it larger to see every path before you remove the app.", mark: .Ask }) }
+        else { Option<UninstallSay>.Some(UninstallSay { title: "The window or text changed size", line: "Go back and review the paths again.", mark: .Ask }) }
     let deed: Option<Msg> = if says is .Some(say) && say.key != "" { .Some(uninstall_action(s, say.action)) } else { .None }
     v.col("uninstall", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
         v.row("header", ui.Box { w: .Fill, h: .Fixed(head_row(s)), align: .Center, gap: 10.0 }) { mut v =>
@@ -396,25 +542,23 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
             v.spacer("gap", .Fill, .Fixed(1.0))
             if paths && !blocked { v.text("pages", "Full paths · $page / $pages", lk.text) }
         }
-        hairline(lk, mut v, "top")
+        v.spacer("s0", .Fill, .Fixed(1.0))
         if says is .Some(say) { draw_uninstall_say(s, say, lk, mut v) } else {
         let title = if confirm && u.wipes { "Remove ${u.name}?" } else if confirm { "Move to Trash?" } else if ready { "Uninstall ${u.name}?" } else { u.name.clone() }
-        let question = uninstall_label(title, inner_w(s) - 6.0, lk, mut v)
-        v.text("question", question, lk.heading)
-        v.row("app", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-            let app = uninstall_label(if paths && !blocked { u.name } else { u.path }, inner_w(s) - 116.0 * lk.k, lk, mut v)
+        let width = inner_w(s) - ROW_LEFT
+        let question = uninstall_label(title, width, lk, mut v)
+        uninstall_words("question", question, lk.heading, mut v)
+        if !paths { v.row("app", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: ui.Insets { left: ROW_LEFT, right: ROW_END } }) { mut v =>
+            let size = if u.sizes.len() == 6 && u.sizes[0] >= 0 { size_text(u.sizes[0].to_u64()) } else { "" }
+            let app = uninstall_label(u.path, width - ROW_END - 8.0 - v.measure_text(size, ui.Font.sized(text_pt(s), FONT)), lk, mut v)
             v.text_box("path", app, .Fill, .Hug, lk.muted)
-            if u.sizes.len() == 6 && u.sizes[0] >= 0 { v.text("size", size_text(u.sizes[0].to_u64()), lk.text) }
-        }
+            if size != "" { v.text("size", size, lk.text) }
+        } }
         if paths {
-            v.col("paths", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                for i in (page - 1) * 5..std.num.min<u64>(lines.len(), page * 5) {
-                    v.text("line$i", lines[i], lk.text)
-                }
-            }
+            if page > 0 && page <= spans.len() && u.sizes.len() == 6 { draw_uninstall_paths(s, lines, spans[page - 1], shown, lk, mut v) }
         } else if ready {
-            hairline(lk, mut v, "divider")
-            v.text("files", if bits == 0 { "No related files available" } else { "Optional. They stay unless you select them." }, lk.muted)
+            v.spacer("s1", .Fill, .Fixed(1.0))
+            uninstall_words("files", if bits == 0 { "No related files available" } else { "Optional. They stay unless you select them." }, lk.muted, mut v)
             v.col("files-list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                 if bits != 0 {
                     let tall = win_h(s) >= 460.0 * lk.k
@@ -424,14 +568,14 @@ fn draw_uninstall(s: State, lk: Look, mut v: ui.View<Msg>) {
             }
         }
         if confirm {
-            v.text("warning", if u.picked == 0 { "All related files stay on your Mac." } else { "Check ownership. Folders include all contents." }, lk.muted)
+            uninstall_words("warning", if u.picked == 0 { "All related files stay on your Mac." } else { "Check ownership. Folders include all contents." }, lk.muted, mut v)
         }
         }
         if !blocked && (ready || confirm || paths) && u.sizes.len() == 6 && u.sizes[0] >= 0 {
             let summary = if u.picked == 0 { "App only" } else { "App + ${uninstall_count(u.picked)} selected" }
-            v.text("summary", "$summary · ${size_text(uninstall_total(u))}", lk.text)
+            uninstall_words("summary", "$summary · ${size_text(uninstall_total(u))}", lk.text, mut v)
         }
-        hairline(lk, mut v, "bottom")
+        v.spacer("s2", .Fill, .Fixed(1.0))
         // What removes the app never stands where the click before it went: next, review and “delete…”.
         let hints: Vec<(str, str, Msg)> = []
         let back = uninstall_action(s, .Back)

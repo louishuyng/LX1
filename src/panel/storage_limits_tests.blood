@@ -1,0 +1,214 @@
+/// Storage over its limits, left on every way out and answered too late. A clean-up at work is no part of any of it.
+namespace lx1
+
+/// What the page shows and what it keeps, for a comparison.
+fn disk_words(s: State) -> str {
+    let names: Vec<str> = []
+    for x in s.disk.tiles { names.push("${x.id} ${x.bytes}") }
+    "${s.view == View.Storage} ${s.note} ${s.disk.serial} ${s.disk.run.serial} ${s.disk.scanning} ${s.disk.ticked.0} ${s.disk.picks.len()} ${s.disk.orders.len()} ${lx1.storage.kept(s.disk)} ${std.text.join(names, ",")}"
+}
+
+/// More tiles than a page can have.
+fn overfill(mut s: State) { s.disk.few = Vec.filled<lx1.storage.DiskItem>(600_000, lx1.storage.DiskItem { spot: .Disk }) }
+
+test "Storage over its memory closes alone, says so once, and opens again" {
+    let s = told()
+    s.apps = test_state(["Sample"]).apps
+    assert !guard_open(mut s) && s.view == View.Storage
+    overfill(mut s)
+    assert guard_open(mut s)
+    assert s.view == View.Open && s.note == fault_words(View.Storage, .Memory)
+    assert lx1.storage.held(s.disk) == 0 && lx1.storage.kept(s.disk) == 0
+    assert !guard_open(mut s)
+    launcher_answers(mut s)
+    open_view(mut s, View.Storage)
+    assert s.view == View.Storage && s.note == "" && s.disk.scanning && !guard_open(mut s)
+}
+
+test "every way out of Storage frees its page, and what was measured stays for a second look" {
+    for review in [false, true] {
+        for way in 0..4u64 {
+            let s = told()
+            if review { on_disk(mut s, .Review); looked_told(mut s) } else { on_disk(mut s, .Filter) }
+            let (page, kept) = (lx1.storage.held(s.disk), lx1.storage.kept(s.disk))
+            assert page > 1000 && kept > page / 10
+            match way {
+                0 => open_view(mut s, View.Open)
+                1 => open_view(mut s, View.Monitor)
+                2 => { s.shown = false; rest_panel(mut s) }
+                _ => halt(mut s, View.Storage, Fault.Failed)
+            }
+            assert s.view != View.Storage && lx1.storage.held(s.disk) == 0
+            assert lx1.storage.kept(s.disk) == (if way == 3 { 0 } else { kept })
+        }
+    }
+}
+
+test "what was measured counts apart from the page, and goes after 15 minutes, or 12 hours with a tick" {
+    for ticked in [false, true] {
+        let s = told()
+        if ticked { assert choose_told(mut s, "large files"); press_disk(mut s, .Query(" ")) }
+        open_view(mut s, View.Open)
+        let (now, keep): (u64, u64) = (5_000_000_000, if ticked { lx1.storage.DISK_WAIT_NS } else { lx1.storage.DISK_KEEP_NS })
+        assert keep == (if ticked { 12 * 3600 } else { 15 * 60 }) * 1_000_000_000
+        let kept = lx1.storage.kept(s.disk)
+        assert kept > 0 && kept < lx1.storage.DISK_MOST && lx1.storage.held(s.disk) == 0
+        let _ = age_disk(mut s, now)
+        let _ = age_disk(mut s, now + keep)
+        assert lx1.storage.kept(s.disk) == kept
+        let _ = age_disk(mut s, now + keep + 1)
+        assert lx1.storage.kept(s.disk) == 0 && lx1.storage.held(s.disk) == 0
+    }
+}
+
+fn more_owned(s: State, most: u64) -> u64 {
+    let (bytes, limit) = lx1.storage.owned(s.disk)
+    assert bytes < limit
+    std.num.max<u64>(most, bytes)
+}
+
+/// Each of the first places as full as one scan may make all of them together, which is more than any real disk has.
+test "the largest disk stays under the limit of Storage and above half of it" {
+    let s = test_state([])
+    begin_told(mut s)
+    let most: u64 = 0
+    let n = told_roots().len()
+    for r in 0..n { let _ = take_disk(mut s, .Read { serial: s.disk.serial, root: r, tree: full_disk(r), lost: false, shut: false }, 9) }
+    let _ = take_disk(mut s, .Over { serial: s.disk.serial, stopped: false }, 9)
+    most = more_owned(s, most)
+    let first = most
+    assert !guard_open(mut s) && s.view == View.Storage
+    let turns: u64 = 0
+    while thin_disk(mut s) { most = more_owned(s, most); turns += 1 }
+    let steady = lx1.storage.owned(s.disk).0
+    for g in 0..s.disk.groups.len() { if s.disk.groups[g].len() > 0 { s.disk.spot = .Group(g); fill_disk(mut s); most = more_owned(s, most) } }
+    s.disk.spot = .Disk
+    fill_disk(mut s)
+    on_disk(mut s, .Review)
+    looked_told(mut s)
+    most = more_owned(s, most)
+    let (all, allowed) = lx1.storage.owned(s.disk)
+    assert !guard_open(mut s) && s.view == View.Storage
+    provide { std.sys.Host } { std.sys.Stdio.eprintln("Storage: $first bytes before the trees are cut, $steady after $turns turns, $all with ${s.disk.picks.len()} items in review, limit ${lx1.storage.MOST_HELD} and $allowed with the list") }
+    assert most * 2 > lx1.storage.MOST_HELD && first < lx1.storage.MOST_HELD
+    open_view(mut s, View.Open)
+    assert lx1.storage.held(s.disk) == 0 && lx1.storage.kept(s.disk) < lx1.storage.DISK_MOST + MIB
+}
+
+/// How a clean-up goes when `way` happens after its first item. 0: nothing. 1: the scan fails. 2: the page is over its
+/// limit. 3: the scan fails with the page left.
+fn cleaned(way: u64) -> str needs { ui.WindowHost, Mac, Drag, WorkHost } {
+    let s = told()
+    on_disk(mut s, .Review)
+    looked_told(mut s)
+    on_disk(mut s, .Move)
+    s.disk.scanning = way == 1 || way == 3
+    let (asks, news, orders, replies) = (std.sync.Channel.new<lx1.storage.DiskAsk>(8), std.sync.Channel.new<lx1.storage.DiskNews>(8), std.sync.Channel.new<lx1.storage.DiskOrder>(8), std.sync.Channel.new<lx1.storage.DiskReply>(64))
+    let (say, reply) = (news.sink(), replies.sink())
+    let work = new_work(MIB)
+    let wire = DiskWire { asks: asks.sink(), news: move news, orders: orders.sink(), replies: move replies, work }
+    let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+    let (serial, n) = (s.disk.run.serial, s.disk.picks.len())
+    assert n > 2
+    if way == 3 { open_view(mut s, View.Open) }
+    let _ = run_disk(mut s, mut r, wire, 10)
+    let _ = reply.send(.Cleared { serial, at: 0, status: "ok", app: "" })
+    let _ = run_disk(mut s, mut r, wire, 11)
+    if way == 1 || way == 3 { let _ = say.send(.Failed { serial: s.disk.serial, fault: .Memory }) } else if way == 2 { overfill(mut s); assert guard_open(mut s) }
+    let _ = run_disk(mut s, mut r, wire, 12)
+    if way > 0 {
+        assert s.view == View.Open && lx1.storage.held(s.disk) == 0 && s.disk.roots.len() == 0
+        assert if way == 3 { s.halted is .Some((View.Storage, Fault.Memory)) } else { s.note == fault_words(View.Storage, .Memory) }
+    }
+    assert s.disk.step == lx1.storage.DiskStep.Going && s.disk.run.serial == serial && s.disk.picks.len() == n && !s.disk.run.stopped
+    // The page of the clean-up opens again, also without a map.
+    open_view(mut s, View.Storage)
+    assert disk_chores(s)[0].title == "Clean-up" && s.disk.step == lx1.storage.DiskStep.Going
+    for at in 1..n { let _ = reply.send(.Cleared { serial, at, status: if at == 1 { "busy" } else { "ok" }, app: if at == 1 { "Reader" } else { "" } }) }
+    let _ = reply.send(.Over { serial, total: s.disk.total, free: s.disk.free + 1000, lost: false })
+    let _ = run_disk(mut s, mut r, wire, 13)
+    let out: Vec<str> = []
+    while orders.try_recv() is .Ok(o) { match o { .Clear { serial: k, paths, tokens, .. } => out.push("clear ${k == serial} ${std.text.join(paths, "|")} ${tokens.len()}"), .Halt => out.push("halt"), .Look { .. } => out.push("look"), _ => {} } }
+    let end = end_words(s)
+    out.push("${s.disk.step == lx1.storage.DiskStep.Ended} ${s.disk.run.gone} of ${s.disk.run.all}, ${s.disk.run.bytes} bytes, freed ${s.disk.run.freed}, left ${s.disk.run.left.len()} ${s.disk.run.left[0].name} ${s.disk.run.left[0].why}, ${end.0}, ${end.1}")
+    r.close()
+    close_disk_wire(move wire)
+    say.release(); reply.release(); asks.release(); orders.release()
+    std.text.join(out, "\n")
+}
+
+test "a fault of the scan or of the page during a clean-up changes no step of it" {
+    provide { ui.WindowHost, Mac, Drag, WorkHost } {
+        let plain = cleaned(0)
+        // Ordered once, never halted, and it says at its end what it says without a fault.
+        assert std.text.split(plain, "clear true").len() == 2 && !std.text.contains(plain, "halt") && std.text.contains(plain, "\ntrue ")
+        for way in 1..4u64 { assert cleaned(way) == plain }
+    }
+}
+
+test "what an older scan still says changes nothing, also with the page open again" {
+    provide { ui.WindowHost, Mac, Drag, WorkHost } {
+        for again in [false, true] {
+            let s = told()
+            let old = s.disk.serial
+            forget_disk(mut s)
+            open_view(mut s, View.Open)
+            if again { open_view(mut s, View.Storage); begin_scan(mut s, told_roots(), 6); read_told(mut s, 0, 3) }
+            s.disk.asks = []
+            s.disk.orders = []
+            s.disk.rests = false
+            let (asks, news, orders, replies) = (std.sync.Channel.new<lx1.storage.DiskAsk>(8), std.sync.Channel.new<lx1.storage.DiskNews>(8), std.sync.Channel.new<lx1.storage.DiskOrder>(8), std.sync.Channel.new<lx1.storage.DiskReply>(8))
+            let say = news.sink()
+            let work = new_work(MIB)
+            let wire = DiskWire { asks: asks.sink(), news: move news, orders: orders.sink(), replies: move replies, work }
+            let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+            let was = disk_words(s)
+            let late: Vec<lx1.storage.DiskNews> = [
+                .Reading { serial: old, trees: [(4, told_part(4, 90))], near: "/Users/you/Movies" }
+                .Read { serial: old, root: 4, tree: told_disk(4), lost: false, shut: false }
+                .Again { serial: old, root: 0, path: told_roots()[0].path.clone(), tree: .None }
+                .Failed { serial: old, fault: .Memory }
+                .Over { serial: old, stopped: true }
+            ]
+            for n in move late { let _ = say.send(move n) }
+            for k in 0..6u64 { let _ = run_disk(mut s, mut r, wire, 20 + k) }
+            assert disk_words(s) == was && s.halted is .None && s.disk.scanning == again
+            r.close()
+            close_disk_wire(move wire)
+            say.release(); asks.release(); orders.release()
+        }
+    }
+}
+
+/// Whether a thread of the scan may go on after 60 ms of work, which is more than one that was let go of may take.
+fn works(work: WorkCost) -> bool needs { WorkHost } {
+    let began = work_mark()
+    let mark = began
+    while work_mark() - began < 60_000_000 {}
+    work.goes_on(mut mark, 0)
+}
+
+test "letting go of a scan ends its work, and the next question wakes it" {
+    provide { ui.WindowHost, Mac, Drag, WorkHost } {
+        let s = told()
+        let (asks, news, orders, replies) = (std.sync.Channel.new<lx1.storage.DiskAsk>(8), std.sync.Channel.new<lx1.storage.DiskNews>(8), std.sync.Channel.new<lx1.storage.DiskOrder>(8), std.sync.Channel.new<lx1.storage.DiskReply>(8))
+        let work = new_work(MIB)
+        let wire = DiskWire { asks: asks.sink(), news: move news, orders: orders.sink(), replies: move replies, work }
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Scale1x)
+        let _ = run_disk(mut s, mut r, wire, 10)
+        assert works(work)
+        open_view(mut s, View.Open)
+        let _ = run_disk(mut s, mut r, wire, 11)
+        // The page was left, and a scan goes on behind it as background work.
+        assert works(work)
+        forget_disk(mut s)
+        let _ = run_disk(mut s, mut r, wire, 12)
+        assert !works(work)
+        open_view(mut s, View.Storage)
+        let _ = run_disk(mut s, mut r, wire, 13)
+        assert s.disk.scanning && works(work)
+        r.close()
+        close_disk_wire(move wire)
+        asks.release(); orders.release()
+    }
+}

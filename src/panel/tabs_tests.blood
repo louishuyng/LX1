@@ -1,0 +1,163 @@
+namespace lx1
+
+/// Access.speak substitutes '?' for non-ASCII bytes. Verify the chord before that conversion.
+fn check_tab_label(s: State, w: ui.Scene<Msg>, f: Feature, expected: str) {
+    let label = tab_label(s, f)
+    assert label.ends_with(expected)
+    let spoken = w.a11y.speak(search_tab_id(f))
+    assert spoken.contains(cased(feature_name(f))) && spoken.contains(if expected == "⌘G" { "G" } else if expected == "⌘J" { "J" } else { "V" })
+}
+
+fn search_tab_id(f: Feature) -> ui.Id {
+    ui.key("root").child("main").child("in").child("hdr").child("tabs").child(feature_id(f))
+}
+
+fn typed_tabs(compact: bool, mode: u64) -> State {
+    let s = chat_state()
+    assert s.taste.search_tabs == 0
+    s.taste.compact = compact
+    s.taste.search_tabs = mode
+    s.shown = true
+    s.icons.large = row_side(s)
+    open_view(mut s, View.Open)
+    assert s.rolled == compact
+    on(mut s, .Query("muỗi"), mut ui.Cmds.new<Msg>())
+    assert !s.rolled
+    s
+}
+
+test "each search tab is just its icon and keys and both send the query" {
+    provide { ui.WindowHost } {
+        for compact in [false, true] {
+            for f in [Feature.Google, Feature.Ask] {
+                for click_key in [false, true] {
+                    let s = typed_tabs(compact, 0)
+                    let sh = ui.Window.headless(.Dark)
+                    let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+                    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                    let id = search_tab_id(f)
+                    let .Some(tab) = w.rect_of(id) else { assert false; return }
+                    let .Some(icon) = w.rect_of(id.child("icon")) else { assert false; return }
+                    let .Some(keys) = w.rect_of(id.child("keys")) else { assert false; return }
+                    let .Some(letter) = w.rect_of(id.child("keys").child("k").child("k1")) else { assert false; return }
+                    assert tab.w == icon.w + keys.w && keys.x == icon.x + icon.w
+                    check_tab_label(s, w, f, if f == Feature.Google { "⌘G" } else { "⌘J" })
+                    let hit = if click_key { letter } else { icon }
+                    click_panel(mut sh, mut w, mut s, hit.x + hit.w / 2.0, hit.y + hit.h / 2.0)
+                    if f == Feature.Google { assert s.launch == google_url("muỗi") }
+                    else { assert s.view == View.Ask && s.chat.pending == "muỗi" }
+                }
+            }
+        }
+    }
+}
+
+test "search tab tips use a readable solid menu ground above every selected row" {
+    for pair in PAIRS {
+        for side in [pair.0, pair.1] {
+            let p = palette(side, false)
+            let tip = popup_ground(p.bg, p.ink)
+            assert contrast(tip, p.ink) >= 4.5 && contrast(tip, p.selection) >= 1.20
+            for liquid in [false, true] {
+                let g = pane_of(liquid)
+                let a = glass_tint(p, g.list)
+                let label = popup_ground(g.mid(p, a), p.ink)
+                assert contrast(label, p.ink) >= 4.5
+                let (rgb, alpha) = row_tint(p, true)
+                for grey in 0..256u64 {
+                    let row = if liquid { over_grey(rgb, alpha, grey_behind(if p.light { ROW_LIGHT } else { ROW_DARK }, grey.to_f32())) } else { flat_row(p, g.low(p, a), 1.0, false) }
+                    assert contrast(label, row) >= 1.20
+                }
+            }
+        }
+    }
+}
+
+test "search tab tips show each cap only in icon only mode" {
+    provide { ui.WindowHost } {
+        for mode in [0u64, 1] {
+            for f in [Feature.Google, Feature.Ask] {
+                let s = typed_tabs(false, mode)
+                let sh = ui.Window.headless(.Dark)
+                let w = ui.Scene.open<Msg>(4096, win_w(s), win_h(s))
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                let .Some(tab) = w.rect_of(search_tab_id(f)) else { assert false; return }
+                w.input_with(mut s, .Move { x: tab.x + 4.0, y: tab.y + 4.0 }, draw_panel, sent_on)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
+                let label = ui.key("root").child("tab-tip").child("label")
+                assert w.rect_of(label.child("t")).is_some()
+                for k in ["k0", "k1"] { assert w.rect_of(label.child("keys").child(k)).is_some() == (mode == 1) }
+            }
+        }
+    }
+}
+
+test "long queries displace search tab keys before icons in both layouts" {
+    provide { ui.WindowHost } {
+        for compact in [false, true] {
+            for mode in [0u64, 1] {
+                let s = typed_tabs(compact, mode)
+                s.taste.window = 0
+                on(mut s, .Query("Why does the tide come in a little later every day, even when the weather has not changed?"), mut ui.Cmds.new<Msg>())
+                if mode == 1 { s.tabs.held = CMD }
+                let w = panel_list_scene(mut s)
+                let .Some(field) = w.rect_of(field_id()) else { assert false; return }
+                for f in [Feature.Google, Feature.Ask] {
+                    let id = search_tab_id(f)
+                    let .Some(icon) = w.rect_of(id.child("icon")) else { assert false; return }
+                    assert field.x + field.w <= icon.x && icon.x + icon.w <= win_w(s) - PAD
+                    assert w.rect_of(id.child("keys")).is_none()
+                }
+            }
+        }
+    }
+}
+
+test "search tabs show the current shortcut and leave no gap for an unassigned key" {
+    provide { ui.WindowHost } {
+        for compact in [false, true] {
+            let s = typed_tabs(compact, 0)
+            let mods = ui.Mods { shift: true, cmd: true }
+            s.keys[GOOGLE] = .Some(Chord { key: char_key(118u32), mods })
+            s.keys[ASK_THIS] = .None
+            let w = panel_list_scene(mut s)
+            let google = search_tab_id(Feature.Google)
+            let ask = search_tab_id(Feature.Ask)
+            check_tab_label(s, w, Feature.Google, "⇧⌘V")
+            assert w.rect_of(google.child("keys").child("k").child("k2")).is_some()
+            assert tab_label(s, Feature.Ask) == cased(feature_name(Feature.Ask))
+            assert w.rect_of(ask.child("keys")).is_none()
+            let .Some(tab) = w.rect_of(ask) else { assert false; return }
+            assert tab.w == tab_side(s)
+            s.taste.search_tabs = 1
+            for held in [CMD, mods, NO_KEYS] {
+                on(mut s, .Hold(held), mut ui.Cmds.new<Msg>())
+                nested_frame(s, mut w)
+                assert w.rect_of(google.child("keys")).is_some() == (held == mods)
+                assert w.rect_of(ask.child("keys")).is_none()
+            }
+            s.features = [Feature.Ask]
+            s.rows = links_under(s, [])
+            nested_frame(s, mut w)
+            assert w.rect_of(google).is_none() && w.rect_of(ask).is_some()
+        }
+    }
+}
+
+test "hidden search tabs keep both rows and both shortcuts in the focused field" {
+    provide { ui.WindowHost } {
+        for compact in [false, true] {
+            for key in [103u32, 106u32] {
+                let s = typed_tabs(compact, 2)
+                s.tabs.held = CMD
+                let w = panel_list_scene(mut s)
+                assert s.rows.any(|r| r.target == Target.Link(GOOGLE_ID))
+                assert s.rows.any(|r| r.target == Target.Ask)
+                for f in [Feature.Google, Feature.Ask] { assert w.rect_of(search_tab_id(f)).is_none() }
+                nested_key(mut s, mut w, char_key(key), CMD)
+                if key == 103u32 { assert s.done && s.launch == google_url("muỗi") }
+                else { assert s.view == View.Ask && s.chat.pending == "muỗi" }
+            }
+        }
+    }
+}

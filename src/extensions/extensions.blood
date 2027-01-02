@@ -1,15 +1,21 @@
 /// Extensions in the panel: which one is open, the screens it showed, and what each key does to them.
 /// `ext_run.blood` runs the program, `ext_page.blood` draws.
-namespace muoi
+namespace lx1.extensions
 
 /// One screen of the open extension, with what the user did to it. `values`: what the fields of a form
 /// hold. `lines`: the text of a page, laid out for `cols`. `sure`: esc was pressed once on a changed form.
-/// `typing`: what was typed on a typing screen.
-pub struct ExtPane { screen: ExtScreen, query: str = "", sel: u64 = 0, slide: Slide = Slide {}, values: Vec<str> = [], field: u64 = 0, lines: Vec<Line> = [], cols: u64 = 0, changed: bool = false, sure: bool = false, typing: TypeRun = TypeRun {} }
+/// `typing`: what was typed on a typing screen. `marks`: a row has a picture or a colour. `beside`: a row has a page.
+/// `asks`: the action that waits for a yes. `again`: a press that may have run, and waits for one too. `signs`: the icons it needs beside those of every screen. `scenes`, `spots` and `area`: the canvases of a layout, what is selected in each part, and the part with the keys.
+/// `looked`: the words that the program was last asked for. `more`: it has more rows than these. `sets_up`: a form of LX1 for the settings,
+/// and whether the extension starts after it. `drops`: the secrets to forget when it is saved.
+/// `bytes` and `line_bytes`: what `screen`, `faces` and `details` take, and `lines`, counted when they come.
+pub struct ExtPane { screen: ExtScreen, query: str = "", sel: u64 = 0, slide: lx1.Slide = lx1.Slide {}, values: Vec<str> = [], field: u64 = 0, lines: Vec<lx1.Line> = [], cols: u64 = 0, changed: bool = false, sure: bool = false, typing: TypeRun = TypeRun {}, marks: bool = false, beside: bool = false, asks: Option<u64> = .None, again: Option<ExtPress> = .None, scenes: Vec<ExtScene> = [], faces: Vec<ExtScene> = [], details: Vec<ExtPart> = [], spots: Vec<ExtSpot> = [], area: str = "", signs: Vec<lx1.Icon> = [], looked: str = "", more: bool = false, sets_up: Option<bool> = .None, drops: Vec<str> = [], bytes: u64 = 0, line_bytes: u64 = 0 }
 
 /// `allowed`: `id=hash` of what may run. `hash`: of the files that wait for a yes. `stale`: answers
 /// still to come that the user no longer waits for. `pushes`: the next screen goes on top of the last.
 /// `unseated`: turns left to give a typing screen the keyboard.
+/// `want`: the number of the press that an answer is for. `gone`: the numbers of those the user left. `slow`: a press
+/// that waits long enough to be stopped. `over`: how an action went after the launcher closed. `closes`: when it closes after its last words.
 pub struct Extensions {
     list: Vec<Extension> = []
     allowed: Vec<str> = []
@@ -20,10 +26,12 @@ pub struct Extensions {
     serial: u64 = 0
     hash: str = ""
     wrong: str = ""
+    wrong_head: str = ""
     said: str = ""
     panes: Vec<ExtPane> = []
     waits: bool = false
     since: u64 = 0
+    running_since: u64 = 0
     late: bool = false
     pushes: bool = false
     stale: u64 = 0
@@ -33,418 +41,195 @@ pub struct Extensions {
     owned: Vec<Owned> = []
     owned_changed: bool = false
     /// The place in `owned` of each extension with a shortcut.
-    chords: Vec<(u64, Chord)> = []
+    chords: Vec<(u64, lx1.Chord)> = []
     /// Opens once the panel shows.
     landing: str = ""
     unseated: u64 = SEAT_TURNS
+    pics: Vec<ExtPicture> = []
+    /// A picture that came and is not on the GPU yet, and whether one is on its way.
+    art: Option<ArtNews> = .None
+    art_waits: bool = false
+    /// The time of the frame, for the shapes that move.
+    clock: u64 = 0
+    n: u64 = 0
+    want: u64 = 0
+    gone: Vec<u64> = []
+    press: ExtPress = ExtPress {}
+    undo: Option<ExtUndo> = .None
+    closes: u64 = 0
+    slow: bool = false
+    over: Vec<(str, bool)> = []
+    failures: Vec<lx1.Chore> = []
+    pick: ColourPick = ColourPick {}
+    rows: RowAsk = RowAsk {}
+    chosen: Vec<ExtChosen> = []
+    chosen_changed: bool = false
+    removing: Vec<str> = []
 }
+
+/// The last line that waits for an answer, without its number. `title`: the action, or nothing when it only asks for
+/// something to show. `sampled`: it told a colour, so no key was pressed for it.
+@derive(Eq) pub struct ExtPress { line: str = "", title: str = "", screen: str = "", part: str = "", id: str = "", sampled: bool = false }
+
+/// What ⌘Z does while `words` stand in the footer.
+@derive(Eq) pub struct ExtUndo { action: str, words: str, about: ExtPress }
+
+/// How long the last words stand before the launcher closes.
+pub const LAST_LOOK_NS: u64 = 900_000_000
+
+/// From here on the user can stop what does not answer.
+pub const SLOW_NS: u64 = 5_000_000_000
 
 @derive(Eq)
-pub enum ExtMsg { Do(u64), Field(u64), Send, Write(str), Rub(bool), Call(u64), Flip(u64), SetUp(u64) }
+pub enum ExtMsg { Do(u64), Field(u64), Send, Write(str), Rub(bool), Call(u64), Flip(u64), SetUp(u64), Tap(u64, u64), Pan(f32) }
 
-const LONGEST_VALUE: u64 = 4000
+pub const LONGEST_VALUE: u64 = 4000
+/// How long one turn of the main loop takes news from the program.
+pub const TAKE_NS: u64 = 2_000_000
 
-fn holds_ext(s: State) -> bool { s.view == View.Extensions && s.ext.open is .Some(_) }
+pub fn ext_actions(x: ExtScreen) -> Vec<ExtAction> { match x { .List { actions, .. } | .Page { actions, .. } | .Type { actions, .. } => actions.clone(), .Form { .. } => [] } }
 
-/// The screen on top, unless the features after `/` or a question cover it.
-fn ext_pane(s: State) -> Option<ExtPane> {
-    if !holds_ext(s) || is_slash(s.query) || s.ext.hash.len() > 0 || s.ext.panes.len() == 0 { return .None }
-    .Some(s.ext.panes[s.ext.panes.len() - 1].clone())
+/// The actions that a row wants, all when it does not say, and behind them those that fit the screen.
+pub fn fitting(actions: Vec<ExtAction>, wanted: Option<Vec<str>>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(ids) = wanted else { for i in 0..actions.len() { out.push(i) }; return out }
+    for id in ids { if actions.find_index(|a| a.id == id) is .Some(i) && !out.contains(i) { out.push(i) } }
+    for i in 0..actions.len() { if actions[i].always && !out.contains(i) { out.push(i) } }
+    out
 }
 
-fn ext_form(s: State) -> Option<ExtPane> { if ext_pane(s) is .Some(pane) && pane.screen is .Form { .. } { .Some(pane) } else { .None } }
-
-fn ext_actions(x: ExtScreen) -> Vec<ExtAction> { match x { .List { actions, .. } | .Page { actions, .. } | .Type { actions, .. } => actions.clone(), .Form { .. } => [] } }
-
-fn ext_rows(s: State) -> Vec<Row> {
-    let key = query_key(s.query)
-    let found: Vec<(i64, u64, Vec<u64>)> = []
-    let inside = holds_ext(s)
-    let n = if !inside { s.ext.list.len() } else if ext_pane(s) is .Some(pane) && pane.screen is .List { items, .. } { items.len() } else { 0 }
-    for i in 0..n {
-        if !inside && !is_ext_on(s, s.ext.list[i].id) { continue }
-        let hits: Vec<u64> = []
-        if key.len() == 0 { found.push((0, i, hits)); continue }
-        if score(ext_row_title(s, inside, i), key, 0, mut hits) is .Some(points) { found.push((0 - points, i, hits)) } else if inside && std.text.contains(plain(ext_row_note(s, i)), plain(std.text.trim(s.query))) { found.push((0, i, [])) }
-    }
-    found.sort_by { a, b => if a.0 != b.0 { if a.0 < b.0 { .Less } else { .Greater } } else if a.1 < b.1 { .Less } else { .Greater } }
-    let rows: Vec<Row> = []
-    for f in found { rows.push(Row { target: if inside { Target.Item(f.1) } else { Target.Extension(f.1) }, hits: f.2.clone() }) }
-    if inside { return rows }
-    let store = Place { view: View.Store, feature: .None }
-    let hits: Vec<u64> = []
-    if key.len() == 0 || score(place_name(store), key, 0, mut hits) is .Some(_) { rows.push(Row { target: Target.Place(store), hits, under: true }) }
-    rows
+pub fn ext_item(exts: Extensions, i: u64) -> Option<ExtItem> {
+    if exts.panes.len() == 0 { return .None }
+    if exts.panes[exts.panes.len() - 1].screen is .List { items, .. } && i < items.len() { .Some(items[i].clone()) } else { .None }
 }
 
-fn ext_item(s: State, i: u64) -> Option<ExtItem> {
-    if s.ext.panes.len() == 0 { return .None }
-    if s.ext.panes[s.ext.panes.len() - 1].screen is .List { items, .. } && i < items.len() { .Some(items[i].clone()) } else { .None }
-}
+pub fn ext_row_title(exts: Extensions, inside: bool, i: u64) -> str { if !inside { exts.list[i].title.clone() } else if ext_item(exts, i) is .Some(item) { item.title } else { "" } }
 
-fn ext_row_title(s: State, inside: bool, i: u64) -> str { if !inside { s.ext.list[i].title.clone() } else if ext_item(s, i) is .Some(item) { item.title } else { "" } }
+pub fn ext_row_note(exts: Extensions, i: u64) -> str { if ext_item(exts, i) is .Some(item) { "${item.note} ${item.tag} ${item.words}" } else { "" } }
 
-fn ext_row_note(s: State, i: u64) -> str { if ext_item(s, i) is .Some(item) { "${item.note} ${item.tag}" } else { "" } }
-
-fn known_hash(s: State, id: str) -> str {
-    for a in s.ext.allowed { if a.starts_with("$id=") { return a[id.len() + 1..a.len()].clone() } }
+pub fn known_hash(exts: Extensions, id: str) -> str {
+    for a in exts.allowed { if a.starts_with("$id=") { return a[id.len() + 1..a.len()].clone() } }
     ""
 }
 
-/// Ends what runs and forgets its screens.
-fn close_extension(mut s: State) {
-    if s.ext.open is .None { return }
-    s.ext.asks.push(ExtAsk.Leave)
-    s.ext.open = .None
-    s.ext.panes = []
-    s.ext.hash = ""
-    s.ext.wrong = ""
-    s.ext.waits = false
-    s.ext.stale = 0
+/// Gives a line that waits its number, and waits for it.
+pub fn number_line(mut exts: Extensions, line: str, title: str) -> (str, u64) {
+    exts.n += 1
+    exts.want = exts.n
+    exts.press = ExtPress { line: line.clone(), title: title.clone() }
+    exts.waits = true
+    exts.since = 0
+    exts.late = false
+    exts.pushes = true
+    ("${line[0..line.len() - 2]},\"n\":${exts.n}}\n", exts.n)
 }
 
-fn open_extension(mut s: State, i: u64, mut cmds: ui.Cmds<Msg>) {
-    let ext = s.ext.list[i].clone()
-    if ext.wrong.len() > 0 { refuse(mut s, ext.wrong); return }
-    if stop_reason(s, ext.id) is .Some(why) { refuse(mut s, "stopped: $why"); return }
-    let from_search = s.view == View.Open
-    open_view(mut s, View.Extensions)
-    s.ext.from_search = from_search
-    s.ext.open = .Some(ext)
-    start_extension(mut s)
-    cmds.focus(field_id())
+/// The program is let go. What still comes from it is for nobody, also when the same extension opens again. Returns the
+/// pictures, which the panel takes off the GPU.
+pub fn leave(mut exts: Extensions) -> Vec<ui.ImageId> {
+    exts.asks.push(ExtAsk.Leave)
+    exts.open = .None
+    clear(mut exts)
 }
 
-fn start_extension(mut s: State) {
-    let .Some(ext) = s.ext.open.clone() else { return }
-    s.ext.serial += 1
-    s.ext.hash = ""
-    s.ext.wrong = ""
-    s.ext.asks.push(ExtAsk.Open { serial: s.ext.serial, known: known_hash(s, ext.id), ext, line: json_line([("on", "open")]) })
-    wait_for(mut s)
-    show_ext(mut s)
+/// Drops the news, the pictures and the screens, and keeps the extension open.
+pub fn clear(mut exts: Extensions) -> Vec<ui.ImageId> {
+    let images = exts.pics.map(|p| p.image)
+    exts.pics = []
+    exts.art = .None
+    exts.art_waits = false
+    exts.panes = []
+    exts.hash = ""
+    exts.wrong = ""
+    exts.wrong_head = ""
+    exts.said = ""
+    exts.waits = false
+    exts.since = 0
+    exts.running_since = 0
+    exts.late = false
+    exts.slow = false
+    exts.stale = 0
+    exts.gone = []
+    exts.press = ExtPress {}
+    exts.undo = .None
+    exts.closes = 0
+    exts.pick = ColourPick {}
+    exts.rows = RowAsk {}
+    images
 }
 
-fn wait_for(mut s: State) {
-    s.ext.waits = true
-    s.ext.since = 0
-    s.ext.pushes = true
+/// What comes for this press from now on is late, and changes nothing.
+pub fn leave_press(mut exts: Extensions) {
+    if !exts.waits { return }
+    exts.waits = false
+    exts.stale += 1
+    forget_number(mut exts, exts.want)
 }
 
-/// Lists the rows of what is on top now.
-fn show_ext(mut s: State) {
-    s.menu = Menu {}
-    s.query = if ext_pane(s) is .Some(pane) { pane.query } else { "" }
-    s.rows = list_rows(s)
-    s.sel = 0
-    s.slide = new_slide(s.slide)
-    count_to(mut s, counted(s), true)
-    if ext_pane(s) is .Some(pane) { select(mut s, pane.sel) }
-}
-
-/// Puts away where the user is on the top screen, for when it is on top again.
-fn keep_place(mut s: State) {
-    let n = s.ext.panes.len()
-    if n == 0 { return }
-    s.ext.panes[n - 1].query = s.query.clone()
-    s.ext.panes[n - 1].sel = s.sel
-    // The clock does not wait, so a try that was left starts over.
-    s.ext.panes[n - 1].typing = TypeRun {}
-}
-
-/// Screens of the same extension with the same id are one screen, so a new version of an earlier one
-/// takes its place and closes what was above it.
-fn take_screen(mut s: State, move screen: ExtScreen) {
-    let id = ext_id(screen)
-    let at = s.ext.panes.len()
-    if id.len() > 0 { for i in 0..s.ext.panes.len() { if ext_id(s.ext.panes[i].screen) == id { at = i } } }
-    if at == s.ext.panes.len() && !s.ext.pushes && at > 0 { at -= 1 }
-    let is_new = at == s.ext.panes.len()
-    let turns = is_new || at + 1 < s.ext.panes.len()
-    let chosen = if !turns && s.sel < s.rows.len() && s.rows[s.sel].target is .Item(i) && ext_item(s, i) is .Some(item) { item.id } else { "" }
-    if !turns || is_new { keep_place(mut s) }
-    while s.ext.panes.len() > at + 1 { let _ = s.ext.panes.pop() catch { std.NotFound => break } }
-    let values: Vec<str> = []
-    if screen is .Form { fields, .. } { for f in fields { values.push(if f.options.len() > 0 && !f.options.contains(f.value) { f.options[0].clone() } else { f.value.clone() }) } }
-    let pane = ExtPane { screen: move screen, values }
-    if is_new { s.ext.panes.push(pane) } else {
-        pane.query = s.ext.panes[at].query.clone()
-        pane.sel = s.ext.panes[at].sel
-        s.ext.panes[at] = pane
+/// `text` with the values of the row in the place of their names. A name that the row has not stays as it is.
+pub fn with_values(text: str, item: Option<ExtItem>) -> str {
+    let .Some(x) = item else { return text.clone() }
+    let out = ""
+    let rest = text.clone()
+    while true {
+        let from = rest.find("{") catch { std.NotFound => break }
+        let to = rest[from..rest.len()].find("}") catch { std.NotFound => break }
+        let name = rest[from + 1..from + to].clone()
+        out.push(rest[0..from])
+        let value = lx1.json_get(x.values, name)
+        out.push(match name { "id" => x.id.clone(), "title" => x.title.clone(), "note" => x.note.clone(), "tag" => x.tag.clone(), _ => if value is .Str { value } { value.clone() } else if value is .Number { value } { value.text.clone() } else { "{$name}" } })
+        rest = rest[from + to + 1..rest.len()].clone()
     }
-    s.note = ""
-    show_ext(mut s)
-    if chosen.len() > 0 { for i in 0..s.rows.len() { if s.rows[i].target is .Item(k) && ext_item(s, k) is .Some(item) && item.id == chosen { select(mut s, i); break } } }
-    if turns { s.cue = .Some(Cue.Turn) }
+    out.push(rest)
+    out
 }
 
-fn hear_extension(mut s: State, move news: ExtNews) {
-    match move news {
-        .Found(list) => {
-            if s.ext.scans > 0 { s.ext.scans -= 1 }
-            let page = open_ext(s)
-            s.ext.list = move list
-            rechord_exts(mut s)
-            if page.len() > 0 { show_ext_page(mut s, page) }
-            // What a search found points into the list.
-            if s.settings.query.len() > 0 {
-                s.settings.found = find_settings(s, s.settings.query)
-                s.settings.hit = 0
-                s.settings.hits = new_slide(s.settings.hits)
-            }
-            if s.view == View.Store { relist(mut s) }
-            if s.view == View.Extensions && s.ext.open is .None || s.view == View.Open && s.query.len() > 0 { relist(mut s) }
-        }
-        .Unknown { serial, hash } => if serial == s.ext.serial && s.ext.open is .Some(_) {
-            s.ext.hash = hash
-            s.ext.waits = false
-            s.cue = .Some(Cue.Turn)
-        }
-        .Failed { serial, why, said } => if serial == s.ext.serial && s.ext.open is .Some(_) {
-            s.ext.waits = false
-            s.ext.stale = 0
-            s.ext.wrong = why.clone()
-            s.ext.said = said
-            refuse(mut s, if s.ext.panes.len() > 0 { why } else { "" })
-        }
-        .Heard { serial, line } => {
-            if serial != s.ext.serial || s.ext.open is .None { return }
-            if s.ext.stale > 0 { s.ext.stale -= 1; return }
-            s.ext.waits = false
-            s.ext.wrong = ""
-            match move line {
-                .Show(screen) => take_screen(mut s, move screen)
-                .Wish(.Say { text }) => tell(mut s, true, cut(text, 60), "", Cue.Done)
-                .Wish(wish) => s.ext.wish = .Some(move wish)
-                .Refused(why) => { s.ext.wrong = why.clone(); s.ext.said = ""; refuse(mut s, if s.ext.panes.len() > 0 { why } else { "" }) }
-                .Noise => {}
-            }
-            s.ext.pushes = false
-        }
-    }
-}
+pub fn ext_field(pane: ExtPane) -> Option<ExtField> { if pane.screen is .Form { fields, .. } && pane.field < fields.len() { .Some(fields[pane.field].clone()) } else { .None } }
 
-fn tell_extension(mut s: State, move line: str, waits: bool) {
-    s.ext.asks.push(ExtAsk.Tell { serial: s.ext.serial, line, waits })
-    if waits { wait_for(mut s) }
-    s.note = ""
-}
+pub fn is_choice(f: ExtField) -> bool { f.options.len() > 0 || f.kind == "switch" }
 
-/// Does action `i` of the screen, on the selected item of a list.
-fn do_action(mut s: State, i: u64) {
-    let .Some(pane) = ext_pane(s) else { return }
-    let actions = ext_actions(pane.screen)
-    if i >= actions.len() || s.ext.waits || pane.typing.ends() { return }
-    s.menu = Menu {}
-    let item = ""
-    if pane.screen is .List { .. } {
-        if s.sel >= s.rows.len() { return }
-        if s.rows[s.sel].target is .Item(k) && ext_item(s, k) is .Some(x) { item = x.id }
-    }
-    tell_extension(mut s, json_line([("on", "pick"), ("screen", ext_id(pane.screen)), ("id", item), ("action", actions[i].id.clone())]), true)
-}
-
-/// ↵ where no list is: says yes, tries again, or does the first action.
-fn enter_ext(mut s: State) {
-    let .Some(ext) = s.ext.open.clone() else { return }
-    if s.ext.hash.len() > 0 {
-        s.ext.allowed.retain(|a| !a.starts_with("${ext.id}="))
-        s.ext.allowed.push("${ext.id}=${s.ext.hash}")
-        s.ext.allowed_changed = true
-        start_extension(mut s)
-    } else if s.ext.panes.len() == 0 { if !s.ext.waits { start_extension(mut s) } } else { do_action(mut s, 0) }
-}
-
-/// esc: goes back one screen at once, whatever the program does.
-fn leave_pane(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    let n = s.ext.panes.len()
-    if ext_form(s) is .Some(pane) && pane.changed && !pane.sure {
-        s.ext.panes[n - 1].sure = true
-        s.note = "esc again to drop it"
-        return
-    }
-    if n <= 1 || s.ext.hash.len() > 0 {
-        let ext = if s.ext.open is .Some(ext) { ext.id.clone() } else { "" }
-        go(mut s, if s.ext.from_search { View.Open } else { View.Extensions }, mut cmds)
-        for i in 0..s.rows.len() { if s.rows[i].target is .Extension(k) && s.ext.list[k].id == ext { select(mut s, i) } }
-        return
-    }
-    if s.ext.waits { s.ext.stale += 1; s.ext.waits = false }
-    let _ = s.ext.panes.pop() catch { std.NotFound => return }
-    s.note = ""
-    s.cue = .Some(Cue.Turn)
-    show_ext(mut s)
-    tell_extension(mut s, json_line([("on", "back"), ("screen", if ext_pane(s) is .Some(pane) { ext_id(pane.screen) } else { "" })]), false)
-}
-
-fn ext_field(pane: ExtPane) -> Option<ExtField> { if pane.screen is .Form { fields, .. } && pane.field < fields.len() { .Some(fields[pane.field].clone()) } else { .None } }
-
-fn move_ext_field(mut s: State, to: u64) {
-    let n = s.ext.panes.len()
-    s.ext.panes[n - 1].field = std.num.min<u64>(to, s.ext.panes[n - 1].values.len() - 1)
-    s.ext.panes[n - 1].sure = false
-    s.note = ""
-}
-
-fn set_value(mut s: State, move text: str) {
-    let n = s.ext.panes.len()
-    let at = s.ext.panes[n - 1].field
-    s.ext.panes[n - 1].values[at] = move text
-    s.ext.panes[n - 1].changed = true
-    s.ext.panes[n - 1].sure = false
+pub fn set_value(mut exts: Extensions, move text: str) {
+    let n = exts.panes.len()
+    let at = exts.panes[n - 1].field
+    exts.panes[n - 1].values[at] = move text
+    exts.panes[n - 1].changed = true
+    exts.panes[n - 1].sure = false
 }
 
 /// The next or the previous option; ↵ goes round.
-fn turn_option(mut s: State, pane: ExtPane, right: bool) {
-    if ext_field(pane) is .Some(field) { for i in 0..field.options.len() { if field.options[i] == pane.values[pane.field] { set_value(mut s, field.options[step(i, right, field.options.len())].clone()); return } } }
-}
-
-fn send_ext_form(mut s: State) {
-    let .Some(pane) = ext_form(s) else { return }
-    if s.ext.waits { return }
-    let values: Vec<(str, str)> = []
-    if pane.screen is .Form { fields, .. } { for i in 0..fields.len() { values.push((fields[i].id.clone(), pane.values[i].clone())) } }
-    s.ext.panes[s.ext.panes.len() - 1].changed = false
-    tell_extension(mut s, send_line(ext_id(pane.screen), values), true)
-}
-
-/// The keys while an extension is open, apart from those of a list. False leaves `msg` to the panel.
-fn in_ext(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
-    if s.menu.open { return false }
-    if ext_form(s) is .Some(pane) { return in_ext_form(mut s, pane, msg, mut cmds) }
-    if ext_type(s) is .Some(_) { return in_ext_type(mut s, msg, mut cmds) }
-    let pane = ext_pane(s)
-    if pane is .Some(p) && p.screen is .List { .. } {
-        if msg is .Open { do_action(mut s, 0); return true }
-        if msg is .Escape && s.query.len() == 0 { leave_pane(mut s, mut cmds); focus_view(s, mut cmds); return true }
-        return false
-    }
-    match msg {
-        .Open => enter_ext(mut s)
-        .Escape | .Erase => leave_pane(mut s, mut cmds)
-        .Down => turn_page(mut s, prose_line_h(s), ScrollStep.Key)
-        .Up => turn_page(mut s, 0.0 - prose_line_h(s), ScrollStep.Key)
-        // Only a slash means something here.
-        .Query(text) => return !is_slash(text)
-        .Select(_) | .OpenNth(_) | .Force | .Google | .Complete => {}
-        _ => return false
-    }
-    focus_view(s, mut cmds)
-    true
-}
-
-fn in_ext_form(mut s: State, pane: ExtPane, msg: Msg, mut cmds: ui.Cmds<Msg>) -> bool {
-    let n = pane.values.len()
-    let chooses = ext_field(pane) is .Some(f) && f.options.len() > 0
-    match msg {
-        .Query(text) => if !chooses { if text.len() <= LONGEST_VALUE { set_value(mut s, text.clone()) } else { refuse(mut s, "this text is too long") } } else if ext_field(pane) is .Some(f) {
-            // A letter picks the option it starts.
-            for o in f.options { if text.len() > 0 && plain(o).starts_with(plain(text)) { set_value(mut s, o.clone()); break } }
-        }
-        .Down => move_ext_field(mut s, pane.field + 1)
-        .Up => move_ext_field(mut s, pane.field - std.num.min<u64>(pane.field, 1))
-        .Complete => move_ext_field(mut s, (pane.field + 1) % n)
-        .Left => turn_option(mut s, pane, false)
-        .Right => turn_option(mut s, pane, true)
-        .Open => if pane.field + 1 == n { send_ext_form(mut s) } else { move_ext_field(mut s, pane.field + 1) }
-        .Escape => leave_pane(mut s, mut cmds)
-        .Ext(.Field(i)) => if i == pane.field && chooses { turn_option(mut s, pane, true) } else { move_ext_field(mut s, i) }
-        .Ext(.Send) => send_ext_form(mut s)
-        .Erase | .OpenNth(_) | .Select(_) | .Menu | .Force | .Google => {}
-        _ => return false
-    }
-    focus_view(s, mut cmds)
-    true
-}
-
-/// The shortcut of an extension, from any app.
-fn call_ext(mut s: State, k: u64, mut cmds: ui.Cmds<Msg>) {
-    if k >= s.ext.owned.len() { return }
-    let id = s.ext.owned[k].id.clone()
-    if !s.shown {
-        s.ext.landing = id
-        s.next = View.Open
-        s.wanted = true
-        return
-    }
-    if s.ext.open is .Some(ext) && ext.id == id { s.done = true; return }
-    if ext_named(s, id) is .Some(i) { open_extension(mut s, i, mut cmds) }
+pub fn turn_option(mut exts: Extensions, pane: ExtPane, right: bool) {
+    if ext_field(pane) is .Some(f) && f.kind == "switch" { set_value(mut exts, if pane.values[pane.field] == "yes" { "no" } else { "yes" }); return }
+    if ext_field(pane) is .Some(field) { for i in 0..field.options.len() { if field.options[i] == pane.values[pane.field] { set_value(mut exts, field.options[lx1.step(i, right, field.options.len())].clone()); return } } }
 }
 
 /// The extension that was called while the panel was hidden.
-fn take_landing(mut s: State) -> Option<u64> {
-    let id = s.ext.landing.clone()
-    s.ext.landing = ""
-    owned_at(s, id)
-}
-
-/// The extension that is open, or whose row is selected: ⌘, goes to its settings.
-fn ext_in_hand(s: State) -> Option<u64> {
-    if s.ext.open is .Some(ext) { return ext_named(s, ext.id) }
-    if picked_offer(s) is .Some(o) { return ext_named(s, o.id) }
-    if s.view == View.Extensions && s.sel < s.rows.len() && s.rows[s.sel].target is .Extension(i) { .Some(i) } else { .None }
+pub fn take_landing(mut exts: Extensions) -> Option<u64> {
+    let id = exts.landing.clone()
+    exts.landing = ""
+    owned_at(exts, id)
 }
 
 /// What the search bar holds in a form: the text of the selected field.
-fn ext_bar_text(pane: ExtPane) -> str { if ext_field(pane) is .Some(f) && f.options.len() == 0 { pane.values[pane.field].clone() } else { "" } }
+pub fn ext_bar_text(pane: ExtPane) -> str { if ext_field(pane) is .Some(f) && f.options.len() == 0 { pane.values[pane.field].clone() } else { "" } }
 
 /// The keys of a screen's actions after the first one, which is ↵.
-fn deed_chord(i: u64) -> Option<Chord> { if i == 0 { .None } else if i == 1 { .Some(Chord { key: ui.KeyIn.Enter, mods: ui.Mods { cmd: true } }) } else { .Some(Chord { key: char_key((49 + i).to_u32()), mods: ui.Mods { cmd: true, opt: true } }) } }
+pub fn deed_chord(i: u64) -> Option<lx1.Chord> { if i == 0 { .None } else if i == 1 { .Some(lx1.Chord { key: ui.KeyIn.Enter, mods: ui.Mods { cmd: true } }) } else { if i < 9 { .Some(lx1.Chord { key: lx1.char_key((49 + i).to_u32()), mods: ui.Mods { cmd: true, opt: true } }) } else { .None } } }
 
-fn ext_path(s: State, i: u64) -> str { s.ext.list[i].dir.clone() }
+pub fn ext_path(exts: Extensions, i: u64) -> str { exts.list[i].dir.clone() }
 
-/// Carries messages to and from the thread, and does what the program asked for. Returns the
-/// milliseconds until it wants another turn.
-fn run_extensions(mut s: State, mut r: ui.app.Runner<Win, Msg>, wire: ExtWire, now: u64) -> u64 needs { Board, Mac, ui.WindowHost } {
-    if !s.features.contains(Feature.Extensions) { close_extension(mut s); s.ext.list = []; s.ext.chords = [] }
-    if run_type(mut s, now) { r.invalidate(Win.Panel) }
-    seat_type(mut s, mut r)
-    for ask in s.ext.asks {
-        if wire.ask.try_send(ask.clone()) is .Ok(_) && ask is .Look { s.ext.scans += 1 }
+pub fn save_ext_settings(mut exts: Extensions) needs { lx1.Mac } {
+    if exts.chosen_changed {
+        exts.chosen_changed = false
+        lx1.write_list("extensionKeychainRemovals", exts.removing)
+        lx1.write_list("extensionSettings", chosen_lines(exts.chosen))
     }
-    s.ext.asks = []
-    let heard = false
-    for _ in 0..8 {
-        let next = wire.news.try_recv()
-        let .Some(news) = move next.ok() else { break }
-        hear_extension(mut s, move news)
-        heard = true
-    }
-    if s.ext.allowed_changed {
-        s.ext.allowed_changed = false
-        write_list("extensions", s.ext.allowed)
-    }
-    let wish = s.ext.wish.clone()
-    s.ext.wish = .None
-    match wish {
-        .Some(.Copy { text }) => {
-            let change = write_board(Board.general(Board.class()), std.bytes.of_str(text), false)
-            tell(mut s, change is .Some(_), "copied", "could not copy it", Cue.Done)
-        }
-        .Some(.Open { link }) => if link_refusal(link) is .Some(why) { refuse(mut s, why) } else {
-            s.launch = link.clone()
-            s.done = true
-            s.cue = .Some(Cue.Open)
-        }
-        .Some(.Close) => s.done = true
-        _ => {}
-    }
-    if heard {
-        r.invalidate(Win.Panel)
-        let _ = r.send(mut s, Win.Panel, .Boot, on)
-    }
-    if lay_ext_page(mut s) { r.invalidate(Win.Panel) }
-    if !holds_ext(s) { return if s.shown && s.ext.scans > 0 { 30 } else { ui.app.DEFAULT_IDLE_WAIT_MS } }
-    if !s.ext.waits { return type_wait(s) ?? 60 }
-    if s.ext.since == 0 { s.ext.since = now }
-    // Says that it waits only when the answer does not come at once.
-    let was = s.ext.late
-    s.ext.late = now - s.ext.since > 200_000_000
-    if was != s.ext.late { r.invalidate(Win.Panel) }
-    8
 }
 
+pub const EXT_SIGN_DELAY: u64 = 350_000_000
+
 pub linear struct ExtWire { ask: std.sync.Sink<ExtAsk>, news: std.sync.Channel<ExtNews> }
+
+pub fn ext_wire(move ask: std.sync.Sink<ExtAsk>, move news: std.sync.Channel<ExtNews>) -> ExtWire { ExtWire { ask: move ask, news: move news } }
 
 pub fn close_ext_wire(move wire: ExtWire) {
     let ExtWire { ask, news } = move wire
@@ -454,134 +239,24 @@ pub fn close_ext_wire(move wire: ExtWire) {
     news.release()
 }
 
-/// Opens the folder that extensions go in, which it makes first.
-fn show_programs(mut s: State) needs { std.sys.Fs, std.sys.Process } {
-    let dir = "${s.home}/.config"
-    for part in ["", "/muoi", "/muoi/extensions"] {
-        dir = "${s.home}/.config$part"
-        std.sys.Fs.create_dir(dir) catch { std.sys.IoError { .. } => {} }
-    }
-    open_app(dir, "", s.home)
-    s.done = true
-}
-
-/// Starts a program of the user's for another feature, the way an extension starts: without Muỗi's
+/// Starts a program of the user's for another feature, the way an extension starts: without LX1's
 /// permissions and as the head of a process group of its own.
-fn start_alone(argv: Vec<str>, dir: str, env: Vec<str>, me: Option<str>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
-    let .Some(p) = start_program(Extension { id: "", title: "", run: argv.clone(), dir: dir.clone() }, env, me) else { return .None }
-    let Program { child, .. } = move p
+pub fn start_alone(argv: Vec<str>, dir: str, env: Vec<str>, me: Option<str>) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let .Some(words) = launch_words(argv, me) else { return .None }
+    let cmd = std.sys.argv_command(words)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(env.clone())
+    let how = std.sys.SpawnOptions.piped()
+    how.own_group = true
+    let child = std.sys.spawn_io(cmd, how) catch { std.sys.IoError { .. } => return .None }
     .Some(move child)
 }
 
-fn ext_state() -> State {
-    let s = chat_state()
-    open_view(mut s, View.Open)
-    s.ext.list = [Extension { id: "pulls", title: "Pull requests", run: ["./run"], dir: "/x/pulls" }, Extension { id: "bad", title: "Bad one", dir: "/x/bad", wrong: "it has no muoi.json" }]
-    s
-}
-
-fn hear_lines(mut s: State, lines: Vec<str>) { for line in lines { hear_extension(mut s, .Heard { serial: s.ext.serial, line: read_ext_line(line) }) } }
-
-fn told_ext(mut s: State) -> str {
-    let out = if s.ext.asks.len() > 0 && s.ext.asks[s.ext.asks.len() - 1] is .Tell { line, .. } { std.text.trim(line).clone() } else { "" }
-    s.ext.asks = []
+/// The last line to the program, without its number.
+pub fn told_ext(mut exts: Extensions) -> str {
+    let out = if exts.asks.len() > 0 && exts.asks[exts.asks.len() - 1] is .Tell { line, n, .. } { std.text.replace(std.text.trim(line), ",\"n\":$n}", "}") } else { "" }
+    exts.asks = []
     out
 }
 
-const LIST_LINE: str = "{\"show\":\"list\",\"id\":\"all\",\"title\":\"pulls\",\"items\":[{\"id\":\"1\",\"title\":\"Keep the drop\",\"note\":\"an\"},{\"id\":\"2\",\"title\":\"Read twice\",\"note\":\"binh\",\"tag\":\"ready\"}],\"actions\":[{\"id\":\"read\",\"title\":\"read\"},{\"id\":\"say\",\"title\":\"comment\"}]}"
-
-test "an extension runs only after a yes to the files it has now" {
-    let s = ext_state()
-    let cmds = ui.Cmds.new<Msg>()
-    on(mut s, .Query("bad"), mut cmds)
-    on(mut s, .Open, mut cmds)
-    assert s.view == View.Open && s.note == "it has no muoi.json"
-    on(mut s, .Query("pull"), mut cmds)
-    assert s.rows[0].target == Target.Extension(0)
-    on(mut s, .Open, mut cmds)
-    assert holds_ext(s) && s.ext.asks[s.ext.asks.len() - 1] is .Open { known, .. } && known == ""
-    hear_extension(mut s, .Unknown { serial: s.ext.serial, hash: "ab" })
-    assert s.ext.allowed.len() == 0 && ext_hints(s) == "esc back · ↵ run it"
-    on(mut s, .Open, mut cmds)
-    assert s.ext.allowed == ["pulls=ab"] && s.ext.asks[s.ext.asks.len() - 1] is .Open { known, .. } && known == "ab"
-    on(mut s, .Escape, mut cmds)
-    assert s.view == View.Open && s.ext.open is .None && s.ext.asks[s.ext.asks.len() - 1] is .Leave
-}
-
-test "a pick opens a screen on top, and esc goes back without waiting for the program" {
-    let s = ext_state()
-    let cmds = ui.Cmds.new<Msg>()
-    open_extension(mut s, 0, mut cmds)
-    hear_lines(mut s, [LIST_LINE])
-    assert s.rows.len() == 2 && ext_word(s) == "pulls"
-    on(mut s, .Query("binh"), mut cmds)
-    assert s.rows.len() == 1 && s.rows[0].target == Target.Item(1)
-    on(mut s, .Open, mut cmds)
-    assert told_ext(mut s) == "{\"on\":\"pick\",\"screen\":\"all\",\"id\":\"2\",\"action\":\"read\"}"
-    on(mut s, .Open, mut cmds)
-    assert told_ext(mut s) == ""
-    hear_lines(mut s, ["{\"show\":\"page\",\"title\":\"Read twice\",\"text\":\"# one\"}"])
-    assert s.ext.panes.len() == 2 && s.rows.len() == 0
-    // A later screen without a pick takes the place of the last one.
-    hear_lines(mut s, ["{\"show\":\"page\",\"title\":\"Read thrice\"}"])
-    assert s.ext.panes.len() == 2 && ext_word(s) == "Read thrice"
-    on(mut s, .Escape, mut cmds)
-    assert s.query == "binh" && s.rows.len() == 1 && told_ext(mut s) == "{\"on\":\"back\",\"screen\":\"all\"}"
-    // An answer that comes after esc is for nobody.
-    on(mut s, .Ext(.Do(1)), mut cmds)
-    assert std.text.contains(told_ext(mut s), "\"action\":\"say\"")
-    on(mut s, .Escape, mut cmds)
-    assert s.query == ""
-    hear_lines(mut s, [LIST_LINE])
-    assert s.ext.panes.len() == 1 && s.query == ""
-}
-
-test "a screen with a known id closes what is above it, and the selection stays on its item" {
-    let s = ext_state()
-    let cmds = ui.Cmds.new<Msg>()
-    open_extension(mut s, 0, mut cmds)
-    hear_lines(mut s, [LIST_LINE])
-    on(mut s, .Down, mut cmds)
-    hear_lines(mut s, ["{\"show\":\"list\",\"id\":\"all\",\"title\":\"pulls\",\"items\":[{\"id\":\"0\",\"title\":\"New\"},{\"id\":\"1\",\"title\":\"Keep\"},{\"id\":\"2\",\"title\":\"Read\"}]}"])
-    assert s.sel == 2 && s.rows.len() == 3
-    s.ext.pushes = true
-    hear_lines(mut s, ["{\"show\":\"form\",\"title\":\"new\",\"fields\":[{\"id\":\"t\",\"label\":\"text\"}]}", LIST_LINE])
-    assert s.ext.panes.len() == 1 && s.rows.len() == 2
-}
-
-test "a form sends what its fields hold, and esc asks before it drops them" {
-    let s = ext_state()
-    let cmds = ui.Cmds.new<Msg>()
-    open_extension(mut s, 0, mut cmds)
-    hear_lines(mut s, ["{\"show\":\"form\",\"title\":\"new\",\"id\":\"f\",\"send\":\"post\",\"fields\":[{\"id\":\"t\",\"label\":\"text\"},{\"id\":\"k\",\"label\":\"kind\",\"options\":[\"bug\",\"idea\"]}]}"])
-    on(mut s, .Query("/x"), mut cmds)
-    assert bar_text(s) == "/x" && s.query == ""
-    on(mut s, .Open, mut cmds)
-    on(mut s, .Right, mut cmds)
-    on(mut s, .Escape, mut cmds)
-    assert s.note == "esc again to drop it" && holds_ext(s)
-    on(mut s, .Open, mut cmds)
-    assert told_ext(mut s) == "{\"on\":\"send\",\"screen\":\"f\",\"values\":{\"t\":\"/x\",\"k\":\"idea\"}}"
-}
-
-test "a program that fails keeps its screens and says why" {
-    let s = ext_state()
-    let cmds = ui.Cmds.new<Msg>()
-    open_extension(mut s, 0, mut cmds)
-    hear_extension(mut s, .Failed { serial: s.ext.serial, why: "it ended without an answer", said: "no such module" })
-    assert holds_ext(s) && s.ext.said == "no such module" && ext_hints(s) == "esc back · ↵ try again"
-    on(mut s, .Open, mut cmds)
-    hear_lines(mut s, [LIST_LINE, "{\"do\":\"canvas\"}"])
-    assert s.rows.len() == 2 && s.note.len() > 0
-    hear_extension(mut s, .Failed { serial: s.ext.serial - 1, why: "old", said: "" })
-    assert s.ext.wrong != "old"
-}
-
-test "launch refusal reaches the extension page before the first screen" {
-    let s = ext_state()
-    let cmds = ui.Cmds.new<Msg>()
-    open_extension(mut s, 0, mut cmds)
-    hear_extension(mut s, .Failed { serial: s.ext.serial, why: "it could not start", said: "" })
-    assert holds_ext(s) && !s.ext.waits && ext_pane(s) is .None
-    assert s.ext.wrong == "it could not start" && ext_hints(s) == "esc back · ↵ try again"
-}
+pub const LIST_LINE: str = "{\"show\":\"list\",\"id\":\"all\",\"title\":\"pulls\",\"items\":[{\"id\":\"1\",\"title\":\"Keep the drop\",\"note\":\"an\"},{\"id\":\"2\",\"title\":\"Read twice\",\"note\":\"binh\",\"tag\":\"ready\"}],\"actions\":[{\"id\":\"read\",\"title\":\"read\"},{\"id\":\"say\",\"title\":\"comment\"}]}"

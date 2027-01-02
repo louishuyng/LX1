@@ -1,0 +1,132 @@
+/// Names that are fixed: what a published extension may send goes on working, and the colours of a chart stay apart.
+namespace lx1.extensions
+
+/// How far apart two colours look to someone who sees with `eye`, from 0 to about 100. Distances in OKLab, eyes after
+/// Machado, Oliveira and Fernandes (2009).
+fn seen_apart(a: u32, b: u32, eye: [f64]) -> f64 {
+    let (x, y) = (seen_as(a, eye), seen_as(b, eye))
+    100.0 * std.f64.sqrt((x.0 - y.0) * (x.0 - y.0) + (x.1 - y.1) * (x.1 - y.1) + (x.2 - y.2) * (x.2 - y.2))
+}
+
+fn seen_as(rgb: u32, eye: [f64]) -> (f64, f64, f64) {
+    let c: Vec<f64> = []
+    for shift in [16u32, 8, 0] {
+        let v = (rgb >> shift & 255u32).to_f64() / 255.0
+        c.push(if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    let r: Vec<f64> = []
+    for i in 0..3u64 { r.push(std.num.clamp<f64>(eye[3 * i] * c[0] + eye[3 * i + 1] * c[1] + eye[3 * i + 2] * c[2], 0.0, 1.0)) }
+    let l = std.f64.cbrt(0.4122214708 * r[0] + 0.5363325363 * r[1] + 0.0514459929 * r[2])
+    let m = std.f64.cbrt(0.2119034982 * r[0] + 0.6806995451 * r[1] + 0.1073969566 * r[2])
+    let s = std.f64.cbrt(0.0883024619 * r[0] + 0.2817188376 * r[1] + 0.6299787005 * r[2])
+    (0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s)
+}
+
+test "soft chart roles preserve the measured spacing under four kinds of sight" {
+    let eyes: [[f64; 9]; 4] = [
+        [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998]
+        [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.01182, 0.04294, 0.968881]
+        [1.255528, -0.076749, -0.178779, -0.078411, 0.930809, 0.147602, 0.004733, 0.691367, 0.3039]
+    ]
+    for pair in lx1.PAIRS {
+        for side in [pair.0, pair.1] {
+            let p = lx1.palette(side, false)
+            // The nine markers carry identity where colour alone cannot.
+            let all_pairs = [5.65f64, 2.09, 2.83, 1.64]
+            let first_five = [9.62f64, 5.25, 3.71, 4.01]
+            let adjacent = [10.23f64, 2.09, 3.72, 6.78]
+            for j in 0..eyes.len() {
+                for i in 0..p.series.len() { for k in 0..i {
+                    let d = seen_apart(p.series[i], p.series[k], eyes[j])
+                    assert d >= all_pairs[j]
+                    if i < 5 { assert d >= first_five[j] }
+                    if i == k + 1 { assert d >= adjacent[j] }
+                } }
+            }
+        }
+    }
+}
+
+pub fn check_series_revision(look: lx1.Look) {
+    let lk = look
+    let scene = ExtScene { part: "plot" }
+    let size = ui.Size { w: 200.0, h: 100.0 }
+    let pv = PartView { clock: 0, row: size.h, side: size.w, quiet: false }
+    let before = scene_look(Extensions {}, lx1.Icons {}, scene, size, pv, lk)
+    lk.p.series[8] = lk.p.series[0]
+    assert scene_look(Extensions {}, lx1.Icons {}, scene, size, pv, lk) != before
+}
+
+test "the three extensions of the store and every name of 1.5 are read as before" {
+    provide { std.sys.Host } {
+        for id in ["blood-rush", "homebrew", "ports"] {
+            assert read_extension("extensions/$id", id).wrong == ""
+            let n: u64 = 0
+            for shot in std.sys.Fs.list("extensions/$id/shots")? {
+                if !shot.name.ends_with(".json") { continue }
+                assert read_ext_line(std.sys.Fs.read_text("extensions/$id/shots/${shot.name}")?) is .Show(_)
+                n += 1
+            }
+            assert n > 0
+        }
+    }
+    assert tone_state("good") == .Some(lx1.ChoreState.Done) && tone_state("warn") == .Some(lx1.ChoreState.Running) && tone_state("bad") == .Some(lx1.ChoreState.Failed) && tone_state("warning") == tone_state("warn")
+    for grid in ["small", "medium", "large"] { assert grid_least(grid) is .Some(_) }
+    for kind in ["busy", "empty", "failed", "done", "asks"] {
+        let .Show(screen) = read_ext_line("{\"show\":\"page\",\"title\":\"a\",\"kind\":\"$kind\",\"head\":\"b\",\"text\":\"c\"}") else { assert false; return }
+        assert pane_says(ExtPane { screen }) is .Some(says) && says.head == "b"
+    }
+    for line in ["{\"do\":\"copy\",\"text\":\"a\"}", "{\"do\":\"open\",\"link\":\"https://example.com\"}", "{\"do\":\"say\",\"text\":\"a\"}", "{\"do\":\"close\"}"] { assert read_ext_line(line) is .Wish(_) }
+}
+
+/// The names whose icon is not drawn like those of the app. The ink of a sticker tells it from a line icon.
+fn undrawn_names() -> Vec<str> {
+    let old = lx1.icon_art(lx1.Icon.Files).contains("#0B0A10")
+    let out: Vec<str> = []
+    for name in lx1.sign_names() {
+        let icon = scene_icon(name) ?? lx1.Icon.Files
+        if lx1.icon_art(icon).contains("#0B0A10") && (!old || icon is .Named(_)) { out.push(name.clone()) }
+    }
+    out
+}
+
+test "every icon an author can name is drawn in the style of the app, under one name" {
+    assert undrawn_names() == []
+    let names = lx1.sign_names()
+    for i in 0..names.len() {
+        assert scene_icon(names[i]) is .Some(_)
+        for k in 0..i { assert names[k] != names[i] }
+    }
+}
+
+test "an icon in a tall extension row shares the middle of the words beside it" {
+    let .Some(icon) = scene_icon("right") else { assert false; return }
+    for h in [44u64, 26] {
+        let s = lx1.parts_state(["{\"show\":\"page\",\"title\":\"Update\",\"parts\":[{\"kind\":\"row\",\"h\":$h,\"gap\":12,\"parts\":[{\"kind\":\"text\",\"text\":\"1.2\"},{\"kind\":\"icon\",\"icon\":\"right\"},{\"kind\":\"text\",\"text\":\"1.3\"}]}]}"])
+        s.icons.visible.push((icon, ui.ImageId { raw: 7u32 }))
+        let w = ui.Scene.open<lx1.Msg>(lx1.PANEL_ROOM, lx1.win_w(s), lx1.win_h(s))
+        lx1.nested_frame(s, mut w)
+        assert w.slab.v.decl.images.len() == 1
+        let arrow = w.slab.shown.presented[w.slab.v.decl.images[0].node.to_u64()]
+        let row = ui.key("root").child("main").child("in").child("layout").child("g0")
+        for cell in ["p0", "p2"] {
+            let .Some(word) = w.rect_of(row.child(cell).child("t").child("w")) else { assert false; return }
+            assert std.f32.abs(arrow.y + arrow.h / 2.0 - (word.y + word.h / 2.0)) < 0.5
+        }
+    }
+}
+
+test "a line icon takes the ink of the theme and the colours of its roles, at every size" {
+    for icon in lx1.named_signs() {
+        let art = lx1.icon_art(icon)
+        for p in [lx1.paint_of(0), lx1.paint_of(1)] { assert !lx1.role_inks(art, p).contains("var(--") }
+        for px in [24u64, 30, 32, 36, 48, 60, 72] {
+            let rgba = lx1.icon_picture(icon, px, lx1.paint_of(0))
+            let seen: u64 = 0
+            for at in 0..rgba.len() / 4 { if rgba[4 * at + 3] > 200u8 { seen += 1 } }
+            assert rgba.len() == px * px * 4 && seen > px / 4 && seen < px * px / 2
+        }
+        assert lx1.icon_picture(icon, 48, lx1.style_paint(0, 1)) != lx1.icon_picture(icon, 48, lx1.style_paint(0, 2))
+    }
+}

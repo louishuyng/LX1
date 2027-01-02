@@ -1,27 +1,28 @@
 /// Proves that a screen keeps nothing once it is left: `verify` walks every state of the model below, then takes
 /// the same steps in the real `State` and compares. A new view does not compile until `held_in` knows it.
-namespace muoi
+namespace lx1
 
 /// `filled`: the open view loaded something. `talk`: a conversation of Ask, which lasts until the panel closes.
-/// `found`: the settings window is open and its search found something. `left`: something of a view that is not
+/// `found`: the settings window is open and its search found something. `store`: that window is open. `parked`: the
+/// launcher waits under a window with its page as it was. `sampled`: Storage measured the disk, which stays 15 minutes. `left`: something of a view that is not
 /// open, or a picture that nobody will free.
 @derive(Copy, Eq, Hash)
-struct Rest { view: u64, shown: bool = false, filled: bool = false, talk: bool = false, settings: bool = false, found: bool = false, left: bool = false }
+struct Rest { view: u64, shown: bool = false, filled: bool = false, talk: bool = false, settings: bool = false, store: bool = false, parked: bool = false, found: bool = false, sampled: bool = false, left: bool = false }
 
 /// `Go`: from the panel or from a shortcut while it is hidden.
 @derive(Copy, Eq)
-enum Way { Go(u64), Fill, Hide, OpenSettings, Find, CloseSettings }
+enum Way { Go(u64), Fill, Hide, OpenSettings, Find, CloseSettings, OpenStore, CloseStore }
 
 /// Every view once, in the order of `View`.
 fn next_view(view: View) -> Option<View> {
     match view {
         .Open => .Some(.Monitor), .Monitor => .Some(.Clipboard), .Clipboard => .Some(.Emoji), .Emoji => .Some(.Improve)
         .Improve => .Some(.Ask), .Ask => .Some(.Notes), .Notes => .Some(.Links), .Links => .Some(.Snippets)
-        .Snippets => .Some(.Functions), .Functions => .Some(.Extensions), .Extensions => .Some(.Store), .Store => .Some(.News)
+        .Snippets => .Some(.Functions), .Functions => .Some(.Extensions), .Extensions => .Some(.News)
         .News => .Some(.Import), .Import => .Some(.Files), .Files => .Some(.Storage), .Storage => .Some(.Translate)
-        // The settings have a window of their own.
+        // The settings and the store have windows of their own.
         .Translate => .Some(.System)
-        .System | .Settings => .None
+        .System | .Settings | .Store => .None
     }
 }
 
@@ -43,29 +44,30 @@ fn held_in(s: State, view: View) -> u64 {
             }
             held
         }
-        .Monitor => s.monitor.usage.len() + s.monitor.trails.len()
+        .Monitor => lx1.monitor.held(s.monitor)
         .Clipboard => s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 })
-        .Emoji => s.emoji.fields.len() + s.emoji.lines.len() + s.emoji.pictures.len()
-        .Improve => s.improve.old.len() + s.improve.new.len() + s.improve.marks.len()
+        .Emoji => s.emoji.fields.len() + s.emoji.lines.len() + s.emoji.pictures.len() + lx1.emoji.held(s.emoji)
+        .Improve => lx1.ai.held_improve(s.improve).0
         .Ask => 0
-        .Notes => s.notes.page.id
-        .Links => if s.links.form is .Some(_) { 1 } else { 0 }
-        .Snippets => if s.snips.form is .Some(_) { 1 } else { 0 }
+        .Notes => s.notes.page.id + held_media(s) + lx1.notes.held(s.notes).0
+        .Links => lx1.links.held(s.links)
+        .Snippets => lx1.snippets.held(s.snips)
         .Functions => {
-            let n = s.fns.values.len() + s.fns.made.text.len()
+            let n = lx1.functions.held(s.fns) + s.fns.values.len() + s.fns.made.text.len()
             for run in s.fns.runs { n += run.page.text.len() }
             n
         }
-        .Extensions => s.ext.panes.len() + (if s.ext.open is .Some(_) { 1 } else { 0 })
-        // The list of extensions shows the same pictures.
-        .Store => if s.view == View.Extensions { 0 } else { s.store.pics.len() }
-        .News | .Settings => 0
+        .Extensions => lx1.extensions.held(s.ext, s.store) + s.ext.panes.len() + (if s.ext.open is .Some(_) { 1 } else { 0 }) + s.store.pics.len()
+        // Its window, which the launcher does not show. The pictures of it are textures that go with the window.
+        .Store => if s.shop.open { 0 } else { s.shop.lines.len() + s.shop.words.len() + s.shop.found.list.len() + s.shop.query.len() }
+        .News => s.news.art.images.len()
+        .Settings => 0
         .Import => s.bring.batch.items.len()
         // The main list shows files with the same icons.
-        .Files => s.sift.counts.all + (if s.view == View.Open { 0 } else { s.files.icons.len() })
+        .Files => s.files.sift.counts.all + lx1.files.held(s.files) + (if s.view == View.Open { 0 } else { s.files.icons.len() })
         // What was measured stays 15 minutes on purpose. The test below proves that it goes then.
         .Storage => s.disk.tiles.len() + s.disk.first.len() + s.disk.few.len() + s.disk.strips.len() + s.disk.rows.len() + s.disk.boxes.len()
-        .Translate => s.translate.pad.text.len() + s.translate.result.len()
+        .Translate => lx1.translate.held(s.translate) + s.letters.drawn.len()
     }
 }
 
@@ -73,7 +75,7 @@ struct LeaveModel { forgets_talk: bool = true }
 
 fn holds_something(view: u64) -> bool {
     let v = every_view()[view]
-    v != View.News && v != View.Ask
+    v != View.Ask
 }
 
 impl verify.Model<Rest, Way> for LeaveModel {
@@ -83,21 +85,24 @@ impl verify.Model<Rest, Way> for LeaveModel {
         if s.shown { out.push(.Fill); out.push(.Hide) }
         out.push(if s.settings { .CloseSettings } else { .OpenSettings })
         if s.settings { out.push(.Find) }
+        out.push(if s.store { .CloseStore } else { .OpenStore })
     }
     fn step(m: Self, s: Rest, a: Way) -> Option<Rest> {
         let next = s
         match a {
-            .Go(v) => { next.view = v; next.shown = true; next.filled = false }
-            .Fill => { next.filled = holds_something(s.view); next.talk = s.talk || every_view()[s.view] == View.Ask }
+            .Go(v) => { next.view = v; next.shown = true; next.filled = s.sampled && every_view()[v] == View.Storage; if s.parked { next.talk = false; next.parked = false } }
+            .Fill => { next.filled = holds_something(s.view); next.talk = s.talk || every_view()[s.view] == View.Ask; next.sampled = s.sampled || every_view()[s.view] == View.Storage }
             .Hide => { next.view = 0; next.shown = false; next.filled = false; next.talk = s.talk && !m.forgets_talk }
-            .OpenSettings => { next.settings = true; next.found = false }
+            .OpenSettings => { next.settings = true; next.found = false; next.parked = s.parked || s.shown; next.shown = false }
             .Find => next.found = true
-            .CloseSettings => { next.settings = false; next.found = false }
+            .CloseSettings => { next.settings = false; next.found = false; if s.parked && !s.store { next.shown = true; next.parked = false } }
+            .OpenStore => { next.store = true; next.parked = s.parked || s.shown; next.shown = false }
+            .CloseStore => { next.store = false; if s.parked && !s.settings { next.shown = true; next.parked = false } }
         }
         .Some(next)
     }
     fn check(m: Self, s: Rest, mut broken: Vec<verify.FailureId>) {
-        if !s.shown && (s.filled || s.talk) { broken.push(verify.FailureId.invariant("hidden", .Custom("a hidden panel holds something"))) }
+        if !s.shown && !s.parked && (s.filled || s.talk) { broken.push(verify.FailureId.invariant("hidden", .Custom("a hidden panel holds something"))) }
         if s.left { broken.push(verify.FailureId.invariant("left", .Custom("a view that was left holds something"))) }
         if !s.settings && s.found { broken.push(verify.FailureId.invariant("settings", .Custom("closed settings hold something"))) }
     }
@@ -105,7 +110,7 @@ impl verify.Model<Rest, Way> for LeaveModel {
 
 impl verify.Named<Way> for LeaveModel {
     fn action_name(m: Self, a: Way) -> str {
-        match a { .Go(v) => "go ${v}", .Fill => "fill", .Hide => "hide", .OpenSettings => "open settings", .Find => "find", .CloseSettings => "close settings" }
+        match a { .Go(v) => "go ${v}", .Fill => "fill", .Hide => "hide", .OpenSettings => "open settings", .Find => "find", .CloseSettings => "close settings", .OpenStore => "open store", .CloseStore => "close store" }
     }
 }
 
@@ -125,10 +130,10 @@ fn LeaveApp.picture(mut a: LeaveApp) -> ui.ImageId {
 fn LeaveApp.icon(mut a: LeaveApp) {
     if a.s.files.icons.len() > 0 { return }
     let image = a.picture()
-    a.s.files.icons = [FileIcon { kind: "pdf", image }]
+    a.s.files.icons = [lx1.files.FileIcon { kind: "pdf", image }]
 }
 
-fn pictures_in(s: State) -> u64 { s.loose.len() + s.icons.visible.len() + s.store.pics.len() + s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 }) + s.emoji.pictures.len() + s.files.icons.len() }
+fn pictures_in(s: State) -> u64 { held_media(s) + s.news.art.images.len() + s.letters.drawn.len() + s.loose.len() + s.icons.visible.len() + s.store.pics.len() + s.clip.thumbs.len() + (if s.clip.picture.image.is_none() { 0 } else { 1 }) + s.emoji.pictures.len() + s.emoji.staged.len() + s.files.icons.len() }
 
 /// Loads what the open view would load while someone uses it.
 fn LeaveApp.fill(mut a: LeaveApp) {
@@ -141,12 +146,12 @@ fn LeaveApp.fill(mut a: LeaveApp) {
             a.s.controls.values.push(ControlValue { row: .AudioOutput, label: "Studio" })
             if a.s.icons.visible.len() == 0 { let image = a.picture(); a.s.icons.visible.push((Icon.AudioOutput, image)) }
         }
-        .Monitor => { a.s.monitor.usage = [Usage { app: 0 }]; a.s.monitor.trails.insert(0, [1.0f32]) }
+        .Monitor => { for _ in 0..2 { let _ = monitor_event(mut a.s, .Reading([lx1.monitor.Usage { app: 0, cpu: 1.0 }], lx1.monitor.Totals {})) } }
         .Clipboard => {
             let_go_clip_pictures(mut a.s)
             let (small, large) = (a.picture(), a.picture())
-            a.s.clip.thumbs = [Thumb { clip: 1, image: small }]
-            a.s.clip.picture = Picture { clip: 1, w: 10, h: 10, image: large }
+            a.s.clip.thumbs = [lx1.clipboard.Thumb { clip: 1, image: small }]
+            a.s.clip.picture = lx1.clipboard.Picture { clip: 1, w: 10, h: 10, image: large }
         }
         .Emoji => {
             let_go_emoji_pictures(mut a.s)
@@ -155,45 +160,51 @@ fn LeaveApp.fill(mut a: LeaveApp) {
             a.s.emoji.loaded = true
             a.s.emoji.fields = ["🦟"]
             a.s.emoji.lines = [[0]]
-            a.s.emoji.pictures = [EmojiPicture { row: 0, sheet: EmojiSheet {}, image }]
+            a.s.emoji.pictures = [lx1.emoji.EmojiPicture { row: 0, sheet: lx1.emoji.EmojiSheet {}, image }]
         }
-        .Improve => { a.s.improve.step = Step.Ready; a.s.improve.old = "helo"; a.s.improve.new = "hello"; a.s.improve.marks = [(0, 1)] }
-        .Ask => a.s.chat.turns = [Turn { question: "why?" }]
-        .Notes => a.s.notes.page = Sheet { id: 7, pad: new_pad("a note", 0) }
-        .Links => a.s.links.form = .Some(Form { link: QuickLink {} })
-        .Snippets => a.s.snips.form = .Some(new_snippet_form(Snippet {}))
+        .Improve => { a.s.improve.step = lx1.ai.Step.Ready; a.s.improve.old = "helo"; a.s.improve.new = "hello"; a.s.improve.marks = [(0, 1)] }
+        .Ask => a.s.chat.turns = [lx1.ai.Turn { question: "why?" }]
+        .Notes => {
+            clear_media_view(mut a.s)
+            a.s.notes.page = lx1.notes.Sheet { id: 7, pad: new_pad("a note", 0) }
+            let (picture, video) = (a.picture(), a.picture())
+            seed_media_picture(mut a.s, "lake.png", picture)
+            seed_media_picture(mut a.s, "train.mov", video)
+        }
+        .Links => a.s.links.form = .Some(lx1.links.Form { link: QuickLink {} })
+        .Snippets => a.s.snips.form = .Some(lx1.snippets.new_snippet_form(lx1.snippets.Snippet {}))
         .Functions => {
             a.s.fns.values = ["one"]
-            a.s.fns.runs = [FnRun { serial: 1, id: "say", title: "Say", mode: FnMode.Page, page: FnText { text: "hello" }, over: .Some(.Code(0)) }]
+            a.s.fns.runs = [lx1.functions.FnRun { serial: 1, id: "say", title: "Say", mode: lx1.functions.FnMode.Page, page: lx1.functions.FnText { text: "hello" }, over: .Some(.Code(0)) }]
         }
         .Extensions => {
-            a.s.ext.open = .Some(Extension { id: "ports", title: "Ports", dir: "/dev/null" })
-            a.s.ext.panes = [ExtPane { screen: .Page { title: "Ports" } }]
+            a.s.ext.open = .Some(lx1.extensions.Extension { id: "ports", title: "Ports", dir: "/dev/null" })
+            a.s.ext.panes = [lx1.extensions.ExtPane { screen: .Page { title: "Ports" } }]
             if a.s.store.pics.len() == 0 { let image = a.picture(); a.s.store.pics.push(("ports", image)) }
         }
-        .Store => if a.s.store.pics.len() == 0 { let image = a.picture(); a.s.store.pics.push(("ports", image)) }
         .Import => a.s.bring.batch.items = [Incoming { name: "a" }]
-        .Files => { a.s.sift.counts = Tally { all: 3 }; a.icon() }
+        .Files => { a.s.files.sift.counts = lx1.files.Tally { all: 3, ages: [Count {}] }; a.icon() }
         .Storage => {
-            a.s.disk = Storage { scanned: true, roots: [DiskRoot { path: "/x" }], holders: [NO_NODE], trees: [new_disk_tree("/x", 0u16, DISK_FLOOR)], done: [true], shut: [false] }
-            a.s.disk.boxes = [DiskBox { tick: DiskTick.Clear, head: "filters", name: "clear all" }]
+            a.s.disk = lx1.storage.Storage { scanned: true, roots: [lx1.storage.DiskRoot { path: "/x" }], holders: [lx1.storage.NO_NODE], trees: [lx1.storage.new_disk_tree("/x", 0u16, lx1.storage.DISK_FLOOR)], done: [true], shut: [false] }
+            a.s.disk.boxes = [lx1.storage.DiskBox { tick: lx1.storage.DiskTick.Clear, head: "filters", name: "clear all" }]
             fill_disk(mut a.s)
         }
-        .Translate => { a.s.translate.pad = new_pad("hello", 0); a.s.translate.result = "xin chào" }
-        .News | .Settings => {}
+        .Translate => { a.s.translate.pad = new_pad("hello", 0); a.s.translate.result = "xin chào"; if a.s.letters.drawn.len() == 0 { let image = a.picture(); a.s.letters.drawn.push(lx1.translate.DrawnLetter { image }) } }
+        .News => if a.s.news.art.images.len() == 0 { let image = a.picture(); a.s.news.art.images.push(image) }
+        .Settings | .Store => {}
     }
 }
 
 impl verify.Sut<Rest, Way> for LeaveApp {
     fn reset(mut a: Self) {
         a.s = test_state([])
-        a.s.improve.ai.account = Account.In("you@example.com")
+        a.s.ai.account = lx1.ai.Account.In("you@example.com")
         a.made = 0
         a.freed = 0
     }
     fn apply(mut a: Self, way: Way) fails { verify.Refused } {
         match way {
-            .Go(v) => { a.s.shown = true; open_view(mut a.s, every_view()[v]) }
+            .Go(v) => { land_panel(mut a.s); a.s.shown = true; open_view(mut a.s, every_view()[v]) }
             .Fill => a.fill()
             .Hide => {
                 let turns = a.s.chat.turns.clone()
@@ -201,9 +212,17 @@ impl verify.Sut<Rest, Way> for LeaveApp {
                 rest_panel(mut a.s)
                 if a.skips == Skip.Talk { a.s.chat.turns = move turns }
             }
-            .OpenSettings => open_view(mut a.s, View.Settings)
+            .OpenSettings => { open_view(mut a.s, View.Settings); pass_turn(mut a.s) }
             .Find => { a.s.settings.query = "vim"; a.s.settings.found = find_settings(a.s, "vim") }
-            .CloseSettings => close_settings(mut a.s)
+            .CloseSettings => { close_settings(mut a.s); pass_turn(mut a.s) }
+            .OpenStore => {
+                a.s.store.list = [lx1.extensions.test_offer("ports", "1.0")]
+                a.s.store.list[0].readme = "# Ports\nWhat listens on this Mac."
+                open_store(mut a.s)
+                pass_turn(mut a.s)
+                on(mut a.s, .Query("port"), mut ui.Cmds.new<Msg>())
+            }
+            .CloseStore => { close_store(mut a.s); pass_turn(mut a.s) }
         }
         // The end of a turn of the main loop.
         if a.skips != Skip.Pictures { a.freed += a.s.loose.len() }
@@ -213,7 +232,8 @@ impl verify.Sut<Rest, Way> for LeaveApp {
         let views = every_view()
         let left = a.made != a.freed + pictures_in(a.s)
         for v in views { if v != a.s.view && held_in(a.s, v) > 0 { left = true } }
-        Rest { view: views.find_index(|v| v == a.s.view) ?? 99, shown: a.s.shown, filled: held_in(a.s, a.s.view) > 0, talk: a.s.chat.turns.len() > 0, settings: a.s.settings.open, found: a.s.settings.found.len() > 0, left }
+        if held_in(a.s, View.Store) > 0 { left = true }
+        Rest { view: views.find_index(|v| v == a.s.view) ?? 99, shown: a.s.shown, filled: held_in(a.s, a.s.view) > 0, talk: a.s.chat.turns.len() > 0, settings: a.s.settings.open, store: a.s.shop.open, parked: is_paused(a.s), found: a.s.settings.found.len() > 0, sampled: a.s.disk.scanned, left }
     }
 }
 
@@ -242,112 +262,61 @@ test "what Storage measured stays 15 minutes after it was left, on every screen,
         open_view(mut app.s, view)
         assert held_in(app.s, View.Storage) == 0 && app.s.disk.trees.len() == 1
         let _ = age_disk(mut app.s, 1)
-        let _ = age_disk(mut app.s, 1 + DISK_KEEP_NS)
+        let _ = age_disk(mut app.s, 1 + lx1.storage.DISK_KEEP_NS)
         assert app.s.disk.trees.len() == 1 && app.s.disk.roots.len() == 1
-        let _ = age_disk(mut app.s, 2 + DISK_KEEP_NS)
+        let _ = age_disk(mut app.s, 2 + lx1.storage.DISK_KEEP_NS)
         assert app.s.disk.trees.len() + app.s.disk.roots.len() + app.s.disk.done.len() + app.s.disk.near.len() == 0 && !app.s.disk.scanned
     }
 }
-
-test "the Mask keeps nothing while the launcher is closed, and is never empty before it" {
-    for reduced in [false, true] {
+test "closing or hiding the logo returns its image once on every page" {
+    for view in every_view() {
         let s = masked_state()
-        s.reduced = reduced
-        for view in every_view() {
-            s.shown = true
-            open_view(mut s, view)
-            s.fns.faces.badge = .Some(FnBadge { kind: 1, id: .Function(1) })
-            let _ = mask_turn(mut s)
-            assert (s.mask.face is .Some(_)) == wears_mask(s) && (s.mask.badge is .Some(_)) == s.mask.catches
-            let held = s.mask.face is .Some(_)
-            s.shown = false
-            rest_panel(mut s)
-            // This turn still shows the launcher.
-            assert mask_turn(mut s).len() == 0 && (s.mask.face is .Some(_)) == held
-            let after = mask_turn(mut s)
-            assert after.contains(MaskStep.NoFace) == held
-            assert s.mask.face is .None && s.mask.badge is .None && !s.mask.catches
-            assert mask_turn(mut s).len() == 0
-        }
-        // Closed and opened again in one turn: nothing to draw again.
-        s.shown = true
-        s.fns.faces.badge = .None
-        let _ = mask_turn(mut s)
+        open_view(mut s, view)
+        let image = ui.ImageId { raw: 7u32 }
+        s.bar_mask = BarMask { image, cut: bar_cut(s) }
         s.shown = false
-        assert mask_turn(mut s).len() == 0
-        s.shown = true
-        assert mask_turn(mut s).len() == 0
+        rest_panel(mut s)
+        assert s.bar_mask.image.is_none() && s.bar_mask.cut is .None
+        let_go_bar_mask(mut s)
+        assert s.loose.count(|id| id == image) == 1
+        assert bar_cut(s) is .None
     }
 }
 
-test "the Mask and its window go with the choice of the corner, on every screen, and come back with it" {
-    for place in [IN_BAR, AWAY] {
-        for shown in [true, false] {
-            for view in every_view() {
-                let s = masked_state()
-                open_view(mut s, view)
-                s.fns.faces.badge = .Some(FnBadge { kind: 1, id: .Function(1) })
-                let _ = mask_turn(mut s)
-                let wore = s.mask.face is .Some(_)
-                assert wore == wears_mask(s) && s.mask.open == wore
-                if !shown { s.shown = false; rest_panel(mut s); let _ = mask_turn(mut s); let _ = mask_turn(mut s) }
-                set_taste(mut s.taste, MASCOT_PLACE, place)
-                let steps = mask_turn(mut s)
-                // The face in the bar is drawn first. Where nothing comes, the Mask is gone before the words move.
-                if wore && shown && place == IN_BAR { assert steps.len() == 0 && s.mask.face is .Some(_); steps = mask_turn(mut s) }
-                assert steps == (if wore { [MaskStep.Close] } else { [] })
-                assert !s.mask.open && s.mask.face is .None && s.mask.badge is .None && !s.mask.catches
-                assert mask_turn(mut s).len() == 0 && !wears_mask(s) && guide_gap(s, 10.0, false) == 8.0
-                s.shown = true
-                for next in every_view() { open_view(mut s, next); assert mask_turn(mut s).len() == 0 && !s.mask.open }
-                open_view(mut s, View.Open)
-                set_taste(mut s.taste, MASCOT_PLACE, AT_CORNER)
-                let back = mask_turn(mut s)
-                assert back.contains(MaskStep.Seat(mask_seat(s))) && s.mask.open && s.mask.face is .Some(_) && mask_turn(mut s).len() == 0
-                // Another size changes the Mask that is there, and an icon of another size only its place.
-                for size in [2u64, 0, 1] {
-                    set_taste(mut s.taste, MASCOT_SIZE, size)
-                    let steps = mask_turn(mut s)
-                    assert steps.contains(MaskStep.Seat(mask_seat(s))) && steps.any(|step| step is .Face(_, _, _)) && !steps.contains(MaskStep.Close) && mask_turn(mut s).len() == 0
-                }
-                set_taste(mut s.taste, ICON_SIZE, 0)
-                assert !mask_turn(mut s).any(|step| step is .Face(_, _, _))
-            }
-        }
-    }
-}
-
-test "a hidden mascot is gone from every page" {
+test "a hidden logo is gone from every page" {
     provide { ui.WindowHost } {
         let hdr = ui.key("root").child("main").child("in").child("hdr")
         for view in every_view() {
             let s = masked_state()
-            s.taste.mascot_place = AWAY
+            s.taste.logo_place = AWAY
             open_view(mut s, view)
-            if view == View.Improve { s.improve.ai.account = Account.In("you@example.com"); s.improve.newcomer = false }
-            assert hides_mascot(s) && mark_side(s) == 0.0 && bar_cut(s) is .None
+            if view == View.Improve { s.ai.account = lx1.ai.Account.In("you@example.com"); s.ai.newcomer = false }
+            assert hides_logo(s) && bar_cut(s) is .None
+            // Storage scans as it opens, and the sign of the scan has a place of its own.
+            let side: f32 = if view == View.Storage && s.disk.scanning { LONE_BADGE[s.taste.icon_size] } else { 0.0 }
+            assert mark_side(s) == side
             let sh = ui.Window.headless(.Dark)
             let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))
             w.prefer(.Instant)
             let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_panel)
-            if w.rect_of(hdr.child("mark")) is .Some(at) { assert at.w == 0.0 }
+            if w.rect_of(hdr.child("mark")) is .Some(at) { assert at.w == side }
             assert w.rect_of(ui.key("root").child("mask")) is .None
         }
     }
 }
 
-test "with the mascot in the bar every page has its search on one line with the Mask" {
+test "with the logo in the bar every page has its search on one line with the Mask" {
     provide { ui.WindowHost } {
         let hdr = ui.key("root").child("main").child("in").child("hdr")
-        for size in 0..MASCOT_SIZES.len() {
+        for size in 0..ICON_POINTS.len() {
             for view in every_view() {
                 if view == View.Settings { continue }
                 let s = masked_state()
-                s.taste.mascot_place = IN_BAR
-                s.taste.mascot_size = size
+                s.taste.logo_place = IN_BAR
+                s.taste.icon_size = size
                 s.bar_mask.image = ui.ImageId { raw: 7u32 }
                 open_view(mut s, view)
-                if view == View.Improve { s.improve.ai.account = Account.In("you@example.com"); s.improve.newcomer = false }
+                if view == View.Improve { s.ai.account = lx1.ai.Account.In("you@example.com"); s.ai.newcomer = false }
                 assert mask_in_bar(s) && mark_side(s) == bar_mark(row_mask(s))
                 let sh = ui.Window.headless(.Dark)
                 let w = ui.Scene.open<Msg>(PANEL_ROOM, win_w(s), win_h(s))

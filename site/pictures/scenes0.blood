@@ -1,95 +1,83 @@
-namespace muoi
+namespace lx1
 
 // ShowBeat has no start window, file tally or pointer in screen coordinates.
 // Hold settled native frames for those transitions, using the same BGRA timeline.
-fn scene0_draw(s: State, mut v: ui.View<Msg>) {
-    if starts(s) { draw_start(s, mut v) } else { show_draw(s, mut v) }
-}
-
 fn scene0_hold(mut s: State, name: str, id: u64, frames: u64, mut list: str, phone: bool) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac, Brush } fails { std.sys.IoError } {
     let (width, height) = show_size(s)
     let sh = ui.Window.open(width, height, "show", .Dark, .Headless { scale: .Retina2x })
     defer sh.close()
     assert sh.is_open() && sh.pixel_size().byte_len() > 0
-    s.mask.there = true
+    // The icons of files belong to the window before.
+    s.files.icons = []
     show_bring(mut s, mut sh)
-    if starts(s) {
-        s.start.frame = ui.Rect { x: 0.0, y: 0.0, w: width, h: height }
-        s.start.setup.sample = []
-        for i in 0..s.apps.len() { s.start.setup.sample.push(s.apps[i].dither) }
-        s.start.drew = true
-        s.start.setup.body = stage_mascot(mut sh, s.taste.theme, "body", if s.start.step == StartStep.Intro { INTRO_BUG } else { LOOK_BUG })
-        let cut = mark_cut(s.taste)
-        s.start.setup.mark = stage_mark(mut sh, cut)
-        s.start.setup.marked = .Some(cut)
-        s.start.setup.elapsed = ONE_KEY_END
-    }
+    if starts(s) { show_start_art(mut s, mut sh) }
     let w = ui.Scene.open<Msg>(4096, width, height)
     for i in 1..5u64 {
         let now = (id * 5 + i) * 1_000_000_000
-        w.input_with(mut s, .Tick { now_ns: now }, scene0_draw, sent_on)
+        w.input_with(mut s, .Tick { now_ns: now }, show_draw, sent_on)
         w.invalidate()
-        let _ = w.step_host_with(s, mut sh, scene0_draw)
+        let _ = w.step_host_with(s, mut sh, show_draw)
         let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
     }
     let px = Vec.filled<u8>(sh.pixel_size().byte_len(), 0)
     let intro = starts(s) && s.start.step == StartStep.Intro
     if intro {
-        assert frames == 144
+        // The opening moves until ONE_KEY_END. Then its last picture, which has the id 1, stays.
+        let moving = (60.0 * ONE_KEY_END).to_u64() + 1
+        assert frames > moving
         let reduced = s.reduced
         s.reduced = false
         // Reserve ids 1 and 2 for the settled welcome and shortcut screens.
-        for frame in 0..145u64 {
+        for frame in 0..moving {
             s.start.setup.elapsed = frame.to_f32() / 60.0
             w.invalidate()
-            let _ = w.step_host_with(s, mut sh, scene0_draw)
+            let _ = w.step_host_with(s, mut sh, show_draw)
             let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
-            if frame < frames {
-                assert sh.read_pixels(mut px) == px.len()
-                let n = frame + 3
-                std.sys.Fs.write("$SHOW/$name-$n.bgra", px)?
-                list.push("$n\n")
-            }
+            assert sh.read_pixels(mut px) == px.len()
+            let n = frame + 3
+            show_keep("$SHOW/$name-$n.bgra", px, 2 * width.to_u64())?
+            list.push("$n\n")
         }
+        for _ in moving..frames { list.push("$id\n") }
+        s.start.setup.elapsed = ONE_KEY_END
+        w.invalidate()
+        let _ = w.step_host_with(s, mut sh, show_draw)
+        let _ = sh.flush_sync(w.slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Paint, false)
         s.reduced = reduced
     }
     assert sh.read_pixels(mut px) == px.len()
     if in_settings(s) { show_buttons(mut px, width) }
-    if show_roomy(s) { px = show_masked(s, px, width, height) }
+    let wide = 2 * width.to_u64()
     let path = "$SHOW/$name-$id.bgra"
     if s.dimensions.open {
         // The settings came before this in the same film, so the canvas is theirs. The bottom left corner stays where it is.
         let cw = (2.0 * s.settings.w).to_u64()
         let ch = (2.0 * s.settings.h).to_u64()
-        // The Mask reaches out of the window, so there is room for it on every side.
-        assert show_roomy(s)
-        let room = SHOW_ROOM * 4
-        let from = if phone { 1440 + room } else { cw }
-        let sw = width.to_u64() * 2 + room
-        let dw = sw * cw / from
-        let dh = (height.to_u64() * 2 + room) * cw / from
-        let left = (cw - (1440 + room) * cw / from) / 2
-        let top = ch - (ch - (1200 + room) * cw / from) / 2 - dh
+        let from = if phone { 1440 } else { cw }
+        let dw = wide * cw / from
+        let dh = height.to_u64() * 2 * cw / from
+        let left = (cw - 1440 * cw / from) / 2
+        let top = ch - (ch - 1200 * cw / from) / 2 - dh
         let canvas = Vec.filled<u8>(cw * ch * 4, 0)
         for y in 0..dh {
             for x in 0..dw {
-                let src = (y * from / cw * sw + x * from / cw) * 4
+                let src = (y * from / cw * wide + x * from / cw) * 4
                 let dst = ((top + y) * cw + left + x) * 4
                 for k in 0..4u64 { canvas[dst + k] = px[src + k] }
             }
         }
-        std.sys.Fs.write(path, canvas)?
-    } else { std.sys.Fs.write(path, px)? }
+        show_keep(path, canvas, cw)?
+    } else { show_keep(path, px, wide)? }
     if !intro { for _ in 0..frames { list.push("$id\n") } }
 }
 
 fn scene0_install(phone: bool, name: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, Mac, Brush } fails { std.sys.IoError } {
     let s = show_stage(["Music", "Notes"], phone)
     s.keys[OPEN] = .None
-    begin_start(mut s)
+    show_first(mut s, phone)
     let list = ""
     assert s.start.step == StartStep.Intro
-    scene0_hold(mut s, name, 1, 144, mut list, phone)?
+    scene0_hold(mut s, name, 1, 240, mut list, phone)?
     assert start_press(start_list_keys(s), ui.KeyIn.Enter, NO_KEYS, false) == .Some(StartMsg.Next)
     on_start(mut s, StartMsg.Next)
     assert s.start.step == StartStep.Key && s.keys[OPEN] is .None
@@ -106,40 +94,40 @@ fn scene0_files(phone: bool, name: str) needs { ui.WindowHost, std.sys.Fs, std.s
     s.files.all = 2
     s.files.asked = s.query.clone()
     open_all_files(mut s)
-    s.sift.counts = Tally { all: 2 }
-    for _ in 0..AGES.len() { s.sift.counts.ages.push(Count {}) }
-    for k in 0..TYPES.len() { s.sift.counts.types.push(Count { all: if k == 0 { 2 } else { 0 } }) }
-    tick(mut s, AGES.len())
-    tick(mut s, AGES.len())
-    assert type_state(s.sift.sieve, 0) == WITHOUT
+    s.files.sift.counts = lx1.files.Tally { all: 2 }
+    for _ in 0..lx1.files.AGES.len() { s.files.sift.counts.ages.push(Count {}) }
+    for k in 0..lx1.files.TYPES.len() { s.files.sift.counts.types.push(Count { all: if k == 0 { 2 } else { 0 } }) }
+    tick(mut s, lx1.files.AGES.len())
+    tick(mut s, lx1.files.AGES.len())
+    assert lx1.files.type_state(s.files.sift.sieve, 0) == WITHOUT
     s.files.since = .None
     s.files.asked = s.query.clone()
     s.files.all = 0
     place_files(mut s, [])
-    s.sift.side = true
-    reveal_row(mut s.sift.slide, tick_lay(s), s.sift.sel)
+    s.files.sift.side = true
+    reveal_row(mut s.files.sift.slide, tick_lay(s), s.files.sift.sel)
     assert shows_files(s) && s.rows.len() == 0 && no_file(s) == "no file passes these filters"
     let list = ""
     scene0_hold(mut s, name, 1, 60, mut list, phone)?
     move_tick(mut s, true)
     scene0_hold(mut s, name, 2, 18, mut list, phone)?
     move_tick(mut s, true)
-    assert tick_boxes(s)[s.sift.sel].tick == Tick.Clear
+    assert tick_boxes(s)[s.files.sift.sel].clears
     scene0_hold(mut s, name, 3, 42, mut list, phone)?
-    let clear = s.sift.sel
+    let clear = s.files.sift.sel
     tick(mut s, clear)
-    s.sift.counts.left = 2
-    s.sift.counts.types[0].now = 2
-    s.sift.counts.starts = Count { all: 2, now: 2 }
+    s.files.sift.counts.left = 2
+    s.files.sift.counts.types[0].now = 2
+    s.files.sift.counts.starts = Count { all: 2, now: 2 }
     s.files.all = 2
     s.files.asked = s.query.clone()
-    let found: Vec<FoundFile> = []
-    for path in paths { found.push(FoundFile { path: path.clone() }) }
+    let found: Vec<lx1.files.FoundFile> = []
+    for path in paths { found.push(lx1.files.FoundFile { path: path.clone() }) }
     place_files(mut s, move found)
-    assert !is_sifting(s.sift.sieve) && s.rows.len() == 2
+    assert !lx1.files.is_sifting(s.files.sift.sieve) && s.rows.len() == 2
     scene0_hold(mut s, name, 4, 42, mut list, phone)?
     leave_all_files(mut s)
-    assert shows_files(s) && !s.sift.side
+    assert shows_files(s) && !s.files.sift.side
     scene0_hold(mut s, name, 5, 66, mut list, phone)?
     select(mut s, 1)
     scene0_hold(mut s, name, 6, 60, mut list, phone)?
@@ -203,7 +191,7 @@ test "draw scenes0 pictures" {
             let m = Chord { key: char_key(109u32), mods: ui.Mods { opt: true } }
             let v = Chord { key: char_key(118u32), mods: ui.Mods { opt: true } }
             assert open_item(keys) == .Some(Item.Key(CLIPS)) && keys.keys[CLIPS] == .Some(v)
-            assert keys.keys[MONITOR] == .Some(m) && refusal(keys.keys, CLIPS, m) == .Some("used by ${action_label(MONITOR)}")
+            assert keys.keys[MONITOR] == .Some(m) && refusal(keys.keys, CLIPS, m) == .Some("used by ${key_word(MONITOR)}")
             show_play(mut keys, "shortcuts-demo$end", [
                 ShowBeat { frames: 54 },
                 ShowBeat { frames: 54, input: show_pressed(ui.KeyIn.Enter) },
@@ -215,7 +203,7 @@ test "draw scenes0 pictures" {
 
             let version = show_settings_stage(phone, Page.General, true)
             version.update.own = true
-            version.update.version = "1.5.0"
+            version.update.version = "1.6.0"
             show_folder(mut version, Page.General, Item.Version)
             assert open_item(version) == .Some(Item.Version) && version.job is .None
             let auto = version.choices[UPDATES]

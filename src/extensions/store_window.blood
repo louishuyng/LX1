@@ -1,0 +1,184 @@
+/// The store is a window of macOS beside the launcher. What its keys and clicks do, and what it has open.
+namespace lx1.extensions
+
+/// `at`: the extension that is selected, by its id. `words`: what the search looks in, for each offer. `ticks`: the keys
+/// are in the filters, and after `stepped` a space ticks and does not type. `deep`: a narrow window shows the page.
+/// `shot`: the picture in front. `lines`: those of `readme`, which is the one of `fitted`, and `alike`, the offers like it.
+pub struct Shop {
+    open: bool = false, front: bool = false, raise: bool = false, live: bool = false
+    w: f32 = 0.0, h: f32 = 0.0, room: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    query: str = "", at: str = "", sel: u64 = 0, slide: lx1.Slide = lx1.Slide {}
+    words: Vec<str> = [], found: OfferFound = OfferFound {}, sieve: OfferSieve = OfferSieve {}
+    ticks: bool = false, stepped: bool = false, tick: u64 = 0, tick_slide: lx1.Slide = lx1.Slide {}
+    deep: bool = false, shot: u64 = 0, strip: lx1.Slide = lx1.Slide {}, settle: lx1.Settle = lx1.Settle {}, read: lx1.Slide = lx1.Slide {}
+    pan: lx1.Slide = lx1.Slide {}, horizontal: Option<bool> = .None
+    readme: str = "", lines: Vec<lx1.Line> = [], alike: Vec<u64> = [], fitted: str = ""
+    /// Of `lines` and `words`, counted when they come.
+    line_bytes: u64 = 0, word_bytes: u64 = 0
+    art: ShopArt = ShopArt {}
+}
+
+/// `Seen`: the size of the window, and whether it has the keyboard. `Find`: back to the words. `Page`: a page down or up.
+/// `Roll`: the pictures go sideways by so many points. `SetUp`: the settings of the extension that is selected.
+@derive(Copy, Eq)
+pub enum ShopMsg { Boot, Seen(f32, f32, bool), Close, Find, Filters, Tick(u64), Row(u64), Like(u64), Shot(u64), Roll(f32, f32, bool), Swipe(f32, f32, bool), Page(bool), SetUp }
+
+/// What ⌘K offers in the store.
+@derive(Copy, Eq)
+pub enum OfferDeed { Do, Filters, NextShot, LastShot, SetUp, Source, CopyLink, Refresh, Make, Remove }
+
+pub fn in_shop(shop: Shop) -> bool { shop.open && shop.front }
+
+pub fn find_offer_id() -> ui.Id { ui.key("root").child("main").child("bar").child("find").child("wrap").child("q") }
+
+/// What the window showed goes at once, and its pictures with the window. The catalogue and a download go on.
+pub fn close_shop(mut shop: Shop, mut store: ExtStore) {
+    store.sure = ""
+    if shop.live && (store.wide != shop.w || store.tall != shop.h) { store.wide = shop.w; store.tall = shop.h; store.changed = true }
+    let (front, art, live) = (shop.front, std.mem.take<ShopArt>(mut shop.art), shop.live)
+    shop = Shop { front, art, live }
+}
+
+/// Looks again after the words, the filters, the list or what is installed changed. What is selected stays so.
+pub fn refind_shop(mut shop: Shop, mut store: ExtStore, exts: Extensions, taste: lx1.Taste) {
+    if !shop.open { return }
+    if shop.words.len() != store.list.len() {
+        shop.words = []
+        for o in store.list { shop.words.push(offer_words(o)) }
+        shop.word_bytes = words_bytes(shop.words)
+    }
+    shop.found = find_offers(store, exts, shop.words, shop.query, shop.sieve)
+    let at: u64 = 0
+    for i in 0..shop.found.list.len() { if store.list[shop.found.list[i]].id == shop.at { at = i } }
+    pick_offer(mut shop, mut store, taste, at)
+    if shop.tick >= shop.found.boxes.len() { shop.tick = 0 }
+    shop.slide.at = shop_lay(shop, taste).nearest_stop(shop.slide.at)
+    fit_page(mut shop, store, taste)
+}
+
+/// New words or filters start from the best of what they find.
+pub fn seek_offers(mut shop: Shop, mut store: ExtStore, exts: Extensions, taste: lx1.Taste) {
+    shop.at = ""
+    shop.deep = false
+    shop.slide = lx1.new_slide(shop.slide)
+    refind_shop(mut shop, mut store, exts, taste)
+}
+
+/// The place in the store's list of the extension that the keys act on.
+pub fn picked_at(shop: Shop) -> Option<u64> { if shop.sel < shop.found.list.len() { .Some(shop.found.list[shop.sel]) } else { .None } }
+
+pub fn shop_pick(shop: Shop, store: ExtStore) -> Option<Offer> { if picked_at(shop) is .Some(i) { .Some(store.list[i].clone()) } else { .None } }
+
+pub fn pick_offer(mut shop: Shop, mut store: ExtStore, taste: lx1.Taste, at: u64) {
+    let n = shop.found.list.len()
+    shop.sel = if n == 0 { 0 } else { std.num.min<u64>(at, n - 1) }
+    let id = if picked_at(shop) is .Some(i) { store.list[i].id.clone() } else { "" }
+    if id != shop.at {
+        shop.at = id
+        select_shot(mut shop, store, taste, 0)
+        shop.strip = lx1.new_slide(shop.strip)
+        shop.read = lx1.new_slide(shop.read)
+        store.sure = ""
+    }
+    fit_page(mut shop, store, taste)
+}
+
+pub fn step_offer(mut shop: Shop, mut store: ExtStore, taste: lx1.Taste, down: bool) {
+    pick_offer(mut shop, mut store, taste, lx1.step(shop.sel, down, std.num.max<u64>(shop.found.list.len(), 1)))
+    lx1.reveal_row(mut shop.slide, shop_lay(shop, taste), shop.sel)
+}
+
+/// The README in lines that fit the page, and the offers that are like this one. Kept, as both take a while.
+pub fn fit_page(mut shop: Shop, store: ExtStore, taste: lx1.Taste) {
+    let key = if picked_at(shop) is .Some(i) { "${store.list[i].id} ${store.list[i].version} ${store.list.len()} ${page_cols(shop, taste)}" } else { "" }
+    if shop.fitted == key { return }
+    shop.readme = ""
+    shop.lines = []
+    shop.line_bytes = 0
+    shop.alike = []
+    shop.art.wanted = []
+    if picked_at(shop) is .Some(i) {
+        for line in store.list[i].shots {
+            let .Some(screen) = shot_screen(line) else { continue }
+            if screen is .Page { parts, .. } { part_signs(parts, mut shop.art.wanted, true) }
+            if screen is .List { items, .. } { item_signs(items, mut shop.art.wanted, true) }
+        }
+        shop.readme = readme_told(store.list[i])
+        for line in lx1.markdown(shop.readme, page_cols(shop, taste), false) {
+            let n = shop.lines.len()
+            if line.apart && n > 0 && shop.lines[n - 1].kind != lx1.LineKind.Title { shop.lines.push(lx1.Line { kind: .Blank, pieces: [] }) }
+            shop.lines.push(line.clone())
+        }
+        shop.line_bytes = lines_bytes(shop.lines)
+        shop.alike = alike(store, i)
+    }
+    shop.fitted = key
+}
+
+pub fn select_shot(mut shop: Shop, store: ExtStore, taste: lx1.Taste, i: u64) {
+    shop.shot = i
+    shop.horizontal = .None
+    shop.strip.at = shot_stop(shop, store, taste, i)
+}
+
+pub fn shot_offset(shop: Shop, taste: lx1.Taste, n: u64) -> f32 {
+    let step = shot_size(shop, taste, n).0 + SHOT_GAP
+    let x = if shop.horizontal is .Some(true) { shop.pan.at } else { shop.shot.to_f32() * step }
+    lx1.side_limit(page_in(shop, taste), step * n.to_f32() - SHOT_GAP, x)
+}
+
+pub fn step_shot(mut shop: Shop, store: ExtStore, taste: lx1.Taste, next: bool) {
+    let n = if picked_at(shop) is .Some(i) { store.list[i].shots.len() } else { 0u64 }
+    if n < 2 { return }
+    select_shot(mut shop, store, taste, if next { (shop.shot + 1) % n } else { (shop.shot + n - 1) % n })
+}
+
+/// Goes to offer `i`, also when the words or the filters hide it.
+pub fn show_offer(mut shop: Shop, mut store: ExtStore, exts: Extensions, taste: lx1.Taste, i: u64) {
+    if i >= store.list.len() { return }
+    shop.at = store.list[i].id.clone()
+    select_shot(mut shop, store, taste, 0)
+    shop.strip = lx1.new_slide(shop.strip)
+    shop.read = lx1.new_slide(shop.read)
+    if !shop.found.list.contains(i) { shop.query = ""; shop.sieve = OfferSieve { sort: shop.sieve.sort } }
+    refind_shop(mut shop, mut store, exts, taste)
+    lx1.reveal_row(mut shop.slide, shop_lay(shop, taste), shop.sel)
+}
+
+pub fn shop_deeds(shop: Shop, store: ExtStore, exts: Extensions, current: str) -> Vec<lx1.Action> {
+    let out: Vec<lx1.Action> = []
+    if store.list.len() == 0 { return [.Offer(.Refresh), .Offer(.Make)] }
+    if picked_at(shop) is .Some(i) {
+        let o = store.list[i]
+        let step = offer_step(store, exts, current, o)
+        if !(step is .Busy || step is .Stopped(_) || step is .Needs(_)) { out.push(.Offer(.Do)) }
+        if o.shots.len() > 1 { out.push(.Offer(.NextShot)); out.push(.Offer(.LastShot)) }
+        if ext_named(exts, o.id) is .Some(_) { out.push(.Offer(.SetUp)) }
+        out.push(.Offer(.Source))
+        out.push(.Offer(.CopyLink))
+    }
+    for d in [OfferDeed.Filters, OfferDeed.Refresh, OfferDeed.Make] { out.push(.Offer(d)) }
+    if picked_at(shop) is .Some(i) { if owned(exts, store.list[i].id).version.len() > 0 && ext_named(exts, store.list[i].id) is .Some(_) { out.push(.Offer(.Remove)) } }
+    out
+}
+
+pub fn deed_text(shop: Shop, store: ExtStore, exts: Extensions, current: str, d: OfferDeed, armed: bool) -> str {
+    match d {
+        .Do => if shop_pick(shop, store) is .Some(o) { offer_deed(store, exts, current, o) } else { "" }
+        .Filters => if shop.ticks { "hide the filters" } else { "filters" }
+        .NextShot => "next picture"
+        .LastShot => "picture before"
+        .SetUp => "settings"
+        .Source => "see its source"
+        .CopyLink => "copy its link"
+        .Refresh => "look for new ones"
+        .Make => "make your own"
+        .Remove => if armed { "again to move it" } else { "move to Trash…" }
+    }
+}
+
+pub fn source_link(id: str) -> str { "https://github.com/louishuyng/LX1/tree/main/extensions/$id" }
+
+pub fn steps_shots(shop: Shop, store: ExtStore, taste: lx1.Taste) -> bool { shop.query.len() == 0 && !shop.ticks && shows_page(shop, taste) && (if picked_at(shop) is .Some(i) { store.list[i].shots.len() > 1 } else { false }) }
+
+pub const SHOP_IDLE: str = "each one is checked"
