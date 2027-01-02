@@ -158,6 +158,14 @@ class Browser:
         self.send("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
         self.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
 
+    def swipe(self, what, across):
+        """Step by step, because Chrome on Linux leaves the moves out of Input.synthesizeScrollGesture."""
+        x, y = self.place(what)
+        self.send("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+        for step in range(1, 11):
+            self.send("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x + across * step / 10, "y": y}])
+        self.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+
     def picture(self):
         """What the window shows now, as PNG."""
         return base64.b64decode(self.send("Page.captureScreenshot")["data"])

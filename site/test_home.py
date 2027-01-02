@@ -30,10 +30,10 @@ class Home(unittest.TestCase):
                 b = self.open(wide, high)
                 # The lines behind the launcher reach out on purpose, and .home cuts them. Without both, the rest has to fit by itself.
                 over = b.js("(() => { document.querySelector('.record > svg').style.display = 'none'; document.querySelector('.home').style.overflowX = 'visible';"
-                            "return [document.documentElement.scrollWidth, innerWidth]; })()")
-                self.assertEqual(over, [wide, wide])
+                            "const page = document.documentElement; return [page.scrollWidth - page.clientWidth, innerWidth]; })()")
+                self.assertEqual(over, [0, wide])
                 cut = b.js("[...document.querySelectorAll('h1, h2, h3, p, a, button, figcaption, strong')].filter(e => e.getClientRects().length && !e.closest('.screens, .capture, .film')"
-                           " && (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline' || e.getBoundingClientRect().right > innerWidth + .5)).map(e => e.textContent)")
+                           " && (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline' || e.getBoundingClientRect().right > document.documentElement.clientWidth + .5)).map(e => e.textContent)")
                 self.assertEqual(cut, [])
                 self.assertEqual(b.errors, [])
 
@@ -154,8 +154,7 @@ class Home(unittest.TestCase):
     def test_a_finger_moves_what_runs_over(self):
         b = self.open(390, 844)
         for box in (".capture", ".screens"):
-            x, y = b.place(box)
-            b.send("Input.synthesizeScrollGesture", x=x, y=y, xDistance=-160, yDistance=0, gestureSourceType="touch")
+            b.swipe(box, -160)
             b.until("document.querySelector('%s').scrollLeft > 40" % box)
         b.js("document.querySelector('.screens').scrollLeft = 0")
         b.tap(".screens li:nth-child(1)")
